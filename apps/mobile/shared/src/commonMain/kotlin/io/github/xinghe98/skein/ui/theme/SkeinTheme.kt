@@ -515,10 +515,10 @@ object SkeinTypographyTokens {
 }
 
 /**
- * Native session typography ramp for chat transcripts, Markdown, composer,
- * activity drawers, and turn metadata. Uses native OS system sans ([FontFamily.Default])
- * and system monospace ([FontFamily.Monospace]) while app chrome stays on Geist via
- * [buildSkeinTypography].
+ * Atelier Editorial session typography ramp for chat transcripts, Markdown, composer,
+ * activity drawers, and turn metadata. Keeps [FontFamily.Default] as the pure non-composable
+ * baseline for headless tests/callers, while Markdown and chat prose bind [SkeinTheme.chatFontFamily]
+ * (bundled Geist variable font with native OS CJK fallback) at composition time.
  */
 object SkeinChatTypography {
     val fontFamily: FontFamily = FontFamily.Default
@@ -527,28 +527,49 @@ object SkeinChatTypography {
         fontFamily = fontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 16.sp,
-        lineHeight = 23.sp,
+        lineHeight = 25.sp,
         letterSpacing = 0.sp,
     )
     val heading1 = TextStyle(
         fontFamily = fontFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
-        letterSpacing = (-0.2).sp,
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
+        letterSpacing = (-0.3).sp,
     )
     val heading2 = TextStyle(
         fontFamily = fontFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 18.sp,
-        lineHeight = 24.sp,
+        fontSize = 19.sp,
+        lineHeight = 25.sp,
         letterSpacing = (-0.2).sp,
     )
     val heading3 = TextStyle(
         fontFamily = fontFamily,
         fontWeight = FontWeight.SemiBold,
+        fontSize = 17.sp,
+        lineHeight = 23.sp,
+        letterSpacing = (-0.1).sp,
+    )
+    val heading4 = TextStyle(
+        fontFamily = fontFamily,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
         lineHeight = 22.sp,
+        letterSpacing = 0.sp,
+    )
+    val heading5 = TextStyle(
+        fontFamily = fontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 15.sp,
+        lineHeight = 21.sp,
+        letterSpacing = 0.sp,
+    )
+    val heading6 = TextStyle(
+        fontFamily = fontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
         letterSpacing = 0.sp,
     )
     val calloutTitle = TextStyle(
@@ -561,15 +582,16 @@ object SkeinChatTypography {
     val inlineCodeSize: TextUnit = 14.sp
 
     fun headingInlineCodeSize(level: Int): TextUnit = when (level) {
-        1 -> 17.5.sp
-        2 -> 15.5.sp
+        1 -> 18.5.sp
+        2 -> 16.sp
+        3 -> 14.5.sp
         else -> 14.sp
     }
 
     val codeBlock = TextStyle(
         fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
+        fontSize = 13.5.sp,
         lineHeight = 20.sp,
     )
     val codeBlockHeader = TextStyle(
@@ -581,16 +603,18 @@ object SkeinChatTypography {
     val tableCell = TextStyle(
         fontFamily = fontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 15.sp,
-        lineHeight = 22.sp,
+        fontSize = 14.5.sp,
+        lineHeight = 21.sp,
         letterSpacing = 0.sp,
+        fontFeatureSettings = "tnum",
     )
     val tableHeader = TextStyle(
         fontFamily = fontFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 15.sp,
-        lineHeight = 22.sp,
+        fontSize = 14.5.sp,
+        lineHeight = 21.sp,
         letterSpacing = 0.sp,
+        fontFeatureSettings = "tnum",
     )
     val tableInlineCodeSize: TextUnit = 13.5.sp
 
@@ -708,7 +732,102 @@ object SkeinChatTypography {
     )
 }
 
+/**
+ * Pure Atelier Editorial Markdown color tokens derived strictly from [SkeinColors]
+ * without raw color literals, calibrated for WCAG 2.1 AA (>= 4.5:1) legibility across
+ * all 6 built-in themes (1:1 parity with desktop `syncChatMarkdownTheme`).
+ */
+@Immutable
+data class SkeinMarkdownPalette(
+    val inlineCodeFg: Color,
+    val inlineCodeBg: Color,
+    val codeBlockBg: Color,
+    val codeBlockBorder: Color,
+    val codeBlockHeaderDivider: Color,
+    val quoteBg: Color,
+    val quoteBar: Color,
+    val quoteText: Color,
+    val rule: Color,
+    val syntaxText: Color,
+    val syntaxKeyword: Color,
+    val syntaxString: Color,
+    val syntaxFunction: Color,
+    val syntaxType: Color,
+    val syntaxNumber: Color,
+    val syntaxComment: Color,
+    val syntaxDeleted: Color,
+)
+
+fun markdownPaletteFor(colors: SkeinColors): SkeinMarkdownPalette {
+    val codeBlockBg = colors.surfaceInset
+    val codeBlockBorder = colors.tokens.hairlineBorder.copy(alpha = if (colors.isDark) 0.55f else 0.75f)
+    val codeBlockHeaderDivider = colors.tokens.hairlineBorder.copy(alpha = if (colors.isDark) 0.40f else 0.55f)
+
+    val inlineCodeBg = colors.accent.copy(alpha = if (colors.isDark) 0.11f else 0.08f)
+    val inlineCodeSurfaces = listOf(
+        colors.background,
+        blendOver(inlineCodeBg, colors.background),
+    )
+    val inlineCodeFg = ensureContrastOnSurfaces(
+        fg = mixOklab(colors.text, colors.accent, if (colors.isDark) 0.38f else 0.42f),
+        surfaces = inlineCodeSurfaces,
+        dark = colors.isDark,
+        minRatio = WcagAaMinContrast,
+        checkPill = false,
+    )
+
+    val quoteBg = colors.text.copy(alpha = if (colors.isDark) 0.04f else 0.03f)
+    val quoteBar = colors.accent.copy(alpha = if (colors.isDark) 0.50f else 0.45f)
+    val quoteSurface = blendOver(quoteBg, colors.background)
+    val softQuoteText = colors.text.copy(alpha = 0.88f)
+    val quoteText = if (
+        contrastRatio(softQuoteText, colors.background) >= WcagAaMinContrast &&
+        contrastRatio(softQuoteText, quoteSurface) >= WcagAaMinContrast
+    ) {
+        softQuoteText
+    } else {
+        colors.text
+    }
+
+    val rule = if (colors.isDark) {
+        colors.textMuted.copy(alpha = 0.24f)
+    } else {
+        colors.tokens.hairlineBorder.copy(alpha = 0.80f)
+    }
+
+    val codeSurfaces = listOf(codeBlockBg)
+    fun ensureSyntax(fg: Color): Color = ensureContrastOnSurfaces(
+        fg = fg,
+        surfaces = codeSurfaces,
+        dark = colors.isDark,
+        minRatio = WcagAaMinContrast,
+        checkPill = false,
+    )
+
+    return SkeinMarkdownPalette(
+        inlineCodeFg = inlineCodeFg,
+        inlineCodeBg = inlineCodeBg,
+        codeBlockBg = codeBlockBg,
+        codeBlockBorder = codeBlockBorder,
+        codeBlockHeaderDivider = codeBlockHeaderDivider,
+        quoteBg = quoteBg,
+        quoteBar = quoteBar,
+        quoteText = quoteText,
+        rule = rule,
+        syntaxText = ensureSyntax(colors.text),
+        syntaxKeyword = ensureSyntax(colors.accent),
+        syntaxString = ensureSyntax(colors.badgeSuccess),
+        syntaxFunction = ensureSyntax(colors.tokens.colleague1),
+        syntaxType = ensureSyntax(colors.tokens.colleague4),
+        syntaxNumber = ensureSyntax(colors.tokens.colleague3),
+        syntaxComment = ensureSyntax(colors.textMuted),
+        syntaxDeleted = ensureSyntax(colors.badgeDeletion),
+    )
+}
+
 val LocalSkeinColors = staticCompositionLocalOf { DuskDarkColors }
+
+val LocalSkeinChatFontFamily = staticCompositionLocalOf<FontFamily> { FontFamily.Default }
 
 /**
  * Canvas colour of the pane a page is hosted in. [SkeinPaneFrame] provides `cardBg` for
@@ -724,6 +843,9 @@ object SkeinTheme {
 
     val tokens: SkeinSurfaceTokens
         @Composable get() = LocalSkeinColors.current.tokens
+
+    val chatFontFamily: FontFamily
+        @Composable get() = LocalSkeinChatFontFamily.current
 
     /** Elevated card surface inside segmented groups (borderless tonal depth). */
     val cardBg: Color
@@ -912,9 +1034,13 @@ fun SkeinThemeProvider(
         textMuted = animTextMuted,
     )
 
-    val typography = rememberSkeinTypography()
+    val sansFontFamily = rememberSkeinSansFontFamily()
+    val typography = rememberSkeinTypography(sansFontFamily)
 
-    CompositionLocalProvider(LocalSkeinColors provides palette) {
+    CompositionLocalProvider(
+        LocalSkeinColors provides palette,
+        LocalSkeinChatFontFamily provides sansFontFamily,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = typography,

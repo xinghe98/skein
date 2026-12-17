@@ -4958,13 +4958,13 @@ func (msgs Messages) SettingsRowSidebarView() string {
 	return Catalog.Format(msgs.locale, "settingsRowSidebarView", nil)
 }
 
-// SettingsRowSidebarViewDesc says "Group sidebar sessions by project, attention, status, host, harness, or recent activity."
+// SettingsRowSidebarViewDesc says "Group sidebar sessions by project, attention, status, harness, or recent activity."
 // in the language the app shows.
 func SettingsRowSidebarViewDesc() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsRowSidebarViewDesc() })
 }
 
-// SettingsRowSidebarViewDesc says "Group sidebar sessions by project, attention, status, host, harness, or recent activity."
+// SettingsRowSidebarViewDesc says "Group sidebar sessions by project, attention, status, harness, or recent activity."
 // in the language of msgs.
 func (msgs Messages) SettingsRowSidebarViewDesc() string {
 	return Catalog.Format(msgs.locale, "settingsRowSidebarViewDesc", nil)
@@ -5630,6 +5630,54 @@ func (msgs Messages) ActionDescComposerNewline() string {
 	return Catalog.Format(msgs.locale, "actionDescComposerNewline", nil)
 }
 
+// ActionDescCompletionNext says "Next completion item"
+// in the language the app shows.
+func ActionDescCompletionNext() string {
+	return i18n.Say(func(l string) string { return In(l).ActionDescCompletionNext() })
+}
+
+// ActionDescCompletionNext says "Next completion item"
+// in the language of msgs.
+func (msgs Messages) ActionDescCompletionNext() string {
+	return Catalog.Format(msgs.locale, "actionDescCompletionNext", nil)
+}
+
+// ActionDescCompletionPrev says "Previous completion item"
+// in the language the app shows.
+func ActionDescCompletionPrev() string {
+	return i18n.Say(func(l string) string { return In(l).ActionDescCompletionPrev() })
+}
+
+// ActionDescCompletionPrev says "Previous completion item"
+// in the language of msgs.
+func (msgs Messages) ActionDescCompletionPrev() string {
+	return Catalog.Format(msgs.locale, "actionDescCompletionPrev", nil)
+}
+
+// ActionDescCompletionAccept says "Accept completion item"
+// in the language the app shows.
+func ActionDescCompletionAccept() string {
+	return i18n.Say(func(l string) string { return In(l).ActionDescCompletionAccept() })
+}
+
+// ActionDescCompletionAccept says "Accept completion item"
+// in the language of msgs.
+func (msgs Messages) ActionDescCompletionAccept() string {
+	return Catalog.Format(msgs.locale, "actionDescCompletionAccept", nil)
+}
+
+// ActionDescCompletionDismiss says "Dismiss completion menu"
+// in the language the app shows.
+func ActionDescCompletionDismiss() string {
+	return i18n.Say(func(l string) string { return In(l).ActionDescCompletionDismiss() })
+}
+
+// ActionDescCompletionDismiss says "Dismiss completion menu"
+// in the language of msgs.
+func (msgs Messages) ActionDescCompletionDismiss() string {
+	return Catalog.Format(msgs.locale, "actionDescCompletionDismiss", nil)
+}
+
 // ActionDescApprovalFocus says "Focus pending approval banner"
 // in the language the app shows.
 func ActionDescApprovalFocus() string {
@@ -6252,6 +6300,18 @@ func CtxNameComposer() string {
 // in the language of msgs.
 func (msgs Messages) CtxNameComposer() string {
 	return Catalog.Format(msgs.locale, "ctxNameComposer", nil)
+}
+
+// CtxNameCompletion says "Completion"
+// in the language the app shows.
+func CtxNameCompletion() string {
+	return i18n.Say(func(l string) string { return In(l).CtxNameCompletion() })
+}
+
+// CtxNameCompletion says "Completion"
+// in the language of msgs.
+func (msgs Messages) CtxNameCompletion() string {
+	return Catalog.Format(msgs.locale, "ctxNameCompletion", nil)
 }
 
 // CtxNameSidebar says "Sidebar"
@@ -8138,13 +8198,13 @@ func (msgs Messages) AutocompleteNoCommands() string {
 	return Catalog.Format(msgs.locale, "autocompleteNoCommands", nil)
 }
 
-// AutocompleteHintKeys says "↑↓ · Tab/↵ · Esc"
+// AutocompleteHintKeys says "Tab/⇧Tab · ↵ · Esc"
 // in the language the app shows.
 func AutocompleteHintKeys() string {
 	return i18n.Say(func(l string) string { return In(l).AutocompleteHintKeys() })
 }
 
-// AutocompleteHintKeys says "↑↓ · Tab/↵ · Esc"
+// AutocompleteHintKeys says "Tab/⇧Tab · ↵ · Esc"
 // in the language of msgs.
 func (msgs Messages) AutocompleteHintKeys() string {
 	return Catalog.Format(msgs.locale, "autocompleteHintKeys", nil)
@@ -9588,6 +9648,54 @@ func SidebarHostLocal() string {
 // in the language of msgs.
 func (msgs Messages) SidebarHostLocal() string {
 	return Catalog.Format(msgs.locale, "sidebarHostLocal", nil)
+}
+
+// SidebarHostScopeAll says "All Hosts"
+// in the language the app shows.
+func SidebarHostScopeAll() string {
+	return i18n.Say(func(l string) string { return In(l).SidebarHostScopeAll() })
+}
+
+// SidebarHostScopeAll says "All Hosts"
+// in the language of msgs.
+func (msgs Messages) SidebarHostScopeAll() string {
+	return Catalog.Format(msgs.locale, "sidebarHostScopeAll", nil)
+}
+
+// SidebarHostScopeLabel says "Filter by host"
+// in the language the app shows.
+func SidebarHostScopeLabel() string {
+	return i18n.Say(func(l string) string { return In(l).SidebarHostScopeLabel() })
+}
+
+// SidebarHostScopeLabel says "Filter by host"
+// in the language of msgs.
+func (msgs Messages) SidebarHostScopeLabel() string {
+	return Catalog.Format(msgs.locale, "sidebarHostScopeLabel", nil)
+}
+
+// SidebarHostOpenProject says "Open project on {host}"
+// in the language the app shows.
+func SidebarHostOpenProject(host string) string {
+	return i18n.Say(func(l string) string { return In(l).SidebarHostOpenProject(host) })
+}
+
+// SidebarHostOpenProject says "Open project on {host}"
+// in the language of msgs.
+func (msgs Messages) SidebarHostOpenProject(host string) string {
+	return Catalog.Format(msgs.locale, "sidebarHostOpenProject", map[string]any{"host": host})
+}
+
+// SidebarHostEmptyProjects says "No projects on this host yet"
+// in the language the app shows.
+func SidebarHostEmptyProjects() string {
+	return i18n.Say(func(l string) string { return In(l).SidebarHostEmptyProjects() })
+}
+
+// SidebarHostEmptyProjects says "No projects on this host yet"
+// in the language of msgs.
+func (msgs Messages) SidebarHostEmptyProjects() string {
+	return Catalog.Format(msgs.locale, "sidebarHostEmptyProjects", nil)
 }
 
 // ActionDescSidebarViewProjects says "Group sidebar sessions by project"
@@ -16802,4 +16910,340 @@ func ComposerCreatingNamedWorktreeSession(branch string, harness string) string 
 // in the language of msgs.
 func (msgs Messages) ComposerCreatingNamedWorktreeSession(branch string, harness string) string {
 	return Catalog.Format(msgs.locale, "composerCreatingNamedWorktreeSession", map[string]any{"branch": branch, "harness": harness})
+}
+
+// ActionAppCheckUpdates says "Check for Desktop Updates"
+// in the language the app shows.
+func ActionAppCheckUpdates() string {
+	return i18n.Say(func(l string) string { return In(l).ActionAppCheckUpdates() })
+}
+
+// ActionAppCheckUpdates says "Check for Desktop Updates"
+// in the language of msgs.
+func (msgs Messages) ActionAppCheckUpdates() string {
+	return Catalog.Format(msgs.locale, "actionAppCheckUpdates", nil)
+}
+
+// SettingsUpdatesTargetWindowsAmd64 says "Windows Desktop (x64)"
+// in the language the app shows.
+func SettingsUpdatesTargetWindowsAmd64() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsUpdatesTargetWindowsAmd64() })
+}
+
+// SettingsUpdatesTargetWindowsAmd64 says "Windows Desktop (x64)"
+// in the language of msgs.
+func (msgs Messages) SettingsUpdatesTargetWindowsAmd64() string {
+	return Catalog.Format(msgs.locale, "settingsUpdatesTargetWindowsAmd64", nil)
+}
+
+// SettingsUpdatesTargetDarwinArm64 says "macOS Desktop (Apple Silicon)"
+// in the language the app shows.
+func SettingsUpdatesTargetDarwinArm64() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsUpdatesTargetDarwinArm64() })
+}
+
+// SettingsUpdatesTargetDarwinArm64 says "macOS Desktop (Apple Silicon)"
+// in the language of msgs.
+func (msgs Messages) SettingsUpdatesTargetDarwinArm64() string {
+	return Catalog.Format(msgs.locale, "settingsUpdatesTargetDarwinArm64", nil)
+}
+
+// SettingsUpdatesTargetDarwinAmd64 says "macOS Desktop (Intel)"
+// in the language the app shows.
+func SettingsUpdatesTargetDarwinAmd64() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsUpdatesTargetDarwinAmd64() })
+}
+
+// SettingsUpdatesTargetDarwinAmd64 says "macOS Desktop (Intel)"
+// in the language of msgs.
+func (msgs Messages) SettingsUpdatesTargetDarwinAmd64() string {
+	return Catalog.Format(msgs.locale, "settingsUpdatesTargetDarwinAmd64", nil)
+}
+
+// SettingsUpdatesTargetLinuxAmd64 says "Linux Desktop (x64)"
+// in the language the app shows.
+func SettingsUpdatesTargetLinuxAmd64() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsUpdatesTargetLinuxAmd64() })
+}
+
+// SettingsUpdatesTargetLinuxAmd64 says "Linux Desktop (x64)"
+// in the language of msgs.
+func (msgs Messages) SettingsUpdatesTargetLinuxAmd64() string {
+	return Catalog.Format(msgs.locale, "settingsUpdatesTargetLinuxAmd64", nil)
+}
+
+// DesktopUpdateCardTitle says "This Desktop App"
+// in the language the app shows.
+func DesktopUpdateCardTitle() string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdateCardTitle() })
+}
+
+// DesktopUpdateCardTitle says "This Desktop App"
+// in the language of msgs.
+func (msgs Messages) DesktopUpdateCardTitle() string {
+	return Catalog.Format(msgs.locale, "desktopUpdateCardTitle", nil)
+}
+
+// DesktopUpdateCurrentBuild says "Current Build"
+// in the language the app shows.
+func DesktopUpdateCurrentBuild() string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdateCurrentBuild() })
+}
+
+// DesktopUpdateCurrentBuild says "Current Build"
+// in the language of msgs.
+func (msgs Messages) DesktopUpdateCurrentBuild() string {
+	return Catalog.Format(msgs.locale, "desktopUpdateCurrentBuild", nil)
+}
+
+// DesktopUpdateLatestBuild says "Latest Available"
+// in the language the app shows.
+func DesktopUpdateLatestBuild() string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdateLatestBuild() })
+}
+
+// DesktopUpdateLatestBuild says "Latest Available"
+// in the language of msgs.
+func (msgs Messages) DesktopUpdateLatestBuild() string {
+	return Catalog.Format(msgs.locale, "desktopUpdateLatestBuild", nil)
+}
+
+// DesktopUpdateSourceHost says "Distribution Host"
+// in the language the app shows.
+func DesktopUpdateSourceHost() string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdateSourceHost() })
+}
+
+// DesktopUpdateSourceHost says "Distribution Host"
+// in the language of msgs.
+func (msgs Messages) DesktopUpdateSourceHost() string {
+	return Catalog.Format(msgs.locale, "desktopUpdateSourceHost", nil)
+}
+
+// DesktopUpdateUpToDate says "Up to date"
+// in the language the app shows.
+func DesktopUpdateUpToDate() string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdateUpToDate() })
+}
+
+// DesktopUpdateUpToDate says "Up to date"
+// in the language of msgs.
+func (msgs Messages) DesktopUpdateUpToDate() string {
+	return Catalog.Format(msgs.locale, "desktopUpdateUpToDate", nil)
+}
+
+// DesktopUpdateAvailablePill says "Update available"
+// in the language the app shows.
+func DesktopUpdateAvailablePill() string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdateAvailablePill() })
+}
+
+// DesktopUpdateAvailablePill says "Update available"
+// in the language of msgs.
+func (msgs Messages) DesktopUpdateAvailablePill() string {
+	return Catalog.Format(msgs.locale, "desktopUpdateAvailablePill", nil)
+}
+
+// DesktopUpdateBannerTitle says "Desktop update v{version} available from {host}"
+// in the language the app shows.
+func DesktopUpdateBannerTitle(version string, host string) string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdateBannerTitle(version, host) })
+}
+
+// DesktopUpdateBannerTitle says "Desktop update v{version} available from {host}"
+// in the language of msgs.
+func (msgs Messages) DesktopUpdateBannerTitle(version string, host string) string {
+	return Catalog.Format(msgs.locale, "desktopUpdateBannerTitle", map[string]any{"version": version, "host": host})
+}
+
+// DesktopUpdateActionDownload says "Download & Update"
+// in the language the app shows.
+func DesktopUpdateActionDownload() string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdateActionDownload() })
+}
+
+// DesktopUpdateActionDownload says "Download & Update"
+// in the language of msgs.
+func (msgs Messages) DesktopUpdateActionDownload() string {
+	return Catalog.Format(msgs.locale, "desktopUpdateActionDownload", nil)
+}
+
+// DesktopUpdateActionCancel says "Cancel"
+// in the language the app shows.
+func DesktopUpdateActionCancel() string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdateActionCancel() })
+}
+
+// DesktopUpdateActionCancel says "Cancel"
+// in the language of msgs.
+func (msgs Messages) DesktopUpdateActionCancel() string {
+	return Catalog.Format(msgs.locale, "desktopUpdateActionCancel", nil)
+}
+
+// DesktopUpdateActionInstallRestart says "Install & Restart"
+// in the language the app shows.
+func DesktopUpdateActionInstallRestart() string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdateActionInstallRestart() })
+}
+
+// DesktopUpdateActionInstallRestart says "Install & Restart"
+// in the language of msgs.
+func (msgs Messages) DesktopUpdateActionInstallRestart() string {
+	return Catalog.Format(msgs.locale, "desktopUpdateActionInstallRestart", nil)
+}
+
+// DesktopUpdateActionRetry says "Retry"
+// in the language the app shows.
+func DesktopUpdateActionRetry() string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdateActionRetry() })
+}
+
+// DesktopUpdateActionRetry says "Retry"
+// in the language of msgs.
+func (msgs Messages) DesktopUpdateActionRetry() string {
+	return Catalog.Format(msgs.locale, "desktopUpdateActionRetry", nil)
+}
+
+// DesktopUpdateActionDismiss says "Dismiss"
+// in the language the app shows.
+func DesktopUpdateActionDismiss() string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdateActionDismiss() })
+}
+
+// DesktopUpdateActionDismiss says "Dismiss"
+// in the language of msgs.
+func (msgs Messages) DesktopUpdateActionDismiss() string {
+	return Catalog.Format(msgs.locale, "desktopUpdateActionDismiss", nil)
+}
+
+// DesktopUpdateActionCheckAll says "Check All Hosts"
+// in the language the app shows.
+func DesktopUpdateActionCheckAll() string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdateActionCheckAll() })
+}
+
+// DesktopUpdateActionCheckAll says "Check All Hosts"
+// in the language of msgs.
+func (msgs Messages) DesktopUpdateActionCheckAll() string {
+	return Catalog.Format(msgs.locale, "desktopUpdateActionCheckAll", nil)
+}
+
+// DesktopUpdatePhaseDownloading says "Downloading update… {pct}% ({downloaded} / {total})"
+// in the language the app shows.
+func DesktopUpdatePhaseDownloading(pct int, downloaded string, total string) string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdatePhaseDownloading(pct, downloaded, total) })
+}
+
+// DesktopUpdatePhaseDownloading says "Downloading update… {pct}% ({downloaded} / {total})"
+// in the language of msgs.
+func (msgs Messages) DesktopUpdatePhaseDownloading(pct int, downloaded string, total string) string {
+	return Catalog.Format(msgs.locale, "desktopUpdatePhaseDownloading", map[string]any{"pct": pct, "downloaded": downloaded, "total": total})
+}
+
+// DesktopUpdatePhaseVerifying says "Verifying SHA-256 integrity…"
+// in the language the app shows.
+func DesktopUpdatePhaseVerifying() string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdatePhaseVerifying() })
+}
+
+// DesktopUpdatePhaseVerifying says "Verifying SHA-256 integrity…"
+// in the language of msgs.
+func (msgs Messages) DesktopUpdatePhaseVerifying() string {
+	return Catalog.Format(msgs.locale, "desktopUpdatePhaseVerifying", nil)
+}
+
+// DesktopUpdatePhaseReady says "Update v{version} verified and ready to install"
+// in the language the app shows.
+func DesktopUpdatePhaseReady(version string) string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdatePhaseReady(version) })
+}
+
+// DesktopUpdatePhaseReady says "Update v{version} verified and ready to install"
+// in the language of msgs.
+func (msgs Messages) DesktopUpdatePhaseReady(version string) string {
+	return Catalog.Format(msgs.locale, "desktopUpdatePhaseReady", map[string]any{"version": version})
+}
+
+// DesktopUpdatePhaseInstalling says "Installing update and restarting…"
+// in the language the app shows.
+func DesktopUpdatePhaseInstalling() string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdatePhaseInstalling() })
+}
+
+// DesktopUpdatePhaseInstalling says "Installing update and restarting…"
+// in the language of msgs.
+func (msgs Messages) DesktopUpdatePhaseInstalling() string {
+	return Catalog.Format(msgs.locale, "desktopUpdatePhaseInstalling", nil)
+}
+
+// DesktopUpdateDevBuildHint says "Development build detected — in-place self-update is disabled to protect local build artifacts. Run scripts/publish…"
+// in the language the app shows.
+func DesktopUpdateDevBuildHint() string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdateDevBuildHint() })
+}
+
+// DesktopUpdateDevBuildHint says "Development build detected — in-place self-update is disabled to protect local build artifacts. Run scripts/publish…"
+// in the language of msgs.
+func (msgs Messages) DesktopUpdateDevBuildHint() string {
+	return Catalog.Format(msgs.locale, "desktopUpdateDevBuildHint", nil)
+}
+
+// DesktopUpdateNotWritableHint says "Install folder is not writable — run from a user-writable folder to enable one-click self-updates."
+// in the language the app shows.
+func DesktopUpdateNotWritableHint() string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdateNotWritableHint() })
+}
+
+// DesktopUpdateNotWritableHint says "Install folder is not writable — run from a user-writable folder to enable one-click self-updates."
+// in the language of msgs.
+func (msgs Messages) DesktopUpdateNotWritableHint() string {
+	return Catalog.Format(msgs.locale, "desktopUpdateNotWritableHint", nil)
+}
+
+// DesktopUpdateAllHostsUpToDate says "Checked all connected hosts — this desktop app is up to date."
+// in the language the app shows.
+func DesktopUpdateAllHostsUpToDate() string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdateAllHostsUpToDate() })
+}
+
+// DesktopUpdateAllHostsUpToDate says "Checked all connected hosts — this desktop app is up to date."
+// in the language of msgs.
+func (msgs Messages) DesktopUpdateAllHostsUpToDate() string {
+	return Catalog.Format(msgs.locale, "desktopUpdateAllHostsUpToDate", nil)
+}
+
+// DesktopUpdateAllHostsFound says "Found desktop update v{version} on {host}."
+// in the language the app shows.
+func DesktopUpdateAllHostsFound(version string, host string) string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdateAllHostsFound(version, host) })
+}
+
+// DesktopUpdateAllHostsFound says "Found desktop update v{version} on {host}."
+// in the language of msgs.
+func (msgs Messages) DesktopUpdateAllHostsFound(version string, host string) string {
+	return Catalog.Format(msgs.locale, "desktopUpdateAllHostsFound", map[string]any{"version": version, "host": host})
+}
+
+// DesktopUpdateNoHostsConnected says "Connect a host to check for desktop updates."
+// in the language the app shows.
+func DesktopUpdateNoHostsConnected() string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdateNoHostsConnected() })
+}
+
+// DesktopUpdateNoHostsConnected says "Connect a host to check for desktop updates."
+// in the language of msgs.
+func (msgs Messages) DesktopUpdateNoHostsConnected() string {
+	return Catalog.Format(msgs.locale, "desktopUpdateNoHostsConnected", nil)
+}
+
+// DesktopUpdateRestartNote says "Restarting updates both the desktop app and its local daemon."
+// in the language the app shows.
+func DesktopUpdateRestartNote() string {
+	return i18n.Say(func(l string) string { return In(l).DesktopUpdateRestartNote() })
+}
+
+// DesktopUpdateRestartNote says "Restarting updates both the desktop app and its local daemon."
+// in the language of msgs.
+func (msgs Messages) DesktopUpdateRestartNote() string {
+	return Catalog.Format(msgs.locale, "desktopUpdateRestartNote", nil)
 }

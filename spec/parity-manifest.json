@@ -603,7 +603,7 @@
     },
     {
       "id": "app_self_update",
-      "summary": "Self-hosted daemon direct app update distribution (pluggable UpdateProvider, real-time app.update_available push, chunked disk-streaming SHA-256 verified downloads, signed Android Release publishing, and Desktop/Mobile Settings parity)",
+      "summary": "Self-hosted daemon direct multi-platform app update distribution (pluggable UpdateProvider, real-time app.update_available push, chunked disk-streaming SHA-256 verified downloads, signed Android Release + cross-platform Desktop zip/tar.gz publishing with remote Linux push, Desktop atomic self-updater with companion skeind restart, and Desktop/Mobile banner + Settings parity)",
       "shared_go": [
         "pkg/protocol/update.go",
         "pkg/protocol/methods.go",
@@ -612,16 +612,22 @@
         "internal/daemon/updates.go",
         "internal/client/updates.go",
         "pkg/mobile/update_bridge.go",
-        "cmd/skeind/updates_cmd.go"
+        "cmd/skeind/updates_cmd.go",
+        "cmd/skein-pack/main.go"
       ],
       "desktop": [
+        "apps/desktop/main.go",
+        "apps/desktop/internal/updater/updater.go",
         "apps/desktop/internal/gui/app.go",
+        "apps/desktop/internal/gui/desktop_update.go",
         "apps/desktop/internal/gui/pool_bridge.go",
         "apps/desktop/internal/gui/settings.go",
         "apps/desktop/internal/gui/updates_test.go",
         "apps/desktop/locales/en-US.json",
         "apps/desktop/locales/zh-CN.json",
-        "apps/desktop/locales/catalog_gen.go"
+        "apps/desktop/locales/catalog_gen.go",
+        "scripts/publish-desktop-update.ps1",
+        "scripts/publish-all-updates.ps1"
       ],
       "mobile": [
         "apps/mobile/androidApp/build.gradle.kts",

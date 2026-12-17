@@ -309,6 +309,8 @@ func (app *App) inferDefaultModeAndContext(actionID string) (modeChoice string, 
 	switch {
 	case strings.HasPrefix(actionID, "composer."):
 		return string(vim.ModeInsert), vim.CtxComposer
+	case strings.HasPrefix(actionID, "completion."):
+		return string(vim.ModeInsert), vim.CtxCompletion
 	case strings.HasPrefix(actionID, "timeline."), strings.HasPrefix(actionID, "search."), strings.HasPrefix(actionID, "buf."):
 		return string(vim.ModeNormal), vim.CtxTimeline
 	case strings.HasPrefix(actionID, "sidebar."):
@@ -474,6 +476,7 @@ func (app *App) handleKeymapRecorderInput(now time.Time, ev ui.InputEvent) bool 
 		// On Windows/Linux, map Ctrl+key in Standard mode or BOTH-mode global bindings to portable <Cmd-...>
 		// so window-level OnWindowShortcut fires cleanly while typing in Composer as well.
 		if runtime.GOOS != "darwin" && evKey.Ctrl && !evKey.Cmd &&
+			app.keymapEditContext != vim.CtxCompletion &&
 			(!app.vimEnabled || app.keymapEditModeChoice == keymapModeBoth || app.keymapEditContext == vim.CtxGlobal) {
 			evKey.Cmd = true
 			evKey.Ctrl = false
@@ -1560,6 +1563,7 @@ func (app *App) renderKeymapRecorderModal(_ ThemeSpec) {
 								vim.CtxGlobal,
 								vim.CtxTimeline,
 								vim.CtxComposer,
+								vim.CtxCompletion,
 								vim.CtxSidebar,
 								vim.CtxDiff,
 								vim.CtxApproval,

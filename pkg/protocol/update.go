@@ -3,6 +3,7 @@ package protocol
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -15,8 +16,12 @@ const (
 	// UpdateManifestSchemaVersion is the current schema version for updates/manifest.json.
 	UpdateManifestSchemaVersion = 1
 
-	UpdateTargetAndroid = "android"
-	UpdateTargetIOS     = "ios"
+	UpdateTargetAndroid             = "android"
+	UpdateTargetIOS                 = "ios"
+	UpdateTargetDesktopWindowsAMD64 = "desktop-windows-amd64"
+	UpdateTargetDesktopDarwinARM64  = "desktop-darwin-arm64"
+	UpdateTargetDesktopDarwinAMD64  = "desktop-darwin-amd64"
+	UpdateTargetDesktopLinuxAMD64   = "desktop-linux-amd64"
 
 	UpdateChannelRelease = "release"
 
@@ -136,6 +141,46 @@ type AppUpdateDownloadState struct {
 // NormalizeUpdateTarget trims and lowercases an update target identifier (e.g. "android").
 func NormalizeUpdateTarget(raw string) string {
 	return strings.ToLower(strings.TrimSpace(raw))
+}
+
+// DesktopUpdateTarget returns the canonical desktop self-update target identifier
+// for the given (GOOS, GOARCH) pair (e.g. "desktop-windows-amd64"), or "" if
+// either segment is empty or unsupported.
+func DesktopUpdateTarget(goos, goarch string) string {
+	osPart := strings.ToLower(strings.TrimSpace(goos))
+	archPart := strings.ToLower(strings.TrimSpace(goarch))
+	switch osPart + "/" + archPart {
+	case "windows/amd64":
+		return UpdateTargetDesktopWindowsAMD64
+	case "darwin/arm64":
+		return UpdateTargetDesktopDarwinARM64
+	case "darwin/amd64":
+		return UpdateTargetDesktopDarwinAMD64
+	case "linux/amd64":
+		return UpdateTargetDesktopLinuxAMD64
+	default:
+		if osPart == "" || archPart == "" {
+			return ""
+		}
+		return "desktop-" + osPart + "-" + archPart
+	}
+}
+
+// CurrentDesktopUpdateTarget returns the canonical desktop update target for the
+// current runtime platform.
+func CurrentDesktopUpdateTarget() string {
+	return DesktopUpdateTarget(runtime.GOOS, runtime.GOARCH)
+}
+
+// IsDesktopUpdateTarget reports whether target names a desktop client release.
+func IsDesktopUpdateTarget(target string) bool {
+	return strings.HasPrefix(NormalizeUpdateTarget(target), "desktop-")
+}
+
+// CompareUpdateSemver compares two semver strings (major.minor.patch), returning
+// 1 if a > b, -1 if a < b, and 0 if equal.
+func CompareUpdateSemver(a, b string) int {
+	return compareSemverStrings(a, b)
 }
 
 // NormalizeSHA256Hex strips an optional "sha256:" prefix and colon separators,

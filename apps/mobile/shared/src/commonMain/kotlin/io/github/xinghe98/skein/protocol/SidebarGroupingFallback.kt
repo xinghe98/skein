@@ -291,8 +291,8 @@ fun buildSidebarTreeRows(nodes: List<SidebarTreeNode>): List<SidebarTreeRowMeta>
  * and iOS Kotlin/Native compile cleanly.
  *
  * Production clients prefer Go's canonical `Bridge.GroupedSessionsJSON`; this fallback
- * computes identical 6-mode classification and 2-order sorting for Demo Mode, KMP stubs,
- * offline previews, and unit tests.
+ * computes identical 5-mode classification, top-level host scoping, and 2-order sorting
+ * for Demo Mode, KMP stubs, offline previews, and unit tests.
  */
 object SidebarGroupingFallback {
 
@@ -310,10 +310,188 @@ object SidebarGroupingFallback {
     fun normalizeGroupMode(raw: String?): SessionGroupMode =
         SessionGroupMode.fromWireValue(raw)
 
+    fun normalizeGroupMode(mode: SessionGroupMode): SessionGroupMode =
+        if (mode == SessionGroupMode.HOST) SessionGroupMode.PROJECTS else mode
+
     fun nextGroupMode(current: SessionGroupMode): SessionGroupMode {
-        val all = SessionGroupMode.entries
-        val idx = all.indexOf(current)
-        return all[(idx + 1) % all.size]
+        val normalized = normalizeGroupMode(current)
+        val all = SessionGroupMode.selectableModes
+        val idx = all.indexOf(normalized)
+        return if (idx >= 0) all[(idx + 1) % all.size] else SessionGroupMode.PROJECTS
+    }
+
+    /**
+     * Reports whether the given host metadata refers to the local workstation host.
+     * Mirrors Go `client.IsLocalHostIdentity`.
+     */
+    fun isLocalHostIdentity(
+        hostId: String,
+        hostName: String,
+        transport: String,
+    ): Boolean {
+        val t = transport.trim().lowercase()
+        if (t == ProtocolConstants.TRANSPORT_LOCAL) {
+            return true
+        }
+        if (t.isNotEmpty()) {
+            return false
+        }
+        val id = hostId.trim()
+        val name = hostName.trim()
+        return id == "host-local" || id == "local" || name.equals("local", ignoreCase = true)
+    }
+
+    /**
+     * Builds the canonical, deterministically ordered list of hosts for top-level sidebar
+     * host scoping (local host first, then remote hosts alphabetically by name, tie-breaking
+     * by host ID). Includes hosts with zero projects so newly paired remote servers are
+     * immediately selectable. Mirrors Go `client.BuildSidebarHostScopeEntries`.
+     */
+    fun buildSidebarHostScopeEntries(snap: StateSnapshot): List<SidebarHostScopeEntry> =
+        buildSidebarHostScopeEntries(
+            hosts = snap.hosts,
+            projects = snap.projects,
+            sessions = snap.sessions.values.toList(),
+        )
+
+    /**
+     * Direct UI overload of [buildSidebarHostScopeEntries] mirroring Go
+     * `client.BuildSidebarHostScopeEntries`.
+     */
+    fun buildSidebarHostScopeEntries(
+        hosts: List<HostState>,
+        projects: List<Project>,
+        sessions: List<Session>,
+    ): List<SidebarHostScopeEntry> {
+        class MutableHostScopeEntry(
+            val hostId: String,
+            var name: String,
+            var transport: String = "",
+            var isLocal: Boolean = false,
+            var connected: Boolean = false,
+            var projectCount: Int = 0,
+            var sessionCount: Int = 0,
+        )
+
+        val byId = LinkedHashMap<String, MutableHostScopeEntry>(hosts.size)
+        fun ensure(rawId: String): MutableHostScopeEntry {
+            val hid = rawId.trim().ifEmpty { "host-local" }
+            return byId.getOrPut(hid) {
+                MutableHostScopeEntry(
+                    hostId = hid,
+                    name = hid,
+                    isLocal = isLocalHostIdentity(hid, hid, ""),
+                )
+            }
+        }
+
+        for (hs in hosts) {
+            val hid = hs.host.id.trim()
+            if (hid.isEmpty()) continue
+            val e = ensure(hid)
+            val name = hs.host.name.trim()
+            if (name.isNotEmpty()) {
+                e.name = name
+            }
+            val tr = hs.activeMode.trim().ifEmpty { hs.host.mode.trim() }
+            if (tr.isNotEmpty()) {
+                e.transport = tr
+            }
+            e.isLocal = isLocalHostIdentity(hid, e.name, e.transport)
+            e.connected = hs.phase == ProtocolConstants.PHASE_LIVE || hs.host.connected
+        }
+
+        val seenProj = HashSet<String>(projects.size)
+        for (p in projects) {
+            val pid = p.id.trim()
+            if (pid.isNotEmpty() && !seenProj.add(pid)) {
+                continue
+            }
+            ensure(p.hostId).projectCount += 1
+        }
+
+        val seenSessions = HashSet<String>(sessions.size)
+        for (sess in sessions) {
+            if (sess.ephemeral || sess.archived) {
+                continue
+            }
+            val sid = sess.id.trim()
+            if (sid.isNotEmpty() && !seenSessions.add(sid)) {
+                continue
+            }
+            ensure(sess.hostId).sessionCount += 1
+        }
+
+        return byId.values
+            .map { e ->
+                SidebarHostScopeEntry(
+                    hostId = e.hostId,
+                    name = e.name,
+                    transport = e.transport,
+                    isLocal = e.isLocal,
+                    connected = e.connected,
+                    projectCount = e.projectCount,
+                    sessionCount = e.sessionCount,
+                )
+            }
+            .sortedWith(
+                compareByDescending<SidebarHostScopeEntry> { it.isLocal }
+                    .thenBy { it.name.trim().lowercase() }
+                    .thenBy { it.hostId },
+            )
+    }
+
+    /**
+     * Validates the active host filter against available host entries. Returns `""` (All Hosts)
+     * when fewer than 2 hosts exist or the previously selected host is no longer present.
+     * Mirrors Go `client.NormalizeSidebarHostFilter`.
+     */
+    fun normalizeSidebarHostFilter(
+        hostId: String,
+        entries: List<SidebarHostScopeEntry>,
+    ): String {
+        val trimmed = hostId.trim()
+        if (trimmed.isEmpty() || entries.size < 2) {
+            return ""
+        }
+        return if (entries.any { it.hostId.trim() == trimmed }) trimmed else ""
+    }
+
+    /**
+     * Returns a [StateSnapshot] scoped to [hostId], or [snap] untouched when [hostId] is blank
+     * (All Hosts). Mirrors Go `client.FilterSnapshotByHost`.
+     */
+    fun filterSnapshotByHost(snap: StateSnapshot, hostId: String): StateSnapshot {
+        val target = hostId.trim()
+        if (target.isEmpty()) return snap
+        fun matchesHost(raw: String): Boolean {
+            val hid = raw.trim().ifEmpty { "host-local" }
+            return hid == target
+        }
+
+        val hosts = snap.hosts.filter { matchesHost(it.host.id) }
+        val projects = snap.projects.filter { matchesHost(it.hostId) }
+        val sessions = LinkedHashMap<String, Session>()
+        val keptSessionIds = HashSet<String>()
+        snap.sessions.forEach { (k, s) ->
+            if (matchesHost(s.hostId)) {
+                sessions[k] = s
+                val sid = s.id.trim()
+                if (sid.isNotEmpty()) keptSessionIds.add(sid)
+            }
+        }
+        val approvals = LinkedHashMap<String, List<ApprovalRequest>>()
+        snap.approvals.forEach { (sid, list) ->
+            if (sid in sessions || sid.trim() in keptSessionIds) {
+                approvals[sid] = list
+            }
+        }
+        return snap.copy(
+            hosts = hosts,
+            projects = projects,
+            sessions = sessions,
+            approvals = approvals,
+        )
     }
 
     fun normalizeSortOrder(raw: String?): SessionSortOrder =
@@ -416,8 +594,11 @@ object SidebarGroupingFallback {
         }
         sortSessionsForSidebar(sessions, sortOrder)
 
-        val rawGroups = when (mode) {
-            SessionGroupMode.PROJECTS -> {
+        val effectiveMode = normalizeGroupMode(mode)
+        val rawGroups = when (effectiveMode) {
+            SessionGroupMode.PROJECTS,
+            SessionGroupMode.HOST,
+            -> {
                 val (pinned, unpinned) = splitPinnedSessions(sessions)
                 prependPinnedGroup(pinned, groupSessionsByProject(snap, unpinned, projectById, hostById, q))
             }
@@ -425,10 +606,6 @@ object SidebarGroupingFallback {
             SessionGroupMode.STATUS -> {
                 val (pinned, unpinned) = splitPinnedSessions(sessions)
                 prependPinnedGroup(pinned, groupSessionsByStatus(snap, unpinned))
-            }
-            SessionGroupMode.HOST -> {
-                val (pinned, unpinned) = splitPinnedSessions(sessions)
-                prependPinnedGroup(pinned, groupSessionsByHost(unpinned, hostById))
             }
             SessionGroupMode.HARNESS -> {
                 val (pinned, unpinned) = splitPinnedSessions(sessions)
@@ -666,54 +843,6 @@ object SidebarGroupingFallback {
         }
         return out
     }
-
-    private fun groupSessionsByHost(
-        sessions: List<Session>,
-        hostById: Map<String, HostState>,
-    ): List<SidebarGroup> {
-        val byHost = LinkedHashMap<String, MutableList<Session>>()
-        for (sess in sessions) {
-            val hid = sess.hostId.trim().ifEmpty { "local" }
-            byHost.getOrPut(hid) { mutableListOf() }.add(sess)
-        }
-
-        val keys = byHost.keys.sortedWith(
-            Comparator { a, b ->
-                val aLocal = isLocalHostKey(a, hostById[a])
-                val bLocal = isLocalHostKey(b, hostById[b])
-                when {
-                    aLocal != bLocal -> if (aLocal) -1 else 1
-                    else -> a.compareTo(b)
-                }
-            },
-        )
-
-        val out = ArrayList<SidebarGroup>(keys.size)
-        for (hid in keys) {
-            val list = byHost[hid].orEmpty()
-            val hs = hostById[hid]
-            val label = hs?.host?.name?.trim()?.takeIf { it.isNotEmpty() } ?: hid
-            val subtitle = hs?.activeMode?.trim()?.ifEmpty { hs.host.mode.trim() }.orEmpty()
-            val ids = orderSessionsWithChildren(list).map { it.id }.distinct()
-            out.add(
-                SidebarGroup(
-                    key = "host:$hid",
-                    kind = "host",
-                    label = label,
-                    subtitle = subtitle,
-                    hostId = hid,
-                    sessionIds = ids,
-                    totalCount = ids.size,
-                ),
-            )
-        }
-        return out
-    }
-
-    private fun isLocalHostKey(hostId: String, hostState: HostState?): Boolean =
-        hostId == "host-local" ||
-            hostId == "local" ||
-            hostState?.host?.mode?.trim()?.lowercase() == ProtocolConstants.TRANSPORT_LOCAL
 
     private fun groupSessionsByHarness(sessions: List<Session>): List<SidebarGroup> {
         val byHarness = LinkedHashMap<String, MutableList<Session>>()

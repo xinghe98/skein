@@ -1026,11 +1026,16 @@ func TestDraftProjectModeAtFileAutocompleteAndInitialAttachments(t *testing.T) {
 		t.Fatalf("expected non-empty ProjectID in draft mode worktree.files call: %+v", firstFilesCall)
 	}
 
-	// Accept completion via Tab -> inserts @internal/daemon/router.go into draft.
+	// Tab keeps single-item autocomplete open; Enter accepts -> inserts @internal/daemon/router.go into draft.
 	tt.Key(0, ui.KeyTab)
 	tt.Frame()
+	if !app.IsComposerAutocompleteOpen() {
+		t.Fatal("expected Tab to keep autocomplete open in draft mode")
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
 	if app.IsComposerAutocompleteOpen() {
-		t.Fatal("expected autocomplete closed after Tab acceptance in draft mode")
+		t.Fatal("expected autocomplete closed after Enter acceptance in draft mode")
 	}
 	if got := app.ComposerDraft(); got != "Review @internal/daemon/router.go " {
 		t.Fatalf("expected draft %q, got %q", "Review @internal/daemon/router.go ", got)
@@ -1754,8 +1759,8 @@ func TestDraftSendAndOptimisticUserBubbleNormalChatLayout(t *testing.T) {
 		waitForCondition(t, tt, 2*time.Second, func() bool {
 			return app.IsComposerAutocompleteOpen() && app.ComposerAutocompleteCount() >= 1
 		}, "file autocomplete loaded README.md")
-		tt.Key(0, ui.KeyTab)
-		tt.Key(0, ui.KeyEnter)
+		tt.Key(0, ui.KeyEnter) // accept @README.md completion
+		tt.Key(0, ui.KeyEnter) // submit draft prompt
 		tt.Frame()
 
 		const prompt = "Check @README.md"

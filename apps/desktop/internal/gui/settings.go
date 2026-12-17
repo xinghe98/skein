@@ -27,7 +27,7 @@ const (
 	settingsPageUsage      = "usage"
 	settingsPageAbout      = "about"
 
-	desktopAppVersion = "0.1.3"
+	desktopAppVersion = "0.1.4"
 )
 
 type segmentedOption struct {
@@ -2598,6 +2598,7 @@ func (app *App) renderSettingsAboutPage(_ ThemeSpec) {
 	})
 
 	renderSettingsSection("about-updates", m.SettingsSecUpdates(), m.SettingsSecUpdatesHint(), func() {
+		app.renderDesktopSelfUpdateGroup(m)
 		renderSettingsGroup("about-updates", func() {
 			// Action & status row
 			ui.Column().Key("settings-row-about-updates-actions").
@@ -2858,6 +2859,14 @@ func localizedUpdateTargetLabel(m locales.Messages, target string) string {
 		return m.SettingsUpdatesTargetAndroid()
 	case protocol.UpdateTargetIOS:
 		return m.SettingsUpdatesTargetIos()
+	case protocol.UpdateTargetDesktopWindowsAMD64:
+		return m.SettingsUpdatesTargetWindowsAmd64()
+	case protocol.UpdateTargetDesktopDarwinARM64:
+		return m.SettingsUpdatesTargetDarwinArm64()
+	case protocol.UpdateTargetDesktopDarwinAMD64:
+		return m.SettingsUpdatesTargetDarwinAmd64()
+	case protocol.UpdateTargetDesktopLinuxAMD64:
+		return m.SettingsUpdatesTargetLinuxAmd64()
 	default:
 		trimmed := strings.TrimSpace(target)
 		if trimmed == "" {
@@ -2883,12 +2892,20 @@ func sortedAppUpdateReleases(rels []protocol.AppUpdateRelease) []protocol.AppUpd
 	out := append([]protocol.AppUpdateRelease(nil), rels...)
 	targetRank := func(target string) int {
 		switch protocol.NormalizeUpdateTarget(target) {
-		case protocol.UpdateTargetAndroid:
+		case protocol.UpdateTargetDesktopWindowsAMD64:
 			return 0
-		case protocol.UpdateTargetIOS:
+		case protocol.UpdateTargetDesktopDarwinARM64:
 			return 1
-		default:
+		case protocol.UpdateTargetDesktopDarwinAMD64:
 			return 2
+		case protocol.UpdateTargetDesktopLinuxAMD64:
+			return 3
+		case protocol.UpdateTargetAndroid:
+			return 4
+		case protocol.UpdateTargetIOS:
+			return 5
+		default:
+			return 6
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {

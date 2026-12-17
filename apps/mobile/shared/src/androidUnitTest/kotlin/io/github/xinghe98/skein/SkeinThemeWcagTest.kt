@@ -5,7 +5,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
 import io.github.xinghe98.skein.state.SkeinThemeId
+import io.github.xinghe98.skein.ui.components.MarkdownAlertKind
 import io.github.xinghe98.skein.ui.components.SKEIN_PILL_TINT_ALPHA
+import io.github.xinghe98.skein.ui.components.markdownAlertBgAlpha
+import io.github.xinghe98.skein.ui.components.markdownAlertTint
 import io.github.xinghe98.skein.ui.components.skeinNavTabStyle
 import io.github.xinghe98.skein.ui.theme.ContentMs
 import io.github.xinghe98.skein.ui.theme.FastMs
@@ -47,6 +50,7 @@ import io.github.xinghe98.skein.ui.theme.deriveOpticalTextMuted
 import io.github.xinghe98.skein.ui.theme.effectiveDuration
 import io.github.xinghe98.skein.ui.theme.evenInset
 import io.github.xinghe98.skein.ui.theme.glyphStrokeWeight
+import io.github.xinghe98.skein.ui.theme.markdownPaletteFor
 import io.github.xinghe98.skein.ui.theme.mixOklab
 import io.github.xinghe98.skein.ui.theme.nestedRadius
 import io.github.xinghe98.skein.ui.theme.peerRelayStitchColor
@@ -1019,6 +1023,54 @@ class SkeinThemeWcagTest {
             val lineageJumpableBg = lerp(colors.surfaceInset, tok.statusPlan, SKEIN_PILL_TINT_ALPHA)
             assertContrastAtLeast("$name ParentLineageJumpable(statusPlan/pill)", tok.statusPlan, lineageJumpableBg, 4.5)
             assertContrastAtLeast("$name ParentLineageDeleted(textMuted/surfaceInset)", colors.textMuted, colors.surfaceInset, 4.5)
+        }
+    }
+
+    @Test
+    fun `atelier editorial markdown palette syntax tokens and all five alerts pass WCAG AA across all 6 themes`() {
+        SkeinThemeId.entries.forEach { themeId ->
+            val colors = skeinColorsFor(themeId)
+            val md = markdownPaletteFor(colors)
+            val name = themeId.name
+
+            // Recessed code block well must anchor on surfaceInset (desktop SidebarBg parity)
+            assertEquals("$name md.codeBlockBg must equal surfaceInset", colors.surfaceInset, md.codeBlockBg)
+
+            // 1) Inline code editorial pill over both canvas and composited pill background
+            val inlinePillSurface = blendOver(md.inlineCodeBg, colors.background)
+            assertContrastAtLeast("$name md.inlineCodeFg/background", md.inlineCodeFg, colors.background, 4.5)
+            assertContrastAtLeast("$name md.inlineCodeFg/inlineCodeBg", md.inlineCodeFg, inlinePillSurface, 4.5)
+
+            // 2) Editorial blockquote text over both canvas and composited quote background
+            val quoteSurface = blendOver(md.quoteBg, colors.background)
+            assertContrastAtLeast("$name md.quoteText/background", md.quoteText, colors.background, 4.5)
+            assertContrastAtLeast("$name md.quoteText/quoteBg", md.quoteText, quoteSurface, 4.5)
+
+            // 3) Code block base ink, muted header/comment ink, and all syntax token colors over codeBlockBg
+            assertContrastAtLeast("$name codeBlock text/codeBlockBg", colors.text, md.codeBlockBg, 4.5)
+            assertContrastAtLeast("$name codeBlock textMuted/codeBlockBg", colors.textMuted, md.codeBlockBg, 4.5)
+            val syntaxTokens = listOf(
+                "syntaxText" to md.syntaxText,
+                "syntaxKeyword" to md.syntaxKeyword,
+                "syntaxString" to md.syntaxString,
+                "syntaxFunction" to md.syntaxFunction,
+                "syntaxType" to md.syntaxType,
+                "syntaxNumber" to md.syntaxNumber,
+                "syntaxComment" to md.syntaxComment,
+                "syntaxDeleted" to md.syntaxDeleted,
+            )
+            syntaxTokens.forEach { (tokenName, fg) ->
+                assertContrastAtLeast("$name md.$tokenName/codeBlockBg", fg, md.codeBlockBg, 4.5)
+            }
+
+            // 4) All 5 GitHub Alerts: title tint and primary body ink over tinted alert background
+            val alertAlpha = markdownAlertBgAlpha(colors.isDark)
+            MarkdownAlertKind.entries.forEach { kind ->
+                val tint = markdownAlertTint(kind, colors)
+                val alertBg = blendOver(tint.copy(alpha = alertAlpha), colors.background)
+                assertContrastAtLeast("$name alert($kind) title/alertBg", tint, alertBg, 4.5)
+                assertContrastAtLeast("$name alert($kind) body/alertBg", colors.text, alertBg, 4.5)
+            }
         }
     }
 }

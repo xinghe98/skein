@@ -41,13 +41,21 @@ func platformDefaultUIFont() string {
 	return GeneratedMetrics().Typography.UIFontFamily + ", Segoe UI Variable Text, Noto Sans SC, Noto Sans CJK SC, Microsoft YaHei UI, Segoe UI"
 }
 
-// platformChatFont returns the Windows native OS sans stack for chat session
-// text, keeping app chrome on bundled Geist while prose renders in native sans.
-// Prefer Windows 11 "Segoe UI Variable Text" and "Noto Sans SC" (both 2D
-// NATURAL_SYMMETRIC antialiased with full 400/500/700 weight coverage) ahead
-// of legacy Windows 10 "Segoe UI" / "Microsoft YaHei UI".
+// platformChatFont returns the Windows font stack for chat prose and Markdown,
+// unifying Latin and digits on bundled 2D-antialiased Geist while routing CJK
+// glyphs to Windows 11's 2D-antialiased variable faces ("Segoe UI Variable Text",
+// "Noto Sans SC", "Noto Sans CJK SC"), keeping legacy 1D-aliased
+// "Microsoft YaHei UI" and "Segoe UI" as last-resort fallbacks.
 func platformChatFont() string {
-	return "Segoe UI Variable Text, Segoe UI, Noto Sans SC, Noto Sans CJK SC, Microsoft YaHei UI, sans-serif"
+	return GeneratedMetrics().Typography.UIFontFamily + ", Segoe UI Variable Text, Noto Sans SC, Noto Sans CJK SC, Microsoft YaHei UI, Segoe UI"
+}
+
+// platformCodeFont returns the Windows monospace font stack with explicit 2D
+// CJK fallback so Chinese/Japanese/Korean comments and identifiers inside code
+// blocks, inline code, and fence titles resolve to 2D-antialiased Noto Sans SC
+// instead of falling through generic "monospace" to 1D Microsoft YaHei UI.
+func platformCodeFont() string {
+	return "Cascadia Mono, Cascadia Code, " + GeneratedMetrics().Typography.UIFontFamily + ", Noto Sans SC, Noto Sans CJK SC, Consolas, monospace"
 }
 
 func platformUseGrayscaleTextBackdrop() bool {

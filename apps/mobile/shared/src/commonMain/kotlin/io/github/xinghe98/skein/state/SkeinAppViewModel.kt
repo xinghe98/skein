@@ -623,6 +623,7 @@ data class SkeinUiState(
     val toasts: List<SkeinToastItem> = emptyList(),
     val groupMode: SessionGroupMode = SessionGroupMode.PROJECTS,
     val sortOrder: SessionSortOrder = SessionSortOrder.UPDATED,
+    val selectedHostFilterId: String = "",
     val collapsedGroupKeys: Set<String> = emptySet(),
     val groupedSessions: List<SidebarGroup> = emptyList(),
     val sidebarView: SidebarViewMode = SidebarViewMode.fromGroupMode(groupMode),
@@ -648,6 +649,7 @@ data class SkeinUiState(
     val quickPickerOpen: Boolean = false,
     val newSessionProjectPickerOpen: Boolean = false,
     val projectOpenModalVisible: Boolean = false,
+    val preselectedProjectHostId: String = "",
     val projectModalDismissedEmpty: Boolean = false,
     val projectDirBrowser: ProjectDirBrowserState = ProjectDirBrowserState(),
     val defaultHarness: String = ProtocolConstants.HARNESS_CODEX,
@@ -1100,14 +1102,17 @@ class SkeinAppViewModel(
     private val usageAutoRefreshIntervalMs: Long = USAGE_AUTO_REFRESH_INTERVAL_MS,
     private val connectRetryDelaysMs: LongArray = DEFAULT_CONNECT_RETRY_DELAYS_MS,
 ) {
+    private val initialGroupMode: SessionGroupMode =
+        SidebarGroupingFallback.normalizeGroupMode(preferences.getSessionGroupMode())
+
     private val _uiState = MutableStateFlow(
         SkeinUiState(
             theme = preferences.getThemeId(),
             language = preferences.getLanguage(),
             demoMode = preferences.isDemoMode(),
-            groupMode = preferences.getSessionGroupMode(),
+            groupMode = initialGroupMode,
             sortOrder = preferences.getSessionSortOrder(),
-            sidebarView = SidebarViewMode.fromGroupMode(preferences.getSessionGroupMode()),
+            sidebarView = SidebarViewMode.fromGroupMode(initialGroupMode),
             insetCards = preferences.isInsetCards(),
             diffOrder = preferences.getDiffOrder(),
             defaultHarness = preferences.getDefaultHarness(),
@@ -1800,6 +1805,8 @@ class SkeinAppViewModel(
                 worktreeMoveError = null,
                 usageSummary = null,
                 usageHostFilter = "",
+                selectedHostFilterId = "",
+                preselectedProjectHostId = "",
                 usageLoading = false,
                 usageError = null,
                 usageQuotas = null,
@@ -2988,7 +2995,18 @@ class SkeinAppViewModel(
                     .filter { it.hostId == hostId }
                     .mapTo(HashSet()) { it.id }
                 val hostPrefix = "$hostId|"
+                val remainingEntries = SidebarGroupingFallback.buildSidebarHostScopeEntries(
+                    hosts = cur.hosts.filterNot { it.host.id == trimmed },
+                    projects = cur.projects.filterNot { it.hostId == trimmed },
+                    sessions = cur.sessions.filterNot { it.hostId == trimmed },
+                )
+                val nextSelectedHostFilterId = SidebarGroupingFallback.normalizeSidebarHostFilter(
+                    hostId = cur.selectedHostFilterId,
+                    entries = remainingEntries,
+                )
                 cur.copy(
+                    selectedHostFilterId = nextSelectedHostFilterId,
+                    preselectedProjectHostId = if (cur.preselectedProjectHostId == trimmed) "" else cur.preselectedProjectHostId,
                     archivedSessions = cur.archivedSessions.filterNot { it.hostId == hostId },
                     artifactsByWorkspace = cur.artifactsByWorkspace.filterKeys { !it.startsWith(hostPrefix) },
                     backupsByWorkspace = cur.backupsByWorkspace.filterKeys { !it.startsWith(hostPrefix) },
@@ -3144,14 +3162,31 @@ class SkeinAppViewModel(
     // --- Sidebar, Preferences & Modals ---
 
     fun setGroupMode(mode: SessionGroupMode) {
-        preferences.setSessionGroupMode(mode)
+        val normalized = SidebarGroupingFallback.normalizeGroupMode(mode)
+        preferences.setSessionGroupMode(normalized)
         _uiState.update { cur ->
-            val recomputed = computeGroupedSessions(mode, cur.sortOrder, "", cur)
+            val recomputed = computeGroupedSessions(normalized, cur.sortOrder, "", cur)
             cur.copy(
-                groupMode = mode,
-                sidebarView = SidebarViewMode.fromGroupMode(mode),
+                groupMode = normalized,
+                sidebarView = SidebarViewMode.fromGroupMode(normalized),
                 groupedSessions = recomputed,
             )
+        }
+    }
+
+    fun setSelectedHostFilter(hostId: String) {
+        _uiState.update { cur ->
+            val entries = SidebarGroupingFallback.buildSidebarHostScopeEntries(
+                hosts = cur.hosts,
+                projects = cur.projects,
+                sessions = cur.sessions,
+            )
+            val norm = SidebarGroupingFallback.normalizeSidebarHostFilter(hostId, entries)
+            if (cur.selectedHostFilterId == norm) {
+                cur
+            } else {
+                cur.copy(selectedHostFilterId = norm)
+            }
         }
     }
 
@@ -3191,17 +3226,18 @@ class SkeinAppViewModel(
         query: String,
         state: SkeinUiState,
     ): List<SidebarGroup> {
+        val normalizedMode = SidebarGroupingFallback.normalizeGroupMode(groupMode)
         val client = activeClient
         if (client != null) {
             return SidebarGroupingFallback.sanitizeGroups(
                 runCatching {
-                    client.groupedSessions(groupMode, sortOrder, query)
+                    client.groupedSessions(normalizedMode, sortOrder, query)
                 }.getOrElse {
-                    SidebarGroupingFallback.groupSessions(state.toGroupingSnapshot(), groupMode, sortOrder, query)
+                    SidebarGroupingFallback.groupSessions(state.toGroupingSnapshot(), normalizedMode, sortOrder, query)
                 },
             )
         }
-        return SidebarGroupingFallback.groupSessions(state.toGroupingSnapshot(), groupMode, sortOrder, query)
+        return SidebarGroupingFallback.groupSessions(state.toGroupingSnapshot(), normalizedMode, sortOrder, query)
     }
 
     fun setSidebarView(mode: SidebarViewMode) {
@@ -3306,6 +3342,7 @@ class SkeinAppViewModel(
                 cur.copy(
                     newSessionProjectPickerOpen = false,
                     projectOpenModalVisible = true,
+                    preselectedProjectHostId = "",
                 )
             } else {
                 cur.copy(newSessionProjectPickerOpen = true)
@@ -3322,6 +3359,17 @@ class SkeinAppViewModel(
             it.copy(
                 newSessionProjectPickerOpen = false,
                 projectOpenModalVisible = true,
+                preselectedProjectHostId = "",
+            )
+        }
+    }
+
+    fun openProjectModalForHost(hostId: String) {
+        _uiState.update {
+            it.copy(
+                newSessionProjectPickerOpen = false,
+                projectOpenModalVisible = true,
+                preselectedProjectHostId = hostId.trim(),
             )
         }
     }
@@ -3333,6 +3381,7 @@ class SkeinAppViewModel(
         _uiState.update {
             it.copy(
                 projectOpenModalVisible = false,
+                preselectedProjectHostId = "",
                 projectModalDismissedEmpty = dismissedEmpty || it.projectModalDismissedEmpty,
                 projectDirBrowser = ProjectDirBrowserState(),
             )
@@ -3600,6 +3649,7 @@ class SkeinAppViewModel(
                     val updatedState = cur.copy(
                         projects = mergedProjects,
                         projectOpenModalVisible = false,
+                        preselectedProjectHostId = "",
                         projectModalDismissedEmpty = false,
                         projectDirBrowser = ProjectDirBrowserState(),
                     )
@@ -7336,6 +7386,15 @@ class SkeinAppViewModel(
                 else -> cur.usageQuotas
             }
             val nextUsageQuotasError = if (projectedQuotas != null) null else cur.usageQuotasError
+            val nextHostScopeEntries = SidebarGroupingFallback.buildSidebarHostScopeEntries(
+                hosts = resolvedHosts,
+                projects = snap.projects,
+                sessions = finalOrderedSessions,
+            )
+            val nextSelectedHostFilterId = SidebarGroupingFallback.normalizeSidebarHostFilter(
+                hostId = cur.selectedHostFilterId,
+                entries = nextHostScopeEntries,
+            )
             cur.copy(
                 hosts = resolvedHosts,
                 projects = snap.projects,
@@ -7343,6 +7402,7 @@ class SkeinAppViewModel(
                 branches = snap.branches,
                 worktreeFiles = snap.worktreeFiles,
                 sessions = finalOrderedSessions,
+                selectedHostFilterId = nextSelectedHostFilterId,
                 archivedSessions = nextArchivedSessions,
                 detailRoute = nextDetailRoute,
                 groupedSessions = groupsForState,

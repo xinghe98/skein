@@ -3,12 +3,14 @@ package gui
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 	"unsafe"
 
 	s "github.com/egoist/mygo/style"
@@ -1302,9 +1304,642 @@ func stripParagraphImageSpans(d *parser.Document, i int, b *parser.Block, spans 
 	return strings.TrimSpace(raw)
 }
 
-// renderMarkdownCustomBlock renders Skein-native GFM table action bars,
-// Antigravity ````carousel` image strips, and inline/mixed-paragraph image cards
-// directly inside Markdown views without recursion.
+// markdownAlertSVGs holds Skein's crisp Lucide-style vector alert icons for
+// GitHub alerts (Note, Tip, Important, Warning, Caution), parsed once lazily.
+var markdownAlertSVGs = sync.OnceValue(func() [5]*ui.SVG {
+	defs := [5]string{
+		// 0: Note (info circle)
+		`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>`,
+		// 1: Tip (lightbulb)
+		`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>`,
+		// 2: Important (message square exclamation)
+		`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v4"/><path d="M12 15h.01"/></svg>`,
+		// 3: Warning (triangle alert)
+		`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>`,
+		// 4: Caution (octagon alert)
+		`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7.86 2h8.28L22 7.86v8.28L16.14 22H7.86L2 16.14V7.86z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>`,
+	}
+	var out [5]*ui.SVG
+	for idx, raw := range defs {
+		svg, err := ui.ParseSVG([]byte(raw))
+		if err == nil {
+			out[idx] = svg
+		}
+	}
+	return out
+})
+
+func markdownAlertIcon(a parser.Alert) *ui.SVG {
+	if a == parser.NoAlert {
+		return nil
+	}
+	idx := int(a) - 1
+	icons := markdownAlertSVGs()
+	if idx < 0 || idx >= len(icons) {
+		return nil
+	}
+	return icons[idx]
+}
+
+// cloneMarkdownInnerOpts creates a recursion-safe nested markdown.Options
+// (Block == nil, ShareSelection == true) without copying markdown.Options'
+// internal sync.Map by value.
+func (app *App) cloneMarkdownInnerOpts(theme *markdown.Theme, withCodeBlock bool) *markdown.Options {
+	if app.mdTableInnerOpts.Theme == nil || app.mdOpts.Theme == nil {
+		app.configureMarkdownOptions()
+	}
+	if theme == nil {
+		theme = app.mdTableInnerOpts.Theme
+	}
+	opts := &markdown.Options{
+		Theme:          theme,
+		Extensions:     app.mdTableInnerOpts.Extensions,
+		OnLink:         app.mdTableInnerOpts.OnLink,
+		CodeLink:       app.mdTableInnerOpts.CodeLink,
+		LinkMenu:       app.mdTableInnerOpts.LinkMenu,
+		Preview:        app.mdTableInnerOpts.Preview,
+		LoadImage:      app.mdTableInnerOpts.LoadImage,
+		ShareSelection: true,
+		Block:          nil,
+	}
+	if withCodeBlock {
+		opts.CodeBlock = app.mdOpts.CodeBlock
+	}
+	return opts
+}
+
+type ledgerTableCell struct {
+	raw   string
+	plain string
+}
+
+func tableCellHasInlineMarkdown(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	if strings.ContainsAny(raw, "`*_[]~<") {
+		return true
+	}
+	return strings.Contains(raw, "http://") || strings.Contains(raw, "https://")
+}
+
+func stripQuotePrefixLine(line string, nestedInContainer bool) string {
+	i := 0
+	if nestedInContainer {
+		for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+			i++
+		}
+	} else {
+		for i < len(line) && i < 3 && line[i] == ' ' {
+			i++
+		}
+	}
+	if i < len(line) && line[i] == '>' {
+		i++
+		if i < len(line) && line[i] == ' ' {
+			i++
+		} else if i < len(line) && line[i] == '\t' {
+			return "   " + line[i+1:]
+		}
+		return line[i:]
+	}
+	return line
+}
+
+func extractQuoteInnerMarkdown(fullSrc string, b *parser.Block) string {
+	if b == nil || b.Start < 0 || b.End <= b.Start || b.End > len(fullSrc) {
+		return ""
+	}
+	raw := strings.ReplaceAll(fullSrc[b.Start:b.End], "\r\n", "\n")
+	raw = strings.ReplaceAll(raw, "\r", "\n")
+	lines := strings.Split(raw, "\n")
+	nested := b.Parent > 0
+	for idx, ln := range lines {
+		lines[idx] = stripQuotePrefixLine(ln, nested)
+	}
+	if b.Alert != parser.NoAlert {
+		wantMarker := "[!" + b.Alert.String() + "]"
+		startIdx := 0
+		for startIdx < len(lines) && strings.TrimSpace(lines[startIdx]) == "" {
+			startIdx++
+		}
+		if startIdx < len(lines) && strings.EqualFold(strings.TrimSpace(lines[startIdx]), wantMarker) {
+			startIdx++
+			for startIdx < len(lines) && strings.TrimSpace(lines[startIdx]) == "" {
+				startIdx++
+			}
+			lines = lines[startIdx:]
+		}
+	}
+	out := strings.TrimRight(strings.Join(lines, "\n"), " \t\n")
+	if strings.TrimSpace(out) == "" {
+		return ""
+	}
+	return out
+}
+
+func (app *App) renderEditorialLedgerTable(d *parser.Document, i int, b *parser.Block) bool {
+	fullSrc := d.Source()
+	if b.Start < 0 || b.End <= b.Start || b.End > len(fullSrc) {
+		return false
+	}
+	tableSrc := fullSrc[b.Start:b.End]
+	tables := app.cachedMarkdownTables(tableSrc)
+	if len(tables) == 0 {
+		return false
+	}
+	tbl := tables[0]
+	if app.mdOpts.Theme == nil || app.mdTableInnerOpts.Theme == nil {
+		app.configureMarkdownOptions()
+	}
+
+	var headerCells []ledgerTableCell
+	var bodyRows [][]ledgerTableCell
+	for rowIdx := range d.Children(i) {
+		rb := d.Block(rowIdx)
+		if rb == nil || rb.Kind != parser.TableRow {
+			continue
+		}
+		var cells []ledgerTableCell
+		for cellIdx := range d.Children(rowIdx) {
+			cb := d.Block(cellIdx)
+			if cb == nil || cb.Kind != parser.TableCell {
+				continue
+			}
+			raw := ""
+			if cb.Start >= 0 && cb.End > cb.Start && cb.End <= len(fullSrc) {
+				raw = strings.TrimSpace(fullSrc[cb.Start:cb.End])
+			}
+			plain := strings.TrimSpace(parser.PlainText(d.Inlines(cellIdx)))
+			if raw == "" && plain != "" {
+				raw = plain
+			}
+			cells = append(cells, ledgerTableCell{raw: raw, plain: plain})
+		}
+		if rb.Header && len(headerCells) == 0 {
+			headerCells = cells
+		} else {
+			bodyRows = append(bodyRows, cells)
+		}
+	}
+	if len(headerCells) == 0 {
+		headerCells = make([]ledgerTableCell, len(tbl.Headers))
+		for k, h := range tbl.Headers {
+			h = strings.TrimSpace(h)
+			headerCells[k] = ledgerTableCell{raw: h, plain: h}
+		}
+	}
+	if len(bodyRows) == 0 && len(tbl.Rows) > 0 {
+		bodyRows = make([][]ledgerTableCell, len(tbl.Rows))
+		for rIdx, row := range tbl.Rows {
+			cells := make([]ledgerTableCell, len(row))
+			for k, val := range row {
+				val = strings.TrimSpace(val)
+				cells[k] = ledgerTableCell{raw: val, plain: val}
+			}
+			bodyRows[rIdx] = cells
+		}
+	}
+
+	numCols := max(len(b.Align), len(headerCells))
+	for _, row := range bodyRows {
+		if len(row) > numCols {
+			numCols = len(row)
+		}
+	}
+	if numCols == 0 {
+		return false
+	}
+	for len(headerCells) < numCols {
+		headerCells = append(headerCells, ledgerTableCell{})
+	}
+	for rIdx := range bodyRows {
+		for len(bodyRows[rIdx]) < numCols {
+			bodyRows[rIdx] = append(bodyRows[rIdx], ledgerTableCell{})
+		}
+	}
+
+	aligns := make([]s.Alignment, numCols)
+	for k := 0; k < numCols; k++ {
+		aligns[k] = s.Start
+		if k < len(b.Align) {
+			switch b.Align[k] {
+			case parser.AlignCenter:
+				aligns[k] = s.Center
+			case parser.AlignRight:
+				aligns[k] = s.End
+			}
+		}
+	}
+
+	colPads := make([][2]float32, numCols)
+	for k := 0; k < numCols; k++ {
+		startPad := Space3
+		if k == 0 {
+			startPad = 0
+		}
+		endPad := Space3
+		if k == numCols-1 {
+			endPad = 0
+		}
+		colPads[k] = [2]float32{startPad, endPad}
+	}
+
+	c := ui.Current()
+	headerMeasureAttr := s.Of(s.Font(platformChatFont()), s.FontSize(14), s.FontWeight(s.Semibold), s.FontFeatures("tnum"))
+	bodyMeasureAttr := s.Of(s.Font(platformChatFont()), s.FontSize(14), s.FontFeatures("tnum"))
+	measureText := func(txt string, attr s.Attr) float32 {
+		if txt == "" {
+			return 0
+		}
+		if c != nil {
+			if l := c.ShapeText(txt, attr, 0); l != nil {
+				return l.Width
+			}
+		}
+		return float32(utf8.RuneCountInString(txt)) * 9
+	}
+
+	colW := make([]float32, numCols)
+	for k := 0; k < numCols; k++ {
+		maxW := measureText(headerCells[k].plain, headerMeasureAttr)
+		for _, row := range bodyRows {
+			if w := measureText(row[k].plain, bodyMeasureAttr); w > maxW {
+				maxW = w
+			}
+		}
+		if maxW < 76 {
+			maxW = 76
+		} else if maxW > 300 {
+			maxW = 300
+		}
+		colW[k] = float32(math.Ceil(float64(maxW))) + colPads[k][0] + colPads[k][1]
+	}
+
+	totalNatW := float32(0)
+	for _, w := range colW {
+		totalNatW += w
+	}
+
+	cellTheme := *app.mdOpts.Theme
+	cellTheme.FontSize = 14
+	cellTheme.LineHeight = 21.0 / 14.0
+	cellTheme.CodeSize = 12.0 / 14.0
+	cellTheme.InlineCodeSize = 12.0 / 14.0
+	cellTheme.CodeLineHeight = 18.0 / 12.0
+	cellTheme.BlockSpacing = 0
+	cellOpts := app.cloneMarkdownInnerOpts(&cellTheme, false)
+
+	renderCellContent := func(cell ledgerTableCell, align s.Alignment, isHeader bool) {
+		if tableCellHasInlineMarkdown(cell.raw) {
+			extra := s.Of(s.Width(s.Fill), s.TextAlign(align), s.FontFeatures("tnum"))
+			if isHeader {
+				extra = s.Of(extra, s.FontWeight(s.Semibold))
+			}
+			markdown.View(cell.raw, cellOpts).Style(extra)
+			return
+		}
+		textAttr := s.Of(
+			s.Width(s.Fill),
+			s.Font(platformChatFont()),
+			s.FontSize(14),
+			s.LineHeight(21.0/14.0),
+			s.FontFeatures("tnum"),
+			s.TextAlign(align),
+			s.TextColor(s.Palette.Text),
+		)
+		if isHeader {
+			textAttr = s.Of(textAttr, s.FontWeight(s.Semibold))
+		}
+		ui.Text(cell.plain).Style(textAttr)
+	}
+
+	rowCount := len(tbl.Rows)
+	colCount := len(tbl.Headers)
+	m := app.msgs()
+
+	ui.Column().Key(fmt.Sprintf("md-table-card-%d-%d", b.Start, b.End)).
+		Style(s.Width(s.Fill)).
+		Children(func() {
+			// Flush transparent top action bar.
+			ui.Row().
+				Style(
+					s.Width(s.Fill),
+					s.Padding(0, 0, SpaceTight, 0),
+					s.Gap(Space1),
+					s.Align(s.Center),
+				).
+				Children(func() {
+					ui.Text(m.MarkdownTableHeader(rowCount, colCount)).
+						Style(
+							s.Font(platformChatFont()),
+							s.FontSize(chatDetailFontSize),
+							s.FontWeight(s.Medium),
+							s.FontFeatures("tnum"),
+							s.SingleLine(true),
+							s.TextColor(s.Palette.TextMuted),
+						).
+						Unselectable()
+					ui.Spacer()
+
+					renderMiniBtn := func(key, label string, onClick func()) {
+						btn := ui.ButtonBase().Key(key).
+							Role(ui.RoleButton).
+							Label(label).
+							KeepFocus().
+							TabStop(false).
+							Style(
+								s.Padding(2, SpaceTight),
+								s.Radius(RadiusSM),
+								s.Cursor(s.CursorPointer),
+								s.Hover(s.Background(s.Palette.SurfaceHover)),
+								s.Dynamic(func() s.Attr {
+									if app.themeRev != nil {
+										app.themeRev.Get()
+									}
+									return s.Pressed(s.Background(app.currentTheme().Tokens.MenuSelectedBg))
+								}),
+							)
+						btn.Children(func() {
+							ui.Text(label).Style(s.Font(platformChatFont()), s.FontSize(chatDetailFontSize), s.SingleLine(true), s.TextColor(s.Palette.TextMuted))
+						})
+						btn.OnClick(onClick)
+					}
+
+					renderMiniBtn(fmt.Sprintf("md-tbl-tsv-%d", b.Start), m.PreviewCopyExcel(), func() {
+						app.writeClipboardText(client.FormatMarkdownTableTSV(tbl))
+						app.showToastSuccess(app.msgs().PreviewCopiedTSVToast())
+					})
+					renderMiniBtn(fmt.Sprintf("md-tbl-csv-%d", b.Start), m.PreviewExportCSV(), func() {
+						app.exportMarkdownTableCSV(tbl, "table.csv")
+					})
+					renderMiniBtn(fmt.Sprintf("md-tbl-expand-%d", b.Start), m.MarkdownTableExpand(), func() {
+						app.openMarkdownTablePreview(tbl)
+					})
+				})
+
+			// Booktabs / Editorial Ledger table grid: when the table fits the reading
+			// measure, omit ScrollX so columns stretch flush edge-to-edge under the
+			// action bar; when wider than the viewport, switch to ScrollX + fixed
+			// measured widths so wide tables scroll horizontally without clipping.
+			tableFitsMeasure := func() bool {
+				if c == nil {
+					return true
+				}
+				if app.shellRev != nil {
+					app.shellRev.Get()
+				}
+				if app.settingsRev != nil {
+					app.settingsRev.Get()
+				}
+				winW := c.Size().Get().Width
+				if winW <= 0 {
+					return true
+				}
+				avail := app.estimatedCenterWidth(winW) - 56
+				maxCol := float32(760) - timelineFocusSlotW
+				if app.wideReading {
+					maxCol = float32(1120) - timelineFocusSlotW
+				}
+				if avail > maxCol {
+					avail = maxCol
+				}
+				return totalNatW <= avail
+			}
+
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.Dynamic(func() s.Attr {
+					if tableFitsMeasure() {
+						return s.Attr{}
+					}
+					return s.Overflow(s.ScrollX)
+				}),
+			).Children(func() {
+				ui.Column().Role(ui.RoleTable).
+					Style(
+						s.Dynamic(func() s.Attr {
+							if tableFitsMeasure() {
+								return s.Width(s.Fill)
+							}
+							return s.Of(s.Width(totalNatW), s.NoShrink(true))
+						}),
+					).
+					Children(func() {
+						cellSizing := func(k int) s.Attr {
+							return s.Dynamic(func() s.Attr {
+								if tableFitsMeasure() {
+									return s.Of(s.Grow(colW[k]), s.MinWidth(0))
+								}
+								return s.Of(s.Width(colW[k]), s.MinWidth(colW[k]), s.NoShrink(true))
+							})
+						}
+
+						// Header row
+						ui.Row().Role(ui.RoleRow).
+							Style(
+								s.Width(s.Fill),
+								s.Align(s.Start),
+								s.BorderWidth(0, 0, 1, 0),
+								s.Dynamic(func() s.Attr {
+									if app.themeRev != nil {
+										app.themeRev.Get()
+									}
+									return s.BorderColor(markdownHairline(app.currentTheme()))
+								}),
+							).
+							Children(func() {
+								for k := 0; k < numCols; k++ {
+									colIdx := k
+									cell := headerCells[colIdx]
+									startPad, endPad := colPads[colIdx][0], colPads[colIdx][1]
+									ui.Column().
+										Role(ui.RoleColumnHeader).
+										Label(cell.plain).
+										Style(
+											cellSizing(colIdx),
+											s.Padding(Space2, endPad, Space2, startPad),
+										).
+										Children(func() {
+											renderCellContent(cell, aligns[colIdx], true)
+										})
+								}
+							})
+
+						// Body rows
+						for rIdx, row := range bodyRows {
+							isLast := rIdx == len(bodyRows)-1
+							ui.Row().Role(ui.RoleRow).
+								Style(
+									s.Width(s.Fill),
+									s.Align(s.Start),
+									s.BorderWidth(0, 0, 1, 0),
+									s.Dynamic(func() s.Attr {
+										if app.themeRev != nil {
+											app.themeRev.Get()
+										}
+										hairline := markdownHairline(app.currentTheme())
+										if isLast {
+											return s.BorderColor(hairline.Alpha(0.75))
+										}
+										return s.BorderColor(hairline.Alpha(0.55))
+									}),
+								).
+								Children(func() {
+									for k := 0; k < numCols; k++ {
+										colIdx := k
+										cell := row[colIdx]
+										startPad, endPad := colPads[colIdx][0], colPads[colIdx][1]
+										ui.Column().
+											Role(ui.RoleCell).
+											Label(cell.plain).
+											Style(
+												cellSizing(colIdx),
+												s.Padding(Space2, endPad, Space2, startPad),
+											).
+											Children(func() {
+												renderCellContent(cell, aligns[colIdx], false)
+											})
+									}
+								})
+						}
+					})
+			})
+		})
+	return true
+}
+
+func (app *App) renderEditorialQuoteOrAlert(d *parser.Document, b *parser.Block) bool {
+	innerSrc := extractQuoteInnerMarkdown(d.Source(), b)
+	if innerSrc == "" {
+		return false
+	}
+	if app.mdOpts.Theme == nil || app.mdTableInnerOpts.Theme == nil {
+		app.configureMarkdownOptions()
+	}
+	spec := app.currentTheme()
+	if spec.UI == nil {
+		return false
+	}
+
+	if b.Alert == parser.NoAlert {
+		quoteTheme := *app.mdOpts.Theme
+		quoteTheme.Text = quoteTheme.QuoteText
+		quoteOpts := app.cloneMarkdownInnerOpts(&quoteTheme, true)
+
+		ui.Box().Key(fmt.Sprintf("md-quote-%d-%d", b.Start, b.End)).
+			Role(ui.RoleGroup).
+			Style(
+				s.Width(s.Fill),
+				s.Radius(RadiusMD),
+				s.Overflow(s.Clip),
+				s.Dynamic(func() s.Attr {
+					if app.themeRev != nil {
+						app.themeRev.Get()
+					}
+					return s.Background(markdownQuoteSurface(app.currentTheme()))
+				}),
+			).
+			Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Stretch)).Children(func() {
+					ui.Box().Style(
+						s.Width(2),
+						s.Margin(Space2, 0, Space2, Space2),
+						s.Radius(1),
+						s.NoShrink(true),
+						s.Dynamic(func() s.Attr {
+							if app.themeRev != nil {
+								app.themeRev.Get()
+							}
+							return s.Background(markdownQuoteBarColor(app.currentTheme()))
+						}),
+					)
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Padding(SpaceSnug, Space3, SpaceSnug, Space3)).Children(func() {
+						markdown.View(innerSrc, quoteOpts)
+					})
+				})
+			})
+		return true
+	}
+
+	alertIdx := int(b.Alert) - 1
+	alertTitle := b.Alert.String()
+	alertTheme := *app.mdOpts.Theme
+	alertTheme.Text = spec.UI.Text
+	alertOpts := app.cloneMarkdownInnerOpts(&alertTheme, true)
+
+	ui.Box().Key(fmt.Sprintf("md-alert-%d-%d", b.Start, b.End)).
+		Role(ui.RoleGroup).
+		Label(alertTitle).
+		Style(
+			s.Width(s.Fill),
+			s.Radius(RadiusLG),
+			s.Overflow(s.Clip),
+			s.BorderWidth(1),
+			s.Dynamic(func() s.Attr {
+				if app.themeRev != nil {
+					app.themeRev.Get()
+				}
+				_, bg, border, _ := markdownAlertColors(app.currentTheme(), alertIdx)
+				return s.Of(s.Background(bg), s.BorderColor(border))
+			}),
+		).
+		Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Stretch)).Children(func() {
+				ui.Box().Style(
+					s.Width(2),
+					s.Margin(Space2, 0, Space2, Space2),
+					s.Radius(1),
+					s.NoShrink(true),
+					s.Dynamic(func() s.Attr {
+						if app.themeRev != nil {
+							app.themeRev.Get()
+						}
+						_, _, _, bar := markdownAlertColors(app.currentTheme(), alertIdx)
+						return s.Background(bar)
+					}),
+				)
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Padding(SpaceSnug, Space3, SpaceSnug, Space3), s.Gap(Space1)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(SpaceTight)).Children(func() {
+						if ic := markdownAlertIcon(b.Alert); ic != nil {
+							ui.Icon(ic).Style(
+								s.Width(15),
+								s.Height(15),
+								s.NoShrink(true),
+								s.Dynamic(func() s.Attr {
+									if app.themeRev != nil {
+										app.themeRev.Get()
+									}
+									ink, _, _, _ := markdownAlertColors(app.currentTheme(), alertIdx)
+									return s.TextColor(ink)
+								}),
+							)
+						}
+						ui.Text(alertTitle).Style(
+							s.Font(platformChatFont()),
+							s.FontSize(14),
+							s.FontWeight(s.Semibold),
+							s.SingleLine(true),
+							s.Dynamic(func() s.Attr {
+								if app.themeRev != nil {
+									app.themeRev.Get()
+								}
+								ink, _, _, _ := markdownAlertColors(app.currentTheme(), alertIdx)
+								return s.TextColor(ink)
+							}),
+						)
+					})
+					markdown.View(innerSrc, alertOpts)
+				})
+			})
+		})
+	return true
+}
+
+// renderMarkdownCustomBlock renders Skein-native Editorial Ledger GFM tables,
+// Atelier Editorial blockquotes & GitHub alerts, Antigravity ````carousel`
+// image strips, and inline/mixed-paragraph image cards directly inside
+// Markdown views without recursion.
 func (app *App) renderMarkdownCustomBlock(d *parser.Document, i int) bool {
 	if app == nil || d == nil {
 		return false
@@ -1355,91 +1990,17 @@ func (app *App) renderMarkdownCustomBlock(d *parser.Document, i int) bool {
 		return true
 	}
 
-	// 3. Completed GFM pipe tables with Office action bar.
-	if b.Kind != parser.Table {
-		return false
+	// 3. Completed Atelier Editorial blockquotes & GitHub alerts.
+	if b.Kind == parser.Quote {
+		return app.renderEditorialQuoteOrAlert(d, b)
 	}
-	fullSrc := d.Source()
-	if b.Start < 0 || b.End <= b.Start || b.End > len(fullSrc) {
-		return false
+
+	// 4. Completed GFM pipe tables as flush Editorial Ledger grids with Office action bar.
+	if b.Kind == parser.Table {
+		return app.renderEditorialLedgerTable(d, i, b)
 	}
-	tableSrc := fullSrc[b.Start:b.End]
-	tables := app.cachedMarkdownTables(tableSrc)
-	if len(tables) == 0 {
-		return false
-	}
-	tbl := tables[0]
-	rowCount := len(tbl.Rows)
-	colCount := len(tbl.Headers)
-	spec := app.currentTheme()
-	m := app.msgs()
 
-	ui.Column().Key(fmt.Sprintf("md-table-card-%d-%d", b.Start, b.End)).
-		Style(
-			s.Width(s.Fill),
-			s.Radius(RadiusMD),
-			s.BorderWidth(1),
-			s.BorderColor(spec.Tokens.HairlineBorder),
-			s.Overflow(s.Clip),
-		).
-		Children(func() {
-			ui.Row().
-				Style(
-					s.Width(s.Fill),
-					s.Padding(Space1, Space2),
-					s.Gap(Space1),
-					s.Align(s.Center),
-					s.Background(spec.Tokens.TrayBg),
-					s.BorderWidth(0, 0, 1, 0),
-					s.BorderColor(spec.Tokens.HairlineBorder),
-				).
-				Children(func() {
-					ui.Text(m.MarkdownTableHeader(rowCount, colCount)).
-						Style(
-							s.FontSize(chatDetailFontSize),
-							s.FontWeight(s.Medium),
-							s.FontFeatures("tnum"),
-							s.SingleLine(true),
-							s.TextColor(s.Palette.TextMuted),
-						)
-					ui.Spacer()
-
-					renderMiniBtn := func(key, label string, onClick func()) {
-						btn := ui.ButtonBase().Key(key).
-							Role(ui.RoleButton).
-							Label(label).
-							KeepFocus().
-							TabStop(false).
-							Style(
-								s.Padding(2, SpaceTight),
-								s.Radius(RadiusSM),
-								s.Cursor(s.CursorPointer),
-								s.Hover(s.Background(s.Palette.SurfaceHover)),
-								s.Pressed(s.Background(spec.Tokens.MenuSelectedBg)),
-							)
-						btn.Children(func() {
-							ui.Text(label).Style(s.FontSize(chatDetailFontSize), s.SingleLine(true), s.TextColor(s.Palette.TextMuted))
-						})
-						btn.OnClick(onClick)
-					}
-
-					renderMiniBtn(fmt.Sprintf("md-tbl-tsv-%d", b.Start), m.PreviewCopyExcel(), func() {
-						app.writeClipboardText(client.FormatMarkdownTableTSV(tbl))
-						app.showToastSuccess(app.msgs().PreviewCopiedTSVToast())
-					})
-					renderMiniBtn(fmt.Sprintf("md-tbl-csv-%d", b.Start), m.PreviewExportCSV(), func() {
-						app.exportMarkdownTableCSV(tbl, "table.csv")
-					})
-					renderMiniBtn(fmt.Sprintf("md-tbl-expand-%d", b.Start), m.MarkdownTableExpand(), func() {
-						app.openMarkdownTablePreview(tbl)
-					})
-				})
-
-			ui.Box().Style(s.Width(s.Fill), s.Padding(Space1, Space2)).Children(func() {
-				markdown.View(tableSrc, &app.mdTableInnerOpts)
-			})
-		})
-	return true
+	return false
 }
 
 func (app *App) exportMarkdownTableCSV(tbl protocol.MarkdownTable, defaultName string) {

@@ -15,6 +15,12 @@ func TestSidebarGroupDefaultsNormalizationAndCycle(t *testing.T) {
 	if got := NormalizeSidebarGroupMode("unknown"); got != SidebarGroupProjects {
 		t.Fatalf("unknown mode = %q, want projects", got)
 	}
+	if got := NormalizeSidebarGroupMode("host"); got != SidebarGroupProjects {
+		t.Fatalf("legacy host mode = %q, want projects", got)
+	}
+	if !IsValidSidebarGroupMode("host") {
+		t.Fatal("expected legacy host mode accepted by IsValidSidebarGroupMode for config compatibility")
+	}
 	if got := NormalizeSidebarSortOrder(""); got != SidebarSortUpdated {
 		t.Fatalf("default sort = %q, want updated", got)
 	}
@@ -22,17 +28,20 @@ func TestSidebarGroupDefaultsNormalizationAndCycle(t *testing.T) {
 		t.Fatalf("invalid sort = %q, want updated", got)
 	}
 
-	// Verify cycle walks all 6 modes and wraps back to projects.
+	// Verify cycle walks all 5 user-selectable modes (excluding elevated Host) and wraps back to projects.
+	want := AllSidebarGroupModes()
+	if len(want) != 5 {
+		t.Fatalf("AllSidebarGroupModes len = %d, want 5 (%v)", len(want), want)
+	}
 	cur := SidebarGroupProjects
-	seen := make([]SidebarGroupMode, 0, 6)
-	for i := 0; i < 6; i++ {
+	seen := make([]SidebarGroupMode, 0, len(want))
+	for i := 0; i < len(want); i++ {
 		seen = append(seen, cur)
 		cur = NextSidebarGroupMode(string(cur))
 	}
 	if cur != SidebarGroupProjects {
 		t.Fatalf("expected cycle to wrap back to projects, got %q (seen=%v)", cur, seen)
 	}
-	want := AllSidebarGroupModes()
 	for i := range want {
 		if seen[i] != want[i] {
 			t.Fatalf("cycle[%d] = %q, want %q", i, seen[i], want[i])
@@ -103,10 +112,30 @@ func TestGroupSessionsAllSixModesAndTwoSortOrders(t *testing.T) {
 		t.Fatalf("unexpected status groups: %+v", statusGroups)
 	}
 
-	// 3. By Host: local first, then devbox.
-	hostGroups := GroupSessions(snap, SidebarGroupHost, SidebarSortUpdated, "")
-	if len(hostGroups) != 2 || hostGroups[0].HostID != "host-local" || hostGroups[0].TotalCount != 2 || hostGroups[1].HostID != "host-dev" {
-		t.Fatalf("unexpected host groups: %+v", hostGroups)
+	// 3. Legacy "host" mode upgrades smoothly to Projects view; top-level host scoping
+	// handles host ordering and per-host project filtering.
+	legacyHostGroups := GroupSessions(snap, SidebarGroupHost, SidebarSortUpdated, "")
+	if len(legacyHostGroups) != 3 || legacyHostGroups[0].Kind != "project" {
+		t.Fatalf("legacy host mode should upgrade to project groups, got %+v", legacyHostGroups)
+	}
+	hostEntries := BuildSidebarHostScopeEntries(snap)
+	if len(hostEntries) != 2 || hostEntries[0].HostID != "host-local" || !hostEntries[0].IsLocal || hostEntries[0].ProjectCount != 2 || hostEntries[0].SessionCount != 2 ||
+		hostEntries[1].HostID != "host-dev" || hostEntries[1].ProjectCount != 1 || hostEntries[1].SessionCount != 1 {
+		t.Fatalf("unexpected BuildSidebarHostScopeEntries: %+v", hostEntries)
+	}
+	devSnap := FilterSnapshotByHost(snap, "host-dev")
+	devProjGroups := GroupSessions(devSnap, SidebarGroupProjects, SidebarSortUpdated, "")
+	if len(devProjGroups) != 1 || devProjGroups[0].ProjectID != "proj-b" || len(devProjGroups[0].SessionIDs) != 1 || devProjGroups[0].SessionIDs[0] != "s-appr" {
+		t.Fatalf("unexpected host-filtered project groups for host-dev: %+v", devProjGroups)
+	}
+	if got := NormalizeSidebarHostFilter("host-dev", hostEntries); got != "host-dev" {
+		t.Fatalf("NormalizeSidebarHostFilter valid = %q, want host-dev", got)
+	}
+	if got := NormalizeSidebarHostFilter("host-missing", hostEntries); got != "" {
+		t.Fatalf("NormalizeSidebarHostFilter missing = %q, want empty", got)
+	}
+	if got := NormalizeSidebarHostFilter("host-local", hostEntries[:1]); got != "" {
+		t.Fatalf("NormalizeSidebarHostFilter single-host = %q, want empty", got)
 	}
 
 	// 4. By Harness: canonical Codex -> OMP -> Antigravity order.
@@ -365,8 +394,8 @@ func TestGroupSessionsPinnedAlwaysOnTopAcrossAllModesAndOrders(t *testing.T) {
 		t.Fatalf("attention(created) pinned order = %v, want [s-pin-b s-pin-a ...]", attCrt[0].SessionIDs)
 	}
 
-	// 3. Status, Host, Harness modes all prepend a top pinned group without duplicating sessions.
-	for _, mode := range []SidebarGroupMode{SidebarGroupStatus, SidebarGroupHost, SidebarGroupHarness} {
+	// 3. Status and Harness modes prepend a top pinned group without duplicating sessions.
+	for _, mode := range []SidebarGroupMode{SidebarGroupStatus, SidebarGroupHarness} {
 		groups := GroupSessions(snap, mode, SidebarSortUpdated, "")
 		if len(groups) < 2 || groups[0].Kind != SidebarGroupKindPinned {
 			t.Fatalf("mode %q expected leading pinned group, got %+v", mode, groups)

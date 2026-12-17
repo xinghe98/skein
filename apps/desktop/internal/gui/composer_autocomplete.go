@@ -3,6 +3,7 @@ package gui
 import (
 	"context"
 	"path"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -1065,19 +1066,162 @@ func (app *App) acceptComposerAutocomplete(idx int) bool {
 	return true
 }
 
+func (app *App) resolveCompletionBindingAction(eb vim.EffectiveBinding) string {
+	if act := primaryActionOfBinding(eb); act != "" {
+		return act
+	}
+	if app.vim == nil || strings.TrimSpace(eb.RHS) == "" {
+		return ""
+	}
+	seen := make(map[string]bool, 4)
+	cur := eb
+	for depth := 0; depth < 8 && strings.TrimSpace(cur.RHS) != ""; depth++ {
+		rhs := strings.TrimSpace(cur.RHS)
+		if seen[rhs] {
+			break
+		}
+		seen[rhs] = true
+		next, ok := app.vim.LookupInContext(vim.ModeInsert, vim.CtxCompletion, vim.KeyChord(rhs))
+		if !ok {
+			break
+		}
+		if act := primaryActionOfBinding(next); act != "" {
+			return act
+		}
+		cur = next
+	}
+	return ""
+}
+
+func formatCompletionHintKeycap(seq string) string {
+	switch strings.TrimSpace(seq) {
+	case "<Tab>":
+		return "Tab"
+	case "<S-Tab>":
+		return "⇧Tab"
+	case "<Enter>":
+		return "↵"
+	case "<Down>":
+		return "↓"
+	case "<Up>":
+		return "↑"
+	case "<Left>":
+		return "←"
+	case "<Right>":
+		return "→"
+	case "<Esc>":
+		return "Esc"
+	default:
+		if strings.HasPrefix(seq, "<") && strings.HasSuffix(seq, ">") && strings.Count(seq, "<") == 1 {
+			return formatChordKeycap(seq, runtime.GOOS)
+		}
+		return seq
+	}
+}
+
+type completionHintCandidate struct {
+	seq    string
+	custom bool
+}
+
+func pickCompletionHintKeycap(cands []completionHintCandidate) string {
+	if len(cands) == 0 {
+		return ""
+	}
+	priority := func(c completionHintCandidate) int {
+		base := 1
+		switch c.seq {
+		case "<Tab>", "<S-Tab>", "<Enter>":
+			base = 3
+		case "<Down>", "<Up>":
+			base = 2
+		}
+		if c.custom {
+			base += 10
+		}
+		return base
+	}
+	best := cands[0]
+	bestScore := priority(best)
+	for _, cand := range cands[1:] {
+		if sc := priority(cand); sc > bestScore {
+			best = cand
+			bestScore = sc
+		}
+	}
+	return formatCompletionHintKeycap(best.seq)
+}
+
+func (app *App) autocompleteHintKeysText() string {
+	m := app.msgs()
+	if app.vim == nil {
+		return m.AutocompleteHintKeys()
+	}
+	nextHasDefault := false
+	prevHasDefault := false
+	acceptHasDefault := false
+	hasCustomOverride := false
+	var nextSeqs, prevSeqs, acceptSeqs []completionHintCandidate
+	for _, eb := range app.vim.EffectiveBindings() {
+		if eb.Mode != vim.ModeInsert || eb.Context != vim.CtxCompletion {
+			continue
+		}
+		isCustom := eb.Source == vim.SourceTOML || eb.Source == vim.SourcePlugin
+		cand := completionHintCandidate{seq: eb.Sequence, custom: isCustom}
+		switch app.resolveCompletionBindingAction(eb) {
+		case vim.ActionCompletionNext:
+			nextSeqs = append(nextSeqs, cand)
+			if eb.Sequence == "<Tab>" {
+				nextHasDefault = true
+			}
+			if isCustom {
+				hasCustomOverride = true
+			}
+		case vim.ActionCompletionPrev:
+			prevSeqs = append(prevSeqs, cand)
+			if eb.Sequence == "<S-Tab>" {
+				prevHasDefault = true
+			}
+			if isCustom {
+				hasCustomOverride = true
+			}
+		case vim.ActionCompletionAccept:
+			acceptSeqs = append(acceptSeqs, cand)
+			if eb.Sequence == "<Enter>" {
+				acceptHasDefault = true
+			}
+			if isCustom {
+				hasCustomOverride = true
+			}
+		}
+	}
+	if !hasCustomOverride && nextHasDefault && prevHasDefault && acceptHasDefault {
+		return m.AutocompleteHintKeys()
+	}
+	var parts []string
+	nextCap := pickCompletionHintKeycap(nextSeqs)
+	prevCap := pickCompletionHintKeycap(prevSeqs)
+	switch {
+	case nextCap != "" && prevCap != "":
+		parts = append(parts, nextCap+"/"+prevCap)
+	case nextCap != "":
+		parts = append(parts, nextCap)
+	case prevCap != "":
+		parts = append(parts, prevCap)
+	}
+	if acceptCap := pickCompletionHintKeycap(acceptSeqs); acceptCap != "" {
+		parts = append(parts, acceptCap)
+	}
+	parts = append(parts, "Esc")
+	return strings.Join(parts, " · ")
+}
+
 func (app *App) handleComposerAutocompleteKey(ev ui.InputEvent) bool {
 	if !app.isComposerAutocompleteOpen() {
 		return false
 	}
 	if ev.Kind != ui.InputKeyDown {
 		return false
-	}
-	shift, ctrlMod, altMod, cmdMod := splitPlatformMods(ev.Mods)
-
-	// <C-e> dismisses autocomplete popup while staying in INSERT mode (standard Vim i_CTRL-E).
-	if ctrlMod && !shift && !altMod && !cmdMod && ev.Key == ui.KeyE {
-		app.dismissComposerAutocomplete()
-		return true
 	}
 
 	// <Esc> closes autocomplete. In Vim mode, return false so Vim also exits INSERT -> NORMAL;
@@ -1087,31 +1231,40 @@ func (app *App) handleComposerAutocompleteKey(ev ui.InputEvent) bool {
 		return !app.vimEnabled
 	}
 
-	if len(app.composerACItems) == 0 {
+	now := app.clockNow()
+	evKey, ok := app.buildVimKeyEventFromKeyDown(now, ev)
+	if !ok {
+		return false
+	}
+	chord := app.vim.NormalizeChordEvent(evKey)
+	if chord == "" {
+		return false
+	}
+	eb, matched := app.vim.LookupInContext(vim.ModeInsert, vim.CtxCompletion, chord)
+	if !matched {
 		return false
 	}
 
-	switch {
-	case ev.Key == ui.KeyDown && ev.Mods == 0:
-		app.moveComposerACSelection(1)
-		return true
-	case ev.Key == ui.KeyUp && ev.Mods == 0:
-		app.moveComposerACSelection(-1)
-		return true
-	case ctrlMod && !shift && !altMod && !cmdMod && ev.Key == ui.KeyN:
-		app.moveComposerACSelection(1)
-		return true
-	case ctrlMod && !shift && !altMod && !cmdMod && ev.Key == ui.KeyP:
-		app.moveComposerACSelection(-1)
-		return true
-	case ev.Key == ui.KeyTab && !ctrlMod && !altMod && !cmdMod:
-		if shift {
-			app.moveComposerACSelection(-1)
-			return true
+	act := app.resolveCompletionBindingAction(eb)
+	if len(app.composerACItems) == 0 {
+		switch act {
+		case vim.ActionCompletionDismiss:
+			// Allow dismissing the empty/loading popup via configured dismiss shortcut (default <C-e>).
+		case vim.ActionCompletionNext, vim.ActionCompletionPrev:
+			// Prevent Tab/Shift+Tab from escaping focus or inserting a literal tab while popup is open;
+			// let Up/Down still navigate multiline drafts when there are 0 candidates.
+			return ev.Key == ui.KeyTab
+		case vim.ActionCompletionAccept:
+			// Let Enter submit literal text when 0 candidates match.
+			return false
+		default:
+			return false
 		}
-		return app.acceptComposerAutocomplete(app.composerACIdx)
-	case ev.Key == ui.KeyEnter && ev.Mods == 0:
-		return app.acceptComposerAutocomplete(app.composerACIdx)
+	}
+
+	if _, handled := app.vim.DispatchInContext(now, vim.ModeInsert, vim.CtxCompletion, chord); handled {
+		app.surfaceVimLastError()
+		return true
 	}
 	return false
 }
@@ -1290,7 +1443,8 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 						ui.Text(func() string {
 							app.composerRev.Get()
 							app.overlayRev.Get()
-							return app.msgs().AutocompleteHintKeys()
+							app.vimRev.Get()
+							return app.autocompleteHintKeysText()
 						}).Style(s.FontSize(10), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 					})
 				})

@@ -1,6 +1,7 @@
 package gui_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/apps/desktop/internal/gui"
+	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/vim"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
@@ -38,7 +40,7 @@ func TestSidebarClassificationDefaultsPopoverBoundsAndIMENormalPreservation(t *t
 			triggerLabel:  "Group & sort sessions",
 			groupHeader:   "Group by",
 			sortHeader:    "Sort by",
-			modeLabels:    []string{"Projects", "Attention", "Status", "Host", "Harness", "Recent"},
+			modeLabels:    []string{"Projects", "Attention", "Status", "Harness", "Recent"},
 			sortLabels:    []string{"Last updated", "Created"},
 			targetMode:    "Harness",
 			targetSort:    "Created",
@@ -53,7 +55,7 @@ func TestSidebarClassificationDefaultsPopoverBoundsAndIMENormalPreservation(t *t
 			triggerLabel:  "会话分组与排序",
 			groupHeader:   "分组方式",
 			sortHeader:    "排序方式",
-			modeLabels:    []string{"按项目", "注意力", "按状态", "按主机", "按引擎", "最近"},
+			modeLabels:    []string{"按项目", "注意力", "按状态", "按引擎", "最近"},
 			sortLabels:    []string{"最近更新", "创建时间"},
 			targetMode:    "按引擎",
 			targetSort:    "创建时间",
@@ -69,7 +71,7 @@ func TestSidebarClassificationDefaultsPopoverBoundsAndIMENormalPreservation(t *t
 			triggerLabel:  "Group & sort sessions",
 			groupHeader:   "Group by",
 			sortHeader:    "Sort by",
-			modeLabels:    []string{"Projects", "Attention", "Status", "Host", "Harness", "Recent"},
+			modeLabels:    []string{"Projects", "Attention", "Status", "Harness", "Recent"},
 			sortLabels:    []string{"Last updated", "Created"},
 			targetMode:    "Recent",
 			targetSort:    "Created",
@@ -85,7 +87,7 @@ func TestSidebarClassificationDefaultsPopoverBoundsAndIMENormalPreservation(t *t
 			triggerLabel:  "会话分组与排序",
 			groupHeader:   "分组方式",
 			sortHeader:    "排序方式",
-			modeLabels:    []string{"按项目", "注意力", "按状态", "按主机", "按引擎", "最近"},
+			modeLabels:    []string{"按项目", "注意力", "按状态", "按引擎", "最近"},
 			sortLabels:    []string{"最近更新", "创建时间"},
 			targetMode:    "最近",
 			targetSort:    "创建时间",
@@ -137,11 +139,17 @@ func TestSidebarClassificationDefaultsPopoverBoundsAndIMENormalPreservation(t *t
 			}
 			assertNormalIMEOff(t, tt, app, tc.name+"-popover-open")
 
-			// Popover menu & all 6+2 RoleMenuItemRadio items fit cleanly inside viewport with zero clipping.
+			// Popover menu & all 5+2 RoleMenuItemRadio items fit cleanly inside viewport with zero clipping.
+			// Peer "Host" / "按主机" mode is elevated to the top-level host scope bar and absent here.
 			menuAcc := requireAccess(t, tt, ui.RoleMenu, tc.triggerLabel)
 			assertRectInside(t, tc.name+" popover menu inside window", menuAcc.Bounds, winRect)
 			if !tt.HasText(tc.groupHeader) || !tt.HasText(tc.sortHeader) {
 				t.Fatalf("[%s] popover missing section headers %q / %q; texts=%v", tc.name, tc.groupHeader, tc.sortHeader, tt.Texts())
+			}
+			for _, forbidden := range []string{"Host", "按主机"} {
+				if _, found := tt.AccessByRole(ui.RoleMenuItemRadio, forbidden); found {
+					t.Fatalf("[%s] deprecated peer host mode %q must not appear in Group-By popover", tc.name, forbidden)
+				}
 			}
 			for i, lbl := range tc.modeLabels {
 				opt := requireAccess(t, tt, ui.RoleMenuItemRadio, lbl)
@@ -278,6 +286,11 @@ func TestSidebarAllSixModesSortOrdersCollapseSearchAndEmptyProjects(t *testing.T
 	waitForCondition(t, tt, 3*time.Second, func() bool {
 		return tt.HasText("Alpha approval task") && tt.HasText("Beta ACP smoke")
 	}, "all mock sessions hydrated")
+
+	// 0. Single-host setup hides the top-level Host Scope Bar cleanly (zero clutter).
+	if _, hasAllHosts := tt.AccessByRole(ui.RoleButton, "All Hosts"); hasAllHosts {
+		t.Fatalf("single-host setup must hide top-level Host Scope Bar; all=%+v", tt.AccessAll())
+	}
 
 	// 1. Default "projects" + "updated":
 	//    - Empty project "empty-lab" stays visible with "No threads yet".
@@ -438,6 +451,16 @@ func TestSidebarHostGroupingOrderAndSmokeTimestamps(t *testing.T) {
 
 	tt := ui.NewTester(app.View, 1380, 860)
 
+	findButtonsNamed := func(name string) []ui.AccessInfo {
+		var out []ui.AccessInfo
+		for _, a := range tt.AccessAll() {
+			if a.Role == ui.RoleButton && a.Name == name && a.Bounds.W > 0 && a.Bounds.H > 0 {
+				out = append(out, a)
+			}
+		}
+		return out
+	}
+
 	// 1. Smoke timestamps produce distinct deterministic orderings in Recent mode.
 	if err := app.Vim().Registry().Execute(vim.ActionSidebarViewRecent, nil); err != nil {
 		t.Fatalf("switch to recent: %v", err)
@@ -456,26 +479,117 @@ func TestSidebarHostGroupingOrderAndSmokeTimestamps(t *testing.T) {
 		t.Fatalf("smoke recent/created FlatThreadIDs = %v, want %v", got, wantCreated)
 	}
 
-	// 2. Host grouping puts Local first, then remotes sorted alphabetically (devbox < lab), with transport badges.
+	// 2. Legacy ActionSidebarViewHost upgrades cleanly to All Hosts + Host-Partitioned Projects
+	//    putting Local first, then remotes sorted alphabetically (devbox < lab), with transport badges.
 	if err := app.Vim().Registry().Execute(vim.ActionSidebarViewHost, nil); err != nil {
 		t.Fatalf("switch to host: %v", err)
 	}
 	tt.Frame()
+	if app.SidebarView() != "projects" || app.SidebarHostFilter() != "" {
+		t.Fatalf("ActionSidebarViewHost got view=%q hostFilter=%q, want projects / empty",
+			app.SidebarView(), app.SidebarHostFilter())
+	}
 	wantHostOrder := []string{"sess-mygo-smoke", "sess-ssh-pinning", "sess-agy-acp"}
 	if got := app.FlatThreadIDs(); !slices.Equal(got, wantHostOrder) {
-		t.Fatalf("host FlatThreadIDs = %v, want %v", got, wantHostOrder)
+		t.Fatalf("host-partitioned projects FlatThreadIDs = %v, want %v", got, wantHostOrder)
 	}
-	for _, want := range []string{"Local", "local", "devbox", "SSH", "lab", "Relay(E2EE)"} {
+	for _, want := range []string{"All Hosts", "Local", "local", "devbox", "SSH", "lab", "Relay(E2EE)"} {
 		if !tt.HasText(want) {
-			t.Fatalf("host view missing %q; texts=%v", want, tt.Texts())
+			t.Fatalf("multi-host projects view missing %q; texts=%v", want, tt.Texts())
 		}
 	}
 
-	// Collapse devbox host group -> removes sess-ssh-pinning from FlatThreadIDs.
-	devboxHdr := requireAccess(t, tt, ui.RoleButton, "devbox")
+	// Top-level Host Scope Bar renders All Hosts + Local + devbox + lab in canonical order.
+	allPill := requireAccess(t, tt, ui.RoleButton, "All Hosts")
+	if !allPill.Checked {
+		t.Fatalf("expected All Hosts pill Checked=true by default: %+v", allPill)
+	}
+	localBtns := findButtonsNamed("Local")
+	devboxBtns := findButtonsNamed("devbox")
+	labBtns := findButtonsNamed("lab")
+	if len(localBtns) != 2 || len(devboxBtns) != 2 || len(labBtns) != 2 {
+		t.Fatalf("expected 2 buttons each (top scope pill + host partition header) for Local/devbox/lab, got %d/%d/%d",
+			len(localBtns), len(devboxBtns), len(labBtns))
+	}
+	// Scope pills sit above host partition headers; host partition headers appear in canonical Y order: Local < devbox < lab.
+	localHdr, devboxHdr, labHdr := localBtns[1], devboxBtns[1], labBtns[1]
+	if !(localHdr.Bounds.Y < devboxHdr.Bounds.Y && devboxHdr.Bounds.Y < labHdr.Bounds.Y) {
+		t.Fatalf("expected canonical host partition order Local < devbox < lab; Y=%v/%v/%v",
+			localHdr.Bounds.Y, devboxHdr.Bounds.Y, labHdr.Bounds.Y)
+	}
+
+	// 3. Collapse devbox host partition header -> hides sess-ssh-pinning from FlatThreadIDs; re-expand restores it.
 	tt.ClickAt(ui.Point{X: devboxHdr.Bounds.X + devboxHdr.Bounds.W/2, Y: devboxHdr.Bounds.Y + devboxHdr.Bounds.H/2})
 	if got := app.FlatThreadIDs(); !slices.Equal(got, []string{"sess-mygo-smoke", "sess-agy-acp"}) {
-		t.Fatalf("host FlatThreadIDs after collapsing devbox = %v", got)
+		t.Fatalf("FlatThreadIDs after collapsing devbox host section = %v", got)
+	}
+	devboxBtns = findButtonsNamed("devbox")
+	devboxHdr = devboxBtns[1]
+	tt.ClickAt(ui.Point{X: devboxHdr.Bounds.X + devboxHdr.Bounds.W/2, Y: devboxHdr.Bounds.Y + devboxHdr.Bounds.H/2})
+	if got := app.FlatThreadIDs(); !slices.Equal(got, wantHostOrder) {
+		t.Fatalf("FlatThreadIDs after re-expanding devbox host section = %v, want %v", got, wantHostOrder)
+	}
+
+	// 4. Clicking `+` on lab host partition header opens Open Project Modal pre-selected to host-lab!
+	openLabBtn := requireAccess(t, tt, ui.RoleButton, "Open project on lab")
+	tt.ClickAt(ui.Point{X: openLabBtn.Bounds.X + openLabBtn.Bounds.W/2, Y: openLabBtn.Bounds.Y + openLabBtn.Bounds.H/2})
+	if !app.IsProjectModalOpen() {
+		t.Fatal("expected Open Project Modal open after clicking + on lab host partition header")
+	}
+	if got := app.OpenProjectTargetHostID(); got != "host-lab" {
+		t.Fatalf("OpenProjectTargetHostID = %q, want host-lab", got)
+	}
+	tt.Key(0, ui.KeyEscape)
+	if app.IsProjectModalOpen() {
+		t.Fatal("expected Escape to close Open Project Modal")
+	}
+
+	// 5. Clicking devbox pill in top Host Scope Bar filters ALL 5 sidebar modes to ONLY devbox,
+	//    omits redundant host partition header in Projects mode, and pre-selects devbox on Ctrl+O.
+	devboxPill := findButtonsNamed("devbox")[0]
+	tt.ClickAt(ui.Point{X: devboxPill.Bounds.X + devboxPill.Bounds.W/2, Y: devboxPill.Bounds.Y + devboxPill.Bounds.H/2})
+	if app.SidebarHostFilter() != "host-devbox" {
+		t.Fatalf("SidebarHostFilter = %q, want host-devbox", app.SidebarHostFilter())
+	}
+	if len(findButtonsNamed("devbox")) != 1 {
+		t.Fatalf("specific host selection must omit redundant host partition header; devbox buttons=%d", len(findButtonsNamed("devbox")))
+	}
+	for _, action := range []string{
+		vim.ActionSidebarViewProjects,
+		vim.ActionSidebarViewAttention,
+		vim.ActionSidebarViewStatus,
+		vim.ActionSidebarViewHarness,
+		vim.ActionSidebarViewRecent,
+	} {
+		if err := app.Vim().Registry().Execute(action, nil); err != nil {
+			t.Fatalf("execute %s under devbox host filter: %v", action, err)
+		}
+		tt.Frame()
+		if got := app.FlatThreadIDs(); !slices.Equal(got, []string{"sess-ssh-pinning"}) {
+			t.Fatalf("action %s under devbox host filter FlatThreadIDs = %v, want [sess-ssh-pinning]", action, got)
+		}
+	}
+
+	// Opening Open Project Modal while devbox is selected pre-selects host-devbox.
+	tt.Key(ui.Cmd, ui.KeyO)
+	if !app.IsProjectModalOpen() {
+		t.Fatal("expected Open Project Modal open on Cmd/Ctrl+O")
+	}
+	if got := app.OpenProjectTargetHostID(); got != "host-devbox" {
+		t.Fatalf("OpenProjectTargetHostID with active devbox filter = %q, want host-devbox", got)
+	}
+	tt.Key(0, ui.KeyEscape)
+
+	// Clicking All Hosts pill restores all 3 threads.
+	_ = app.Vim().Registry().Execute(vim.ActionSidebarViewProjects, nil)
+	tt.Frame()
+	allPill = requireAccess(t, tt, ui.RoleButton, "All Hosts")
+	tt.ClickAt(ui.Point{X: allPill.Bounds.X + allPill.Bounds.W/2, Y: allPill.Bounds.Y + allPill.Bounds.H/2})
+	if app.SidebarHostFilter() != "" {
+		t.Fatalf("expected empty SidebarHostFilter after clicking All Hosts, got %q", app.SidebarHostFilter())
+	}
+	if got := app.FlatThreadIDs(); !slices.Equal(got, wantHostOrder) {
+		t.Fatalf("FlatThreadIDs after restoring All Hosts = %v, want %v", got, wantHostOrder)
 	}
 }
 
@@ -496,33 +610,37 @@ func TestSidebarClassificationConfigPersistenceSettingsAndCommands(t *testing.T)
 
 	tt := ui.NewTester(app.View, 920, 580)
 
-	// 1. Command mode supports all classification and sort verbs.
+	// 1. Command mode supports all 5 classification modes, sort verbs, and upgrades legacy :host cleanly.
+	app.SetSidebarHostFilter("host-devbox")
+	tt.Frame()
 	cmdCases := []struct {
-		cmd      string
-		wantView string
-		wantSort string
+		cmd            string
+		wantView       string
+		wantSort       string
+		wantHostFilter string
 	}{
-		{"inbox", "attention", "updated"},
-		{"status", "status", "updated"},
-		{"host", "host", "updated"},
-		{"harness", "harness", "updated"},
-		{"recent", "recent", "updated"},
-		{"projects", "projects", "updated"},
-		{"attention", "attention", "updated"},
-		{"sort-created", "attention", "created"},
-		{"sort-updated", "attention", "updated"},
+		{"inbox", "attention", "updated", "host-devbox"},
+		{"status", "status", "updated", "host-devbox"},
+		{"host", "projects", "updated", ""},
+		{"harness", "harness", "updated", ""},
+		{"recent", "recent", "updated", ""},
+		{"projects", "projects", "updated", ""},
+		{"attention", "attention", "updated", ""},
+		{"sort-created", "attention", "created", ""},
+		{"sort-updated", "attention", "updated", ""},
 	}
 	for _, cc := range cmdCases {
 		tt.Type(":")
 		tt.Type(cc.cmd)
 		tt.Key(0, ui.KeyEnter)
-		if app.SidebarView() != cc.wantView || app.SidebarSort() != cc.wantSort {
-			t.Fatalf("after :%s got view=%q sort=%q, want view=%q sort=%q",
-				cc.cmd, app.SidebarView(), app.SidebarSort(), cc.wantView, cc.wantSort)
+		if app.SidebarView() != cc.wantView || app.SidebarSort() != cc.wantSort || app.SidebarHostFilter() != cc.wantHostFilter {
+			t.Fatalf("after :%s got view=%q sort=%q hostFilter=%q, want view=%q sort=%q hostFilter=%q",
+				cc.cmd, app.SidebarView(), app.SidebarSort(), app.SidebarHostFilter(),
+				cc.wantView, cc.wantSort, cc.wantHostFilter)
 		}
 	}
 
-	// 2. Settings Appearance exposes all 6 views and both sort orders with zero overflow at 920x580.
+	// 2. Settings Appearance exposes all 5 views and both sort orders with zero overflow at 920x580.
 	tt.Key(ui.Cmd, ui.KeyComma)
 	if !app.IsSettingsOpen() {
 		t.Fatal("expected Settings open")
@@ -539,7 +657,10 @@ func TestSidebarClassificationConfigPersistenceSettingsAndCommands(t *testing.T)
 		tt.Scroll(ui.Point{X: 600, Y: 300}, 0, 1200)
 	}
 	winRect := ui.Rect{X: 0, Y: 0, W: 920, H: 580}
-	for _, label := range []string{"Projects", "Attention", "Status", "Host", "Harness", "Recent", "Last updated", "Created"} {
+	if _, found := tt.AccessByRole(ui.RoleRadio, "Host"); found {
+		t.Fatal("deprecated peer Host radio must not appear in Settings Appearance sidebar view selector")
+	}
+	for _, label := range []string{"Projects", "Attention", "Status", "Harness", "Recent", "Last updated", "Created"} {
 		acc := requireAccess(t, tt, ui.RoleRadio, label)
 		if acc.Offscreen {
 			t.Fatalf("settings option %q is still offscreen after scrolling: %+v", label, acc.Bounds)
@@ -547,9 +668,9 @@ func TestSidebarClassificationConfigPersistenceSettingsAndCommands(t *testing.T)
 		assertRectInside(t, "settings option "+label+" inside 920x580 viewport", acc.Bounds, winRect)
 	}
 
-	// Select "Host" and "Created" in Settings -> persists to config.toml preserving comments!
-	hostRadio := requireAccess(t, tt, ui.RoleRadio, "Host")
-	tt.ClickAt(ui.Point{X: hostRadio.Bounds.X + hostRadio.Bounds.W/2, Y: hostRadio.Bounds.Y + hostRadio.Bounds.H/2})
+	// Select "Harness" and "Created" in Settings -> persists to config.toml preserving comments!
+	harnessRadio := requireAccess(t, tt, ui.RoleRadio, "Harness")
+	tt.ClickAt(ui.Point{X: harnessRadio.Bounds.X + harnessRadio.Bounds.W/2, Y: harnessRadio.Bounds.Y + harnessRadio.Bounds.H/2})
 	createdRadio := requireAccess(t, tt, ui.RoleRadio, "Created")
 	tt.ClickAt(ui.Point{X: createdRadio.Bounds.X + createdRadio.Bounds.W/2, Y: createdRadio.Bounds.Y + createdRadio.Bounds.H/2})
 
@@ -560,7 +681,7 @@ func TestSidebarClassificationConfigPersistenceSettingsAndCommands(t *testing.T)
 	cfgText := string(rawCfg)
 	for _, wantLine := range []string{
 		"# Preserve user comment",
-		`sidebar_view = "host"`,
+		`sidebar_view = "harness"`,
 		`sidebar_sort = "created"`,
 	} {
 		if !strings.Contains(cfgText, wantLine) {
@@ -575,9 +696,26 @@ func TestSidebarClassificationConfigPersistenceSettingsAndCommands(t *testing.T)
 		HomeDir:       homeDir,
 	})
 	defer reloaded.Close()
-	if reloaded.SidebarView() != "host" || reloaded.SidebarSort() != "created" {
-		t.Fatalf("reloaded app got view=%q sort=%q, want view='host' sort='created'",
+	if reloaded.SidebarView() != "harness" || reloaded.SidebarSort() != "created" {
+		t.Fatalf("reloaded app got view=%q sort=%q, want view='harness' sort='created'",
 			reloaded.SidebarView(), reloaded.SidebarSort())
+	}
+
+	// 4. Legacy config.toml with sidebar_view = "host" upgrades cleanly to "projects".
+	legacyDir := t.TempDir()
+	legacyCfgPath := filepath.Join(legacyDir, "config.toml")
+	if err := os.WriteFile(legacyCfgPath, []byte("[layout]\nsidebar_view = \"host\"\nsidebar_sort = \"created\"\n"), 0o600); err != nil {
+		t.Fatalf("write legacy config.toml: %v", err)
+	}
+	upgraded := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		HomeDir:       legacyDir,
+	})
+	defer upgraded.Close()
+	if upgraded.SidebarView() != "projects" || upgraded.SidebarSort() != "created" {
+		t.Fatalf("legacy sidebar_view='host' got view=%q sort=%q, want view='projects' sort='created'",
+			upgraded.SidebarView(), upgraded.SidebarSort())
 	}
 
 	// Also verify zh-CN Settings Appearance options fit inside 920x580 with zero horizontal overflow.
@@ -586,11 +724,109 @@ func TestSidebarClassificationConfigPersistenceSettingsAndCommands(t *testing.T)
 	if err := ttZh.Click("外观"); err != nil {
 		t.Fatalf("open zh-CN 外观 settings: %v", err)
 	}
-	for _, label := range []string{"按项目", "注意力", "按状态", "按主机", "按引擎", "最近", "最近更新", "创建时间"} {
+	if _, found := ttZh.AccessByRole(ui.RoleRadio, "按主机"); found {
+		t.Fatal("deprecated peer 按主机 radio must not appear in zh-CN Settings Appearance sidebar view selector")
+	}
+	for _, label := range []string{"按项目", "注意力", "按状态", "按引擎", "最近", "最近更新", "创建时间"} {
 		acc := requireAccess(t, ttZh, ui.RoleRadio, label)
 		if acc.Bounds.X < winRect.X-1 || acc.Bounds.X+acc.Bounds.W > winRect.X+winRect.W+1 {
 			t.Fatalf("zh-CN settings option %q horizontally overflows 920x580 viewport: %+v", label, acc.Bounds)
 		}
 	}
 	assertStrictNoTelemetryCopy(t, "settings-sidebar-classification-zh", ttZh.Texts())
+}
+
+func TestSidebarHostScopeZeroProjectRemoteHostEmptyState(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	localSrv := newUpgradeMockServer()
+	localSrv.hostID = "host-local"
+	localSrv.hostName = "local"
+	localSrv.projects = []protocol.Project{
+		{ID: "proj-local-1", HostID: "host-local", Name: "alpha", RootPath: "/ws/alpha", DefaultBranch: "main"},
+	}
+	localSrv.worktrees["proj-local-1"] = []protocol.WorktreeInfo{
+		{ID: "wt-l-1", ProjectID: "proj-local-1", Name: "main", Path: "/ws/alpha", Branch: "main", IsMain: true},
+	}
+	localSrv.sessions = []protocol.Session{
+		{ID: "sess-local-1", ProjectID: "proj-local-1", HostID: "host-local", WorktreeID: "wt-l-1", Title: "Local build", Harness: protocol.HarnessCodex, Status: protocol.SessionIdle},
+	}
+
+	remoteSrv := newUpgradeMockServer()
+	remoteSrv.hostID = "host-gpu"
+	remoteSrv.hostName = "gpu-node"
+	remoteSrv.projects = nil
+	remoteSrv.sessions = nil
+
+	pool := client.NewPool(client.PoolOptions{
+		LocalDialer:          localSrv,
+		SSHDialer:            remoteSrv,
+		DisableAutoReconnect: true,
+	})
+	t.Cleanup(func() { _ = pool.Close() })
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID: "host-local", Name: "local", Mode: protocol.TransportLocal, Address: "127.0.0.1", ZeroTelemetry: true,
+	}, "tok-local"); err != nil {
+		t.Fatalf("AddHost local: %v", err)
+	}
+	if err := pool.AddHost(protocol.HostInfo{
+		ID: "host-gpu", Name: "gpu-node", Mode: protocol.TransportSSH, Address: "ssh://gpu-node", ZeroTelemetry: true,
+	}, "tok-gpu"); err != nil {
+		t.Fatalf("AddHost gpu-node: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, "host-local"); err != nil {
+		t.Fatalf("ConnectHost local: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, "host-gpu"); err != nil {
+		t.Fatalf("ConnectHost gpu-node: %v", err)
+	}
+	if _, err := pool.ListProjects(ctx, "host-local"); err != nil {
+		t.Fatalf("ListProjects local: %v", err)
+	}
+	if _, err := pool.ListProjects(ctx, "host-gpu"); err != nil {
+		t.Fatalf("ListProjects gpu-node: %v", err)
+	}
+	if _, err := pool.ListSessions(ctx, "host-local", "", false); err != nil {
+		t.Fatalf("ListSessions local: %v", err)
+	}
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+	waitForCondition(t, tt, 3*time.Second, func() bool {
+		return tt.HasText("Local build") && tt.HasText("gpu-node") && tt.HasText("All Hosts")
+	}, "multi-host pool with zero-project remote hydrated")
+
+	// In All Hosts + Projects mode, gpu-node appears immediately even with 0 projects!
+	if !tt.HasText("No projects on this host yet") {
+		t.Fatalf("expected zero-project remote host empty cue in All Hosts + Projects mode; texts=%v", tt.Texts())
+	}
+
+	// Select gpu-node in top Host Scope Bar -> shows dedicated host empty state + Open Project pre-selected to host-gpu!
+	gpuPill := requireAccess(t, tt, ui.RoleButton, "gpu-node")
+	tt.ClickAt(ui.Point{X: gpuPill.Bounds.X + gpuPill.Bounds.W/2, Y: gpuPill.Bounds.Y + gpuPill.Bounds.H/2})
+	if app.SidebarHostFilter() != "host-gpu" {
+		t.Fatalf("SidebarHostFilter = %q, want host-gpu", app.SidebarHostFilter())
+	}
+	if len(app.FlatThreadIDs()) != 0 {
+		t.Fatalf("expected 0 FlatThreadIDs on empty remote host, got %v", app.FlatThreadIDs())
+	}
+	if !tt.HasText("No projects on this host yet") {
+		t.Fatalf("expected empty-host state text when gpu-node selected; texts=%v", tt.Texts())
+	}
+	openBtn := requireAccess(t, tt, ui.RoleButton, "+ Open Project…")
+	tt.ClickAt(ui.Point{X: openBtn.Bounds.X + openBtn.Bounds.W/2, Y: openBtn.Bounds.Y + openBtn.Bounds.H/2})
+	if !app.IsProjectModalOpen() {
+		t.Fatal("expected Open Project Modal open from empty-host cue")
+	}
+	if got := app.OpenProjectTargetHostID(); got != "host-gpu" {
+		t.Fatalf("OpenProjectTargetHostID = %q, want host-gpu", got)
+	}
 }

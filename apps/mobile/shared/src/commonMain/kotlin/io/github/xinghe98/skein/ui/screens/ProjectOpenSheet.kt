@@ -92,6 +92,24 @@ import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.Space3
 import kotlinx.coroutines.delay
 
+internal fun resolvePreferredProjectHostId(
+    sortedHosts: List<HostState>,
+    preselectedProjectHostId: String,
+    selectedHostFilterId: String,
+    isHostLocked: (String) -> Boolean,
+): String {
+    fun pickIfSelectable(rawId: String): String? {
+        val trimmed = rawId.trim()
+        if (trimmed.isEmpty()) return null
+        return sortedHosts
+            .firstOrNull { it.host.id == trimmed && !isHostLocked(it.host.id) }
+            ?.host?.id
+    }
+    return pickIfSelectable(preselectedProjectHostId)
+        ?: pickIfSelectable(selectedHostFilterId)
+        ?: sortedHosts.firstOrNull { !isHostLocked(it.host.id) }?.host?.id.orEmpty()
+}
+
 /**
  * Strict modal sheet for opening a Git project or folder on a connected host.
  *
@@ -117,7 +135,12 @@ fun ProjectOpenSheet(
     }
     var selectedHostId by remember {
         mutableStateOf(
-            sortedHosts.firstOrNull { !uiState.isHostConnectionLocked(it.host.id) }?.host?.id.orEmpty(),
+            resolvePreferredProjectHostId(
+                sortedHosts = sortedHosts,
+                preselectedProjectHostId = uiState.preselectedProjectHostId,
+                selectedHostFilterId = uiState.selectedHostFilterId,
+                isHostLocked = uiState::isHostConnectionLocked,
+            ),
         )
     }
     var rootPath by remember { mutableStateOf("") }
@@ -126,10 +149,30 @@ fun ProjectOpenSheet(
 
     val browser = uiState.projectDirBrowser
 
+    LaunchedEffect(uiState.preselectedProjectHostId) {
+        val preferred = uiState.preselectedProjectHostId.trim()
+        if (preferred.isNotEmpty()) {
+            val match = sortedHosts.firstOrNull {
+                it.host.id == preferred && !uiState.isHostConnectionLocked(it.host.id)
+            }
+            if (match != null && selectedHostId != match.host.id) {
+                if (browser.visible && browser.hostId != match.host.id) {
+                    actions.onCloseProjectDirBrowser()
+                }
+                selectedHostId = match.host.id
+            }
+        }
+    }
+
     LaunchedEffect(sortedHosts, uiState.connectionFailedHostIds, browser.visible, browser.hostId) {
         val currentSelected = sortedHosts.firstOrNull { it.host.id == selectedHostId }
         if (currentSelected == null || uiState.isHostConnectionLocked(currentSelected.host.id)) {
-            val nextHostId = sortedHosts.firstOrNull { !uiState.isHostConnectionLocked(it.host.id) }?.host?.id.orEmpty()
+            val nextHostId = resolvePreferredProjectHostId(
+                sortedHosts = sortedHosts,
+                preselectedProjectHostId = uiState.preselectedProjectHostId,
+                selectedHostFilterId = uiState.selectedHostFilterId,
+                isHostLocked = uiState::isHostConnectionLocked,
+            )
             if (browser.visible && (browser.hostId == selectedHostId || browser.hostId != nextHostId)) {
                 actions.onCloseProjectDirBrowser()
             }

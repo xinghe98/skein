@@ -2622,3 +2622,110 @@ func TestSessionDeleteShortcutExcludedFromInsertMode(t *testing.T) {
 		})
 	}
 }
+
+func TestCompletionContextDefaultBindingsAndOverrides(t *testing.T) {
+	t0 := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+
+	for _, preset := range []vim.Preset{vim.PresetQwertyHJKL, vim.PresetColemakNEUI} {
+		t.Run(string(preset), func(t *testing.T) {
+			reg := vim.NewActionRegistry()
+			var calls []string
+			for _, id := range []string{
+				vim.ActionCompletionNext,
+				vim.ActionCompletionPrev,
+				vim.ActionCompletionAccept,
+				vim.ActionCompletionDismiss,
+			} {
+				actID := id
+				reg.Register(actID, actID, func(map[string]string) error {
+					calls = append(calls, actID)
+					return nil
+				})
+			}
+
+			eng := vim.NewEngine(reg)
+			eng.SetPreset(preset)
+			eng.SetMode(vim.ModeInsert)
+			eng.SetContext(vim.CtxComposer)
+
+			wantDefaults := map[vim.KeyChord]string{
+				"<Tab>":   vim.ActionCompletionNext,
+				"<S-Tab>": vim.ActionCompletionPrev,
+				"<Down>":  vim.ActionCompletionNext,
+				"<Up>":    vim.ActionCompletionPrev,
+				"<C-n>":   vim.ActionCompletionNext,
+				"<C-p>":   vim.ActionCompletionPrev,
+				"<Enter>": vim.ActionCompletionAccept,
+				"<C-e>":   vim.ActionCompletionDismiss,
+			}
+
+			for chord, wantAct := range wantDefaults {
+				eb, ok := eng.LookupInContext(vim.ModeInsert, vim.CtxCompletion, chord)
+				if !ok || eb.ActionID != wantAct {
+					t.Fatalf("LookupInContext(INSERT, completion, %q) = (%+v, %v), want %q", chord, eb, ok, wantAct)
+				}
+				gotAct, handled := eng.DispatchInContext(t0, vim.ModeInsert, vim.CtxCompletion, chord)
+				if !handled || gotAct != wantAct {
+					t.Fatalf("DispatchInContext(INSERT, completion, %q) = (%q, %v), want (%q, true)", chord, gotAct, handled, wantAct)
+				}
+				if eng.Mode() != vim.ModeInsert || eng.Context() != vim.CtxComposer {
+					t.Fatalf("DispatchInContext mutated mode/context to (%s, %s)", eng.Mode(), eng.Context())
+				}
+			}
+
+			if len(calls) != len(wantDefaults) {
+				t.Fatalf("expected %d dispatched completion actions, got %d (%v)", len(wantDefaults), len(calls), calls)
+			}
+
+			// LookupInContext must be strict: global/composer bindings do NOT leak into CtxCompletion.
+			for _, nonCompletion := range []vim.KeyChord{"<Cmd-b>", "<S-Enter>", "<Esc>"} {
+				if eb, ok := eng.LookupInContext(vim.ModeInsert, vim.CtxCompletion, nonCompletion); ok {
+					t.Fatalf("LookupInContext(INSERT, completion, %q) unexpectedly matched %+v", nonCompletion, eb)
+				}
+			}
+
+			// Default completion bindings must not conflict with any other action in INSERT mode.
+			for chord, wantAct := range wantDefaults {
+				conflicts := eng.FindConflicts(vim.ModeInsert, vim.CtxCompletion, string(chord))
+				for _, c := range conflicts {
+					if c.ActionID != wantAct {
+						t.Fatalf("unexpected conflict for %q (%s) in CtxCompletion: %+v", chord, wantAct, c)
+					}
+				}
+			}
+
+			// User TOML override in context = "completion" takes precedence cleanly.
+			tomlCfg := []byte(`
+[[bind]]
+mode = "INSERT"
+context = "completion"
+keys = "<Tab>"
+action = "completion.accept"
+
+[[bind]]
+mode = "INSERT"
+context = "completion"
+keys = "<C-j>"
+action = "completion.next"
+
+[[bind]]
+mode = "INSERT"
+context = "completion"
+keys = "<C-n>"
+unbind = true
+`)
+			if diags, err := eng.LoadTOML(tomlCfg, nil); err != nil || len(diags) != 0 {
+				t.Fatalf("LoadTOML failed: err=%v diags=%+v", err, diags)
+			}
+			if act, ok := eng.DispatchInContext(t0, vim.ModeInsert, vim.CtxCompletion, "<Tab>"); !ok || act != vim.ActionCompletionAccept {
+				t.Fatalf("custom <Tab> = (%q, %v), want (%q, true)", act, ok, vim.ActionCompletionAccept)
+			}
+			if act, ok := eng.DispatchInContext(t0, vim.ModeInsert, vim.CtxCompletion, "<C-j>"); !ok || act != vim.ActionCompletionNext {
+				t.Fatalf("custom <C-j> = (%q, %v), want (%q, true)", act, ok, vim.ActionCompletionNext)
+			}
+			if _, ok := eng.LookupInContext(vim.ModeInsert, vim.CtxCompletion, "<C-n>"); ok {
+				t.Fatal("expected unbound <C-n> to be removed from CtxCompletion")
+			}
+		})
+	}
+}

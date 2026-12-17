@@ -110,6 +110,17 @@ func (app *App) openProjectModal(auto bool) {
 	app.notifyVim()
 }
 
+func (app *App) openProjectModalForHost(hostID string) {
+	app.openProjectModal(false)
+	if !ensureBool(&app.projectModalOpen).Peek() {
+		return
+	}
+	if trimmed := strings.TrimSpace(hostID); trimmed != "" {
+		app.openProjTargetHostID = trimmed
+		app.notifyOverlay()
+	}
+}
+
 func (app *App) closeOpenProjectModal(userDismissed bool) {
 	if !ensureBool(&app.projectModalOpen).Peek() {
 		return
@@ -172,6 +183,13 @@ func isLocalHostState(hs client.HostState) bool {
 
 func (app *App) defaultProjectTargetHostID() string {
 	hosts := app.availableProjectHosts()
+	if eff := app.effectiveSidebarHostFilter(); eff != "" {
+		for _, hs := range hosts {
+			if hs.Host.ID == eff && !app.isHostConnectingOrSyncing(hs.Host.ID) {
+				return hs.Host.ID
+			}
+		}
+	}
 	for _, hs := range hosts {
 		if isLocalHostState(hs) && !app.isHostConnectingOrSyncing(hs.Host.ID) {
 			return hs.Host.ID

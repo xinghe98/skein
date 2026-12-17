@@ -1,15 +1,24 @@
 package gui
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/xinghe98/skein/apps/desktop/internal/updater"
 	"github.com/xinghe98/skein/apps/desktop/locales"
 	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/config"
@@ -117,6 +126,18 @@ func TestUpdateMetadataFormattingHelpers(t *testing.T) {
 	}
 	if got := localizedUpdateTargetLabel(zh, "ios"); got != "iOS 正式版" {
 		t.Fatalf("zh iOS target = %q", got)
+	}
+	if got := localizedUpdateTargetLabel(en, protocol.UpdateTargetDesktopWindowsAMD64); got != "Windows Desktop (x64)" {
+		t.Fatalf("en Windows desktop target = %q", got)
+	}
+	if got := localizedUpdateTargetLabel(zh, protocol.UpdateTargetDesktopWindowsAMD64); got != "Windows 桌面版 (x64)" {
+		t.Fatalf("zh Windows desktop target = %q", got)
+	}
+	if got := localizedUpdateTargetLabel(en, protocol.UpdateTargetDesktopDarwinARM64); got != "macOS Desktop (Apple Silicon)" {
+		t.Fatalf("en macOS arm64 target = %q", got)
+	}
+	if got := localizedUpdateTargetLabel(en, protocol.UpdateTargetDesktopLinuxAMD64); got != "Linux Desktop (x64)" {
+		t.Fatalf("en Linux desktop target = %q", got)
 	}
 	if got := localizedUpdateTargetLabel(en, "macos"); got != "macos Release" {
 		t.Fatalf("en generic target = %q", got)
@@ -266,8 +287,10 @@ func TestSettingsAboutUpdatesRenderingAndReactiveHygiene(t *testing.T) {
 type updatesMockRPCServer struct {
 	mu           sync.Mutex
 	hostID       string
+	hostName     string
 	updatesDir   string
 	releases     []protocol.AppUpdateRelease
+	payloads     map[string][]byte // release_id -> raw archive bytes
 	checkCalls   int
 	refreshCalls int
 	forceErr     *protocol.RPCError
@@ -368,24 +391,75 @@ func (s *updatesMockRPCServer) serve(st *officeMockPipeStream) {
 		case protocol.MethodWorktreeList:
 			sendOK([]protocol.WorktreeInfo{})
 		case protocol.MethodAppUpdateCheck:
+			var checkParams protocol.AppUpdateCheckParams
+			_ = json.Unmarshal(req.Params, &checkParams)
 			s.mu.Lock()
 			s.checkCalls++
 			forced := s.forceErr
 			rels := append([]protocol.AppUpdateRelease(nil), s.releases...)
 			dir := s.updatesDir
+			hName := s.hostName
+			if hName == "" {
+				hName = "local"
+			}
 			s.mu.Unlock()
 			if forced != nil {
 				sendRPCErr(forced)
 				continue
 			}
+			var matched *protocol.AppUpdateRelease
+			avail := len(rels) > 0
+			if wantTarget := protocol.NormalizeUpdateTarget(checkParams.Target); wantTarget != "" {
+				avail = false
+				for i := range rels {
+					if protocol.NormalizeUpdateTarget(rels[i].Target) == wantTarget {
+						r := rels[i]
+						matched = &r
+						avail = true
+						break
+					}
+				}
+			}
 			sendOK(protocol.AppUpdateCheckResult{
 				HostID:     s.hostID,
-				HostName:   "local",
+				HostName:   hName,
 				Source:     protocol.UpdateSourceDaemon,
-				Available:  len(rels) > 0,
+				Available:  avail,
+				Release:    matched,
 				Releases:   rels,
 				UpdatesDir: dir,
 				CheckedAt:  time.Now().UTC(),
+			})
+		case protocol.MethodAppUpdateChunk:
+			var chunkParams protocol.AppUpdateChunkParams
+			_ = json.Unmarshal(req.Params, &chunkParams)
+			s.mu.Lock()
+			data, ok := s.payloads[chunkParams.ReleaseID]
+			s.mu.Unlock()
+			if !ok {
+				sendRPCErr(protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrUpdateNotAvailable, "payload not found", nil))
+				continue
+			}
+			total := int64(len(data))
+			start := chunkParams.Offset
+			if start < 0 || start > total {
+				sendRPCErr(protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "bad offset", nil))
+				continue
+			}
+			maxB := protocol.ClampUpdateChunkSize(chunkParams.MaxBytes)
+			end := start + int64(maxB)
+			if end > total {
+				end = total
+			}
+			sum := sha256.Sum256(data)
+			sendOK(protocol.AppUpdateChunkResult{
+				Target:     chunkParams.Target,
+				ReleaseID:  chunkParams.ReleaseID,
+				Offset:     start,
+				TotalBytes: total,
+				DataBase64: base64.StdEncoding.EncodeToString(data[start:end]),
+				EOF:        end >= total,
+				SHA256:     hex.EncodeToString(sum[:]),
 			})
 		case protocol.MethodAppUpdateRefresh:
 			s.mu.Lock()
@@ -540,6 +614,251 @@ func TestSettingsAboutUpdatesLivePoolCheckRescanErrorAndPush(t *testing.T) {
 			tt.HasText("v0.4.0 (#40)") &&
 			tt.HasText("/tmp/skein/updates-v2")
 	}, "live NotifyAppUpdateAvailable push projection")
+
+	app.closeSettings()
+	tt.Frame()
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("owned-scope signal writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("store writes: %v", sw)
+	}
+}
+
+func makeTestDesktopZipArchive(t *testing.T, files map[string][]byte) ([]byte, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range files {
+		fw, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip create %s: %v", name, err)
+		}
+		if _, err := fw.Write(content); err != nil {
+			t.Fatalf("zip write %s: %v", name, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+	raw := buf.Bytes()
+	sum := sha256.Sum256(raw)
+	return raw, hex.EncodeToString(sum[:])
+}
+
+func TestDesktopSelfUpdateBannerDownloadAtomicInstallAndRelaunch(t *testing.T) {
+	// Prepare a fake user-writable install directory containing old skein + skeind.
+	installDir := t.TempDir()
+	appBinName := "skein"
+	daemonBinName := "skeind"
+	if strings.HasPrefix(protocol.CurrentDesktopUpdateTarget(), "desktop-windows-") {
+		appBinName = "skein.exe"
+		daemonBinName = "skeind.exe"
+	}
+	appBinPath := filepath.Join(installDir, appBinName)
+	daemonBinPath := filepath.Join(installDir, daemonBinName)
+	if err := os.WriteFile(appBinPath, []byte("old-desktop-binary"), 0o755); err != nil {
+		t.Fatalf("write old app bin: %v", err)
+	}
+	if err := os.WriteFile(daemonBinPath, []byte("old-daemon-binary"), 0o755); err != nil {
+		t.Fatalf("write old daemon bin: %v", err)
+	}
+
+	zipV1, shaV1 := makeTestDesktopZipArchive(t, map[string][]byte{
+		appBinName:    []byte("new-desktop-binary-v0.2.0"),
+		daemonBinName: []byte("new-daemon-binary-v0.2.0"),
+	})
+	zipV2, shaV2 := makeTestDesktopZipArchive(t, map[string][]byte{
+		appBinName:    []byte("new-desktop-binary-v0.2.1"),
+		daemonBinName: []byte("new-daemon-binary-v0.2.1"),
+	})
+
+	curTarget := protocol.CurrentDesktopUpdateTarget()
+	androidRel := protocol.AppUpdateRelease{
+		Target:      protocol.UpdateTargetAndroid,
+		Channel:     protocol.UpdateChannelRelease,
+		ReleaseID:   "android-999999",
+		VersionName: "9.9.9",
+		VersionCode: 999999,
+		FileName:    "skein-android.apk",
+		SizeBytes:   1234,
+		SHA256:      strings.Repeat("b", 64),
+		Source:      protocol.UpdateSourceDaemon,
+	}
+	desktopV1 := protocol.AppUpdateRelease{
+		Target:      curTarget,
+		Channel:     protocol.UpdateChannelRelease,
+		ReleaseID:   curTarget + "-release-500-v1",
+		VersionName: "0.2.0",
+		VersionCode: 500,
+		FileName:    "skein-" + curTarget + "-0.2.0-500.zip",
+		SizeBytes:   int64(len(zipV1)),
+		SHA256:      shaV1,
+		GitCommit:   "1234abcd",
+		Notes:       "LAN Linux distributed update v0.2.0",
+		Source:      protocol.UpdateSourceDaemon,
+	}
+	desktopV2 := protocol.AppUpdateRelease{
+		Target:      curTarget,
+		Channel:     protocol.UpdateChannelRelease,
+		ReleaseID:   curTarget + "-release-501-v2",
+		VersionName: "0.2.1",
+		VersionCode: 501,
+		FileName:    "skein-" + curTarget + "-0.2.1-501.zip",
+		SizeBytes:   int64(len(zipV2)),
+		SHA256:      shaV2,
+		GitCommit:   "5678efab",
+		Notes:       "LAN Linux distributed update v0.2.1",
+		Source:      protocol.UpdateSourceDaemon,
+	}
+
+	srv := &updatesMockRPCServer{
+		hostID:     "host-lan-linux",
+		hostName:   "home-server",
+		updatesDir: "/home/lcg/.skein/updates",
+		releases:   []protocol.AppUpdateRelease{androidRel},
+		payloads: map[string][]byte{
+			desktopV1.ReleaseID: zipV1,
+			desktopV2.ReleaseID: zipV2,
+		},
+	}
+
+	pool := client.NewPool(client.PoolOptions{
+		LocalDialer:          srv,
+		DisableAutoReconnect: true,
+	})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      "host-lan-linux",
+		Name:    "home-server",
+		Mode:    protocol.TransportLocal,
+		Address: "127.0.0.1",
+	}, "tok-lan-test"); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(context.Background(), "host-lan-linux"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	homeDir := t.TempDir()
+	cfgMgr, _, _ := config.NewManager(homeDir)
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+		ConfigMgr:     cfgMgr,
+		HomeDir:       homeDir,
+	})
+	defer app.Close()
+
+	var (
+		daemonStopped atomic.Bool
+		relaunched    atomic.Bool
+	)
+	writableTarget := updater.InstallTarget{
+		AppPath:    appBinPath,
+		InstallDir: installDir,
+		DaemonPath: daemonBinPath,
+		Writable:   true,
+	}
+	app.desktopUpdate.versionNameOverride = "0.1.3"
+	app.desktopUpdate.versionCodeOverride = 100
+	app.desktopUpdate.installTargetOverride = &writableTarget
+	app.desktopUpdate.stopDaemonFunc = func(context.Context, string) error {
+		daemonStopped.Store(true)
+		return nil
+	}
+	app.desktopUpdate.relaunchFunc = func(...string) {
+		relaunched.Store(true)
+	}
+
+	baseNow := time.Date(2026, 12, 17, 13, 30, 0, 0, time.UTC)
+	tt := ui.NewTesterWith(app.View, 1380, 900, ui.TesterOptions{Now: baseNow})
+	tt.Frame()
+
+	// 1. Only android hosted -> desktop banner must NOT appear.
+	if app.shouldShowDesktopUpdateBanner() {
+		t.Fatal("expected desktop update banner hidden when only android release is hosted")
+	}
+
+	// 2. Real-time push of desktop v0.2.0 from home-server surfaces workspace banner.
+	srv.pushUpdateAvailable([]protocol.AppUpdateRelease{androidRel, desktopV1}, "/home/lcg/.skein/updates")
+	waitOfficeCond(t, tt, 3*time.Second, func() bool {
+		return app.shouldShowDesktopUpdateBanner() &&
+			tt.HasText("Desktop update v0.2.0 available from home-server") &&
+			tt.HasText("Download & Update")
+	}, "real-time desktop update banner on v0.2.0 push")
+
+	// 3. Dismissing hides banner for v0.2.0, while a still-newer v0.2.1 re-shows it.
+	app.dismissDesktopUpdateBanner()
+	tt.Frame()
+	if app.shouldShowDesktopUpdateBanner() {
+		t.Fatal("expected dismissed banner to stay hidden for v0.2.0")
+	}
+
+	srv.pushUpdateAvailable([]protocol.AppUpdateRelease{androidRel, desktopV2}, "/home/lcg/.skein/updates")
+	waitOfficeCond(t, tt, 3*time.Second, func() bool {
+		return app.shouldShowDesktopUpdateBanner() &&
+			tt.HasText("Desktop update v0.2.1 available from home-server")
+	}, "re-show banner when newer v0.2.1 arrives")
+
+	// 4. Download & verify v0.2.1 over RPC chunks into updates-cache.
+	app.startDesktopUpdateDownloadAsync()
+	waitOfficeCond(t, tt, 5*time.Second, func() bool {
+		return app.isDesktopUpdateReadyFor(desktopV2) &&
+			tt.HasText("Update v0.2.1 verified and ready to install") &&
+			tt.HasText("Install & Restart")
+	}, "desktop update download & SHA-256 verification")
+
+	// 5. Install & Restart atomically replaces skein + skeind, stops local daemon, and invokes relaunch.
+	app.installDesktopUpdateAndRestartAsync()
+	waitOfficeCond(t, tt, 5*time.Second, func() bool {
+		return relaunched.Load() && daemonStopped.Load() && !app.desktopUpdate.installing
+	}, "atomic desktop install + local daemon stop + relaunch")
+
+	gotAppBytes, err := os.ReadFile(appBinPath)
+	if err != nil || string(gotAppBytes) != "new-desktop-binary-v0.2.1" {
+		t.Fatalf("replaced app binary mismatch: err=%v content=%q", err, string(gotAppBytes))
+	}
+	gotDaemonBytes, err := os.ReadFile(daemonBinPath)
+	if err != nil || string(gotDaemonBytes) != "new-daemon-binary-v0.2.1" {
+		t.Fatalf("replaced daemon binary mismatch: err=%v content=%q", err, string(gotDaemonBytes))
+	}
+
+	// 6. ActionRegistry app.check_updates opens Settings -> About and checks all connected hosts.
+	if err := app.vim.Registry().Execute(actionAppCheckUpdates, nil); err != nil {
+		t.Fatalf("Execute(%s): %v", actionAppCheckUpdates, err)
+	}
+	waitOfficeCond(t, tt, 3*time.Second, func() bool {
+		return app.settingsOpen &&
+			app.settingsPage == settingsPageAbout &&
+			!app.desktopUpdate.checkingAll &&
+			tt.HasText("Found desktop update v0.2.1 on home-server.")
+	}, "ActionRegistry app.check_updates Settings About feedback")
+
+	// 7. Dev-build guard renders guidance and prevents overwrite.
+	devTarget := updater.InstallTarget{
+		AppPath:       appBinPath,
+		InstallDir:    installDir,
+		DaemonPath:    daemonBinPath,
+		IsDevBuild:    true,
+		Writable:      true,
+		BlockedReason: updater.BlockedReasonDevBuild,
+	}
+	app.desktopUpdate.installTargetOverride = &devTarget
+	app.notifySettings()
+	tt.Frame()
+	if !tt.HasText("Development build detected") {
+		t.Fatalf("expected dev build hint in Settings -> About; texts=%v", tt.Texts())
+	}
 
 	app.closeSettings()
 	tt.Frame()

@@ -69,8 +69,6 @@ func (app *App) localizedSidebarGroupMode(mode client.SidebarGroupMode) string {
 		return m.SidebarViewAttention()
 	case client.SidebarGroupStatus:
 		return m.SidebarViewStatus()
-	case client.SidebarGroupHost:
-		return m.SidebarViewHost()
 	case client.SidebarGroupHarness:
 		return m.SidebarViewHarness()
 	case client.SidebarGroupRecent:
@@ -488,6 +486,9 @@ func (app *App) collectSidebarMatchedThreads() []*threadItem {
 	q := strings.ToLower(strings.TrimSpace(ensureString(&app.sidebarQuery).Peek()))
 	var matched []*threadItem
 	for _, pg := range app.projects {
+		if pg == nil || !app.matchesSidebarHostFilter(pg.HostID) {
+			continue
+		}
 		for _, th := range pg.Threads {
 			if th == nil || th.Ephemeral {
 				continue
@@ -559,127 +560,164 @@ func (app *App) buildStatusGroups(threads []*threadItem, sortOrder client.Sideba
 	return groups
 }
 
+func normalizeSidebarHostID(raw string) string {
+	hid := strings.TrimSpace(raw)
+	if hid == "" {
+		return "host-local"
+	}
+	return hid
+}
+
+func formatHostTransportBadge(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	switch strings.ToLower(trimmed) {
+	case string(protocol.TransportLocal):
+		return "local"
+	case string(protocol.TransportSSH):
+		return "SSH"
+	case string(protocol.TransportRelay), "relay(e2ee)":
+		return "Relay(E2EE)"
+	case string(protocol.TransportWSS):
+		return "WSS"
+	default:
+		return trimmed
+	}
+}
+
 func hostTransportLabel(hs client.HostState) string {
 	mode := hs.ActiveMode
 	if mode == "" {
 		mode = hs.Host.Mode
 	}
-	switch mode {
-	case protocol.TransportLocal:
-		return "local"
-	case protocol.TransportSSH:
-		return "SSH"
-	case protocol.TransportRelay:
-		return "Relay(E2EE)"
-	case protocol.TransportWSS:
-		return "WSS"
-	default:
-		if strings.TrimSpace(string(mode)) != "" {
-			return string(mode)
-		}
-		return ""
-	}
+	return formatHostTransportBadge(string(mode))
 }
 
-func (app *App) resolveHostGroupMeta(th *threadItem) (key, title, badge string, isLocal bool) {
-	m := app.msgs()
-	if hs, ok := app.hostStateForID(th.HostID); ok {
-		isLocal = hs.Host.Mode == protocol.TransportLocal
-		key = strings.TrimSpace(hs.Host.ID)
-		if key == "" {
-			key = "host-local"
+func (app *App) sidebarHostScopeEntries() []client.SidebarHostScopeEntry {
+	byID := make(map[string]*client.SidebarHostScopeEntry, max(len(app.hosts), len(app.projects)))
+	ensure := func(rawID string) *client.SidebarHostScopeEntry {
+		hid := normalizeSidebarHostID(rawID)
+		if e, ok := byID[hid]; ok {
+			return e
 		}
-		if isLocal {
-			title = m.SidebarHostLocal()
-			if name := strings.TrimSpace(hs.Host.Name); name != "" && !strings.EqualFold(name, "local") && !strings.EqualFold(name, "localhost") {
-				title = name
+		e := &client.SidebarHostScopeEntry{
+			HostID:  hid,
+			Name:    hid,
+			IsLocal: client.IsLocalHostIdentity(hid, hid, ""),
+		}
+		byID[hid] = e
+		return e
+	}
+
+	fromHosts := make(map[string]bool, len(app.hosts))
+	for _, hs := range app.hosts {
+		hid := strings.TrimSpace(hs.Host.ID)
+		if hid == "" {
+			continue
+		}
+		fromHosts[hid] = true
+		e := ensure(hid)
+		if name := strings.TrimSpace(hs.Host.Name); name != "" {
+			e.Name = name
+		}
+		tr := strings.TrimSpace(string(hs.ActiveMode))
+		if tr == "" {
+			tr = strings.TrimSpace(string(hs.Host.Mode))
+		}
+		e.IsLocal = client.IsLocalHostIdentity(hid, e.Name, tr)
+		if tr != "" {
+			e.Transport = formatHostTransportBadge(tr)
+		} else if e.IsLocal {
+			e.Transport = "local"
+		}
+		e.Connected = hs.Phase == client.PhaseLive || hs.Host.Connected
+	}
+
+	seenProj := make(map[string]bool, len(app.projects))
+	for _, pg := range app.projects {
+		if pg == nil {
+			continue
+		}
+		if pid := strings.TrimSpace(pg.ID); pid != "" {
+			if seenProj[pid] {
+				continue
 			}
-			badge = "local"
-			return key, title, badge, true
+			seenProj[pid] = true
 		}
-		title = strings.TrimSpace(hs.Host.Name)
-		if title == "" {
-			title = key
-		}
-		badge = hostTransportLabel(hs)
-		return key, title, badge, false
-	}
-
-	capsule := strings.TrimSpace(th.HostCapsule)
-	hostID := strings.TrimSpace(th.HostID)
-	if hostID == "host-local" || strings.EqualFold(capsule, "local") || (hostID == "" && capsule == "") {
-		if hostID == "" {
-			hostID = "host-local"
-		}
-		return hostID, m.SidebarHostLocal(), "local", true
-	}
-
-	key = hostID
-	if key == "" {
-		key = capsule
-	}
-	if name, transport, ok := strings.Cut(capsule, "·"); ok {
-		title = strings.TrimSpace(name)
-		badge = strings.TrimSpace(transport)
-		if title == "" {
-			title = key
-		}
-		return key, title, badge, false
-	}
-	if capsule != "" {
-		return key, capsule, "", false
-	}
-	return key, key, "", false
-}
-
-func (app *App) buildHostGroups(threads []*threadItem, sortOrder client.SidebarSortOrder) []sidebarThreadGroup {
-	pinnedGrp, unpinned := app.buildPinnedGroup(threads, sortOrder)
-	byKey := make(map[string]*sidebarThreadGroup)
-	orderKeys := make([]string, 0, 4)
-
-	for _, th := range unpinned {
-		key, title, badge, isLocal := app.resolveHostGroupMeta(th)
-		g, ok := byKey[key]
-		if !ok {
-			g = &sidebarThreadGroup{
-				Key:         key,
-				CollapseKey: "host:" + key,
-				Title:       title,
-				Badge:       badge,
-				IsLocalHost: isLocal,
+		hid := normalizeSidebarHostID(pg.HostID)
+		e := ensure(hid)
+		if !fromHosts[hid] {
+			capsule := strings.TrimSpace(pg.HostCapsule)
+			if client.IsLocalHostIdentity(hid, "", "") || strings.EqualFold(capsule, "local") || (strings.TrimSpace(pg.HostID) == "" && capsule == "") {
+				e.Name = "local"
+				e.Transport = "local"
+				e.IsLocal = true
+			} else if name, transport, ok := strings.Cut(capsule, "·"); ok {
+				if n := strings.TrimSpace(name); n != "" {
+					e.Name = n
+				}
+				if tr := strings.TrimSpace(transport); tr != "" {
+					e.Transport = formatHostTransportBadge(tr)
+				}
+				e.IsLocal = client.IsLocalHostIdentity(hid, e.Name, e.Transport)
+			} else if capsule != "" {
+				e.Name = capsule
+				e.IsLocal = client.IsLocalHostIdentity(hid, e.Name, e.Transport)
 			}
-			byKey[key] = g
-			orderKeys = append(orderKeys, key)
 		}
-		g.Threads = append(g.Threads, th)
+		e.ProjectCount++
+		for _, th := range pg.Threads {
+			if th == nil || th.Ephemeral {
+				continue
+			}
+			e.SessionCount++
+		}
 	}
 
-	groups := make([]sidebarThreadGroup, 0, len(orderKeys))
-	for _, k := range orderKeys {
-		g := byKey[k]
-		sortThreadsByOrder(g.Threads, sortOrder)
-		g.Threads = orderThreadsWithChildren(g.Threads)
-		groups = append(groups, *g)
+	out := make([]client.SidebarHostScopeEntry, 0, len(byID))
+	for _, e := range byID {
+		out = append(out, *e)
 	}
-
-	sort.SliceStable(groups, func(i, j int) bool {
-		if groups[i].IsLocalHost != groups[j].IsLocalHost {
-			return groups[i].IsLocalHost
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].IsLocal != out[j].IsLocal {
+			return out[i].IsLocal
 		}
-		ti := strings.ToLower(groups[i].Title)
-		tj := strings.ToLower(groups[j].Title)
-		if ti != tj {
-			return ti < tj
+		ni := strings.ToLower(strings.TrimSpace(out[i].Name))
+		nj := strings.ToLower(strings.TrimSpace(out[j].Name))
+		if ni != nj {
+			return ni < nj
 		}
-		return groups[i].Key < groups[j].Key
+		return out[i].HostID < out[j].HostID
 	})
-	if pinnedGrp != nil {
-		out := make([]sidebarThreadGroup, 0, len(groups)+1)
-		out = append(out, *pinnedGrp)
-		out = append(out, groups...)
-		return out
+	return out
+}
+
+func (app *App) effectiveSidebarHostFilter() string {
+	return client.NormalizeSidebarHostFilter(app.sidebarHostFilter, app.sidebarHostScopeEntries())
+}
+
+func (app *App) matchesSidebarHostFilter(hostID string) bool {
+	eff := app.effectiveSidebarHostFilter()
+	if eff == "" {
+		return true
 	}
-	return groups
+	return normalizeSidebarHostID(hostID) == eff
+}
+
+func (app *App) localizedHostDisplayName(entry client.SidebarHostScopeEntry) string {
+	name := strings.TrimSpace(entry.Name)
+	if entry.IsLocal && (name == "" ||
+		strings.EqualFold(name, "local") ||
+		strings.EqualFold(name, "localhost") ||
+		name == "host-local") {
+		return app.msgs().SidebarHostLocal()
+	}
+	if name != "" {
+		return name
+	}
+	return entry.HostID
 }
 
 func (app *App) buildHarnessGroups(threads []*threadItem, sortOrder client.SidebarSortOrder) []sidebarThreadGroup {
@@ -751,13 +789,11 @@ func (app *App) buildSidebarGroupsForMode(mode client.SidebarGroupMode) []sideba
 		return nil
 	}
 	sortOrder := client.NormalizeSidebarSortOrder(app.sidebarSort)
-	switch mode {
+	switch client.NormalizeSidebarGroupMode(string(mode)) {
 	case client.SidebarGroupProjects:
 		return app.buildProjectGroups(allMatched, sortOrder)
 	case client.SidebarGroupStatus:
 		return app.buildStatusGroups(allMatched, sortOrder)
-	case client.SidebarGroupHost:
-		return app.buildHostGroups(allMatched, sortOrder)
 	case client.SidebarGroupHarness:
 		return app.buildHarnessGroups(allMatched, sortOrder)
 	default:

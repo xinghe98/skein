@@ -499,6 +499,22 @@ func (t *bindingTable) lookup(mode Mode, activeCtx Context, seq string) (compile
 	return compiledBinding{}, false
 }
 
+func (t *bindingTable) lookupExact(mode Mode, ctx Context, seq string) (compiledBinding, bool) {
+	if t == nil || seq == "" {
+		return compiledBinding{}, false
+	}
+	if ctx == "" {
+		ctx = CtxGlobal
+	}
+	if entry, exists := t.entries[bindingKey{mode: mode, context: ctx, seq: seq}]; exists {
+		if entry.unbound {
+			return compiledBinding{}, false
+		}
+		return entry, true
+	}
+	return compiledBinding{}, false
+}
+
 func (t *bindingTable) isPrefix(mode Mode, activeCtx Context, prefixSeq string) bool {
 	if t == nil || prefixSeq == "" {
 		return false
@@ -1644,6 +1660,53 @@ func (e *Engine) resolveCandidate(mode Mode, ctx Context, seq string) (string, c
 	return seq, entry, exactOK, prefixOK
 }
 
+func (e *Engine) lookupExactCandidate(mode Mode, ctx Context, chord KeyChord) (compiledBinding, bool) {
+	if e.activeTable == nil || chord == "" {
+		return compiledBinding{}, false
+	}
+	tokens := normalizeChordTokens(splitChordSequence(string(chord)), e.leader)
+	if len(tokens) == 0 {
+		return compiledBinding{}, false
+	}
+	norm := strings.Join(tokens, "")
+	if entry, ok := e.activeTable.lookupExact(mode, ctx, norm); ok {
+		return entry, true
+	}
+	if e.ctrlCmdFallback {
+		if alt, ok := ctrlToCmdSeq(norm); ok {
+			if altEntry, altOK := e.activeTable.lookupExact(mode, ctx, alt); altOK {
+				return altEntry, true
+			}
+		}
+	}
+	return compiledBinding{}, false
+}
+
+// LookupInContext resolves a single KeyChord strictly within (mode, ctx) without
+// falling back to CtxGlobal and without mutating Engine's mode, context, or
+// pending chord state. Useful for transient overlays such as CtxCompletion.
+func (e *Engine) LookupInContext(mode Mode, ctx Context, chord KeyChord) (EffectiveBinding, bool) {
+	entry, ok := e.lookupExactCandidate(mode, ctx, chord)
+	if !ok {
+		return EffectiveBinding{}, false
+	}
+	return e.compiledToEffective(entry), true
+}
+
+// DispatchInContext resolves and executes a single KeyChord strictly within
+// (mode, ctx) without falling back to CtxGlobal and without mutating Engine's
+// active mode, context, or pending chord state.
+func (e *Engine) DispatchInContext(now time.Time, mode Mode, ctx Context, chord KeyChord) (actionID string, handled bool) {
+	e.lastErr = nil
+	entry, ok := e.lookupExactCandidate(mode, ctx, chord)
+	if !ok {
+		return "", false
+	}
+	act, err := e.executeCompiledBindingInContext(now, mode, ctx, entry, 0, 0)
+	e.lastErr = err
+	return act, true
+}
+
 func chordToInsertLiteral(normChord string) (string, bool) {
 	if normChord == "<Space>" {
 		return " ", true
@@ -1776,6 +1839,10 @@ func (e *Engine) Dispatch(now time.Time, chord KeyChord) (actionID string, handl
 }
 
 func (e *Engine) executeCompiledBinding(now time.Time, entry compiledBinding, pendingCount int, depth int) (string, error) {
+	return e.executeCompiledBindingInContext(now, e.mode, e.context, entry, pendingCount, depth)
+}
+
+func (e *Engine) executeCompiledBindingInContext(now time.Time, execMode Mode, execCtx Context, entry compiledBinding, pendingCount int, depth int) (string, error) {
 	if depth > maxRemapDepth {
 		e.SetDiagnostics([]Diagnostic{{
 			File:    defaultIfEmpty(entry.meta.file, "keymap.toml"),
@@ -1788,7 +1855,7 @@ func (e *Engine) executeCompiledBinding(now time.Time, entry compiledBinding, pe
 	}
 
 	if entry.rhs != "" {
-		return e.feedRHSSequence(now, entry.rhsTokens, pendingCount, !entry.remap, depth+1, entry.meta)
+		return e.feedRHSSequenceInContext(now, execMode, execCtx, entry.rhsTokens, pendingCount, !entry.remap, depth+1, entry.meta)
 	}
 
 	effectiveCount := 1
@@ -1837,7 +1904,7 @@ func (e *Engine) executeCompiledBinding(now time.Time, entry compiledBinding, pe
 	return "", nil
 }
 
-func (e *Engine) feedRHSSequence(now time.Time, tokens []string, outerCount int, useBaseTable bool, depth int, meta sourceMeta) (string, error) {
+func (e *Engine) feedRHSSequenceInContext(now time.Time, execMode Mode, execCtx Context, tokens []string, outerCount int, useBaseTable bool, depth int, meta sourceMeta) (string, error) {
 	if depth > maxRemapDepth {
 		e.SetDiagnostics([]Diagnostic{{
 			File:    defaultIfEmpty(meta.file, "keymap.toml"),
@@ -1859,7 +1926,7 @@ func (e *Engine) feedRHSSequence(now time.Time, tokens []string, outerCount int,
 	innerCount := 0
 
 	for _, tok := range tokens {
-		if isCountCapableMode(e.mode) && seqBuf == "" {
+		if isCountCapableMode(execMode) && seqBuf == "" {
 			if len(tok) == 1 && tok[0] >= '1' && tok[0] <= '9' {
 				innerCount = accumulateCount(innerCount, int(tok[0]-'0'))
 				continue
@@ -1871,12 +1938,12 @@ func (e *Engine) feedRHSSequence(now time.Time, tokens []string, outerCount int,
 		}
 
 		cand := seqBuf + tok
-		if target, ok := table.lookup(e.mode, e.context, cand); ok {
+		if target, ok := table.lookup(execMode, execCtx, cand); ok {
 			combined := combineCounts(outerCount, innerCount)
 			outerCount = 0
 			innerCount = 0
 			seqBuf = ""
-			act, err := e.executeCompiledBinding(now, target, combined, depth)
+			act, err := e.executeCompiledBindingInContext(now, execMode, execCtx, target, combined, depth)
 			if act != "" {
 				lastAction = act
 			}
@@ -1885,7 +1952,7 @@ func (e *Engine) feedRHSSequence(now time.Time, tokens []string, outerCount int,
 			}
 			continue
 		}
-		if table.isPrefix(e.mode, e.context, cand) {
+		if table.isPrefix(execMode, execCtx, cand) {
 			seqBuf = cand
 			continue
 		}

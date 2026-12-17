@@ -8,17 +8,20 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-// SidebarGroupMode defines the canonical 6-mode session classification
-// modes shared across desktop and mobile clients.
+// SidebarGroupMode defines the canonical 5-mode session classification
+// modes shared across desktop and mobile clients. Host scoping is elevated
+// above grouping as a top-level selector and host-partitioned project layer.
 type SidebarGroupMode string
 
 const (
-	SidebarGroupProjects  SidebarGroupMode = "projects"  // Default: collapsible project groups
+	SidebarGroupProjects  SidebarGroupMode = "projects"  // Default: collapsible project groups (partitioned by host when multi-host)
 	SidebarGroupAttention SidebarGroupMode = "attention" // Attention Inbox (active + Working/Settled shelves)
 	SidebarGroupStatus    SidebarGroupMode = "status"    // Needs You / Working / Settled buckets
-	SidebarGroupHost      SidebarGroupMode = "host"      // Grouped by host / environment
-	SidebarGroupHarness   SidebarGroupMode = "harness"   // Grouped by agent provider / harness
-	SidebarGroupRecent    SidebarGroupMode = "recent"    // Flat chronological list
+	// SidebarGroupHost is a deprecated legacy value kept only for config/command
+	// backward compatibility; NormalizeSidebarGroupMode upgrades it to SidebarGroupProjects.
+	SidebarGroupHost    SidebarGroupMode = "host"
+	SidebarGroupHarness SidebarGroupMode = "harness" // Grouped by agent provider / harness
+	SidebarGroupRecent  SidebarGroupMode = "recent"  // Flat chronological list
 )
 
 // SidebarSortOrder controls thread ordering within sidebar groups and flat lists
@@ -30,13 +33,13 @@ const (
 	SidebarSortCreated SidebarSortOrder = "created" // Stable creation order (CreatedAt desc)
 )
 
-// AllSidebarGroupModes returns all supported classification modes in canonical display order.
+// AllSidebarGroupModes returns all user-selectable classification modes in canonical display order.
+// Host is elevated above grouping and intentionally excluded as a peer mode.
 func AllSidebarGroupModes() []SidebarGroupMode {
 	return []SidebarGroupMode{
 		SidebarGroupProjects,
 		SidebarGroupAttention,
 		SidebarGroupStatus,
-		SidebarGroupHost,
 		SidebarGroupHarness,
 		SidebarGroupRecent,
 	}
@@ -50,7 +53,8 @@ func AllSidebarSortOrders() []SidebarSortOrder {
 	}
 }
 
-// IsValidSidebarGroupMode reports whether raw is a recognized classification mode.
+// IsValidSidebarGroupMode reports whether raw is a recognized classification mode
+// (including the legacy "host" alias so existing config.toml files load cleanly).
 func IsValidSidebarGroupMode(raw string) bool {
 	switch SidebarGroupMode(strings.ToLower(strings.TrimSpace(raw))) {
 	case SidebarGroupProjects,
@@ -65,9 +69,13 @@ func IsValidSidebarGroupMode(raw string) bool {
 	}
 }
 
-// NormalizeSidebarGroupMode returns a valid SidebarGroupMode, defaulting to projects.
+// NormalizeSidebarGroupMode returns a canonical SidebarGroupMode, upgrading the
+// deprecated peer "host" mode to "projects" (where host sits at the top layer).
 func NormalizeSidebarGroupMode(raw string) SidebarGroupMode {
 	mode := SidebarGroupMode(strings.ToLower(strings.TrimSpace(raw)))
+	if mode == SidebarGroupHost {
+		return SidebarGroupProjects
+	}
 	if IsValidSidebarGroupMode(string(mode)) {
 		return mode
 	}
@@ -886,6 +894,177 @@ func BuildSidebarTreeRows(nodes []SidebarTreeNode) []SidebarTreeRowMeta {
 			IsLastBranch:       isLast,
 		}
 	}
+	return out
+}
+
+// SidebarHostScopeEntry describes one host option in the top-level sidebar host
+// scope bar and host-partitioned project sections shared across desktop and mobile.
+type SidebarHostScopeEntry struct {
+	HostID       string `json:"host_id"`
+	Name         string `json:"name"`
+	Transport    string `json:"transport,omitempty"`
+	IsLocal      bool   `json:"is_local"`
+	Connected    bool   `json:"connected"`
+	ProjectCount int    `json:"project_count"`
+	SessionCount int    `json:"session_count"`
+}
+
+// IsLocalHostIdentity reports whether the given host metadata refers to the local workstation host.
+func IsLocalHostIdentity(hostID, hostName, transport string) bool {
+	t := strings.ToLower(strings.TrimSpace(transport))
+	if t == string(protocol.TransportLocal) {
+		return true
+	}
+	if t != "" {
+		return false
+	}
+	id := strings.TrimSpace(hostID)
+	name := strings.TrimSpace(hostName)
+	return id == "host-local" || id == "local" || strings.EqualFold(name, "local")
+}
+
+// BuildSidebarHostScopeEntries builds the canonical, deterministically ordered
+// list of hosts for top-level sidebar host scoping (local host first, then remote
+// hosts alphabetically by name, tie-breaking by host ID). Includes hosts with
+// zero projects so newly paired remote servers are immediately selectable.
+func BuildSidebarHostScopeEntries(snap StateSnapshot) []SidebarHostScopeEntry {
+	byID := make(map[string]*SidebarHostScopeEntry, len(snap.Hosts))
+	ensure := func(rawID string) *SidebarHostScopeEntry {
+		hid := strings.TrimSpace(rawID)
+		if hid == "" {
+			hid = "host-local"
+		}
+		if e, ok := byID[hid]; ok {
+			return e
+		}
+		e := &SidebarHostScopeEntry{
+			HostID:  hid,
+			Name:    hid,
+			IsLocal: IsLocalHostIdentity(hid, hid, ""),
+		}
+		byID[hid] = e
+		return e
+	}
+
+	for _, hs := range snap.Hosts {
+		hid := strings.TrimSpace(hs.Host.ID)
+		if hid == "" {
+			continue
+		}
+		e := ensure(hid)
+		if name := strings.TrimSpace(hs.Host.Name); name != "" {
+			e.Name = name
+		}
+		tr := strings.TrimSpace(string(hs.ActiveMode))
+		if tr == "" {
+			tr = strings.TrimSpace(string(hs.Host.Mode))
+		}
+		if tr != "" {
+			e.Transport = tr
+		}
+		e.IsLocal = IsLocalHostIdentity(hid, e.Name, e.Transport)
+		e.Connected = hs.Phase == PhaseLive || hs.Host.Connected
+	}
+
+	seenProj := make(map[string]bool, len(snap.Projects))
+	for _, p := range snap.Projects {
+		if strings.TrimSpace(p.ID) != "" {
+			if seenProj[p.ID] {
+				continue
+			}
+			seenProj[p.ID] = true
+		}
+		e := ensure(p.HostID)
+		e.ProjectCount++
+	}
+
+	for _, sess := range snap.Sessions {
+		if sess.Ephemeral || sess.Archived {
+			continue
+		}
+		e := ensure(sess.HostID)
+		e.SessionCount++
+	}
+
+	out := make([]SidebarHostScopeEntry, 0, len(byID))
+	for _, e := range byID {
+		out = append(out, *e)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].IsLocal != out[j].IsLocal {
+			return out[i].IsLocal
+		}
+		ni := strings.ToLower(strings.TrimSpace(out[i].Name))
+		nj := strings.ToLower(strings.TrimSpace(out[j].Name))
+		if ni != nj {
+			return ni < nj
+		}
+		return out[i].HostID < out[j].HostID
+	})
+	return out
+}
+
+// NormalizeSidebarHostFilter validates the active host filter against available
+// host entries. Returns "" (All Hosts) when fewer than 2 hosts exist or the
+// previously selected host is no longer present.
+func NormalizeSidebarHostFilter(hostID string, entries []SidebarHostScopeEntry) string {
+	trimmed := strings.TrimSpace(hostID)
+	if trimmed == "" || len(entries) < 2 {
+		return ""
+	}
+	for _, e := range entries {
+		if strings.TrimSpace(e.HostID) == trimmed {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+// FilterSnapshotByHost returns a StateSnapshot scoped to hostID, or snap untouched
+// when hostID is empty (All Hosts).
+func FilterSnapshotByHost(snap StateSnapshot, hostID string) StateSnapshot {
+	target := strings.TrimSpace(hostID)
+	if target == "" {
+		return snap
+	}
+	matchesHost := func(raw string) bool {
+		hid := strings.TrimSpace(raw)
+		if hid == "" {
+			hid = "host-local"
+		}
+		return hid == target
+	}
+
+	hosts := make([]HostState, 0, 1)
+	for _, hs := range snap.Hosts {
+		if matchesHost(hs.Host.ID) {
+			hosts = append(hosts, hs)
+		}
+	}
+	projects := make([]protocol.Project, 0, len(snap.Projects))
+	for _, p := range snap.Projects {
+		if matchesHost(p.HostID) {
+			projects = append(projects, p)
+		}
+	}
+	sessions := make(map[string]protocol.Session, len(snap.Sessions))
+	for k, s := range snap.Sessions {
+		if matchesHost(s.HostID) {
+			sessions[k] = s
+		}
+	}
+	approvals := make(map[string][]protocol.ApprovalRequest, len(snap.Approvals))
+	for sid, list := range snap.Approvals {
+		if _, ok := sessions[sid]; ok {
+			approvals[sid] = list
+		}
+	}
+
+	out := snap
+	out.Hosts = hosts
+	out.Projects = projects
+	out.Sessions = sessions
+	out.Approvals = approvals
 	return out
 }
 

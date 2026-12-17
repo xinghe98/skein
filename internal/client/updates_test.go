@@ -700,3 +700,145 @@ func TestDownloadAppUpdateStreamingCacheVerifyCancelAndCleanup(t *testing.T) {
 		t.Fatal("expected zero chunk calls on mismatched releaseID")
 	}
 }
+
+func TestSelectBestAppUpdateMultiHostAndTargetFiltering(t *testing.T) {
+	t1 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(10 * time.Minute)
+
+	hosts := []client.HostState{
+		{
+			Host:       protocol.HostInfo{ID: "local", Name: "Workstation", Connected: true},
+			Phase:      client.PhaseLive,
+			UpdatesDir: `C:\Users\dev\.skein\updates`,
+			HostedUpdates: []protocol.AppUpdateRelease{
+				{
+					Target:      protocol.UpdateTargetAndroid,
+					ReleaseID:   "android-999",
+					VersionName: "9.9.9",
+					VersionCode: 999,
+					BuiltAt:     t2,
+				},
+				{
+					Target:      protocol.UpdateTargetDesktopWindowsAMD64,
+					ReleaseID:   "win-0.1.4-100",
+					VersionName: "0.1.4",
+					VersionCode: 100,
+					BuiltAt:     t1,
+				},
+			},
+		},
+		{
+			Host:       protocol.HostInfo{ID: "host-lan", Name: "home-server", Connected: true},
+			Phase:      client.PhaseLive,
+			UpdatesDir: "/home/lcg/.skein/updates",
+			HostedUpdates: []protocol.AppUpdateRelease{
+				{
+					Target:      protocol.UpdateTargetDesktopDarwinARM64,
+					ReleaseID:   "mac-0.2.0-500",
+					VersionName: "0.2.0",
+					VersionCode: 500,
+					BuiltAt:     t2,
+				},
+				{
+					Target:      protocol.UpdateTargetDesktopWindowsAMD64,
+					ReleaseID:   "win-0.1.5-200",
+					VersionName: "0.1.5",
+					VersionCode: 200,
+					BuiltAt:     t2,
+				},
+			},
+		},
+	}
+
+	cand, ok := client.SelectBestAppUpdate(hosts, protocol.UpdateTargetDesktopWindowsAMD64, 50, "0.1.3")
+	if !ok {
+		t.Fatal("expected desktop-windows-amd64 update candidate")
+	}
+	if cand.HostID != "host-lan" || cand.HostName != "home-server" || cand.Release.ReleaseID != "win-0.1.5-200" {
+		t.Fatalf("unexpected best desktop candidate: %+v", cand)
+	}
+
+	// Same versionCode -> not newer.
+	if _, ok := client.SelectBestAppUpdate(hosts, protocol.UpdateTargetDesktopWindowsAMD64, 200, "0.1.5"); ok {
+		t.Fatal("expected up-to-date desktop build to have no update")
+	}
+
+	// Build with currentVersionCode == 0 falls back to semver comparison.
+	candSemver, ok := client.SelectBestAppUpdate(hosts, protocol.UpdateTargetDesktopDarwinARM64, 0, "0.1.3")
+	if !ok || candSemver.Release.ReleaseID != "mac-0.2.0-500" {
+		t.Fatalf("expected semver fallback candidate for darwin/arm64, got ok=%v cand=%+v", ok, candSemver)
+	}
+	if _, ok := client.SelectBestAppUpdate(hosts, protocol.UpdateTargetDesktopDarwinARM64, 0, "0.2.0"); ok {
+		t.Fatal("expected equal semver not to be newer")
+	}
+}
+
+func TestDownloadAppUpdateCleansStaleDesktopArchives(t *testing.T) {
+	payload := []byte("PK\x03\x04fake-desktop-zip-payload-for-cleanup-test")
+	rel := makeSyntheticRelease(
+		protocol.UpdateTargetDesktopWindowsAMD64,
+		"desktop-windows-amd64-release-200",
+		"0.1.4",
+		200,
+		"skein-desktop-windows-amd64-0.1.4-200.zip",
+		payload,
+	)
+
+	const (
+		hostID = "host-desktop-upd"
+		token  = "desktop-upd-token"
+	)
+	mock := newUpdateMockServer(token, "/srv/skein/updates")
+	mock.setRelease(rel, payload)
+	wsURL := mock.startHTTP(t)
+
+	pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      hostID,
+		Name:    "home-server",
+		Mode:    protocol.TransportLocal,
+		Address: wsURL,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := pool.ConnectHost(ctx, hostID); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	dir := t.TempDir()
+	staleFiles := []string{
+		"skein-desktop-windows-amd64-0.1.3-100.zip",
+		"skein-desktop-linux-amd64-0.1.3-100.tar.gz",
+		"skein-android-release-0.1.3-100.apk",
+		"old-download.part",
+	}
+	unrelated := "notes.txt"
+	for _, name := range append([]string{unrelated}, staleFiles...) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	st, err := pool.DownloadAppUpdate(ctx, hostID, protocol.UpdateTargetDesktopWindowsAMD64, rel.ReleaseID, dir, nil)
+	if err != nil {
+		t.Fatalf("DownloadAppUpdate: %v", err)
+	}
+	if st.Phase != protocol.UpdateDownloadPhaseReady {
+		t.Fatalf("expected ready phase, got %+v", st)
+	}
+	if _, err := os.Stat(st.LocalPath); err != nil {
+		t.Fatalf("expected downloaded archive to remain: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, unrelated)); err != nil {
+		t.Fatalf("expected unrelated file to remain: %v", err)
+	}
+	for _, stale := range staleFiles {
+		if _, err := os.Stat(filepath.Join(dir, stale)); !os.IsNotExist(err) {
+			t.Fatalf("expected stale archive %q removed, stat err=%v", stale, err)
+		}
+	}
+}

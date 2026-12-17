@@ -54,6 +54,16 @@ func BuiltinPresetRules(p Preset) []BindingRule {
 		{Mode: ModeInsert, Context: CtxComposer, Sequence: "<C-[>", ActionID: ActionModeNormal, Description: "Normal mode"},
 		{Mode: ModeInsert, Context: CtxGlobal, Sequence: "<C-[>", ActionID: ActionModeNormal, Description: "Normal mode"},
 
+		// Composer @ / / completion popup bindings (never hardcoded in UI widgets)
+		{Mode: ModeInsert, Context: CtxCompletion, Sequence: "<Tab>", ActionID: ActionCompletionNext, Description: "Next completion item"},
+		{Mode: ModeInsert, Context: CtxCompletion, Sequence: "<S-Tab>", ActionID: ActionCompletionPrev, Description: "Previous completion item"},
+		{Mode: ModeInsert, Context: CtxCompletion, Sequence: "<Down>", ActionID: ActionCompletionNext, Description: "Next completion item"},
+		{Mode: ModeInsert, Context: CtxCompletion, Sequence: "<Up>", ActionID: ActionCompletionPrev, Description: "Previous completion item"},
+		{Mode: ModeInsert, Context: CtxCompletion, Sequence: "<C-n>", ActionID: ActionCompletionNext, Description: "Next completion item"},
+		{Mode: ModeInsert, Context: CtxCompletion, Sequence: "<C-p>", ActionID: ActionCompletionPrev, Description: "Previous completion item"},
+		{Mode: ModeInsert, Context: CtxCompletion, Sequence: "<Enter>", ActionID: ActionCompletionAccept, Description: "Accept completion item"},
+		{Mode: ModeInsert, Context: CtxCompletion, Sequence: "<C-e>", ActionID: ActionCompletionDismiss, Description: "Dismiss completion menu"},
+
 		// Active turn control
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>tx", ActionID: ActionTurnStop, Description: "Stop active turn"},
 

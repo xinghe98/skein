@@ -755,7 +755,11 @@ enum class SkeinStringKey(val id: String) {
     SIDEBAR_GROUP_MENU_LABEL("sidebar_group_menu_label"),
     SIDEBAR_HARNESS_STACK_CD("sidebar_harness_stack_cd"),
     SIDEBAR_HARNESS_UNKNOWN("sidebar_harness_unknown"),
+    SIDEBAR_HOST_EMPTY_PROJECTS("sidebar_host_empty_projects"),
     SIDEBAR_HOST_LOCAL("sidebar_host_local"),
+    SIDEBAR_HOST_OPEN_PROJECT("sidebar_host_open_project"),
+    SIDEBAR_HOST_SCOPE_ALL("sidebar_host_scope_all"),
+    SIDEBAR_HOST_SCOPE_LABEL("sidebar_host_scope_label"),
     SIDEBAR_JUMP_NEEDS_YOU("sidebar_jump_needs_you"),
     SIDEBAR_LAST_TURN_HARNESS_CD("sidebar_last_turn_harness_cd"),
     SIDEBAR_NEEDS_YOU_COUNT("sidebar_needs_you_count"),
@@ -1871,7 +1875,11 @@ object SkeinStr {
     const val sidebar_group_menu_label: String = "sidebar_group_menu_label"
     const val sidebar_harness_stack_cd: String = "sidebar_harness_stack_cd"
     const val sidebar_harness_unknown: String = "sidebar_harness_unknown"
+    const val sidebar_host_empty_projects: String = "sidebar_host_empty_projects"
     const val sidebar_host_local: String = "sidebar_host_local"
+    const val sidebar_host_open_project: String = "sidebar_host_open_project"
+    const val sidebar_host_scope_all: String = "sidebar_host_scope_all"
+    const val sidebar_host_scope_label: String = "sidebar_host_scope_label"
     const val sidebar_jump_needs_you: String = "sidebar_jump_needs_you"
     const val sidebar_last_turn_harness_cd: String = "sidebar_last_turn_harness_cd"
     const val sidebar_needs_you_count: String = "sidebar_needs_you_count"
@@ -2314,7 +2322,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1104) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1108) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -3025,7 +3033,7 @@ object SkeinStringCatalog {
         put("settings_section_projects", "Projects")
         put("settings_sidebar_sort_desc", "Order sessions within groups by last activity or creation time.")
         put("settings_sidebar_sort_label", "Default Thread Sort")
-        put("settings_sidebar_view_desc", "Group threads by project, attention, status, host, harness, or recent activity.")
+        put("settings_sidebar_view_desc", "Group threads by project, attention, status, harness, or recent activity.")
         put("settings_sidebar_view_label", "Default Threads View")
         put("settings_sound_master", "Enable Synthesized Cues")
         put("settings_sound_master_desc", "Play restrained synthesized chimes on turn completion, input requests, or errors.")
@@ -3066,7 +3074,11 @@ object SkeinStringCatalog {
         put("sidebar_group_menu_label", "Group & sort sessions")
         put("sidebar_harness_stack_cd", "Main: %1\$s · Also used: %2\$s")
         put("sidebar_harness_unknown", "Other")
+        put("sidebar_host_empty_projects", "No projects on this host yet")
         put("sidebar_host_local", "Local")
+        put("sidebar_host_open_project", "Open project on %1\$s")
+        put("sidebar_host_scope_all", "All Hosts")
+        put("sidebar_host_scope_label", "Filter by host")
         put("sidebar_jump_needs_you", "Next Needs You")
         put("sidebar_last_turn_harness_cd", "Last turn: %1\$s")
         put("sidebar_needs_you_count", "%1\$d needs you")
@@ -3421,7 +3433,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1104) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1108) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -4132,7 +4144,7 @@ object SkeinStringCatalog {
         put("settings_section_projects", "项目")
         put("settings_sidebar_sort_desc", "控制分组内会话按最近更新时间或创建时间排序。")
         put("settings_sidebar_sort_label", "默认会话排序")
-        put("settings_sidebar_view_desc", "按项目、注意力、状态、主机、引擎或最近活动分组显示会话。")
+        put("settings_sidebar_view_desc", "按项目、注意力、状态、引擎或最近活动分组显示会话。")
         put("settings_sidebar_view_label", "默认会话视图")
         put("settings_sound_master", "启用合成提示音")
         put("settings_sound_master_desc", "在任务完成、需要确认或报错时播放克制的合成提示音。")
@@ -4173,7 +4185,11 @@ object SkeinStringCatalog {
         put("sidebar_group_menu_label", "会话分组与排序")
         put("sidebar_harness_stack_cd", "主会话：%1\$s · 其他：%2\$s")
         put("sidebar_harness_unknown", "其他")
+        put("sidebar_host_empty_projects", "该主机暂无项目")
         put("sidebar_host_local", "本机")
+        put("sidebar_host_open_project", "在 %1\$s 打开项目")
+        put("sidebar_host_scope_all", "全部主机")
+        put("sidebar_host_scope_label", "按主机筛选")
         put("sidebar_jump_needs_you", "下一待办")
         put("sidebar_last_turn_harness_cd", "上一轮：%1\$s")
         put("sidebar_needs_you_count", "%1\$d 项需要你")

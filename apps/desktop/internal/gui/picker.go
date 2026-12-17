@@ -710,8 +710,10 @@ func (app *App) localizedContextName(ctx vim.Context) string {
 	switch ctx {
 	case "", vim.CtxChat, vim.CtxTimeline:
 		return m.CtxNameTimeline()
-	case vim.CtxComposer, vim.CtxCompletion:
+	case vim.CtxComposer:
 		return m.CtxNameComposer()
+	case vim.CtxCompletion:
+		return m.CtxNameCompletion()
 	case vim.CtxSidebar:
 		return m.CtxNameSidebar()
 	case vim.CtxDiff:
@@ -821,6 +823,14 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescComposerSubmit()
 	case vim.ActionComposerNewline:
 		return m.ActionDescComposerNewline()
+	case vim.ActionCompletionNext:
+		return m.ActionDescCompletionNext()
+	case vim.ActionCompletionPrev:
+		return m.ActionDescCompletionPrev()
+	case vim.ActionCompletionAccept:
+		return m.ActionDescCompletionAccept()
+	case vim.ActionCompletionDismiss:
+		return m.ActionDescCompletionDismiss()
 	case vim.ActionFlashStart:
 		return m.ActionDescFlashStart()
 	case vim.ActionWhichKeyShow:
@@ -858,6 +868,8 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescUsageOpen()
 	case actionArchivedOpen:
 		return m.ArchivedSessionsTitle()
+	case actionAppCheckUpdates:
+		return m.ActionAppCheckUpdates()
 	case actionOpenInEditor:
 		return m.ActionDescOpenEditor()
 	case actionSwitchHarness:

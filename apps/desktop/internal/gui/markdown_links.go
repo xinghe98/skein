@@ -1442,7 +1442,7 @@ func (app *App) buildMarkdownLinkPreview(dest string) func(tip ui.Element) {
 			s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: spec.Tokens.ComposerShadow}),
 		)
 		ui.Text(label).Style(
-			s.Font("monospace"),
+			s.Font(platformCodeFont()),
 			s.FontSize(11),
 			s.TextColor(s.Palette.TextMuted),
 		)

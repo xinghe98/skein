@@ -428,13 +428,29 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 				})
 			})
 
+		// 2.5. Top-Level Host Scope Bar (auto-displayed only when >= 2 hosts exist)
+		ui.Show(func() bool {
+			app.sidebarRev.Get()
+			app.shellRev.Get()
+			return len(app.sidebarHostScopeEntries()) >= 2
+		}, func() {
+			app.renderSidebarHostScopeBar(isCompact)
+		})
+
 		// 3. Quiet Section Header (Projects) + Group/Sort Popover Trigger
 		ui.Row().Key("sidebar-section-bar").
 			Style(
 				s.Width(s.Fill),
 				s.Align(s.Center),
-				s.Padding(SpaceSnug, Space2, Space1, Space3),
 				s.Gap(Space1),
+				s.Dynamic(func() s.Attr {
+					app.sidebarRev.Get()
+					app.shellRev.Get()
+					if len(app.sidebarHostScopeEntries()) >= 2 {
+						return s.Padding(SpaceHair, Space2, SpaceHair, Space3)
+					}
+					return s.Padding(SpaceSnug, Space2, Space1, Space3)
+				}),
 			).
 			Children(func() {
 				ui.Text(func() string {
@@ -476,27 +492,57 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 						Style(s.Padding(4, SpaceSnug), s.Radius(RadiusMD)).
 						OnClick(func() {
 							if !app.sessionCreateInFlight {
-								app.createNewThread(app.activeProjectIndex())
+								projIdx := app.activeProjectIndex()
+								if eff := app.effectiveSidebarHostFilter(); eff != "" {
+									if projIdx < 0 || projIdx >= len(app.projects) || app.projects[projIdx] == nil || !app.matchesSidebarHostFilter(app.projects[projIdx].HostID) {
+										for i, pg := range app.projects {
+											if pg != nil && app.matchesSidebarHostFilter(pg.HostID) {
+												projIdx = i
+												break
+											}
+										}
+									}
+								}
+								app.createNewThread(projIdx)
 							}
 						})
 				})
 		}
 
-		// 3. Main Scrollable Thread List (6 classification modes)
+		// 3. Main Scrollable Thread List (5 classification modes + top-level host scoping)
 		type sidebarStageKey struct {
-			emptyProjects bool
-			emptySearch   bool
-			viewMode      client.SidebarGroupMode
+			emptyProjects     bool
+			emptyHostProjects bool
+			emptySearch       bool
+			viewMode          client.SidebarGroupMode
+			hostFilter        string
+			multiHost         bool
 		}
 		ui.ScrollView().Key("sidebar-scroll").Style(s.Grow(1), s.Width(s.Fill), s.Padding(Space1, Space2)).Children(func() {
 			ui.DynamicOn(func() sidebarStageKey {
 				app.sidebarRev.Get()
 				app.shellRev.Get()
 				hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
+				entries := app.sidebarHostScopeEntries()
+				effHostFilter := client.NormalizeSidebarHostFilter(app.sidebarHostFilter, entries)
+				emptyHostProj := false
+				if len(app.projects) > 0 && effHostFilter != "" {
+					hasMatchingProj := false
+					for _, pg := range app.projects {
+						if pg != nil && normalizeSidebarHostID(pg.HostID) == effHostFilter {
+							hasMatchingProj = true
+							break
+						}
+					}
+					emptyHostProj = !hasMatchingProj
+				}
 				return sidebarStageKey{
-					emptyProjects: len(app.projects) == 0,
-					emptySearch:   hasQuery && len(app.flatThreads) == 0,
-					viewMode:      client.NormalizeSidebarGroupMode(app.sidebarView),
+					emptyProjects:     len(app.projects) == 0,
+					emptyHostProjects: emptyHostProj,
+					emptySearch:       hasQuery && len(app.flatThreads) == 0,
+					viewMode:          client.NormalizeSidebarGroupMode(app.sidebarView),
+					hostFilter:        effHostFilter,
+					multiHost:         len(entries) >= 2,
 				}
 			}, func(stage sidebarStageKey) {
 				if stage.emptyProjects {
@@ -530,10 +576,34 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 						})
 					return
 				}
+				if stage.emptyHostProjects {
+					targetHostID := stage.hostFilter
+					ui.Column().Key("sidebar-host-empty-projects").
+						Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(Space5, SpaceSnug), s.Gap(SpaceSnug)).
+						Children(func() {
+							ui.Text(func() string {
+								app.shellRev.Get()
+								return app.msgs().SidebarHostEmptyProjects()
+							}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+							ui.Button(func() string {
+								app.shellRev.Get()
+								return "+ " + app.msgs().EmptyLandingOpenBtn()
+							}).Key("btn-sidebar-host-empty-open").
+								KeepFocus().Style(s.Padding(5, SpaceSnug)).
+								OnClick(func() {
+									app.openProjectModalForHost(targetHostID)
+								})
+						})
+					return
+				}
 
 				gap := Space2
 				if stage.viewMode == client.SidebarGroupProjects {
-					gap = SpaceSnug
+					if stage.multiHost && stage.hostFilter == "" {
+						gap = Space1
+					} else {
+						gap = SpaceSnug
+					}
 				} else if stage.viewMode == client.SidebarGroupAttention || stage.viewMode == client.SidebarGroupRecent {
 					gap = Space1
 				}
@@ -555,39 +625,77 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 							}, func() {
 								app.renderSidebarCollapsibleGroupByKey(client.SidebarGroupProjects, client.SidebarGroupKindPinned, shortcutSlotsMemo)
 							})
-							ui.For(func() []string {
-								app.sidebarRev.Get()
-								app.shellRev.Get()
-								hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
-								ids := make([]string, 0, len(app.projects))
-								seen := make(map[string]bool, len(app.projects))
-								for _, pg := range app.projects {
-									if pg == nil || seen[pg.ID] {
-										continue
-									}
-									if hasQuery {
-										hasMatch := false
-										for _, th := range pg.Threads {
-											if th != nil && !th.Pinned && app.indexOfThread(th.ID) >= 0 {
-												hasMatch = true
-												break
+							if stage.multiHost && stage.hostFilter == "" {
+								ui.For(func() []string {
+									app.sidebarRev.Get()
+									app.shellRev.Get()
+									hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
+									entries := app.sidebarHostScopeEntries()
+									ids := make([]string, 0, len(entries))
+									for _, entry := range entries {
+										if hasQuery {
+											hasMatch := false
+											for _, pg := range app.projects {
+												if pg == nil || normalizeSidebarHostID(pg.HostID) != entry.HostID {
+													continue
+												}
+												for _, th := range pg.Threads {
+													if th != nil && !th.Pinned && app.indexOfThread(th.ID) >= 0 {
+														hasMatch = true
+														break
+													}
+												}
+												if hasMatch {
+													break
+												}
+											}
+											if !hasMatch {
+												continue
 											}
 										}
-										if !hasMatch {
+										ids = append(ids, entry.HostID)
+									}
+									return ids
+								}, func(id string) string {
+									return id
+								}, func(hostID string) {
+									app.renderSidebarHostProjectSection(hostID, shortcutSlotsMemo)
+								})
+							} else {
+								ui.For(func() []string {
+									app.sidebarRev.Get()
+									app.shellRev.Get()
+									hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
+									ids := make([]string, 0, len(app.projects))
+									seen := make(map[string]bool, len(app.projects))
+									for _, pg := range app.projects {
+										if pg == nil || seen[pg.ID] || !app.matchesSidebarHostFilter(pg.HostID) {
 											continue
 										}
+										if hasQuery {
+											hasMatch := false
+											for _, th := range pg.Threads {
+												if th != nil && !th.Pinned && app.indexOfThread(th.ID) >= 0 {
+													hasMatch = true
+													break
+												}
+											}
+											if !hasMatch {
+												continue
+											}
+										}
+										seen[pg.ID] = true
+										ids = append(ids, pg.ID)
 									}
-									seen[pg.ID] = true
-									ids = append(ids, pg.ID)
-								}
-								return ids
-							}, func(id string) string {
-								return id
-							}, func(projID string) {
-								app.renderProjectGroupByID(projID, shortcutSlotsMemo)
-							})
+									return ids
+								}, func(id string) string {
+									return id
+								}, func(projID string) {
+									app.renderProjectGroupByID(projID, shortcutSlotsMemo)
+								})
+							}
 
-						case client.SidebarGroupStatus, client.SidebarGroupHost, client.SidebarGroupHarness:
+						case client.SidebarGroupStatus, client.SidebarGroupHarness:
 							mode := stage.viewMode
 							ui.Show(func() bool {
 								app.sidebarRev.Get()
@@ -1043,6 +1151,567 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 
 				ui.Spacer()
 			})
+	})
+}
+
+func (app *App) renderSidebarHostScopeBar(_ func() bool) {
+	pillStyle := func(selectedFn func() bool) []s.Attr {
+		return []s.Attr{
+			s.NoShrink(true),
+			s.Height(20),
+			s.Padding(0, 5),
+			s.Gap(3),
+			s.Radius(RadiusPill),
+			s.Align(s.Center),
+			s.Cursor(s.CursorPointer),
+			s.BorderWidth(1),
+			transitionInteractiveColors().attr(),
+			s.Dynamic(func() s.Attr {
+				app.themeRev.Get()
+				app.shellRev.Get()
+				app.sidebarRev.Get()
+				spec := app.currentTheme()
+				rowHover, _ := app.effectiveSidebarRowStateBg(spec)
+				if selectedFn() {
+					return s.Of(
+						s.Background(spec.Tokens.MenuSelectedBg),
+						s.BorderColor(spec.UI.Accent.Alpha(0.38)),
+					)
+				}
+				return s.Of(
+					s.Background(spec.Transparent),
+					s.BorderColor(spec.Tokens.HairlineBorder),
+					s.Hover(s.Background(rowHover)),
+					s.Pressed(s.Background(rowHover)),
+				)
+			}),
+		}
+	}
+
+	pillTextStyle := func(selectedFn func() bool) s.Attr {
+		return s.Dynamic(func() s.Attr {
+			app.sidebarRev.Get()
+			app.shellRev.Get()
+			if selectedFn() {
+				return s.Of(s.FontWeight(600), s.TextColor(s.Palette.Text))
+			}
+			return s.Of(
+				s.FontWeight(500),
+				s.TextColor(s.Palette.TextMuted),
+				s.GroupHover(s.TextColor(s.Palette.Text)),
+			)
+		})
+	}
+
+	ui.Row().Key("sidebar-host-scope-bar").
+		Label(func() string {
+			app.shellRev.Get()
+			return app.msgs().SidebarHostScopeLabel()
+		}).
+		Style(
+			s.Width(s.Fill),
+			s.Wrap(true),
+			s.Padding(SpaceHair, Space2, 0, Space2),
+			s.Gap(3),
+			s.Align(s.Center),
+		).
+		Children(func() {
+			isAllSelected := func() bool {
+				app.sidebarRev.Get()
+				app.shellRev.Get()
+				return app.effectiveSidebarHostFilter() == ""
+			}
+			allBtn := ui.ButtonBase().Key("btn-sidebar-host-all").
+				Group().
+				Role(ui.RoleButton).
+				Label(func() string {
+					app.shellRev.Get()
+					return app.msgs().SidebarHostScopeAll()
+				}).
+				Tooltip(func() string {
+					app.shellRev.Get()
+					return app.msgs().SidebarHostScopeAll()
+				}).
+				Checked(isAllSelected).
+				KeepFocus().
+				TabStop(false).
+				Style(pillStyle(isAllSelected)...)
+			allBtn.Children(func() {
+				ui.Text(func() string {
+					app.shellRev.Get()
+					return app.msgs().SidebarHostScopeAll()
+				}).Style(
+					s.FontSize(10.5),
+					s.SingleLine(true),
+					s.MinWidth(0),
+					s.MaxWidth(116),
+					pillTextStyle(isAllSelected),
+				).TruncateMiddle()
+			})
+			allBtn.OnClick(func() {
+				app.SetSidebarHostFilter("")
+			})
+
+			ui.For(func() []string {
+				app.sidebarRev.Get()
+				app.shellRev.Get()
+				entries := app.sidebarHostScopeEntries()
+				ids := make([]string, len(entries))
+				for i, e := range entries {
+					ids[i] = e.HostID
+				}
+				return ids
+			}, func(id string) string {
+				return id
+			}, func(hostID string) {
+				resolveEntry := func() (client.SidebarHostScopeEntry, bool) {
+					for _, e := range app.sidebarHostScopeEntries() {
+						if e.HostID == hostID {
+							return e, true
+						}
+					}
+					return client.SidebarHostScopeEntry{}, false
+				}
+				isSelected := func() bool {
+					app.sidebarRev.Get()
+					app.shellRev.Get()
+					return app.effectiveSidebarHostFilter() == hostID
+				}
+				btn := ui.ButtonBase().Key("btn-sidebar-host-"+hostID).
+					Group().
+					Role(ui.RoleButton).
+					Label(func() string {
+						app.sidebarRev.Get()
+						app.shellRev.Get()
+						if e, ok := resolveEntry(); ok {
+							return app.localizedHostDisplayName(e)
+						}
+						return hostID
+					}).
+					Tooltip(func() string {
+						app.sidebarRev.Get()
+						app.shellRev.Get()
+						if e, ok := resolveEntry(); ok {
+							name := app.localizedHostDisplayName(e)
+							if badge := formatHostTransportBadge(e.Transport); badge != "" {
+								return name + " · " + badge
+							}
+							return name
+						}
+						return hostID
+					}).
+					Checked(isSelected).
+					KeepFocus().
+					TabStop(false).
+					Style(pillStyle(isSelected)...)
+				btn.Children(func() {
+					ui.Box().Style(
+						s.Width(5),
+						s.Height(5),
+						s.NoShrink(true),
+						s.Radius(RadiusPill),
+						s.Background(func() s.Color {
+							app.sidebarRev.Get()
+							app.shellRev.Get()
+							app.themeRev.Get()
+							spec := app.currentTheme()
+							if e, ok := resolveEntry(); ok && (e.Connected || e.IsLocal) {
+								return spec.Tokens.StatusDone
+							}
+							return s.Palette.TextMuted.Alpha(0.55)
+						}),
+					)
+					ui.Text(func() string {
+						app.sidebarRev.Get()
+						app.shellRev.Get()
+						if e, ok := resolveEntry(); ok {
+							return app.localizedHostDisplayName(e)
+						}
+						return hostID
+					}).Style(
+						s.FontSize(10.5),
+						s.SingleLine(true),
+						s.MinWidth(0),
+						s.MaxWidth(116),
+						pillTextStyle(isSelected),
+					).TruncateMiddle()
+					ui.Show(func() bool {
+						app.sidebarRev.Get()
+						app.shellRev.Get()
+						e, ok := resolveEntry()
+						return ok && e.ProjectCount > 0
+					}, func() {
+						ui.Text(func() string {
+							app.sidebarRev.Get()
+							app.shellRev.Get()
+							if e, ok := resolveEntry(); ok {
+								return fmt.Sprintf("%d", e.ProjectCount)
+							}
+							return ""
+						}).Style(
+							s.FontSize(10),
+							s.FontFeatures("tnum"),
+							s.SingleLine(true),
+							s.NoShrink(true),
+							s.TextColor(s.Palette.TextMuted),
+						)
+					})
+				})
+				btn.OnClick(func() {
+					app.SetSidebarHostFilter(hostID)
+				})
+			})
+		})
+}
+
+func (app *App) renderSidebarHostProjectSection(hostID string, shortcutSlots *ui.Memo[map[string]int]) {
+	resolveEntry := func() (client.SidebarHostScopeEntry, bool) {
+		for _, e := range app.sidebarHostScopeEntries() {
+			if e.HostID == hostID {
+				return e, true
+			}
+		}
+		return client.SidebarHostScopeEntry{}, false
+	}
+	hostDisplayName := func() string {
+		if e, ok := resolveEntry(); ok {
+			return app.localizedHostDisplayName(e)
+		}
+		return hostID
+	}
+	hostProjectIDs := func(hasQuery bool) []string {
+		ids := make([]string, 0, len(app.projects))
+		seen := make(map[string]bool, len(app.projects))
+		for _, pg := range app.projects {
+			if pg == nil || seen[pg.ID] || normalizeSidebarHostID(pg.HostID) != hostID {
+				continue
+			}
+			if hasQuery {
+				hasMatch := false
+				for _, th := range pg.Threads {
+					if th != nil && !th.Pinned && app.indexOfThread(th.ID) >= 0 {
+						hasMatch = true
+						break
+					}
+				}
+				if !hasMatch {
+					continue
+				}
+			}
+			seen[pg.ID] = true
+			ids = append(ids, pg.ID)
+		}
+		return ids
+	}
+	isFirstVisibleHost := func() bool {
+		hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Peek()) != ""
+		for _, e := range app.sidebarHostScopeEntries() {
+			if hasQuery {
+				hasMatch := false
+				for _, pg := range app.projects {
+					if pg == nil || normalizeSidebarHostID(pg.HostID) != e.HostID {
+						continue
+					}
+					for _, th := range pg.Threads {
+						if th != nil && !th.Pinned && app.indexOfThread(th.ID) >= 0 {
+							hasMatch = true
+							break
+						}
+					}
+					if hasMatch {
+						break
+					}
+				}
+				if !hasMatch {
+					continue
+				}
+			}
+			return e.HostID == hostID
+		}
+		return true
+	}
+
+	collapseKey := "host:" + hostID
+
+	ui.Column().Key("host-sec-"+hostID).
+		Style(
+			s.Width(s.Fill),
+			s.Gap(0),
+			s.Dynamic(func() s.Attr {
+				app.sidebarRev.Get()
+				app.shellRev.Get()
+				app.themeRev.Get()
+				ensureString(&app.sidebarQuery).Get()
+				if isFirstVisibleHost() {
+					return s.Of(s.BorderWidth(0), s.Padding(0, 0))
+				}
+				return s.Of(
+					s.BorderWidth(1, 0, 0, 0),
+					s.BorderColor(app.currentTheme().Tokens.HairlineBorder),
+					s.Padding(SpaceHair, 0, 0, 0),
+				)
+			}),
+		).
+		Children(func() {
+			ui.Row().Key("host-sec-hdr-"+hostID).
+				Style(s.Width(s.Fill), s.Height(20), s.Align(s.Center), s.Gap(Space1)).
+				Children(func() {
+					toggleBtn := ui.ButtonBase().Key("host-sec-toggle-"+hostID).
+						Group().
+						Role(ui.RoleButton).
+						Label(func() string {
+							app.sidebarRev.Get()
+							app.shellRev.Get()
+							return hostDisplayName()
+						}).
+						KeepFocus().
+						TabStop(false).
+						Style(
+							s.Grow(1),
+							s.MinWidth(0),
+							s.Height(20),
+							s.Padding(0, Space1),
+							s.Gap(Space1),
+							s.Radius(RadiusMD),
+							s.Align(s.Center),
+							s.Justify(s.Start),
+							s.Cursor(s.CursorPointer),
+							transitionInteractiveColors().attr(),
+							s.Dynamic(func() s.Attr {
+								app.themeRev.Get()
+								app.shellRev.Get()
+								rowHover, _ := app.effectiveSidebarRowStateBg(app.currentTheme())
+								return s.Of(s.Hover(s.Background(rowHover)), s.Pressed(s.Background(rowHover)))
+							}),
+						)
+				toggleBtn.Children(func() {
+					ui.Text(func() string {
+						app.sidebarRev.Get()
+						app.shellRev.Get()
+						hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
+						if !hasQuery && app.collapsedGroups[collapseKey] {
+							return "▸"
+						}
+						return "▾"
+					}).Style(
+						s.FontSize(10.5),
+						s.SingleLine(true),
+						s.NoShrink(true),
+						s.Width(10),
+						s.TextColor(s.Palette.TextMuted),
+						s.GroupHover(s.TextColor(s.Palette.Text)),
+					)
+
+					ui.Box().Style(
+						s.Width(6),
+						s.Height(6),
+						s.NoShrink(true),
+						s.Radius(RadiusPill),
+						s.Background(func() s.Color {
+							app.sidebarRev.Get()
+							app.shellRev.Get()
+							app.themeRev.Get()
+							spec := app.currentTheme()
+							if e, ok := resolveEntry(); ok && (e.Connected || e.IsLocal) {
+								return spec.Tokens.StatusDone
+							}
+							return s.Palette.TextMuted.Alpha(0.55)
+						}),
+					)
+
+					ui.Text(func() string {
+						app.sidebarRev.Get()
+						app.shellRev.Get()
+						return hostDisplayName()
+					}).Style(
+						s.FontSize(11.5),
+						s.FontWeight(600),
+						s.SingleLine(true),
+						s.MinWidth(0),
+						s.TextColor(s.Palette.TextMuted),
+						s.GroupHover(s.TextColor(s.Palette.Text)),
+					).TruncateMiddle()
+
+					ui.Show(func() bool {
+						app.sidebarRev.Get()
+						app.shellRev.Get()
+						e, ok := resolveEntry()
+						return ok && formatHostTransportBadge(e.Transport) != ""
+					}, func() {
+						ui.Text(func() string {
+							app.sidebarRev.Get()
+							app.shellRev.Get()
+							if e, ok := resolveEntry(); ok {
+								return formatHostTransportBadge(e.Transport)
+							}
+							return ""
+						}).Style(
+							s.FontSize(9),
+							s.FontWeight(500),
+							s.SingleLine(true),
+							s.NoShrink(true),
+							s.TextColor(s.Palette.TextMuted),
+							s.Padding(1, Space1),
+							s.Radius(RadiusSM),
+							s.Dynamic(func() s.Attr {
+								app.themeRev.Get()
+								spec := app.currentTheme()
+								return s.Of(
+									s.Background(spec.Tokens.TrayBg),
+									s.BorderWidth(1),
+									s.BorderColor(spec.Tokens.HairlineBorder),
+								)
+							}),
+						)
+					})
+
+					ui.Spacer()
+
+					ui.Text(func() string {
+						app.sidebarRev.Get()
+						app.shellRev.Get()
+						hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
+						return fmt.Sprintf("%d", len(hostProjectIDs(hasQuery)))
+					}).Key("host-sec-count-"+hostID).
+						Style(
+							s.FontSize(10.5),
+							s.FontFeatures("tnum"),
+							s.SingleLine(true),
+							s.NoShrink(true),
+							s.TextColor(s.Palette.TextMuted),
+						).
+						ContentTransition(contentTransitionNumeric())
+				})
+				toggleBtn.OnClick(func() {
+					if app.collapsedGroups == nil {
+						app.collapsedGroups = make(map[string]bool)
+					}
+					app.collapsedGroups[collapseKey] = !app.collapsedGroups[collapseKey]
+					app.rebuildFlatThreads()
+					app.returnToNormalFocus(vim.CtxSidebar)
+					app.notifySidebar()
+				})
+
+				openBtn := ui.ButtonBase().Key("host-sec-open-proj-"+hostID).
+					Group().
+					Role(ui.RoleButton).
+					Label(func() string {
+						app.sidebarRev.Get()
+						app.shellRev.Get()
+						return app.msgs().SidebarHostOpenProject(hostDisplayName())
+					}).
+					Tooltip(func() string {
+						app.sidebarRev.Get()
+						app.shellRev.Get()
+						return app.msgs().SidebarHostOpenProject(hostDisplayName())
+					}).
+					KeepFocus().
+					TabStop(false).
+					Style(
+						s.NoShrink(true),
+						s.Width(20),
+						s.Height(20),
+						s.Radius(RadiusSM),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						transitionInteractiveColors().attr(),
+						s.Dynamic(func() s.Attr {
+							app.themeRev.Get()
+							app.shellRev.Get()
+							rowHover, _ := app.effectiveSidebarRowStateBg(app.currentTheme())
+							return s.Of(s.Hover(s.Background(rowHover)), s.Pressed(s.Background(rowHover)))
+						}),
+					)
+				openBtn.Children(func() {
+					ui.Text("+").Style(
+						s.FontSize(12),
+						s.TextColor(s.Palette.TextMuted),
+						s.GroupHover(s.TextColor(s.Palette.Text)),
+					)
+				})
+				openBtn.OnClick(func() {
+					app.openProjectModalForHost(hostID)
+				})
+			})
+
+		ui.Show(func() bool {
+			app.sidebarRev.Get()
+			app.shellRev.Get()
+			hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
+			return hasQuery || !app.collapsedGroups[collapseKey]
+		}, func() {
+			ui.Column().Key("host-sec-projects-"+hostID).
+				Style(s.Width(s.Fill), s.Gap(SpaceSnug), transitionDisclosureBody().attr()).
+				Children(func() {
+					ui.Show(func() bool {
+						app.sidebarRev.Get()
+						app.shellRev.Get()
+						hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
+						return !hasQuery && len(hostProjectIDs(false)) == 0
+					}, func() {
+						emptyBtn := ui.ButtonBase().Key("host-sec-empty-"+hostID).
+							Group().
+							Role(ui.RoleButton).
+							Label(func() string {
+								app.sidebarRev.Get()
+								app.shellRev.Get()
+								return app.msgs().SidebarHostOpenProject(hostDisplayName())
+							}).
+							KeepFocus().
+							TabStop(false).
+							Style(
+								s.Width(s.Fill),
+								s.Padding(SpaceTight, Space2),
+								s.Gap(Space1),
+								s.Radius(RadiusMD),
+								s.Align(s.Center),
+								s.Justify(s.Start),
+								s.Cursor(s.CursorPointer),
+								transitionInteractiveColors().attr(),
+								s.Dynamic(func() s.Attr {
+									app.themeRev.Get()
+									app.shellRev.Get()
+									rowHover, _ := app.effectiveSidebarRowStateBg(app.currentTheme())
+									return s.Of(s.Hover(s.Background(rowHover)), s.Pressed(s.Background(rowHover)))
+								}),
+							)
+						emptyBtn.Children(func() {
+							ui.Text(func() string {
+								app.shellRev.Get()
+								return app.msgs().SidebarHostEmptyProjects()
+							}).Style(
+								s.FontSize(11.5),
+								s.SingleLine(true),
+								s.MinWidth(0),
+								s.Grow(1),
+								s.TextColor(s.Palette.TextMuted),
+								s.GroupHover(s.TextColor(s.Palette.Text)),
+							).TruncateMiddle()
+							ui.Text("+").Style(
+								s.FontSize(11.5),
+								s.NoShrink(true),
+								s.TextColor(s.Palette.TextMuted),
+								s.GroupHover(s.TextColor(s.Palette.Text)),
+							)
+						})
+						emptyBtn.OnClick(func() {
+							app.openProjectModalForHost(hostID)
+						})
+					}, func() {
+						ui.For(func() []string {
+							app.sidebarRev.Get()
+							app.shellRev.Get()
+							hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
+							return hostProjectIDs(hasQuery)
+						}, func(id string) string {
+							return id
+						}, func(projID string) {
+							app.renderProjectGroupByID(projID, shortcutSlots)
+						})
+					})
+				})
+		})
 	})
 }
 

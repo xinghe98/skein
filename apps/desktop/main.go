@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/apps/desktop/internal/gui"
+	"github.com/xinghe98/skein/apps/desktop/internal/updater"
 	"github.com/xinghe98/skein/apps/desktop/locales"
 	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/config"
@@ -27,6 +28,11 @@ func main() {
 		homeFlag    = flag.String("home", "", "override skein config/state directory (defaults to $SKEIN_HOME or ~/.skein)")
 	)
 	flag.Parse()
+
+	// Best-effort cleanup of renamed .old-* binaries left over after a Windows self-update restart.
+	if installTarget, err := updater.ResolveInstallTarget(); err == nil {
+		updater.CleanupOldBinaries(installTarget)
+	}
 
 	cfgMgr, _, cfgInitErr := config.NewManager(strings.TrimSpace(*homeFlag))
 	var homeDir string

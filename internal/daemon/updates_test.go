@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -862,5 +864,85 @@ func TestCustomUpdateProviderInjection(t *testing.T) {
 	}
 	if !res.Available || res.Source != protocol.UpdateSourceExternalManifest || res.Release == nil || res.Release.ReleaseID != "gh-release-42" {
 		t.Fatalf("unexpected custom provider check result: %+v", res)
+	}
+}
+
+func TestLoopbackInternalShutdownAuthAndWSSIsolation(t *testing.T) {
+	homeDir := filepath.Join(t.TempDir(), "home")
+	srv, err := daemon.NewServer(context.Background(), daemon.Config{
+		HomeDir:            homeDir,
+		HostID:             "local",
+		HostName:           "shutdown-test",
+		WSSListen:          "127.0.0.1:0",
+		DisableAutoWSS:     false,
+		SkipCatalogPrewarm: true,
+		WriteEndpoint:      true,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	if err := srv.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	})
+
+	loopbackURL := "http://" + srv.LoopbackAddr() + "/internal/shutdown"
+
+	// 1. GET must be rejected with 405 Method Not Allowed.
+	resp, err := http.Get(loopbackURL)
+	if err != nil {
+		t.Fatalf("GET /internal/shutdown: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /internal/shutdown status = %d, want 405", resp.StatusCode)
+	}
+
+	// 2. POST without token or with wrong token must be rejected with 401.
+	badReq, _ := http.NewRequest(http.MethodPost, loopbackURL, nil)
+	badReq.Header.Set("Authorization", "Bearer wrong-token")
+	resp, err = http.DefaultClient.Do(badReq)
+	if err != nil {
+		t.Fatalf("POST wrong token: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("POST wrong token status = %d, want 401", resp.StatusCode)
+	}
+
+	// 3. WSS listener must NEVER expose /internal/shutdown (404 Not Found).
+	wssClient := &http.Client{
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		},
+	}
+	wssReq, _ := http.NewRequest(http.MethodPost, "https://"+srv.WSSAddr()+"/internal/shutdown", nil)
+	wssReq.Header.Set("Authorization", "Bearer "+srv.LocalToken())
+	resp, err = wssClient.Do(wssReq)
+	if err != nil {
+		t.Fatalf("POST WSS /internal/shutdown: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("WSS /internal/shutdown status = %d, want 404 (must be loopback-only)", resp.StatusCode)
+	}
+
+	// 4. Client ShutdownLocalDaemon gracefully shuts down server and cleans up daemon.json.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := client.ShutdownLocalDaemon(ctx, homeDir); err != nil {
+		t.Fatalf("ShutdownLocalDaemon: %v", err)
+	}
+	select {
+	case <-srv.ShutdownDone():
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for server ShutdownDone")
+	}
+	if _, statErr := os.Stat(filepath.Join(homeDir, "daemon.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected daemon.json removed after graceful shutdown, stat err=%v", statErr)
 	}
 }

@@ -314,6 +314,10 @@ All actions below are exposed in `internal/vim/mode.go`, wired into `apps/deskto
 | `composer.queue` | Queue follow-up prompt into session FIFO queue (`INSERT` / `composer`) | `<Cmd-S-Enter>`, `<A-Enter>` |
 | `composer.steer` | Steer active running turn mid-flight (`INSERT` / `composer`, requires `Capabilities.CanSteer`) | `<Cmd-Enter>` |
 | `composer.toggle_ime` | Toggle per-session IME preference (`INSERT`) | `<C-Space>` |
+| `completion.next` | Select next `@` or `/` completion candidate (`INSERT` / `completion`) | `<Tab>`, `<Down>`, `<C-n>` |
+| `completion.prev` | Select previous `@` or `/` completion candidate (`INSERT` / `completion`) | `<S-Tab>`, `<Up>`, `<C-p>` |
+| `completion.accept` | Confirm selected `@` or `/` completion candidate (`INSERT` / `completion`) | `<Enter>` |
+| `completion.dismiss` | Dismiss `@` or `/` completion menu without leaving `INSERT` (`INSERT` / `completion`) | `<C-e>` |
 | `turn.stop` | Stop / cancel active running turn (`NORMAL` / `global`) | `<Space>tx` |
 | `timeline.toggle_fold` | Expand/collapse Thought fold (`NORMAL` / `timeline` & `chat`) | `za`, `<Enter>` |
 | `timeline.toggle_tools` | Expand/collapse grouped tool call & subagent worklog chips (`NORMAL` / `timeline` & `chat`) | `zT` |

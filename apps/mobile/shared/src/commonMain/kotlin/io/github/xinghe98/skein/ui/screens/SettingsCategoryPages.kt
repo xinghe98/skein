@@ -346,7 +346,7 @@ private fun LazyListScope.appearanceCategoryItems(
                     }
                 }
 
-                // Default Threads View (6-mode action pill FlowRow)
+                // Default Threads View (5-mode action pill FlowRow)
                 1 -> SkeinSegmentedRow(shape = shape) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
@@ -378,7 +378,7 @@ private fun LazyListScope.appearanceCategoryItems(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            SessionGroupMode.entries.forEach { mode ->
+                            SessionGroupMode.selectableModes.forEach { mode ->
                                 SkeinActionPill(
                                     label = settingsGroupModeLabel(mode),
                                     selected = uiState.groupMode == mode,

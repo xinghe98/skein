@@ -303,6 +303,100 @@ class AppUpdateParityTest {
         }
 
     @Test
+    fun `multi-platform daemon manifest selects only matching mobile target and ignores desktop releases`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val desktopWin = sampleRelease(
+                releaseId = "desktop-windows-amd64-release-999999-111111111111",
+                target = "desktop-windows-amd64",
+                versionCode = 999_999L,
+                versionName = "9.9.9",
+            ).copy(fileName = "skein-desktop-windows-amd64-9.9.9-999999.zip")
+            val desktopMac = sampleRelease(
+                releaseId = "desktop-darwin-arm64-release-999998-222222222222",
+                target = "desktop-darwin-arm64",
+                versionCode = 999_998L,
+                versionName = "9.9.8",
+            ).copy(fileName = "skein-desktop-darwin-arm64-9.9.8-999998.tar.gz")
+            val desktopLinux = sampleRelease(
+                releaseId = "desktop-linux-amd64-release-999997-333333333333",
+                target = "desktop-linux-amd64",
+                versionCode = 999_997L,
+                versionName = "9.9.7",
+            ).copy(fileName = "skein-desktop-linux-amd64-9.9.7-999997.tar.gz")
+            val androidRel = sampleRelease(
+                releaseId = "android-release-205-444444444444",
+                target = ProtocolConstants.UPDATE_TARGET_ANDROID,
+                versionCode = 205L,
+                versionName = "0.2.0",
+            ).copy(fileName = "skein-android-release-0.2.0-205.apk")
+
+            val lanHost = HostState(
+                host = HostInfo(id = "host-lan-linux", name = "lan-linux", connected = true),
+                phase = ProtocolConstants.PHASE_LIVE,
+                updatesDir = "/home/skein/.skein/updates",
+                hostedUpdates = listOf(desktopWin, desktopMac, desktopLinux),
+            )
+            val client = FakeUpdateMobileClient(
+                ClientBridgeState(snapshot = StateSnapshot(hosts = listOf(lanHost))),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+                currentVersionCode = 100L,
+                currentVersionName = "0.1.0",
+                targetPlatform = ProtocolConstants.UPDATE_TARGET_ANDROID,
+            )
+
+            // 1. Desktop-only manifest: hostedReleasesCount > 0, yet mobile ignores all desktop-* targets.
+            val desktopOnly = vm.uiState.value.appUpdate
+            assertEquals(3, desktopOnly.hostedReleasesCount)
+            assertNull(desktopOnly.availableRelease)
+            assertFalse(desktopOnly.isUpdateAvailable)
+            assertFalse(desktopOnly.shouldShowBanner)
+
+            // 2. Multi-platform manifest with desktop-* (much higher versionCodes) + android: picks ONLY android.
+            client.updateSnapshot { snap ->
+                snap.copy(
+                    hosts = listOf(
+                        lanHost.copy(
+                            hostedUpdates = listOf(desktopWin, desktopMac, desktopLinux, androidRel),
+                        ),
+                    ),
+                )
+            }
+            val mixed = vm.uiState.value.appUpdate
+            assertEquals(4, mixed.hostedReleasesCount)
+            assertTrue(mixed.isUpdateAvailable)
+            assertTrue(mixed.shouldShowBanner)
+            assertNotNull(mixed.availableRelease)
+            assertEquals(ProtocolConstants.UPDATE_TARGET_ANDROID, mixed.availableRelease?.target)
+            assertEquals("android-release-205-444444444444", mixed.availableRelease?.releaseId)
+            assertEquals(205L, mixed.availableRelease?.versionCode)
+            assertEquals("0.2.0", mixed.availableRelease?.versionName)
+            assertEquals("host-lan-linux", mixed.availableHostId)
+
+            // 3. Returning to desktop-only manifest clears availableRelease and hides the banner.
+            client.updateSnapshot { snap ->
+                snap.copy(
+                    hosts = listOf(
+                        lanHost.copy(
+                            hostedUpdates = listOf(desktopWin, desktopMac, desktopLinux),
+                        ),
+                    ),
+                )
+            }
+            val clearedToDesktopOnly = vm.uiState.value.appUpdate
+            assertEquals(3, clearedToDesktopOnly.hostedReleasesCount)
+            assertNull(clearedToDesktopOnly.availableRelease)
+            assertFalse(clearedToDesktopOnly.isUpdateAvailable)
+            assertFalse(clearedToDesktopOnly.shouldShowBanner)
+
+            vm.close()
+        }
+
+    @Test
     fun `manual checkAppUpdate handles up-to-date, update-available, and structured error states`() =
         runTest(UnconfinedTestDispatcher()) {
             val host = HostState(

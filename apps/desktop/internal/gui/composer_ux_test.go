@@ -456,11 +456,11 @@ func TestSidebarViewSwitcherActiveStateAndAlignment(t *testing.T) {
 			newBtn.Bounds, pickerBtn.Bounds, openBtn.Bounds)
 	}
 
-	// ActionSidebarCycleView (<Space>sv) defaults to projects and cycles cleanly across all 6 modes.
+	// ActionSidebarCycleView (<Space>sv) defaults to projects and cycles cleanly across all 5 modes.
 	if app.SidebarView() != "projects" {
 		t.Fatalf("expected default SidebarView=projects, got %q", app.SidebarView())
 	}
-	for _, want := range []string{"attention", "status", "host", "harness", "recent", "projects"} {
+	for _, want := range []string{"attention", "status", "harness", "recent", "projects"} {
 		if err := app.Vim().Registry().Execute(vim.ActionSidebarCycleView, nil); err != nil {
 			t.Fatalf("cycle sidebar view -> %s: %v", want, err)
 		}

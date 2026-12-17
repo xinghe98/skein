@@ -695,69 +695,63 @@ func syncThoughtMarkdownTheme(dst *markdown.Theme, t *ui.Theme, spec ThemeSpec) 
 	if dst == nil || t == nil {
 		return
 	}
+	if spec.UI == nil {
+		spec.UI = t
+	}
 	transparent := spec.Transparent
 	if !transparent.IsSet() {
 		transparent = s.Transparent
 	}
-	trayBg := spec.Tokens.TrayBg
-	if !trayBg.IsSet() {
-		trayBg = t.SurfaceHover
-	}
-	hairline := spec.Tokens.HairlineBorder
-	if !hairline.IsSet() {
-		hairline = t.Border
-	}
-	ruleColor := hairline
+	hairline := markdownHairline(spec)
+	thoughtCodeInk, thoughtCodeBg := markdownThoughtInlineCodeStyle(spec)
+	thoughtQuoteBar := t.Accent.Alpha(0.35)
 	if spec.Dark {
-		ruleColor = t.TextMuted.Alpha(0.30)
+		thoughtQuoteBar = t.Accent.Alpha(0.40)
 	}
 
 	dst.FontSize = chatThoughtFontSize
 	dst.Font = platformChatFont()
-	dst.CodeFont = ""
+	dst.CodeFont = platformCodeFont()
 	dst.LineHeight = chatThoughtLineHeight
-	dst.CodeLineHeight = chatCodeLineHeight
+	dst.CodeLineHeight = chatThoughtCodeLineHeight
 	dst.Text = t.TextMuted
 	dst.Muted = t.TextMuted
 	dst.Strong = t.Text
 	dst.StrongWeight = s.Semibold
 	dst.Link = t.Accent
 	dst.LinkWeight = s.Medium
-	dst.Code = t.TextMuted
-	dst.CodeBackground = t.Text.Alpha(0.08)
-	dst.CodeSize = 0.86
-	dst.InlineCodeSize = 0.86
-	dst.CodeBlockBackground = trayBg
+	dst.Code = thoughtCodeInk
+	dst.CodeBackground = thoughtCodeBg
+	dst.CodeSize = chatThoughtCodeSizeRatio
+	dst.InlineCodeSize = chatThoughtCodeSizeRatio
+	dst.CodeBlockBackground = markdownCodeBlockSurface(spec)
 	dst.CodeBlockBorder = markdownCodeBlockBorderColor(spec)
 	dst.CodeBlockRadius = RadiusLG
-	dst.CodeBlockPadding = 0.75
-	dst.CodeColors = nil
+	dst.CodeBlockPadding = 12.0 / 14.0
+	dst.CodeColors = markdownCodeSyntaxColors(spec)
 	dst.Headings = [6]markdown.HeadingStyle{
-		{Size: 1.20, Weight: s.Semibold, Color: t.TextMuted, Top: 1.05, Bottom: 0.36, Rule: false},
-		{Size: 1.12, Weight: s.Semibold, Color: t.TextMuted, Top: 0.98, Bottom: 0.34, Rule: false},
-		{Size: 1.05, Weight: s.Semibold, Color: t.TextMuted, Top: 0.92, Bottom: 0.32, Rule: false},
-		{Size: 1.00, Weight: s.Semibold, Color: t.TextMuted, Top: 0.85, Bottom: 0.30, Rule: false},
-		{Size: 1.00, Weight: s.Semibold, Color: t.TextMuted, Top: 0.85, Bottom: 0.30, Rule: false},
-		{Size: 1.00, Weight: s.Semibold, Color: t.TextMuted, Top: 0.85, Bottom: 0.30, Rule: false},
+		{Size: 17.0 / 14.0, Weight: s.Semibold, Color: t.TextMuted, Top: 16.0 / 14.0, Bottom: 5.0 / 14.0, Rule: false},
+		{Size: 16.0 / 14.0, Weight: s.Semibold, Color: t.TextMuted, Top: 14.0 / 14.0, Bottom: 5.0 / 14.0, Rule: false},
+		{Size: 15.0 / 14.0, Weight: s.Semibold, Color: t.TextMuted, Top: 12.0 / 14.0, Bottom: 4.0 / 14.0, Rule: false},
+		{Size: 1.0, Weight: s.Semibold, Color: t.TextMuted, Top: 12.0 / 14.0, Bottom: 4.0 / 14.0, Rule: false},
+		{Size: 1.0, Weight: s.Semibold, Color: t.TextMuted, Top: 12.0 / 14.0, Bottom: 4.0 / 14.0, Rule: false},
+		{Size: 1.0, Weight: s.Semibold, Color: t.TextMuted, Top: 12.0 / 14.0, Bottom: 4.0 / 14.0, Rule: false},
 	}
-	dst.QuoteBar = t.TextMuted.Alpha(0.35)
+	dst.QuoteBar = thoughtQuoteBar
 	dst.QuoteBarWidth = 2
 	dst.QuoteText = t.TextMuted
-	dst.Alerts = [5]markdown.Color{
-		spec.Tokens.StatusPlan,
-		spec.BadgeSuccess,
-		t.Accent,
-		spec.BadgeWarning,
-		spec.BadgeDeletion,
+	for idx := range dst.Alerts {
+		ink, _, _, _ := markdownAlertColors(spec, idx)
+		dst.Alerts[idx] = ink
 	}
-	dst.Rule = ruleColor
-	dst.BlockSpacing = 0.55
-	dst.ItemSpacing = 0.22
-	dst.ListIndent = 1.35
+	dst.Rule = markdownRuleColor(spec)
+	dst.BlockSpacing = 8.0 / 14.0
+	dst.ItemSpacing = 4.0 / 14.0
+	dst.ListIndent = 20.0 / 14.0
 	dst.TableBorder = hairline
 	dst.TableHeader = transparent
 	dst.TableStripe = transparent
-	dst.TableCellPadding = [2]float32{0.65, 0.35}
+	dst.TableCellPadding = [2]float32{10.0 / 14.0, 6.0 / 14.0}
 	dst.TableMaxColumn = 24
 	dst.Mark = spec.BadgeWarning.Alpha(0.24)
 	dst.Checkbox = t.Accent

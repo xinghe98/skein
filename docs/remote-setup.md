@@ -268,3 +268,46 @@ If a remote peer's TLS certificate fingerprint (`ErrCertFingerprintMismatch`) or
 ## 10. Unified Mobile Companion (`apps/mobile` + `pkg/mobile`)
 
 The unified **Compose Multiplatform (KMP)** mobile companion (`apps/mobile`, targeting **Android** via `:androidApp` and **iOS** via `iosApp` + native SwiftUI `ActivityKit` Dynamic Island) reuses the exact same Go client core via `pkg/mobile` (`gomobile bind` exporting `apps/mobile/libs/skein-mobile.aar` and `apps/mobile/libs/SkeinCore.xcframework`), supporting camera QR scanning and invite generation for dual-mode `PairingBundle` codes, automatic LAN/Tailscale WSS -> cellular E2EE Relay switching, `after_seq` digest sync, 7-boundary approval cards, 4-transport Remote PTY escape hatch, and real-time Dynamic Island progress tracking. See [cross-platform-workflow.md](cross-platform-workflow.md) for the 4-layer synchronization workflow.
+
+---
+
+## 11. Unified Multi-Platform Self-Update Distribution (LAN Linux Server -> Desktop & Mobile)
+
+Any running `skeind` host—such as a headless LAN Linux server—can act as a self-hosted update distributor for every desktop and mobile client connected to it.
+
+### How Push Distribution Works
+
+- **Automatic catalog watch & push**: `skeind` automatically watches `~/.skein/updates/manifest.json` (polling every 3s, or immediately via `skeind updates refresh`) and pushes `app.update_available` notifications to every connected desktop and mobile client.
+- **No extra HTTP server or open port**: Release metadata and bounded binary chunks stream over your existing authenticated **Pinned WSS / WireGuard**, **SSH Tunnel**, **Local Loopback**, or **E2EE Blind Relay** connection—no separate download server, firewall rule, or third-party host is required.
+- **Per-target filtering & SHA-256 verification**: Each client filters `manifest.json` strictly to its own target identifier, downloads chunks atomically, and verifies the full package SHA-256 digest before installing.
+
+### Supported Targets in `manifest.json`
+
+| Target Key | Platform | Package Format & Contents |
+| --- | --- | --- |
+| `android` | Android | Signed release `.apk` |
+| `ios` | iOS | External release link (`external_url`) |
+| `desktop-windows-amd64` | Windows (`x86_64`) | `.zip` archive containing `skein.exe` + `skeind.exe` |
+| `desktop-darwin-arm64` | macOS (Apple Silicon) | `.tar.gz` archive containing `skein` + `skeind` (`0755`) |
+| `desktop-darwin-amd64` | macOS (Intel) | `.tar.gz` archive containing `skein` + `skeind` (`0755`) |
+| `desktop-linux-amd64` | Linux (`x86_64`) | `.tar.gz` archive containing `skein` + `skeind` (`0755`) |
+
+### One-Click Multi-Platform Build & Remote Linux Push
+
+From a Windows workstation checkout, use [`scripts/publish-all-updates.ps1`](../scripts/publish-all-updates.ps1) and [`scripts/publish-desktop-update.ps1`](../scripts/publish-desktop-update.ps1):
+
+```powershell
+# Build Android + Desktop (Windows/macOS/Linux), upgrade remote skeind, push to remote ~/.skein/updates/, and broadcast update:
+.\scripts\publish-all-updates.ps1 -RemoteTarget user@server-ip
+
+# Desktop-only publish & first-time local Windows install into %LOCALAPPDATA%\Programs\skein:
+.\scripts\publish-desktop-update.ps1 -InstallLocal
+.\scripts\publish-all-updates.ps1 -RemoteTarget user@server-ip -SkipMobile
+```
+
+`publish-all-updates.ps1` uploads each archive atomically (`*.tmp` -> `mv -f`), merges `manifest.json` while preserving untouched targets on the remote host, prunes stale archives per target (retaining the 2 most recent), and triggers `skeind updates refresh` on the server so connected clients receive `app.update_available` immediately.
+
+### Desktop Self-Update & Dev-Build Protection
+
+- **Daily installed desktop clients**: Clients installed in a user-writable directory (e.g., `%LOCALAPPDATA%\Programs\skein`, `/Applications/skein.app`, `~/.local/bin`) self-update in one click—verifying SHA-256, replacing both `skein` and its companion `skeind` atomically, and restarting cleanly.
+- **Dev-build safety guard**: Development builds run from `build/debug` or via `go run` are automatically protected against accidental self-overwrite so local development binaries are never replaced by a hosted release.

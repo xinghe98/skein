@@ -20,12 +20,14 @@ import io.github.xinghe98.skein.ui.components.buildInlineMarkdownAnnotated
 import io.github.xinghe98.skein.ui.components.clearInlineMarkdownCache
 import io.github.xinghe98.skein.ui.components.formatFileLinkDisplayLabel
 import io.github.xinghe98.skein.ui.components.formatFingerprintGrouped
+import io.github.xinghe98.skein.ui.components.highlightMarkdownCodeLine
 import io.github.xinghe98.skein.ui.components.inlineMarkdownCacheSize
 import io.github.xinghe98.skein.ui.components.parseMarkdownLinkTarget
 import io.github.xinghe98.skein.ui.components.percentDecodeUtf8
 import io.github.xinghe98.skein.ui.components.resolveInlineCodeFileLink
 import io.github.xinghe98.skein.ui.components.stripMarkdownForPreview
 import io.github.xinghe98.skein.ui.theme.SkeinChatTypography
+import io.github.xinghe98.skein.ui.theme.markdownPaletteFor
 import io.github.xinghe98.skein.ui.theme.skeinColorsFor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -125,6 +127,7 @@ class MarkdownRendererTest {
         assertEquals(1, item2.indentLevel)
 
         // 1. Heading-like bold item with nested inline code `[Mobile]` renders ZERO literal backticks
+        val darkMd = markdownPaletteFor(darkColors)
         val clicked0 = mutableListOf<MarkdownLinkTarget>()
         val ann0 = buildInlineMarkdownAnnotated(item0.text, darkColors, context, clicked0::add)
         assertEquals("[Mobile] 细节交互与无障碍小瑕疵", ann0.text)
@@ -133,8 +136,8 @@ class MarkdownRendererTest {
         assertTrue(
             ann0.spanStyles.any {
                 it.item.fontFamily == FontFamily.Monospace &&
-                    it.item.color == darkColors.text &&
-                    it.item.background == darkColors.text.copy(alpha = 0.09f) &&
+                    it.item.color == darkMd.inlineCodeFg &&
+                    it.item.background == darkMd.inlineCodeBg &&
                     it.item.fontSize == SkeinChatTypography.inlineCodeSize
             },
         )
@@ -526,6 +529,16 @@ class MarkdownRendererTest {
         assertTrue(boldAnn.spanStyles.any { it.item.fontWeight == FontWeight.Bold && it.item.fontStyle == null })
         assertTrue(boldAnn.spanStyles.any { it.item.fontWeight == FontWeight.Bold && it.item.fontStyle == FontStyle.Italic })
 
+        val lightMd = markdownPaletteFor(lightColors)
+        val proseCodeAnn = buildInlineMarkdownAnnotated("Use `skein` here", lightColors)
+        assertTrue(
+            proseCodeAnn.spanStyles.any {
+                it.item.fontFamily == FontFamily.Monospace &&
+                    it.item.color == lightMd.inlineCodeFg &&
+                    it.item.background == lightMd.inlineCodeBg
+            },
+        )
+
         val compactAnn = buildInlineMarkdownAnnotated(
             input = "Use `skein` here",
             colors = lightColors,
@@ -537,7 +550,22 @@ class MarkdownRendererTest {
                 it.item.fontFamily == FontFamily.Monospace &&
                     it.item.fontSize == 11.sp &&
                     it.item.color == lightColors.textMuted &&
-                    it.item.background == lightColors.textMuted.copy(alpha = 0.09f)
+                    it.item.background == lightColors.accent.copy(alpha = 0.06f)
+            },
+        )
+
+        val darkCompactAnn = buildInlineMarkdownAnnotated(
+            input = "Use `skein` here",
+            colors = darkColors,
+            baseTextColor = darkColors.textMuted,
+            inlineCodeFontSize = 11.sp,
+        )
+        assertTrue(
+            darkCompactAnn.spanStyles.any {
+                it.item.fontFamily == FontFamily.Monospace &&
+                    it.item.fontSize == 11.sp &&
+                    it.item.color == darkColors.textMuted &&
+                    it.item.background == darkColors.accent.copy(alpha = 0.08f)
             },
         )
     }
@@ -607,5 +635,96 @@ class MarkdownRendererTest {
             "Inline markdown cache must stay bounded at plain + linked capacities",
             inlineMarkdownCacheSize() <= INLINE_PLAIN_CACHE_MAX_ENTRIES + INLINE_LINKED_CACHE_MAX_ENTRIES,
         )
+    }
+
+    @Test
+    fun `highlightMarkdownCodeLine tokenizes Go Kotlin Python JSON SQL and leaves plain text unstyled`() {
+        val palette = markdownPaletteFor(darkColors)
+
+        fun assertTokenStyle(
+            ann: androidx.compose.ui.text.AnnotatedString,
+            token: String,
+            expectedColor: androidx.compose.ui.graphics.Color,
+            expectedItalic: Boolean = false,
+        ) {
+            val start = ann.text.indexOf(token)
+            assertTrue("Expected token '$token' in '${ann.text}'", start >= 0)
+            val end = start + token.length
+            val match = ann.spanStyles.firstOrNull { it.start == start && it.end == end }
+            assertNotNull("Expected span for '$token' [$start..$end] in '${ann.text}'", match)
+            assertEquals("Color mismatch for '$token'", expectedColor, match!!.item.color)
+            if (expectedItalic) {
+                assertEquals("Expected italic style for '$token'", FontStyle.Italic, match.item.fontStyle)
+            }
+        }
+
+        // 1. Go: keywords, primitive types, function calls, numbers, string containing `//`, and trailing comment
+        val goLine = """func Dial(url string) error { return fmt.Println("https://skein.dev//ok", 42) // connect }"""
+        val goAnn = highlightMarkdownCodeLine(goLine, "go", palette)
+        assertEquals(goLine, goAnn.text)
+        assertTokenStyle(goAnn, "func", palette.syntaxKeyword)
+        assertTokenStyle(goAnn, "Dial", palette.syntaxFunction)
+        assertTokenStyle(goAnn, "string", palette.syntaxType)
+        assertTokenStyle(goAnn, "error", palette.syntaxType)
+        assertTokenStyle(goAnn, "return", palette.syntaxKeyword)
+        assertTokenStyle(goAnn, "Println", palette.syntaxFunction)
+        assertTokenStyle(goAnn, "\"https://skein.dev//ok\"", palette.syntaxString)
+        assertTokenStyle(goAnn, "42", palette.syntaxNumber)
+        assertTokenStyle(goAnn, "// connect }", palette.syntaxComment)
+
+        // 2. Kotlin: `if (` stays keyword, PascalCase type, number, boolean, function call, and comment
+        val ktLine = """val count: Int = 100; if (ready == true) render(UserCard) // items"""
+        val ktAnn = highlightMarkdownCodeLine(ktLine, "kotlin", palette)
+        assertEquals(ktLine, ktAnn.text)
+        assertTokenStyle(ktAnn, "val", palette.syntaxKeyword)
+        assertTokenStyle(ktAnn, "Int", palette.syntaxType)
+        assertTokenStyle(ktAnn, "100", palette.syntaxNumber)
+        assertTokenStyle(ktAnn, "if", palette.syntaxKeyword)
+        assertTokenStyle(ktAnn, "true", palette.syntaxNumber)
+        assertTokenStyle(ktAnn, "render", palette.syntaxFunction)
+        assertTokenStyle(ktAnn, "UserCard", palette.syntaxType)
+        assertTokenStyle(ktAnn, "// items", palette.syntaxComment)
+
+        // 3. Python: `#` inside single-quoted string is NOT treated as a comment; trailing `#` is upright comment
+        val pyLine = """def fetch(url: str = 'https://a.b#frag') -> None: # load"""
+        val pyAnn = highlightMarkdownCodeLine(pyLine, "python", palette)
+        assertEquals(pyLine, pyAnn.text)
+        assertTokenStyle(pyAnn, "def", palette.syntaxKeyword)
+        assertTokenStyle(pyAnn, "fetch", palette.syntaxFunction)
+        assertTokenStyle(pyAnn, "str", palette.syntaxType)
+        assertTokenStyle(pyAnn, "'https://a.b#frag'", palette.syntaxString)
+        assertTokenStyle(pyAnn, "None", palette.syntaxNumber)
+        assertTokenStyle(pyAnn, "# load", palette.syntaxComment)
+
+        // 4. JSON: keys vs string values (with `//` inside value), numbers, booleans, null
+        val jsonLine = """{"host": "https://api.skein.dev//v1", "port": 8080, "tls": true, "proxy": null}"""
+        val jsonAnn = highlightMarkdownCodeLine(jsonLine, "json", palette)
+        assertEquals(jsonLine, jsonAnn.text)
+        assertTokenStyle(jsonAnn, "\"host\"", palette.syntaxFunction)
+        assertTokenStyle(jsonAnn, "\"https://api.skein.dev//v1\"", palette.syntaxString)
+        assertTokenStyle(jsonAnn, "\"port\"", palette.syntaxFunction)
+        assertTokenStyle(jsonAnn, "8080", palette.syntaxNumber)
+        assertTokenStyle(jsonAnn, "true", palette.syntaxNumber)
+        assertTokenStyle(jsonAnn, "null", palette.syntaxNumber)
+
+        // 5. SQL: case-insensitive keywords + `--` comment
+        val sqlLine = "SELECT id FROM sessions WHERE active = true -- live rows"
+        val sqlAnn = highlightMarkdownCodeLine(sqlLine, "sql", palette)
+        assertEquals(sqlLine, sqlAnn.text)
+        assertTokenStyle(sqlAnn, "SELECT", palette.syntaxKeyword)
+        assertTokenStyle(sqlAnn, "FROM", palette.syntaxKeyword)
+        assertTokenStyle(sqlAnn, "WHERE", palette.syntaxKeyword)
+        assertTokenStyle(sqlAnn, "true", palette.syntaxNumber)
+        assertTokenStyle(sqlAnn, "-- live rows", palette.syntaxComment)
+
+        // 6. Plain text / unlabeled code blocks stay completely unstyled (no false keyword/comment hits)
+        val plainLine = """func return "https://example.com" // plain prose 42"""
+        val unlabeledAnn = highlightMarkdownCodeLine(plainLine, "", palette)
+        assertEquals(plainLine, unlabeledAnn.text)
+        assertTrue("Unlabeled code lines should carry no syntax spans", unlabeledAnn.spanStyles.isEmpty())
+
+        val textAnn = highlightMarkdownCodeLine(plainLine, "text", palette)
+        assertEquals(plainLine, textAnn.text)
+        assertTrue("Plain text code lines should carry no syntax spans", textAnn.spanStyles.isEmpty())
     }
 }

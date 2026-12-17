@@ -472,7 +472,12 @@ func TestComposerAtFileAutocompleteAndAttachments(t *testing.T) {
 		t.Fatalf("expected 2 filtered transport files, got %d", app.ComposerAutocompleteCount())
 	}
 
-	// Navigate with Down / Ctrl+N / Ctrl+P (Ctrl+P must NOT open command picker).
+	// Navigate with Tab / Shift+Tab / Down / Ctrl+N / Ctrl+P (Ctrl+P must NOT open command picker).
+	tt.Key(0, ui.KeyTab)           // selects ssh.go (index 1); must NOT accept prematurely
+	tt.Key(ui.Shift, ui.KeyTab)    // back to tls.go (index 0)
+	if !app.IsComposerAutocompleteOpen() {
+		t.Fatal("expected Tab / Shift+Tab to cycle autocomplete without closing popover")
+	}
 	tt.Key(0, ui.KeyDown)    // selects ssh.go (index 1)
 	tt.Key(ui.Ctrl, ui.KeyP) // back to tls.go (index 0)
 	if _, ok := tt.Find("picker-panel"); ok {
@@ -480,12 +485,12 @@ func TestComposerAtFileAutocompleteAndAttachments(t *testing.T) {
 	}
 	tt.Key(ui.Ctrl, ui.KeyN) // selects ssh.go (index 1)
 
-	// Accept with Tab -> inserts @internal/transport/ssh.go with trailing space, closes popup, restores IME.
-	tt.Key(0, ui.KeyTab)
+	// Accept with Enter -> inserts @internal/transport/ssh.go with trailing space, closes popup, restores IME.
+	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
 
 	if app.IsComposerAutocompleteOpen() {
-		t.Fatal("expected autocomplete popover closed after accepting with Tab")
+		t.Fatal("expected autocomplete popover closed after accepting with Enter")
 	}
 	wantDraft := "Inspect @internal/transport/ssh.go "
 	if got := app.ComposerDraft(); got != wantDraft {
@@ -929,11 +934,11 @@ func TestComposerAtSessionAutocompleteDividerAndAttachments(t *testing.T) {
 		t.Fatalf("expected 1 match restored after backspace, got %d", app.ComposerAutocompleteCount())
 	}
 
-	// Accept session with Tab -> inserts @[File Link UI Optimization] , closes popup, restores IME.
-	tt.Key(0, ui.KeyTab)
+	// Accept session with Enter -> inserts @[File Link UI Optimization] , closes popup, restores IME.
+	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
 	if app.IsComposerAutocompleteOpen() {
-		t.Fatal("expected autocomplete popover closed after accepting session with Tab")
+		t.Fatal("expected autocomplete popover closed after accepting session with Enter")
 	}
 	wantDraft := "Coordinate with @[File Link UI Optimization] "
 	if got := app.ComposerDraft(); got != wantDraft {
@@ -1156,9 +1161,9 @@ func TestComposerAtSessionAutocompleteDuplicateTitleAndUnbracketedID(t *testing.
 	tt.Type("Compare @cleanup")
 	waitForACItems(t, tt, app, "file", 2)
 
-	// Pick the second duplicate-titled session (sess-dup-222222) -> disambiguated with short ID suffix.
-	tt.Key(0, ui.KeyDown)
+	// Pick the second duplicate-titled session (sess-dup-222222) via Tab + Enter -> disambiguated with short ID suffix.
 	tt.Key(0, ui.KeyTab)
+	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
 	wantDraft := "Compare @[API Cleanup (222222)] "
 	if got := app.ComposerDraft(); got != wantDraft {
@@ -1385,11 +1390,11 @@ func TestComposerAtAutocompleteStrictOrderSessionsRolesFilesAndSubmit(t *testing
 		t.Fatalf("expected @task selected first for @tas; ok=%v acc=%+v", ok, acc)
 	}
 
-	// Accept @task with Tab -> inserts "@task ", closes popover, restores IME.
-	tt.Key(0, ui.KeyTab)
+	// Accept @task with Enter -> inserts "@task ", closes popover, restores IME.
+	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
 	if app.IsComposerAutocompleteOpen() {
-		t.Fatal("expected autocomplete closed after accepting @task with Tab")
+		t.Fatal("expected autocomplete closed after accepting @task with Enter")
 	}
 	if got := app.ComposerDraft(); got != "@task " {
 		t.Fatalf("expected draft \"@task \", got %q", got)
@@ -1584,4 +1589,217 @@ func TestComposerAtRoleAutocompleteCursorAtEnd(t *testing.T) {
 	t.Run("vim_bare_at_click", func(t *testing.T) { runCase(t, true, "", "", true) })
 	t.Run("vim_cjk_prefix_click", func(t *testing.T) { runCase(t, true, "请让 ", "", true) })
 	t.Run("standard_cjk_mid_sentence_click", func(t *testing.T) { runCase(t, false, "请让 ", " 复核一下", true) })
+}
+
+func TestComposerAutocompleteTabShiftTabCyclingAndCustomKeymap(t *testing.T) {
+	runMode := func(t *testing.T, vimEnabled bool) {
+		t.Helper()
+		srv, app, tt, cleanup := setupACTestApp(t, "zh-CN")
+		defer cleanup()
+
+		if !vimEnabled {
+			if err := app.Vim().Registry().Execute(vim.ActionToggleVimMode, nil); err != nil {
+				t.Fatalf("disable Vim mode: %v", err)
+			}
+			tt.Frame()
+		} else {
+			tt.Type("i")
+			tt.Frame()
+		}
+
+		// 1. '@' completion: header hint advertises Tab/⇧Tab · ↵ · Esc, Tab wraps forward, Shift+Tab wraps backward.
+		tt.Type("@trans")
+		waitForACItems(t, tt, app, "file", 2)
+
+		if !tt.HasText("Tab/⇧Tab · ↵ · Esc") {
+			t.Fatalf("expected updated hint 'Tab/⇧Tab · ↵ · Esc' in popover header; texts=%v", tt.Texts())
+		}
+		if acc, ok := tt.AccessByRole(ui.RoleListItem, "internal/transport/tls.go"); !ok || !acc.Selected {
+			t.Fatalf("expected initial selection on tls.go, ok=%v acc=%+v", ok, acc)
+		}
+
+		// Tab -> ssh.go (index 1) without closing popover or inserting '\t'.
+		tt.Key(0, ui.KeyTab)
+		tt.Frame()
+		if !app.IsComposerAutocompleteOpen() {
+			t.Fatal("Tab must cycle selection rather than closing @ autocomplete")
+		}
+		if acc, ok := tt.AccessByRole(ui.RoleListItem, "internal/transport/ssh.go"); !ok || !acc.Selected {
+			t.Fatalf("expected Tab to select ssh.go, ok=%v acc=%+v", ok, acc)
+		}
+
+		// Second Tab wraps back to tls.go (index 0).
+		tt.Key(0, ui.KeyTab)
+		tt.Frame()
+		if acc, ok := tt.AccessByRole(ui.RoleListItem, "internal/transport/tls.go"); !ok || !acc.Selected {
+			t.Fatalf("expected second Tab to wrap back to tls.go, ok=%v acc=%+v", ok, acc)
+		}
+
+		// Shift+Tab wraps backward from index 0 -> ssh.go (index 1).
+		tt.Key(ui.Shift, ui.KeyTab)
+		tt.Frame()
+		if !app.IsComposerAutocompleteOpen() {
+			t.Fatal("Shift+Tab must cycle backward without closing @ autocomplete")
+		}
+		if acc, ok := tt.AccessByRole(ui.RoleListItem, "internal/transport/ssh.go"); !ok || !acc.Selected {
+			t.Fatalf("expected Shift+Tab to wrap to ssh.go, ok=%v acc=%+v", ok, acc)
+		}
+
+		// Enter confirms ssh.go without submitting the turn.
+		tt.Key(0, ui.KeyEnter)
+		tt.Frame()
+		if app.IsComposerAutocompleteOpen() {
+			t.Fatal("expected Enter to accept @ completion and close popover")
+		}
+		if got := app.ComposerDraft(); got != "@internal/transport/ssh.go " {
+			t.Fatalf("expected draft %q, got %q", "@internal/transport/ssh.go ", got)
+		}
+		srv.mu.Lock()
+		turnsAfterAt := len(srv.turnCalls)
+		srv.mu.Unlock()
+		if turnsAfterAt != 0 {
+			t.Fatalf("Enter accepting @ completion must not submit turn, got %d calls", turnsAfterAt)
+		}
+
+		// 2. '/' slash command completion: Tab / Shift+Tab cycle commands, Enter confirms without sending.
+		tt.Type("/")
+		waitForACItems(t, tt, app, "command", 4)
+		if acc, ok := tt.AccessByRole(ui.RoleListItem, "/plan"); !ok || !acc.Selected {
+			t.Fatalf("expected initial slash selection on /plan, ok=%v acc=%+v", ok, acc)
+		}
+
+		tt.Key(0, ui.KeyTab) // index 1: /compact
+		tt.Frame()
+		if !app.IsComposerAutocompleteOpen() {
+			t.Fatal("Tab must cycle / slash commands without closing popover")
+		}
+		if acc, ok := tt.AccessByRole(ui.RoleListItem, "/compact"); !ok || !acc.Selected {
+			t.Fatalf("expected Tab to select /compact, ok=%v acc=%+v", ok, acc)
+		}
+
+		tt.Key(0, ui.KeyTab) // index 2: /impeccable
+		tt.Frame()
+		if acc, ok := tt.AccessByRole(ui.RoleListItem, "/impeccable"); !ok || !acc.Selected {
+			t.Fatalf("expected second Tab to select /impeccable, ok=%v acc=%+v", ok, acc)
+		}
+
+		tt.Key(ui.Shift, ui.KeyTab) // back to index 1: /compact
+		tt.Frame()
+		if acc, ok := tt.AccessByRole(ui.RoleListItem, "/compact"); !ok || !acc.Selected {
+			t.Fatalf("expected Shift+Tab to step back to /compact, ok=%v acc=%+v", ok, acc)
+		}
+
+		tt.Key(0, ui.KeyEnter)
+		tt.Frame()
+		if app.IsComposerAutocompleteOpen() {
+			t.Fatal("expected Enter to accept /compact and close popover")
+		}
+		wantDraft := "@internal/transport/ssh.go /compact "
+		if got := app.ComposerDraft(); got != wantDraft {
+			t.Fatalf("expected draft %q, got %q", wantDraft, got)
+		}
+
+		// 3. Single-item match: Tab keeps popover open and does not prematurely accept.
+		tt.Type("@README")
+		waitForACItems(t, tt, app, "file", 1)
+		tt.Key(0, ui.KeyTab)
+		tt.Frame()
+		if !app.IsComposerAutocompleteOpen() {
+			t.Fatal("Tab on single completion candidate must keep popover open rather than accepting")
+		}
+		if strings.Contains(app.ComposerDraft(), "\t") {
+			t.Fatalf("Tab must not insert literal tab into draft: %q", app.ComposerDraft())
+		}
+
+		// 4. Zero-item match: Tab does not insert '\t' or blur Composer; Enter still submits literal draft.
+		tt.Type("zzz_no_match")
+		tt.Frame()
+		if !app.IsComposerAutocompleteOpen() || app.ComposerAutocompleteCount() != 0 {
+			t.Fatalf("expected open empty autocomplete, open=%v count=%d",
+				app.IsComposerAutocompleteOpen(), app.ComposerAutocompleteCount())
+		}
+		tt.Key(0, ui.KeyTab)
+		tt.Frame()
+		if strings.Contains(app.ComposerDraft(), "\t") {
+			t.Fatalf("Tab on 0-match autocomplete must not insert literal tab: %q", app.ComposerDraft())
+		}
+		tt.Key(0, ui.KeyEnter)
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			srv.mu.Lock()
+			n := len(srv.turnCalls)
+			srv.mu.Unlock()
+			if n == 1 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		srv.mu.Lock()
+		gotTurns := len(srv.turnCalls)
+		srv.mu.Unlock()
+		if gotTurns != 1 {
+			t.Fatalf("expected Enter on 0-match autocomplete to submit literal prompt, got %d turns", gotTurns)
+		}
+	}
+
+	t.Run("vim_mode", func(t *testing.T) { runMode(t, true) })
+	t.Run("standard_mode", func(t *testing.T) { runMode(t, false) })
+
+	t.Run("custom_completion_keymap_override", func(t *testing.T) {
+		_, app, tt, cleanup := setupACTestApp(t, "en-US")
+		defer cleanup()
+
+		// User overrides in context = "completion": rebind <Tab> -> completion.accept, <C-j> -> completion.next.
+		customTOML := []byte(`
+[[bind]]
+mode = "INSERT"
+context = "completion"
+keys = "<Tab>"
+action = "completion.accept"
+
+[[bind]]
+mode = "INSERT"
+context = "completion"
+keys = "<C-j>"
+action = "completion.next"
+`)
+		if diags, err := app.Vim().LoadTOML(customTOML, nil); err != nil || len(diags) != 0 {
+			t.Fatalf("LoadTOML failed: err=%v diags=%+v", err, diags)
+		}
+
+		tt.Type("i")
+		tt.Type("@trans")
+		waitForACItems(t, tt, app, "file", 2)
+
+		// Dynamic header hint reflects custom accept key (<Tab>) instead of default Tab/⇧Tab cycling.
+		if tt.HasText("Tab/⇧Tab · ↵ · Esc") {
+			t.Fatalf("expected dynamic header hint to update after rebinding <Tab> to accept; texts=%v", tt.Texts())
+		}
+		foundCustomHint := false
+		for _, txt := range tt.Texts() {
+			if strings.Contains(txt, "/⇧Tab · Tab · Esc") {
+				foundCustomHint = true
+				break
+			}
+		}
+		if !foundCustomHint {
+			t.Fatalf("expected custom hint ending with '/⇧Tab · Tab · Esc'; texts=%v", tt.Texts())
+		}
+
+		// Custom <C-j> moves selection to ssh.go (index 1); custom <Tab> accepts it!
+		tt.Key(ui.Ctrl, ui.KeyJ)
+		tt.Frame()
+		if acc, ok := tt.AccessByRole(ui.RoleListItem, "internal/transport/ssh.go"); !ok || !acc.Selected {
+			t.Fatalf("expected custom <C-j> to select ssh.go, ok=%v acc=%+v", ok, acc)
+		}
+		tt.Key(0, ui.KeyTab)
+		tt.Frame()
+		if app.IsComposerAutocompleteOpen() {
+			t.Fatal("expected custom <Tab> -> completion.accept to accept and close popover")
+		}
+		if got := app.ComposerDraft(); got != "@internal/transport/ssh.go " {
+			t.Fatalf("expected draft %q after custom <Tab> accept, got %q", "@internal/transport/ssh.go ", got)
+		}
+	})
 }

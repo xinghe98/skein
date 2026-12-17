@@ -8,10 +8,18 @@ func platformDefaultUIFont() string {
 	return GeneratedMetrics().Typography.UIFontFamily + ", PingFang SC, Noto Sans CJK SC, Noto Sans SC, Helvetica Neue, sans-serif"
 }
 
-// platformChatFont returns the non-Windows native OS sans stack for chat
-// session text, keeping app chrome on bundled Geist while prose uses system-ui.
+// platformChatFont returns the non-Windows font stack for chat prose and
+// Markdown, unifying Latin and digits on bundled Geist with native 2D CJK
+// fallbacks (PingFang SC / Noto Sans CJK SC / Noto Sans SC).
 func platformChatFont() string {
-	return "system-ui, PingFang SC, Noto Sans CJK SC, Noto Sans SC, Helvetica Neue, sans-serif"
+	return GeneratedMetrics().Typography.UIFontFamily + ", PingFang SC, Noto Sans CJK SC, Noto Sans SC, Helvetica Neue, sans-serif"
+}
+
+// platformCodeFont returns the non-Windows monospace font stack with explicit
+// CJK fallback so CJK comments and identifiers in code blocks and inline code
+// render cleanly alongside SF Mono / Menlo / JetBrains Mono.
+func platformCodeFont() string {
+	return "SF Mono, Menlo, JetBrains Mono, PingFang SC, Noto Sans CJK SC, Noto Sans SC, monospace"
 }
 
 func platformUseGrayscaleTextBackdrop() bool {

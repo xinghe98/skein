@@ -769,6 +769,22 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := en.AutocompleteMentionsTitle(); got != "Mentions" || zh.AutocompleteMentionsTitle() != "引用" {
 		t.Fatalf("AutocompleteMentionsTitle unexpected: en=%q zh=%q", en.AutocompleteMentionsTitle(), zh.AutocompleteMentionsTitle())
 	}
+	if got := en.AutocompleteHintKeys(); got != "Tab/⇧Tab · ↵ · Esc" || zh.AutocompleteHintKeys() != "Tab/⇧Tab · ↵ · Esc" {
+		t.Fatalf("AutocompleteHintKeys unexpected: en=%q zh=%q", en.AutocompleteHintKeys(), zh.AutocompleteHintKeys())
+	}
+	if got := en.CtxNameCompletion(); got != "Completion" || zh.CtxNameCompletion() != "补全" {
+		t.Fatalf("CtxNameCompletion unexpected: en=%q zh=%q", en.CtxNameCompletion(), zh.CtxNameCompletion())
+	}
+	for _, pair := range [][2]string{
+		{en.ActionDescCompletionNext(), zh.ActionDescCompletionNext()},
+		{en.ActionDescCompletionPrev(), zh.ActionDescCompletionPrev()},
+		{en.ActionDescCompletionAccept(), zh.ActionDescCompletionAccept()},
+		{en.ActionDescCompletionDismiss(), zh.ActionDescCompletionDismiss()},
+	} {
+		if pair[0] == "" || pair[1] == "" {
+			t.Fatalf("completion action description unexpectedly empty: en=%q zh=%q", pair[0], pair[1])
+		}
+	}
 	if got := en.AutocompleteSessionsSection(); got != "Sessions" || zh.AutocompleteSessionsSection() != "同项目会话" {
 		t.Fatalf("AutocompleteSessionsSection unexpected: en=%q zh=%q", en.AutocompleteSessionsSection(), zh.AutocompleteSessionsSection())
 	}
@@ -986,6 +1002,48 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	}
 	if got := zh.SettingsUpdatesEmptyHint(); !strings.Contains(got, "scripts/publish-mobile-update.ps1") {
 		t.Fatalf("zh-CN SettingsUpdatesEmptyHint missing script hint: %q", got)
+	}
+	for _, pair := range [][2]string{
+		{en.ActionAppCheckUpdates(), zh.ActionAppCheckUpdates()},
+		{en.SettingsUpdatesTargetWindowsAmd64(), zh.SettingsUpdatesTargetWindowsAmd64()},
+		{en.SettingsUpdatesTargetDarwinArm64(), zh.SettingsUpdatesTargetDarwinArm64()},
+		{en.SettingsUpdatesTargetDarwinAmd64(), zh.SettingsUpdatesTargetDarwinAmd64()},
+		{en.SettingsUpdatesTargetLinuxAmd64(), zh.SettingsUpdatesTargetLinuxAmd64()},
+		{en.DesktopUpdateCardTitle(), zh.DesktopUpdateCardTitle()},
+		{en.DesktopUpdateCurrentBuild(), zh.DesktopUpdateCurrentBuild()},
+		{en.DesktopUpdateLatestBuild(), zh.DesktopUpdateLatestBuild()},
+		{en.DesktopUpdateSourceHost(), zh.DesktopUpdateSourceHost()},
+		{en.DesktopUpdateUpToDate(), zh.DesktopUpdateUpToDate()},
+		{en.DesktopUpdateAvailablePill(), zh.DesktopUpdateAvailablePill()},
+		{en.DesktopUpdateActionDownload(), zh.DesktopUpdateActionDownload()},
+		{en.DesktopUpdateActionCancel(), zh.DesktopUpdateActionCancel()},
+		{en.DesktopUpdateActionInstallRestart(), zh.DesktopUpdateActionInstallRestart()},
+		{en.DesktopUpdateActionRetry(), zh.DesktopUpdateActionRetry()},
+		{en.DesktopUpdateActionDismiss(), zh.DesktopUpdateActionDismiss()},
+		{en.DesktopUpdateActionCheckAll(), zh.DesktopUpdateActionCheckAll()},
+		{en.DesktopUpdatePhaseVerifying(), zh.DesktopUpdatePhaseVerifying()},
+		{en.DesktopUpdatePhaseInstalling(), zh.DesktopUpdatePhaseInstalling()},
+		{en.DesktopUpdateDevBuildHint(), zh.DesktopUpdateDevBuildHint()},
+		{en.DesktopUpdateNotWritableHint(), zh.DesktopUpdateNotWritableHint()},
+		{en.DesktopUpdateAllHostsUpToDate(), zh.DesktopUpdateAllHostsUpToDate()},
+		{en.DesktopUpdateNoHostsConnected(), zh.DesktopUpdateNoHostsConnected()},
+		{en.DesktopUpdateRestartNote(), zh.DesktopUpdateRestartNote()},
+	} {
+		if pair[0] == "" || pair[1] == "" {
+			t.Fatalf("desktop self-update locale entry unexpectedly empty: en=%q zh=%q", pair[0], pair[1])
+		}
+	}
+	if got := en.DesktopUpdateBannerTitle("0.2.0", "home-server"); !strings.Contains(got, "0.2.0") || !strings.Contains(got, "home-server") {
+		t.Fatalf("en-US DesktopUpdateBannerTitle = %q", got)
+	}
+	if got := zh.DesktopUpdateBannerTitle("0.2.0", "home-server"); !strings.Contains(got, "0.2.0") || !strings.Contains(got, "home-server") {
+		t.Fatalf("zh-CN DesktopUpdateBannerTitle = %q", got)
+	}
+	if got := en.DesktopUpdatePhaseDownloading(42, "10.0 MB", "24.0 MB"); !strings.Contains(got, "42%") || !strings.Contains(got, "10.0 MB") {
+		t.Fatalf("en-US DesktopUpdatePhaseDownloading = %q", got)
+	}
+	if got := zh.DesktopUpdatePhaseDownloading(42, "10.0 MB", "24.0 MB"); !strings.Contains(got, "42%") || !strings.Contains(got, "10.0 MB") {
+		t.Fatalf("zh-CN DesktopUpdatePhaseDownloading = %q", got)
 	}
 
 	// Verify Colleague Collaboration bilingual strings, plurals, and placeholders.

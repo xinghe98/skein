@@ -56,6 +56,7 @@ const (
 	actionPeerSetPolicy       = "peer.set_policy"
 	actionPeerJumpToThread    = "peer.jump_to_thread"
 	actionToggleDesktopNotify = "ui.toggle_desktop_notify"
+	actionAppCheckUpdates     = "app.check_updates"
 )
 
 // Options configures an App instance for either a real OS window or headless ui.Tester.
@@ -203,7 +204,9 @@ type App struct {
 	pendingACFilesDone          []pendingACFetchDone
 	pendingACCommandsDone       []pendingACFetchDone
 	pendingUpdatesOutcome       *pendingAppUpdatesOutcome
+	pendingDesktopUpdateEvents  []pendingDesktopUpdateEvent
 	pendingRolesOutcome         *pendingRolesOutcome
+	desktopUpdate               desktopSelfUpdateState
 
 	pairedClients    []pairmodel.PairedClient
 	activePairBundle *protocol.PairingBundle
@@ -476,6 +479,7 @@ type App struct {
 	preferredSidebarWidth    float32
 	sidebarView              string
 	sidebarSort              string
+	sidebarHostFilter        string
 	sidebarGroupMenuOpen             *ui.Signal[bool]
 	newThreadProjPickerOpen          *ui.Signal[bool]
 	newThreadProjQuery               *ui.Signal[string]
@@ -1154,6 +1158,10 @@ func (app *App) Close() {
 	}
 	if app.bgCancel != nil {
 		app.bgCancel()
+	}
+	if app.desktopUpdate.downloadCancel != nil {
+		app.desktopUpdate.downloadCancel()
+		app.desktopUpdate.downloadCancel = nil
 	}
 	if app.term != nil {
 		app.term.Close()
@@ -2082,11 +2090,26 @@ func (app *App) SoundPlayer() *SoundPlayer { return app.sound }
 func (app *App) DesktopNotifier() *DesktopNotifier { return app.desktopNotifier }
 
 // SidebarView returns the active sidebar classification mode
-// ("projects", "attention", "status", "host", "harness", or "recent").
+// ("projects", "attention", "status", "harness", or "recent").
 func (app *App) SidebarView() string { return app.sidebarView }
 
 // SidebarSort returns the active sidebar thread sort order ("updated" or "created").
 func (app *App) SidebarSort() string { return app.sidebarSort }
+
+// SidebarHostFilter returns the active top-level host scope filter ID ("" = All Hosts).
+func (app *App) SidebarHostFilter() string { return app.effectiveSidebarHostFilter() }
+
+// SetSidebarHostFilter selects a top-level host scope ("" = All Hosts) and refreshes the sidebar.
+func (app *App) SetSidebarHostFilter(hostID string) {
+	norm := client.NormalizeSidebarHostFilter(hostID, app.sidebarHostScopeEntries())
+	app.sidebarHostFilter = norm
+	app.rebuildFlatThreads()
+	app.notifySidebar()
+	app.notifyShell()
+}
+
+// OpenProjectTargetHostID returns the currently selected target host ID in the Open Project modal.
+func (app *App) OpenProjectTargetHostID() string { return app.openProjTargetHostID }
 
 // IsSidebarGroupMenuOpen reports whether the sidebar classification & sort popover is open.
 func (app *App) IsSidebarGroupMenuOpen() bool {
@@ -2548,6 +2571,14 @@ func (app *App) rebuildFlatThreads() {
 	q := strings.ToLower(strings.TrimSpace(app.sidebarQuery.Peek()))
 	mode := client.NormalizeSidebarGroupMode(app.sidebarView)
 	sortOrder := client.NormalizeSidebarSortOrder(app.sidebarSort)
+	hostEntries := app.sidebarHostScopeEntries()
+	effHostFilter := client.NormalizeSidebarHostFilter(app.sidebarHostFilter, hostEntries)
+	matchesHost := func(hostID string) bool {
+		if effHostFilter == "" {
+			return true
+		}
+		return normalizeSidebarHostID(hostID) == effHostFilter
+	}
 
 	matchesQuery := func(pg *projectGroup, th *threadItem) bool {
 		if q == "" {
@@ -2560,6 +2591,9 @@ func (app *App) rebuildFlatThreads() {
 
 	var matched []*threadItem
 	for _, pg := range app.projects {
+		if pg == nil || !matchesHost(pg.HostID) {
+			continue
+		}
 		for _, th := range pg.Threads {
 			if th == nil || th.Ephemeral {
 				continue
@@ -2576,9 +2610,19 @@ func (app *App) rebuildFlatThreads() {
 		if pinnedGrp != nil && (q != "" || !app.collapsedGroups[client.SidebarGroupKindPinned]) {
 			app.flatThreads = append(app.flatThreads, pinnedGrp.Threads...)
 		}
-		for _, pg := range app.projects {
+		seenProj := make(map[string]bool, len(app.projects))
+		appendProjectThreads := func(pg *projectGroup) {
+			if pg == nil {
+				return
+			}
+			if pg.ID != "" {
+				if seenProj[pg.ID] {
+					return
+				}
+				seenProj[pg.ID] = true
+			}
 			if q == "" && app.collapsedProjects[pg.ID] {
-				continue
+				return
 			}
 			projMatched := make([]*threadItem, 0, len(pg.Threads))
 			for _, th := range pg.Threads {
@@ -2592,6 +2636,26 @@ func (app *App) rebuildFlatThreads() {
 			sortThreadsByOrder(projMatched, sortOrder)
 			projMatched = orderThreadsWithChildren(projMatched)
 			app.flatThreads = append(app.flatThreads, projMatched...)
+		}
+		if len(hostEntries) >= 2 && effHostFilter == "" {
+			for _, entry := range hostEntries {
+				if q == "" && app.collapsedGroups["host:"+entry.HostID] {
+					continue
+				}
+				for _, pg := range app.projects {
+					if pg == nil || normalizeSidebarHostID(pg.HostID) != entry.HostID {
+						continue
+					}
+					appendProjectThreads(pg)
+				}
+			}
+		} else {
+			for _, pg := range app.projects {
+				if pg == nil || !matchesHost(pg.HostID) {
+					continue
+				}
+				appendProjectThreads(pg)
+			}
 		}
 
 	case client.SidebarGroupAttention:
@@ -2623,14 +2687,6 @@ func (app *App) rebuildFlatThreads() {
 
 	case client.SidebarGroupStatus:
 		for _, g := range app.buildStatusGroups(matched, sortOrder) {
-			if q == "" && app.collapsedGroups[g.CollapseKey] {
-				continue
-			}
-			app.flatThreads = append(app.flatThreads, g.Threads...)
-		}
-
-	case client.SidebarGroupHost:
-		for _, g := range app.buildHostGroups(matched, sortOrder) {
 			if q == "" && app.collapsedGroups[g.CollapseKey] {
 				continue
 			}
@@ -3766,6 +3822,34 @@ func (app *App) registerActions() {
 		return nil
 	})
 
+	reg.Register(vim.ActionCompletionNext, "Next completion item", func(map[string]string) error {
+		if app.isComposerAutocompleteOpen() && len(app.composerACItems) > 0 {
+			app.moveComposerACSelection(1)
+		}
+		return nil
+	})
+
+	reg.Register(vim.ActionCompletionPrev, "Previous completion item", func(map[string]string) error {
+		if app.isComposerAutocompleteOpen() && len(app.composerACItems) > 0 {
+			app.moveComposerACSelection(-1)
+		}
+		return nil
+	})
+
+	reg.Register(vim.ActionCompletionAccept, "Accept completion item", func(map[string]string) error {
+		if app.isComposerAutocompleteOpen() && len(app.composerACItems) > 0 {
+			app.acceptComposerAutocomplete(app.composerACIdx)
+		}
+		return nil
+	})
+
+	reg.Register(vim.ActionCompletionDismiss, "Dismiss completion menu", func(map[string]string) error {
+		if app.isComposerAutocompleteOpen() {
+			app.dismissComposerAutocomplete()
+		}
+		return nil
+	})
+
 	reg.Register(vim.ActionSidebarViewAttention, "Switch sidebar to Attention view", func(map[string]string) error {
 		app.setSidebarViewPreference(string(client.SidebarGroupAttention))
 		return nil
@@ -3782,7 +3866,9 @@ func (app *App) registerActions() {
 	})
 
 	reg.Register(vim.ActionSidebarViewHost, "Switch sidebar to Host view", func(map[string]string) error {
-		app.setSidebarViewPreference(string(client.SidebarGroupHost))
+		app.sidebarHostFilter = ""
+		app.setSidebarViewPreference(string(client.SidebarGroupProjects))
+		app.notifyShell()
 		return nil
 	})
 
@@ -4278,6 +4364,12 @@ func (app *App) registerActions() {
 
 	reg.Register(actionArchivedOpen, "Open Archived Sessions", func(map[string]string) error {
 		app.openArchivedModal()
+		return nil
+	})
+
+	reg.Register(actionAppCheckUpdates, "Check for Desktop Updates across all connected hosts", func(map[string]string) error {
+		app.openSettings(settingsPageAbout)
+		app.checkAllHostsDesktopUpdatesAsync()
 		return nil
 	})
 
@@ -6287,6 +6379,7 @@ func (app *App) renderWorkspaceArea(_ ThemeSpec) {
 			app.renderChatHeader(app.currentTheme())
 			app.renderTabline(app.currentTheme())
 			app.renderDiagnosticBanner(app.currentTheme())
+			app.renderDesktopUpdateBanner(app.currentTheme())
 			app.renderArchivedSessionBanner(app.currentTheme())
 			ui.Box().Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
 				app.renderCenterColumn(app.currentTheme())
@@ -6310,6 +6403,7 @@ func (app *App) renderWorkspaceArea(_ ThemeSpec) {
 			wrapCenterCard(func() {
 				app.renderChatHeader(app.currentTheme())
 				app.renderDiagnosticBanner(app.currentTheme())
+				app.renderDesktopUpdateBanner(app.currentTheme())
 				ui.Box().Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
 					app.renderZeroProjectEmptyState(app.currentTheme())
 				})
@@ -6457,8 +6551,15 @@ func (app *App) bindWindowShortcuts() {
 		if !ok {
 			return
 		}
-		if app.isComposerAutocompleteOpen() && (seq == "<C-p>" || seq == "<C-n>" || seq == "<C-e>" || ctrlEquiv == "<C-p>" || ctrlEquiv == "<C-n>" || ctrlEquiv == "<C-e>") {
-			return
+		if app.isComposerAutocompleteOpen() && app.vim != nil {
+			if _, ok := app.vim.LookupInContext(vim.ModeInsert, vim.CtxCompletion, vim.KeyChord(seq)); ok {
+				return
+			}
+			if ctrlEquiv != "" {
+				if _, ok := app.vim.LookupInContext(vim.ModeInsert, vim.CtxCompletion, vim.KeyChord(ctrlEquiv)); ok {
+					return
+				}
+			}
 		}
 		if runtime.GOOS != "darwin" && ctrlEquiv != "" {
 			// Do not let a <Cmd-x> window shortcut hijack an explicit <C-x> binding

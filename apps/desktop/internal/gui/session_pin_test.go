@@ -348,9 +348,9 @@ func TestSessionPinAllSixModesGroupingOrderAndShortcutSlots(t *testing.T) {
 			t.Fatalf("mode=%s sidebarShortcutThreads=%v, want pinned prefix %v", mode, shortcutIDs, wantPinnedPrefix)
 		}
 
-		// For the 4 grouped modes, verify buildSidebarGroupsForMode prepends a single Pinned group with no duplicates.
+		// For the 3 grouped modes, verify buildSidebarGroupsForMode prepends a single Pinned group with no duplicates.
 		switch mode {
-		case client.SidebarGroupProjects, client.SidebarGroupStatus, client.SidebarGroupHost, client.SidebarGroupHarness:
+		case client.SidebarGroupProjects, client.SidebarGroupStatus, client.SidebarGroupHarness:
 			groups := app.buildSidebarGroupsForMode(mode)
 			if len(groups) < 2 {
 				t.Fatalf("mode=%s expected >=2 groups (pinned + lower), got %d", mode, len(groups))

@@ -340,6 +340,8 @@ func (app *App) drainPendingAsyncStateCore() bool {
 	app.pendingACCommandsDone = nil
 	updatesOutcome := app.pendingUpdatesOutcome
 	app.pendingUpdatesOutcome = nil
+	desktopUpdateEvents := app.pendingDesktopUpdateEvents
+	app.pendingDesktopUpdateEvents = nil
 	rolesOutcome := app.pendingRolesOutcome
 	app.pendingRolesOutcome = nil
 	app.poolMu.Unlock()
@@ -380,6 +382,7 @@ func (app *App) drainPendingAsyncStateCore() bool {
 		len(acFilesDone) > 0 ||
 		len(acCommandsDone) > 0 ||
 		updatesOutcome != nil ||
+		len(desktopUpdateEvents) > 0 ||
 		rolesOutcome != nil
 	if !hadAnyAsync {
 		return false
@@ -628,6 +631,11 @@ func (app *App) drainPendingAsyncStateCore() bool {
 			if !updatesOutcome.quiet {
 				app.updatesStatusText = updatesOutcome.statusText
 			}
+		}
+	}
+	if len(desktopUpdateEvents) > 0 {
+		if app.applyPendingDesktopUpdateEvents(desktopUpdateEvents) {
+			app.notifyShell()
 		}
 	}
 	if rolesOutcome != nil {

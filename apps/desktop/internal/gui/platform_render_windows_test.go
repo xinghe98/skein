@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/xinghe98/skein/pkg/protocol"
 )
 
 func TestWindowsPlatformRenderThemePreservesCanonicalAndDisablesClearType(t *testing.T) {
@@ -22,9 +23,13 @@ func TestWindowsPlatformRenderThemePreservesCanonicalAndDisablesClearType(t *tes
 	if got := platformDefaultUIFont(); got != wantFont {
 		t.Fatalf("platformDefaultUIFont() = %q, want %q", got, wantFont)
 	}
-	wantChatFont := "Segoe UI Variable Text, Segoe UI, Noto Sans SC, Noto Sans CJK SC, Microsoft YaHei UI, sans-serif"
+	wantChatFont := "Geist, Segoe UI Variable Text, Noto Sans SC, Noto Sans CJK SC, Microsoft YaHei UI, Segoe UI"
 	if got := platformChatFont(); got != wantChatFont {
 		t.Fatalf("platformChatFont() = %q, want %q", got, wantChatFont)
+	}
+	wantCodeFont := "Cascadia Mono, Cascadia Code, Geist, Noto Sans SC, Noto Sans CJK SC, Consolas, monospace"
+	if got := platformCodeFont(); got != wantCodeFont {
+		t.Fatalf("platformCodeFont() = %q, want %q", got, wantCodeFont)
 	}
 
 	for _, raw := range builtins {
@@ -303,5 +308,135 @@ func TestWindowsFlatChromeUsesPureCanvasBackgroundNotInsetFrame(t *testing.T) {
 	}
 	if statusPx.R < 254 || statusPx.G < 254 || statusPx.B < 254 {
 		t.Fatalf("bottom status bar = %v, want crisp HeaderBg white (>=254)", statusPx)
+	}
+}
+
+// TestWindowsRenderedMarkdownHasOpaqueBackbufferAndZeroClearTypeFringing renders
+// a rich assistant Markdown response (headings, bold prose, inline code, fenced
+// Go code with Chinese comments, blockquote, GitHub alert, and Editorial Ledger
+// GFM table) at 1.0x DPI in both Skein Dark and Dusk Light to verify 100% opaque
+// backbuffer pixels and zero ClearType RGB chromatic fringing on neutral prose
+// and table cells.
+func TestWindowsRenderedMarkdownHasOpaqueBackbufferAndZeroClearTypeFringing(t *testing.T) {
+	richMD := strings.Join([]string{
+		"# 架构评审与排版验证 Architecture Review",
+		"",
+		"正文使用 **Geist 与二维抗锯齿中文字体** 对齐整数像素网格。",
+		"",
+		"| 模块 | 耗时 | 状态 |",
+		"| :--- | :---: | ---: |",
+		"| 路由引擎 | 12ms | 正常 |",
+		"| 排版渲染 | 18ms | 就绪 |",
+		"",
+		"## 代码与引用 Code & Editorial Notes",
+		"",
+		"调用 `HandleRequest` 处理并校验输入路径。",
+		"",
+		"```go title=\"router.go\"",
+		"// 校验请求路径并返回结果",
+		"func HandleRequest(path string) bool {",
+		"    return path != \"\"",
+		"}",
+		"```",
+		"",
+		"> 编辑批注：保持代码块与引用块的视觉层级克制清晰。",
+		"",
+		"> [!TIP]",
+		"> 所有正文字号与行高均严格落在整数 DIP 像素网格上。",
+	}, "\n")
+
+	for _, tc := range []struct {
+		name     string
+		themeIdx int
+		dark     bool
+	}{
+		{name: "SkeinDark", themeIdx: 0, dark: true},
+		{name: "DuskLight", themeIdx: 5, dark: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := New(Options{Headless: true, InitialLocale: "zh-CN"})
+			defer app.Close()
+			app.themeIdx = tc.themeIdx
+			app.rightPanelOpen = false
+			app.planSteps = nil
+			app.syncMarkdownThemes()
+
+			th := app.activeThread()
+			th.PendingApproval = nil
+			th.Messages = []*timelineMessage{
+				{
+					ID:      1201,
+					MsgKey:  "win-md-rich",
+					Role:    protocol.RoleAssistant,
+					Harness: protocol.HarnessOMP,
+					Done:    true,
+					Content: richMD,
+				},
+			}
+			app.notifyAll()
+
+			tt := ui.NewTesterWith(app.View, 1280, 960, ui.TesterOptions{Dark: tc.dark})
+			tt.SetScale(1)
+			tt.Advance(2 * time.Second)
+			tt.Frame()
+
+			joined := strings.Join(tt.Texts(), "\n")
+			for _, want := range []string{
+				"Architecture Review",
+				"路由引擎",
+				"HandleRequest",
+				"校验请求路径并返回结果",
+				"编辑批注",
+				"Tip",
+			} {
+				if !strings.Contains(joined, want) {
+					t.Fatalf("%s: rendered markdown missing %q", tc.name, want)
+				}
+			}
+
+			img := tt.Image()
+			b := img.Bounds()
+
+			// 1. Every rendered backbuffer pixel must remain 100% opaque (A=255).
+			for y := b.Min.Y; y < b.Max.Y; y += 5 {
+				for x := b.Min.X; x < b.Max.X; x += 5 {
+					if px := img.RGBAAt(x, y); px.A != 255 {
+						t.Fatalf("%s: pixel (%d,%d) alpha = %d, want 255 (opaque backbuffer)", tc.name, x, y, px.A)
+					}
+				}
+			}
+
+			// 2. Inspect neutral Markdown heading + bold prose + Editorial Ledger
+			// table region in the center chat pane (strictly neutral ink + hairline
+			// rules, well above the colored inline code / syntax / alert blocks).
+			// Under ClearType 3x1 RGB, stems split into cyan/orange (|R-B| > 100);
+			// under grayscale AA, every neutral glyph pixel keeps |R-B| <= 35.
+			bgRef := img.RGBAAt(b.Max.X-24, 120)
+			maxRBDelta := 0
+			brightInkPixels := 0
+			var worstPx color.RGBA
+			worstX, worstY := 0, 0
+			for y := 95; y < 275 && y < b.Max.Y; y++ {
+				for x := 340; x < 1100 && x < b.Max.X; x++ {
+					px := img.RGBAAt(x, y)
+					delta := absInt(int(px.R) - int(px.B))
+					if delta > maxRBDelta {
+						maxRBDelta = delta
+						worstPx = px
+						worstX, worstY = x, y
+					}
+					if absInt(int(px.G)-int(bgRef.G)) > 55 {
+						brightInkPixels++
+					}
+				}
+			}
+			if brightInkPixels < 80 {
+				t.Fatalf("%s: expected rendered neutral Markdown heading/prose/table ink pixels, got only %d", tc.name, brightInkPixels)
+			}
+			if maxRBDelta > 35 {
+				t.Fatalf("%s: detected ClearType RGB chromatic fringing in neutral Markdown prose/table at (%d,%d): RGBA=%v (|R-B|=%d > 35)",
+					tc.name, worstX, worstY, worstPx, maxRBDelta)
+			}
+		})
 	}
 }

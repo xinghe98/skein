@@ -854,4 +854,30 @@ func TestKeymapEditorBilingualZhCN(t *testing.T) {
 	if app.IsSettingsOpen() {
 		t.Fatal("expected second Esc to close Settings in zh-CN")
 	}
+
+	// Verify completion.* actions are present in the Keymap Catalog with zero conflicts
+	// and localized Completion context scope in zh-CN.
+	cat := app.buildKeymapCatalog(app.currentTheme())
+	found := map[string]bool{}
+	for _, row := range cat.Rows {
+		if strings.HasPrefix(row.ActionID, "completion.") {
+			found[row.ActionID] = true
+			if row.HasConflict {
+				t.Fatalf("default completion binding %+v unexpectedly flagged conflict (%s)", row.Binding, row.ConflictNames)
+			}
+			if !strings.Contains(row.Scope, "补全") {
+				t.Fatalf("expected zh-CN Completion scope on %s, got %q", row.ActionID, row.Scope)
+			}
+		}
+	}
+	for _, wantID := range []string{
+		vim.ActionCompletionNext,
+		vim.ActionCompletionPrev,
+		vim.ActionCompletionAccept,
+		vim.ActionCompletionDismiss,
+	} {
+		if !found[wantID] {
+			t.Fatalf("expected %q present in Keymap Catalog", wantID)
+		}
+	}
 }

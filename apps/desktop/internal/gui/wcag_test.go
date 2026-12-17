@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui/syntax"
 	"github.com/xinghe98/skein/apps/desktop/internal/gui"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
@@ -59,6 +60,14 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 		spawnFg, spawnBg, _ := gui.PeerKindBadgeStyle(spec, protocol.PeerMsgSpawn)
 		peerWakeCol := gui.ApprovalBoundaryColor(spec, protocol.BoundaryPeerWake)
 		peerSpawnCol := gui.ApprovalBoundaryColor(spec, protocol.BoundaryPeerSpawn)
+		mdInlineFg, mdInlineBg := gui.MarkdownInlineCodeColors(spec)
+		mdCodeSurface := gui.MarkdownCodeBlockSurface(spec)
+		mdCodeSyntax := gui.MarkdownCodeSyntaxColors(spec)
+		mdQuoteSurface := gui.MarkdownQuoteSurface(spec)
+		mdQuoteText := gui.MarkdownQuoteTextColor(spec)
+		if mdCodeSyntax == nil {
+			t.Fatalf("theme %q MarkdownCodeSyntaxColors returned nil", spec.Name)
+		}
 		checks := []struct {
 			name string
 			fg   style.Color
@@ -224,11 +233,24 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"PeerSlipKindInfo/SurfacePill", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), u.Surface)},
 			{"PeerDocketBranchPill/TrayBg", u.TextMuted, tok.TrayBg},
 			{"PeerDocketFooterMeta/CardBg", u.TextMuted, tok.CardBg},
-			// Skein Markdown contrast pairs (WCAG 2.1 AA >= 4.5:1)
-			{"MarkdownInlineCode/Text", u.Text, gui.BlendOver(u.Text.Alpha(0.09), u.Background)},
-			{"MarkdownCodeBlockHeader/Muted", u.TextMuted, tok.TrayBg},
+			// Skein Atelier Editorial Markdown contrast pairs (WCAG 2.1 AA >= 4.5:1)
+			{"MarkdownInlineCode/Background", mdInlineFg, u.Background},
+			{"MarkdownInlineCode/Wash", mdInlineFg, gui.BlendOver(mdInlineBg, u.Background)},
+			{"MarkdownCodeBlockSurface/Text", u.Text, mdCodeSurface},
+			{"MarkdownCodeBlockSurface/TextMuted", u.TextMuted, mdCodeSurface},
+			{"MarkdownSyntax/Text", mdCodeSyntax.Text, mdCodeSurface},
+			{"MarkdownSyntax/Keyword", mdCodeSyntax.Tokens[syntax.TokenKeyword].Color, mdCodeSurface},
+			{"MarkdownSyntax/Operator", mdCodeSyntax.Tokens[syntax.TokenOperator].Color, mdCodeSurface},
+			{"MarkdownSyntax/String", mdCodeSyntax.Tokens[syntax.TokenString].Color, mdCodeSurface},
+			{"MarkdownSyntax/Function", mdCodeSyntax.Tokens[syntax.TokenFunction].Color, mdCodeSurface},
+			{"MarkdownSyntax/Type", mdCodeSyntax.Tokens[syntax.TokenType].Color, mdCodeSurface},
+			{"MarkdownSyntax/Number", mdCodeSyntax.Tokens[syntax.TokenNumber].Color, mdCodeSurface},
+			{"MarkdownSyntax/Comment", mdCodeSyntax.Tokens[syntax.TokenComment].Color, mdCodeSurface},
+			{"MarkdownSyntax/Deleted", mdCodeSyntax.Tokens[syntax.TokenDeleted].Color, mdCodeSurface},
+			{"MarkdownSyntax/Invalid", mdCodeSyntax.Tokens[syntax.TokenInvalid].Color, mdCodeSurface},
 			{"MarkdownBlockquote/Text", u.Text, u.Background},
-			{"MarkdownBlockquote/EditorialText", u.Text.Alpha(0.88), u.Background},
+			{"MarkdownBlockquote/EditorialText", mdQuoteText, u.Background},
+			{"MarkdownBlockquote/QuoteSurface", mdQuoteText, gui.BlendOver(mdQuoteSurface, u.Background)},
 			{"MarkdownLink/Background", u.Accent, u.Background},
 			// Colleague identity quartet (WCAG 2.1 AA >= 4.5:1 over surfaces + 0.14 alpha pills)
 			{"Colleague1/Background", tok.Colleague1, u.Background},
@@ -265,6 +287,22 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"MentionSession/UserBubbleLight", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), spec.SidebarBg)},
 			{"MentionRole/UserBubbleLight", u.Accent, gui.BlendOver(u.Accent.Alpha(0.14), spec.SidebarBg)},
 			{"MentionFile/UserBubbleLight", tok.Colleague2, gui.BlendOver(tok.Colleague2.Alpha(0.14), spec.SidebarBg)},
+		}
+		for alertIdx, alertName := range []string{"Note", "Tip", "Important", "Warning", "Caution"} {
+			alertInk, alertBg, _, _ := gui.MarkdownAlertColors(spec, alertIdx)
+			blendedAlertBg := gui.BlendOver(alertBg, u.Background)
+			checks = append(checks,
+				struct {
+					name string
+					fg   style.Color
+					bg   style.Color
+				}{"MarkdownAlert/" + alertName + "/Title", alertInk, blendedAlertBg},
+				struct {
+					name string
+					fg   style.Color
+					bg   style.Color
+				}{"MarkdownAlert/" + alertName + "/Body", u.Text, blendedAlertBg},
+			)
 		}
 
 		for idx, chk := range checks {

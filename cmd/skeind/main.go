@@ -27,7 +27,7 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-const daemonVersion = "0.1.3-wave2"
+const daemonVersion = "0.1.4-wave2"
 
 type runOptions struct {
 	HomeDir      string
@@ -205,10 +205,15 @@ func run(ctx context.Context, opts runOptions) error {
 		"zero_telemetry", true,
 	)
 
-	<-ctx.Done()
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return srv.Shutdown(shutdownCtx)
+	select {
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return srv.Shutdown(shutdownCtx)
+	case <-srv.Done():
+		<-srv.ShutdownDone()
+		return nil
+	}
 }
 
 func resolveUpdatesDir(flagDir, envDir, cfgDir, homeDir string) string {

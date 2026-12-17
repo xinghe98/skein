@@ -45,6 +45,7 @@ import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.state.matchesSessionFilter
 import io.github.xinghe98.skein.state.toUiActions
 import io.github.xinghe98.skein.ui.screens.hasPrecomputedSidebarGroupsForMode
+import io.github.xinghe98.skein.ui.screens.resolvePreferredProjectHostId
 import io.github.xinghe98.skein.ui.screens.sessionHarnessStackWidth
 import io.github.xinghe98.skein.ui.theme.WcagAaMinContrast
 import io.github.xinghe98.skein.ui.theme.WcagNonTextMinContrast
@@ -165,13 +166,28 @@ class SidebarGroupingTest {
     )
 
     @Test
-    fun `defaults normalize to PROJECTS and UPDATED and cycle visits all 6 modes`() {
+    fun `defaults normalize to PROJECTS and UPDATED, legacy host upgrades to PROJECTS, and cycle visits all 5 selectable modes`() {
         assertEquals(SessionGroupMode.PROJECTS, SessionGroupMode.fromWireValue(""))
         assertEquals(SessionGroupMode.PROJECTS, SessionGroupMode.fromWireValue(null))
         assertEquals(SessionGroupMode.PROJECTS, SessionGroupMode.fromWireValue("unknown"))
+        assertEquals(SessionGroupMode.PROJECTS, SessionGroupMode.fromWireValue("host"))
+        assertEquals(SessionGroupMode.PROJECTS, SessionGroupMode.fromWireValue("  HOST "))
         assertEquals(SessionGroupMode.STATUS, SessionGroupMode.fromWireValue("  STATUS "))
         assertFalse(SessionGroupMode.isValid("invalid"))
+        assertTrue(SessionGroupMode.isValid("host"))
         assertTrue(SessionGroupMode.isValid("harness"))
+
+        assertEquals(
+            listOf(
+                SessionGroupMode.PROJECTS,
+                SessionGroupMode.ATTENTION,
+                SessionGroupMode.STATUS,
+                SessionGroupMode.HARNESS,
+                SessionGroupMode.RECENT,
+            ),
+            SessionGroupMode.selectableModes,
+        )
+        assertFalse(SessionGroupMode.HOST in SessionGroupMode.selectableModes)
 
         assertEquals(SessionSortOrder.UPDATED, SessionSortOrder.fromWireValue(""))
         assertEquals(SessionSortOrder.UPDATED, SessionSortOrder.fromWireValue(null))
@@ -182,12 +198,13 @@ class SidebarGroupingTest {
 
         var cur = SessionGroupMode.PROJECTS
         val visited = mutableListOf<SessionGroupMode>()
-        repeat(6) {
+        repeat(SessionGroupMode.selectableModes.size) {
             visited += cur
             cur = SidebarGroupingFallback.nextGroupMode(cur)
         }
         assertEquals(SessionGroupMode.PROJECTS, cur)
-        assertEquals(SessionGroupMode.entries, visited)
+        assertEquals(SessionGroupMode.selectableModes, visited)
+        assertEquals(SessionGroupMode.ATTENTION, SidebarGroupingFallback.nextGroupMode(SessionGroupMode.HOST))
     }
 
     @Test
@@ -305,13 +322,10 @@ class SidebarGroupingTest {
         val statusCreated = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.STATUS, SessionSortOrder.CREATED)
         assertEquals(listOf("s-idle", "s-opencode"), statusCreated[2].sessionIds)
 
-        // 3. Host: local host first, then remote hosts alphabetically by host_id
-        val hosts = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.HOST, SessionSortOrder.UPDATED)
-        assertEquals(listOf("host-local", "host-dev", "host-gpu"), hosts.map { it.hostId })
-        assertEquals(2, hosts[0].totalCount)
-        assertEquals(ProtocolConstants.TRANSPORT_LOCAL, hosts[0].subtitle)
-        assertEquals(ProtocolConstants.TRANSPORT_SSH, hosts[1].subtitle)
-        assertEquals(ProtocolConstants.TRANSPORT_RELAY, hosts[2].subtitle)
+        // 3. Legacy Host mode upgrades seamlessly to Projects (host scoping now sits above grouping)
+        val legacyHostUpgraded = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.HOST, SessionSortOrder.UPDATED)
+        val projectsRef = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.PROJECTS, SessionSortOrder.UPDATED)
+        assertEquals(projectsRef, legacyHostUpgraded)
 
         // 4. Harness: canonical codex -> omp -> opencode -> antigravity (agy normalized!)
         val harnesses = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.HARNESS, SessionSortOrder.UPDATED)
@@ -460,6 +474,10 @@ class SidebarGroupingTest {
             "thread_action_pin",
             "thread_action_unpin",
             "sidebar_host_local",
+            "sidebar_host_scope_all",
+            "sidebar_host_scope_label",
+            "sidebar_host_open_project",
+            "sidebar_host_empty_projects",
             "sidebar_harness_unknown",
             "sidebar_status_dot_completed_unread",
             "sidebar_status_dot_working",
@@ -498,6 +516,21 @@ class SidebarGroupingTest {
         assertFalse(
             "SessionsScreen.kt must never import WebView",
             sessionsSrc.contains("WebView"),
+        )
+        assertTrue(
+            "SessionsScreen.kt must wire SkeinHostScopePill, HostPartitionSectionHeader, and selectableModes",
+            sessionsSrc.contains("SkeinHostScopePill(") &&
+                sessionsSrc.contains("HostPartitionSectionHeader(") &&
+                sessionsSrc.contains("SessionGroupMode.selectableModes.forEach") &&
+                !sessionsSrc.contains("SessionGroupMode.entries.forEach"),
+        )
+        val settingsPagesSrc = locateRepoFile(
+            "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsCategoryPages.kt",
+        ).readText(Charsets.UTF_8)
+        assertTrue(
+            "SettingsCategoryPages.kt must iterate SessionGroupMode.selectableModes instead of entries",
+            settingsPagesSrc.contains("SessionGroupMode.selectableModes.forEach") &&
+                !settingsPagesSrc.contains("SessionGroupMode.entries.forEach"),
         )
         assertTrue(
             "SessionsScreen.kt must wire SkeinNestedTreeConnector",
@@ -1086,12 +1119,10 @@ class SidebarGroupingTest {
         assertEquals(listOf("s-work"), statusUpd[2].sessionIds)
         assertEquals(listOf("s-arch-pin"), statusUpd[3].sessionIds)
 
-        // 4. HOST: pinned section prepended, unpinned remain under hosts
+        // 4. Legacy HOST upgrades to PROJECTS: pinned section prepended, unpinned remain under projects
         val hostUpd = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.HOST, SessionSortOrder.UPDATED)
         assertNoDuplicates(hostUpd, "HOST/UPDATED")
-        assertEquals("pinned", hostUpd[0].key)
-        assertEquals(listOf("s-opencode", "s-idle"), hostUpd[0].sessionIds)
-        assertEquals(listOf("pinned", "host:host-local", "host:host-dev"), hostUpd.map { it.key })
+        assertEquals(projUpd, hostUpd)
 
         // 5. HARNESS: pinned section prepended, unpinned remain under harnesses
         val harnessUpd = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.HARNESS, SessionSortOrder.UPDATED)
@@ -1162,7 +1193,8 @@ class SidebarGroupingTest {
                 SkeinUiState(groupMode = SessionGroupMode.STATUS, groupedSessions = pinnedAndProjects),
             ),
         )
-        assertFalse(
+        // Legacy HOST upgrades to PROJECTS -> valid for [pinned, project]
+        assertTrue(
             hasPrecomputedSidebarGroupsForMode(
                 SkeinUiState(groupMode = SessionGroupMode.HOST, groupedSessions = pinnedAndProjects),
             ),
@@ -1615,4 +1647,265 @@ class SidebarGroupingTest {
             }
         }
     }
+
+    @Test
+    fun `buildSidebarHostScopeEntries, normalizeSidebarHostFilter, and filterSnapshotByHost mirror Go Layer 1 rules`() {
+        // 1. Local identity detection
+        assertTrue(SidebarGroupingFallback.isLocalHostIdentity("host-custom", "workstation", ProtocolConstants.TRANSPORT_LOCAL))
+        assertFalse(SidebarGroupingFallback.isLocalHostIdentity("host-local", "local", ProtocolConstants.TRANSPORT_SSH))
+        assertTrue(SidebarGroupingFallback.isLocalHostIdentity("host-local", "Mac", ""))
+        assertTrue(SidebarGroupingFallback.isLocalHostIdentity("local", "Mac", ""))
+        assertTrue(SidebarGroupingFallback.isLocalHostIdentity("h-1", "Local", ""))
+        assertFalse(SidebarGroupingFallback.isLocalHostIdentity("host-dev", "devbox", ""))
+
+        // 2. Host scope entries: local first, then remotes alphabetically by lowercase name, including 0-project hosts
+        val base = sampleSnapshot()
+        val snap = base.copy(
+            hosts = base.hosts + listOf(
+                HostState(
+                    host = HostInfo(
+                        id = "host-alpha",
+                        name = "Alpha-Srv",
+                        mode = ProtocolConstants.TRANSPORT_WSS,
+                        connected = true,
+                    ),
+                    activeMode = ProtocolConstants.TRANSPORT_WSS,
+                    phase = ProtocolConstants.PHASE_LIVE,
+                ),
+            ),
+            projects = base.projects + listOf(
+                // Duplicate ID should not double-count
+                Project(id = "proj-a", hostId = "host-local", name = "skein-dup"),
+            ),
+            sessions = base.sessions + mapOf(
+                // Archived and ephemeral sessions must be excluded from sessionCount
+                "s-arch" to Session(
+                    id = "s-arch",
+                    projectId = "proj-a",
+                    hostId = "host-local",
+                    title = "Archived thread",
+                    archived = true,
+                ),
+                "s-eph" to Session(
+                    id = "s-eph",
+                    projectId = "proj-a",
+                    hostId = "host-local",
+                    title = "Ephemeral helper",
+                    ephemeral = true,
+                ),
+            ),
+        )
+
+        val entriesFromSnap = SidebarGroupingFallback.buildSidebarHostScopeEntries(snap)
+        val entriesDirect = SidebarGroupingFallback.buildSidebarHostScopeEntries(
+            hosts = snap.hosts,
+            projects = snap.projects,
+            sessions = snap.sessions.values.toList(),
+        )
+        assertEquals(entriesFromSnap, entriesDirect)
+        assertEquals(
+            listOf("host-local", "host-alpha", "host-dev", "host-gpu"),
+            entriesFromSnap.map { it.hostId },
+        )
+
+        val localEntry = entriesFromSnap[0]
+        assertTrue(localEntry.isLocal)
+        assertEquals(2, localEntry.projectCount)
+        assertEquals(2, localEntry.sessionCount)
+
+        val alphaEntry = entriesFromSnap[1]
+        assertFalse(alphaEntry.isLocal)
+        assertTrue(alphaEntry.connected)
+        assertEquals(ProtocolConstants.TRANSPORT_WSS, alphaEntry.transport)
+        assertEquals(0, alphaEntry.projectCount)
+        assertEquals(0, alphaEntry.sessionCount)
+
+        val devEntry = entriesFromSnap[2]
+        assertEquals(1, devEntry.projectCount)
+        assertEquals(1, devEntry.sessionCount)
+
+        val gpuEntry = entriesFromSnap[3]
+        assertEquals(0, gpuEntry.projectCount)
+        assertEquals(1, gpuEntry.sessionCount)
+
+        // 3. Normalize filter: empty/single-host/missing resets to "", valid multi-host preserves trimmed ID
+        assertEquals("", SidebarGroupingFallback.normalizeSidebarHostFilter("", entriesFromSnap))
+        assertEquals("", SidebarGroupingFallback.normalizeSidebarHostFilter("   ", entriesFromSnap))
+        assertEquals("host-dev", SidebarGroupingFallback.normalizeSidebarHostFilter("  host-dev ", entriesFromSnap))
+        assertEquals("", SidebarGroupingFallback.normalizeSidebarHostFilter("host-missing", entriesFromSnap))
+        assertEquals("", SidebarGroupingFallback.normalizeSidebarHostFilter("host-local", listOf(localEntry)))
+
+        // 4. Filter snapshot by host scopes hosts, projects, sessions, and approvals cleanly
+        assertEquals(snap, SidebarGroupingFallback.filterSnapshotByHost(snap, ""))
+        val devSnap = SidebarGroupingFallback.filterSnapshotByHost(snap, "host-dev")
+        assertEquals(listOf("host-dev"), devSnap.hosts.map { it.host.id })
+        assertEquals(listOf("proj-b"), devSnap.projects.map { it.id })
+        assertEquals(setOf("s-appr"), devSnap.sessions.keys)
+        assertEquals(setOf("s-appr"), devSnap.approvals.keys)
+
+        val localSnap = SidebarGroupingFallback.filterSnapshotByHost(snap, "host-local")
+        assertEquals(listOf("host-local"), localSnap.hosts.map { it.host.id })
+        assertTrue(localSnap.approvals.isEmpty())
+        assertTrue("s-work" in localSnap.sessions)
+        assertFalse("s-appr" in localSnap.sessions)
+
+        // 5. New host-scope localization keys resolve cleanly in en-US and zh-CN
+        assertEquals("All Hosts", SkeinStringCatalog.resolve("en-US", SkeinStr.sidebar_host_scope_all))
+        assertEquals("全部主机", SkeinStringCatalog.resolve("zh-CN", SkeinStr.sidebar_host_scope_all))
+        assertEquals("Filter by host", SkeinStringCatalog.resolve("en-US", SkeinStr.sidebar_host_scope_label))
+        assertEquals("按主机筛选", SkeinStringCatalog.resolve("zh-CN", SkeinStr.sidebar_host_scope_label))
+        assertEquals("Open project on devbox", SkeinStringCatalog.resolve("en-US", SkeinStr.sidebar_host_open_project, "devbox"))
+        assertEquals("在 devbox 打开项目", SkeinStringCatalog.resolve("zh-CN", SkeinStr.sidebar_host_open_project, "devbox"))
+        assertEquals("No projects on this host yet", SkeinStringCatalog.resolve("en-US", SkeinStr.sidebar_host_empty_projects))
+        assertEquals("该主机暂无项目", SkeinStringCatalog.resolve("zh-CN", SkeinStr.sidebar_host_empty_projects))
+
+        // 6. Selected host scope pill foreground meets WCAG AA over menuSelectedBg across all 6 themes
+        SkeinThemeId.entries.forEach { themeId ->
+            val colors = skeinColorsFor(themeId)
+            val tok = colors.tokens
+            listOf(
+                "background" to colors.background,
+                "cardBg" to tok.cardBg,
+                "surfaceInset" to colors.surfaceInset,
+            ).forEach { (surfaceName, baseBg) ->
+                val pillBg = blendOver(tok.menuSelectedBg, baseBg)
+                val ratio = contrastRatio(colors.activeControlTint, pillBg)
+                assertTrue(
+                    "${themeId.name} activeControlTint on selected host pill ($surfaceName) ratio $ratio < $WcagAaMinContrast",
+                    ratio >= WcagAaMinContrast,
+                )
+            }
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `SkeinAppViewModel upgrades legacy host mode, filters by host, preselects project host, and auto-resets when hosts shrink`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val mutableBridgeState = MutableStateFlow(ClientBridgeState(snapshot = sampleSnapshot()))
+            val fakeClient = object : SkeinMobileClient {
+                override val state: StateFlow<ClientBridgeState> = mutableBridgeState.asStateFlow()
+                private val _issued = MutableSharedFlow<IssuedTokenEvent>(extraBufferCapacity = 4)
+                override val issuedTokens: Flow<IssuedTokenEvent> = _issued.asSharedFlow()
+                private val _alerts = MutableSharedFlow<SecurityAlertEvent>(extraBufferCapacity = 4)
+                override val securityAlerts: Flow<SecurityAlertEvent> = _alerts.asSharedFlow()
+                override suspend fun restoreHosts(records: List<StoredHostRecord>) = Unit
+                override suspend fun registerAndConnectPairing(bundleJson: String): Result<HostInfo> =
+                    Result.failure(UnsupportedOperationException())
+                override suspend fun connectHost(hostId: String): Result<Unit> = Result.success(Unit)
+                override suspend fun disconnectHost(hostId: String): Result<Unit> = Result.success(Unit)
+                override suspend fun removeHost(hostId: String): Result<Unit> = Result.success(Unit)
+                override suspend fun refreshSnapshot(): Result<Unit> = Result.success(Unit)
+                override suspend fun fetchSessionDigest(hostId: String, sessionId: String): Result<SessionDigest> =
+                    Result.success(SessionDigest(sessionId = sessionId))
+                override suspend fun startTurn(hostId: String, sessionId: String, prompt: String, clientMsgId: String): Result<String> =
+                    Result.success("cmsg")
+                override suspend fun steerTurn(hostId: String, sessionId: String, turnId: String, instruction: String, clientMsgId: String): Result<String> =
+                    Result.success("cmsg")
+                override suspend fun retryOptimistic(clientMsgId: String): Result<Unit> = Result.success(Unit)
+                override suspend fun dismissOptimistic(clientMsgId: String): Boolean = false
+                override suspend fun cancelTurn(hostId: String, sessionId: String, turnId: String): Result<Unit> = Result.success(Unit)
+                override suspend fun respondApproval(hostId: String, sessionId: String, approvalId: String, decision: String, note: String): Result<Unit> =
+                    Result.success(Unit)
+                override fun setLocale(localeTag: String) = Unit
+                override fun parsePairingPreview(rawJson: String): Result<PairingBundle> =
+                    Result.failure(UnsupportedOperationException())
+                override fun close() = Unit
+            }
+
+            // Legacy saved HOST groupMode preference auto-upgrades to PROJECTS at startup
+            val prefs = InMemoryAppPreferences(groupMode = SessionGroupMode.HOST)
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = prefs,
+                liveClientFactory = { fakeClient },
+                scope = this,
+            )
+            val actions = vm.toUiActions()
+            assertEquals(SessionGroupMode.PROJECTS, vm.uiState.value.groupMode)
+
+            // Calling onSetGroupMode(HOST) normalizes to PROJECTS and persists PROJECTS
+            actions.onSetGroupMode(SessionGroupMode.HOST)
+            assertEquals(SessionGroupMode.PROJECTS, vm.uiState.value.groupMode)
+            assertEquals(SessionGroupMode.PROJECTS, prefs.getSessionGroupMode())
+
+            // Selecting a valid host in multi-host setup sticks
+            actions.onSelectHostFilter("host-dev")
+            assertEquals("host-dev", vm.uiState.value.selectedHostFilterId)
+
+            // Unknown host resets smoothly to "" (All Hosts)
+            actions.onSelectHostFilter("host-nonexistent")
+            assertEquals("", vm.uiState.value.selectedHostFilterId)
+
+            // Re-select host-dev and verify ProjectOpenSheet preselection precedence
+            actions.onSelectHostFilter("host-dev")
+            assertEquals("host-dev", vm.uiState.value.selectedHostFilterId)
+            assertEquals(
+                "host-dev",
+                resolvePreferredProjectHostId(
+                    sortedHosts = vm.uiState.value.hosts,
+                    preselectedProjectHostId = vm.uiState.value.preselectedProjectHostId,
+                    selectedHostFilterId = vm.uiState.value.selectedHostFilterId,
+                    isHostLocked = { false },
+                ),
+            )
+
+            // Opening project modal for a specific host overrides selectedHostFilterId
+            actions.onOpenProjectModalForHost("host-gpu")
+            assertTrue(vm.uiState.value.projectOpenModalVisible)
+            assertEquals("host-gpu", vm.uiState.value.preselectedProjectHostId)
+            assertEquals(
+                "host-gpu",
+                resolvePreferredProjectHostId(
+                    sortedHosts = vm.uiState.value.hosts,
+                    preselectedProjectHostId = vm.uiState.value.preselectedProjectHostId,
+                    selectedHostFilterId = vm.uiState.value.selectedHostFilterId,
+                    isHostLocked = { false },
+                ),
+            )
+            // If preselected host is connection-locked, falls back to selectedHostFilterId
+            assertEquals(
+                "host-dev",
+                resolvePreferredProjectHostId(
+                    sortedHosts = vm.uiState.value.hosts,
+                    preselectedProjectHostId = "host-gpu",
+                    selectedHostFilterId = "host-dev",
+                    isHostLocked = { it == "host-gpu" },
+                ),
+            )
+
+            // Closing modal clears preselectedProjectHostId while preserving selectedHostFilterId
+            actions.onCloseProjectModal(false)
+            assertFalse(vm.uiState.value.projectOpenModalVisible)
+            assertEquals("", vm.uiState.value.preselectedProjectHostId)
+            assertEquals("host-dev", vm.uiState.value.selectedHostFilterId)
+
+            // Generic openProjectModal clears any prior preselectedProjectHostId
+            actions.onOpenProjectModalForHost("host-gpu")
+            actions.onOpenProjectModal()
+            assertTrue(vm.uiState.value.projectOpenModalVisible)
+            assertEquals("", vm.uiState.value.preselectedProjectHostId)
+
+            // When host list shrinks to a single host, selectedHostFilterId resets automatically to ""
+            val singleHostSnap = StateSnapshot(
+                hosts = listOf(
+                    HostState(
+                        host = HostInfo(id = "host-local", name = "local", mode = ProtocolConstants.TRANSPORT_LOCAL, connected = true),
+                        activeMode = ProtocolConstants.TRANSPORT_LOCAL,
+                        phase = ProtocolConstants.PHASE_LIVE,
+                    ),
+                ),
+                projects = listOf(Project(id = "proj-a", hostId = "host-local", name = "skein")),
+                sessions = mapOf(
+                    "s-work" to Session(id = "s-work", projectId = "proj-a", hostId = "host-local", title = "Local"),
+                ),
+            )
+            mutableBridgeState.value = ClientBridgeState(snapshot = singleHostSnap)
+            assertEquals("", vm.uiState.value.selectedHostFilterId)
+
+            // Selecting a host when only 1 host exists remains "" (single-host hides host scope bar)
+            actions.onSelectHostFilter("host-local")
+            assertEquals("", vm.uiState.value.selectedHostFilterId)
+            vm.close()
+        }
 }

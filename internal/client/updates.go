@@ -8,14 +8,167 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
+	"github.com/xinghe98/skein/internal/config"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
+
+// AppUpdateCandidate represents the best newer client release discovered across
+// all registered/connected hosts for a specific target platform.
+type AppUpdateCandidate struct {
+	HostID     string                    `json:"host_id"`
+	HostName   string                    `json:"host_name,omitempty"`
+	UpdatesDir string                    `json:"updates_dir,omitempty"`
+	Release    protocol.AppUpdateRelease `json:"release"`
+}
+
+// SelectBestAppUpdate inspects every host snapshot in hosts and chooses the best
+// strictly newer release matching target for (currentVersionCode, currentVersionName).
+// Ranking matches mobile client parity: higher version_code > higher semver > live/connected host > newer built_at > deterministic host_id.
+func SelectBestAppUpdate(
+	hosts []HostState,
+	target string,
+	currentVersionCode int64,
+	currentVersionName string,
+) (AppUpdateCandidate, bool) {
+	wantTarget := protocol.NormalizeUpdateTarget(target)
+	if wantTarget == "" {
+		return AppUpdateCandidate{}, false
+	}
+
+	var (
+		found    bool
+		bestHost HostState
+		bestRel  protocol.AppUpdateRelease
+	)
+	for _, hs := range hosts {
+		for _, rel := range hs.HostedUpdates {
+			if protocol.NormalizeUpdateTarget(rel.Target) != wantTarget {
+				continue
+			}
+			if !protocol.IsNewerAppUpdate(currentVersionCode, currentVersionName, rel) {
+				continue
+			}
+			if !found || isAppUpdateCandidateBetter(hs, rel, bestHost, bestRel) {
+				found = true
+				bestHost = hs
+				bestRel = rel
+			}
+		}
+	}
+	if !found {
+		return AppUpdateCandidate{}, false
+	}
+	return AppUpdateCandidate{
+		HostID:     bestHost.Host.ID,
+		HostName:   bestHost.Host.Name,
+		UpdatesDir: strings.TrimSpace(bestHost.UpdatesDir),
+		Release:    bestRel,
+	}, true
+}
+
+func isAppUpdateCandidateBetter(
+	hostA HostState,
+	relA protocol.AppUpdateRelease,
+	hostB HostState,
+	relB protocol.AppUpdateRelease,
+) bool {
+	if relA.VersionCode != relB.VersionCode {
+		return relA.VersionCode > relB.VersionCode
+	}
+	if cmp := protocol.CompareUpdateSemver(relA.VersionName, relB.VersionName); cmp != 0 {
+		return cmp > 0
+	}
+	aLive := hostA.Phase == PhaseLive || hostA.Host.Connected
+	bLive := hostB.Phase == PhaseLive || hostB.Host.Connected
+	if aLive != bLive {
+		return aLive
+	}
+	if !relA.BuiltAt.Equal(relB.BuiltAt) {
+		return relA.BuiltAt.After(relB.BuiltAt)
+	}
+	return hostA.Host.ID < hostB.Host.ID
+}
+
+// ShutdownLocalDaemon sends an authenticated loopback-only graceful shutdown request
+// to the local skeind recorded in <homeDir>/daemon.json and waits briefly for it to exit.
+// Returns nil when no local daemon is running or shutdown completes cleanly.
+func ShutdownLocalDaemon(ctx context.Context, homeDir string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	resolvedHome, err := resolveClientHomeDir(homeDir)
+	if err != nil {
+		return err
+	}
+	ep, err := config.ReadDaemonEndpoint(resolvedHome)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	healthURL, err := daemonHealthzURL(ep)
+	if err != nil {
+		return err
+	}
+	u, err := url.Parse(healthURL)
+	if err != nil || !isLoopbackHost(u.Hostname()) {
+		return fmt.Errorf("client: refusing shutdown request for non-loopback endpoint %q", healthURL)
+	}
+	shutdownURL := u.Scheme + "://" + u.Host + "/internal/shutdown"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, shutdownURL, nil)
+	if err != nil {
+		return err
+	}
+	if tok := strings.TrimSpace(ep.Token); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	httpClient := &http.Client{Timeout: 3 * time.Second}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		// Daemon may already be down; verify via healthz probe.
+		if _, probeErr := ProbeLocalDaemon(ctx, resolvedHome); probeErr != nil {
+			return nil
+		}
+		return err
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("client: local daemon shutdown returned HTTP %d", resp.StatusCode)
+	}
+
+	waitDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		if _, probeErr := ProbeLocalDaemon(ctx, resolvedHome); probeErr != nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(60 * time.Millisecond):
+		}
+	}
+	return nil
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.Trim(strings.TrimSpace(host), "[]")
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
 
 // CheckAppUpdate queries available hosted client builds from hostID, updates
 // projected HostState.HostedUpdates and HostState.UpdatesDir, and notifies subscribers.
@@ -555,7 +708,11 @@ func cleanupStaleUpdateFiles(dir, keepName string) {
 			continue
 		}
 		lower := strings.ToLower(name)
-		if strings.HasSuffix(lower, ".apk") || strings.HasSuffix(lower, ".part") {
+		if strings.HasSuffix(lower, ".apk") ||
+			strings.HasSuffix(lower, ".zip") ||
+			strings.HasSuffix(lower, ".tar.gz") ||
+			strings.HasSuffix(lower, ".tgz") ||
+			strings.HasSuffix(lower, ".part") {
 			_ = os.Remove(filepath.Join(dir, name))
 		}
 	}

@@ -1640,8 +1640,12 @@ data class AttentionBucketsDto(
 )
 
 /**
- * Canonical session classification modes shared across desktop & mobile
+ * Canonical 5-mode session classification modes shared across desktop & mobile
  * (mirrors Go `client.SidebarGroupMode` in `internal/client/sidebar_group.go`).
+ *
+ * Host scoping is elevated above grouping as a top-level selector and host-partitioned
+ * project layer. [HOST] is kept only as a legacy wire alias for saved preferences and
+ * backward compatibility; [fromWireValue] upgrades `"host"` seamlessly to [PROJECTS].
  */
 enum class SessionGroupMode(val wireValue: String) {
     PROJECTS(ProtocolConstants.SIDEBAR_GROUP_PROJECTS),
@@ -1652,8 +1656,23 @@ enum class SessionGroupMode(val wireValue: String) {
     RECENT(ProtocolConstants.SIDEBAR_GROUP_RECENT);
 
     companion object {
+        /**
+         * All user-selectable classification modes in canonical display order
+         * (mirrors Go `client.AllSidebarGroupModes`).
+         */
+        val selectableModes: List<SessionGroupMode> = listOf(
+            PROJECTS,
+            ATTENTION,
+            STATUS,
+            HARNESS,
+            RECENT,
+        )
+
         fun fromWireValue(raw: String?): SessionGroupMode {
             val normalized = raw?.trim()?.lowercase().orEmpty()
+            if (normalized == ProtocolConstants.SIDEBAR_GROUP_HOST) {
+                return PROJECTS
+            }
             return entries.firstOrNull { it.wireValue == normalized } ?: PROJECTS
         }
 
@@ -1700,6 +1719,22 @@ data class SidebarGroup(
     val harness: String = "",
     @SerialName("session_ids") val sessionIds: List<String> = emptyList(),
     @SerialName("total_count") val totalCount: Int = 0,
+)
+
+/**
+ * One host option in the top-level sidebar host scope bar and host-partitioned
+ * project sections shared across desktop & mobile
+ * (mirrors Go `client.SidebarHostScopeEntry` in `internal/client/sidebar_group.go`).
+ */
+@Serializable
+data class SidebarHostScopeEntry(
+    @SerialName("host_id") val hostId: String = "",
+    val name: String = "",
+    val transport: String = "",
+    @SerialName("is_local") val isLocal: Boolean = false,
+    val connected: Boolean = false,
+    @SerialName("project_count") val projectCount: Int = 0,
+    @SerialName("session_count") val sessionCount: Int = 0,
 )
 
 @Serializable

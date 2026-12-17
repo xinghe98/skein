@@ -820,7 +820,7 @@
   "settingsRowInsetCards": "Inset Card Shell",
   "settingsRowInsetCardsDesc": "Frame sidebar, timeline, and review panels as concentric inset cards.",
   "settingsRowSidebarView": "Default Sidebar View",
-  "settingsRowSidebarViewDesc": "Group sidebar sessions by project, attention, status, host, harness, or recent activity.",
+  "settingsRowSidebarViewDesc": "Group sidebar sessions by project, attention, status, harness, or recent activity.",
   "settingsRowSidebarSort": "Sidebar Thread Sort",
   "settingsRowSidebarSortDesc": "Order sessions inside sidebar groups and lists by last updated time or creation time.",
   "settingsRowDiffOrder": "Diff File Ordering",
@@ -919,6 +919,10 @@
   "actionDescPanePrev": "Focus previous pane",
   "actionDescComposerSubmit": "Submit prompt",
   "actionDescComposerNewline": "Insert newline",
+  "actionDescCompletionNext": "Next completion item",
+  "actionDescCompletionPrev": "Previous completion item",
+  "actionDescCompletionAccept": "Accept completion item",
+  "actionDescCompletionDismiss": "Dismiss completion menu",
   "actionDescApprovalFocus": "Focus pending approval banner",
   "actionDescDiffHunkNext": "Next diff hunk",
   "actionDescDiffHunkPrev": "Previous diff hunk",
@@ -971,6 +975,7 @@
   "whichKeyGroupGoto": "+goto",
   "ctxNameTimeline": "Timeline",
   "ctxNameComposer": "Composer",
+  "ctxNameCompletion": "Completion",
   "ctxNameSidebar": "Sidebar",
   "ctxNameDiff": "Review",
   "ctxNamePTY": "Terminal",
@@ -1283,7 +1288,7 @@
   "autocompleteNoFiles": "No matching files",
   "autocompleteNoMentions": "No matching sessions or files",
   "autocompleteNoCommands": "No matching commands",
-  "autocompleteHintKeys": "↑↓ · Tab/↵ · Esc",
+  "autocompleteHintKeys": "Tab/⇧Tab · ↵ · Esc",
   "autocompleteBadgeSkill": "skill",
   "autocompleteBadgeAgent": "cmd",
   "autocompleteBadgeModified": "modified",
@@ -1580,6 +1585,15 @@
   "sidebarSortByLabel": "Sort by",
   "sidebarSectionNeedsYou": "Needs You",
   "sidebarHostLocal": "Local",
+  "sidebarHostScopeAll": "All Hosts",
+  "sidebarHostScopeLabel": "Filter by host",
+  "sidebarHostOpenProject": "Open project on {host}",
+  "@sidebarHostOpenProject": {
+    "placeholders": {
+      "host": { "type": "String" }
+    }
+  },
+  "sidebarHostEmptyProjects": "No projects on this host yet",
   "actionDescSidebarViewProjects": "Group sidebar sessions by project",
   "actionDescSidebarViewAttention": "Group sidebar sessions by attention",
   "actionDescSidebarViewStatus": "Group sidebar sessions by status",
@@ -3132,5 +3146,57 @@
       "branch": { "type": "String" },
       "harness": { "type": "String" }
     }
-  }
+  },
+  "actionAppCheckUpdates": "Check for Desktop Updates",
+  "settingsUpdatesTargetWindowsAmd64": "Windows Desktop (x64)",
+  "settingsUpdatesTargetDarwinArm64": "macOS Desktop (Apple Silicon)",
+  "settingsUpdatesTargetDarwinAmd64": "macOS Desktop (Intel)",
+  "settingsUpdatesTargetLinuxAmd64": "Linux Desktop (x64)",
+  "desktopUpdateCardTitle": "This Desktop App",
+  "desktopUpdateCurrentBuild": "Current Build",
+  "desktopUpdateLatestBuild": "Latest Available",
+  "desktopUpdateSourceHost": "Distribution Host",
+  "desktopUpdateUpToDate": "Up to date",
+  "desktopUpdateAvailablePill": "Update available",
+  "desktopUpdateBannerTitle": "Desktop update v{version} available from {host}",
+  "@desktopUpdateBannerTitle": {
+    "placeholders": {
+      "version": { "type": "String" },
+      "host": { "type": "String" }
+    }
+  },
+  "desktopUpdateActionDownload": "Download & Update",
+  "desktopUpdateActionCancel": "Cancel",
+  "desktopUpdateActionInstallRestart": "Install & Restart",
+  "desktopUpdateActionRetry": "Retry",
+  "desktopUpdateActionDismiss": "Dismiss",
+  "desktopUpdateActionCheckAll": "Check All Hosts",
+  "desktopUpdatePhaseDownloading": "Downloading update… {pct}% ({downloaded} / {total})",
+  "@desktopUpdatePhaseDownloading": {
+    "placeholders": {
+      "pct": { "type": "int" },
+      "downloaded": { "type": "String" },
+      "total": { "type": "String" }
+    }
+  },
+  "desktopUpdatePhaseVerifying": "Verifying SHA-256 integrity…",
+  "desktopUpdatePhaseReady": "Update v{version} verified and ready to install",
+  "@desktopUpdatePhaseReady": {
+    "placeholders": {
+      "version": { "type": "String" }
+    }
+  },
+  "desktopUpdatePhaseInstalling": "Installing update and restarting…",
+  "desktopUpdateDevBuildHint": "Development build detected — in-place self-update is disabled to protect local build artifacts. Run scripts/publish-desktop-update.ps1 -InstallLocal for a self-updating install.",
+  "desktopUpdateNotWritableHint": "Install folder is not writable — run from a user-writable folder to enable one-click self-updates.",
+  "desktopUpdateAllHostsUpToDate": "Checked all connected hosts — this desktop app is up to date.",
+  "desktopUpdateAllHostsFound": "Found desktop update v{version} on {host}.",
+  "@desktopUpdateAllHostsFound": {
+    "placeholders": {
+      "version": { "type": "String" },
+      "host": { "type": "String" }
+    }
+  },
+  "desktopUpdateNoHostsConnected": "Connect a host to check for desktop updates.",
+  "desktopUpdateRestartNote": "Restarting updates both the desktop app and its local daemon."
 }

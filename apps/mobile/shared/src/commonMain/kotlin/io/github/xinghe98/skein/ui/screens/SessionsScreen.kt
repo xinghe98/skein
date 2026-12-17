@@ -111,6 +111,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -135,6 +136,7 @@ import io.github.xinghe98.skein.protocol.SessionGroupMode
 import io.github.xinghe98.skein.protocol.SessionSortOrder
 import io.github.xinghe98.skein.protocol.SidebarGroup
 import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
+import io.github.xinghe98.skein.protocol.SidebarHostScopeEntry
 import io.github.xinghe98.skein.protocol.SidebarTreeNode
 import io.github.xinghe98.skein.protocol.SidebarTreeRowMeta
 import io.github.xinghe98.skein.protocol.buildSidebarTreeRows
@@ -194,6 +196,7 @@ import io.github.xinghe98.skein.ui.theme.Space4
 import io.github.xinghe98.skein.ui.theme.SpaceHair
 import io.github.xinghe98.skein.ui.theme.SpaceSnug
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
+import io.github.xinghe98.skein.ui.theme.skeinPressScale
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.ui.tooling.preview.Preview
 import kotlin.math.abs
@@ -291,25 +294,27 @@ internal class DeleteSessionConfirmState {
 }
 
 internal fun expectedSidebarGroupKind(mode: SessionGroupMode): String = when (mode) {
-    SessionGroupMode.PROJECTS -> "project"
+    SessionGroupMode.PROJECTS,
+    SessionGroupMode.HOST,
+    -> "project"
     SessionGroupMode.ATTENTION -> "attention"
     SessionGroupMode.STATUS -> "status"
-    SessionGroupMode.HOST -> "host"
     SessionGroupMode.HARNESS -> "harness"
     SessionGroupMode.RECENT -> "recent"
 }
 
 internal fun hasPrecomputedSidebarGroupsForMode(uiState: SkeinUiState): Boolean {
     if (uiState.groupedSessions.isEmpty()) return false
-    val expected = expectedSidebarGroupKind(uiState.groupMode)
+    val effectiveMode = SidebarGroupingFallback.normalizeGroupMode(uiState.groupMode)
+    val expected = expectedSidebarGroupKind(effectiveMode)
     val firstNonPinned = uiState.groupedSessions.firstOrNull {
         it.kind != ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED
     }
     if (firstNonPinned != null) {
         return firstNonPinned.kind == expected
     }
-    return uiState.groupMode != SessionGroupMode.ATTENTION &&
-        uiState.groupMode != SessionGroupMode.RECENT
+    return effectiveMode != SessionGroupMode.ATTENTION &&
+        effectiveMode != SessionGroupMode.RECENT
 }
 
 internal fun resolvePrecomputedOrFallbackGroups(
@@ -356,11 +361,30 @@ fun SessionsScreen(
     val sessionById = remember(uiState.sessions) {
         uiState.sessions.associateBy { it.id }
     }
+    val hostScopeEntries = remember(uiState.hosts, uiState.projects, uiState.sessions) {
+        SidebarGroupingFallback.buildSidebarHostScopeEntries(
+            hosts = uiState.hosts,
+            projects = uiState.projects,
+            sessions = uiState.sessions,
+        )
+    }
+    val effectiveHostFilter = SidebarGroupingFallback.normalizeSidebarHostFilter(
+        hostId = uiState.selectedHostFilterId,
+        entries = hostScopeEntries,
+    )
+    val isMultiHost = hostScopeEntries.size >= 2
+    fun matchesHostScope(rawHostId: String): Boolean {
+        if (effectiveHostFilter.isEmpty()) return true
+        return rawHostId.trim().ifEmpty { "host-local" } == effectiveHostFilter
+    }
+    val effectiveGroupMode = SidebarGroupingFallback.normalizeGroupMode(uiState.groupMode)
+
     LaunchedEffect(
         uiState.sessionFilter,
         uiState.groupMode,
         uiState.sortOrder,
         uiState.showArchivedSessions,
+        effectiveHostFilter,
     ) {
         openSwipeSessionId = null
     }
@@ -382,9 +406,9 @@ fun SessionsScreen(
     }
     val totalHostCount = uiState.hosts.size
 
-    // Unfiltered live counts for filter chip badges
-    val allUnarchived = remember(uiState.sessions) {
-        uiState.sessions.filterNot { it.archived || it.ephemeral }
+    // Host-scoped live counts for filter chip badges
+    val allUnarchived = remember(uiState.sessions, effectiveHostFilter) {
+        uiState.sessions.filter { !it.archived && !it.ephemeral && matchesHostScope(it.hostId) }
     }
     val needsApprovalBadgeCount = remember(allUnarchived) {
         allUnarchived.count { s ->
@@ -424,25 +448,28 @@ fun SessionsScreen(
     ): List<Session> =
         group.sessionIds.mapNotNull { sid ->
             val sess = sessionById[sid] ?: return@mapNotNull null
+            if (!matchesHostScope(sess.hostId)) return@mapNotNull null
             if (!includeArchived && sess.archived) return@mapNotNull null
             if (!matchesFilter(sess)) return@mapNotNull null
             sess
         }.distinctBy { it.id }
 
-    val archivedSessions = remember(rawGroups, uiState.sessions, uiState.archivedSessions, uiState.sortOrder) {
+    val archivedSessions = remember(rawGroups, uiState.sessions, uiState.archivedSessions, uiState.sortOrder, effectiveHostFilter) {
         val merged = LinkedHashMap<String, Session>()
         uiState.archivedSessions.forEach { s ->
-            merged[s.id] = if (s.archived) s else s.copy(archived = true)
+            if (matchesHostScope(s.hostId)) {
+                merged[s.id] = if (s.archived) s else s.copy(archived = true)
+            }
         }
         rawGroups.forEach { group ->
             group.sessionIds.forEach { sid ->
-                sessionById[sid]?.takeIf { it.archived }?.let { s ->
+                sessionById[sid]?.takeIf { it.archived && matchesHostScope(it.hostId) }?.let { s ->
                     if (s.id !in merged) merged[s.id] = s
                 }
             }
         }
         uiState.sessions.forEach { s ->
-            if (s.archived && s.id !in merged) {
+            if (s.archived && matchesHostScope(s.hostId) && s.id !in merged) {
                 merged[s.id] = s
             }
         }
@@ -543,6 +570,45 @@ fun SessionsScreen(
                     bottom = bottomContentPadding,
                 ),
             ) {
+                // Top-level Host Scope Bar (auto-shown ONLY when >= 2 hosts exist)
+                if (isMultiHost) {
+                    item(key = "toolbar-host-scope") {
+                        val hostScopeDesc = skeinString(SkeinStr.sidebar_host_scope_label)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics { contentDescription = hostScopeDesc }
+                                .horizontalScroll(rememberScrollState())
+                                .padding(start = horizontalPad, end = horizontalPad, top = 4.dp, bottom = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SkeinHostScopePill(
+                                label = skeinString(SkeinStr.sidebar_host_scope_all),
+                                selected = effectiveHostFilter.isEmpty(),
+                                statusDotColor = null,
+                                count = null,
+                                onClick = { actions.onSelectHostFilter("") },
+                            )
+                            hostScopeEntries.forEach { entry ->
+                                val hostLabel = localizedHostScopeName(entry)
+                                val dotColor = if (entry.connected || entry.isLocal) {
+                                    tokens.statusDone
+                                } else {
+                                    tokens.statusMuted
+                                }
+                                SkeinHostScopePill(
+                                    label = hostLabel,
+                                    selected = effectiveHostFilter == entry.hostId,
+                                    statusDotColor = dotColor,
+                                    count = entry.projectCount.takeIf { it > 0 },
+                                    onClick = { actions.onSelectHostFilter(entry.hostId) },
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Compact single-row toolbar: Group/Sort dropdown pill + status filter pills
                 item(key = "toolbar-filters") {
                 Row(
@@ -554,7 +620,7 @@ fun SessionsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     SkeinGroupSortTrigger(
-                        activeMode = uiState.groupMode,
+                        activeMode = effectiveGroupMode,
                         activeSort = uiState.sortOrder,
                         onSelectMode = actions.onSetGroupMode,
                         onSelectSort = actions.onSetSortOrder,
@@ -584,7 +650,7 @@ fun SessionsScreen(
                 }
             }
 
-            when (uiState.groupMode) {
+            when (effectiveGroupMode) {
                 SessionGroupMode.ATTENTION -> {
                     val orderedUnarchived = rawGroups
                         .flatMap { resolveGroupSessions(it, includeArchived = false) }
@@ -860,12 +926,21 @@ fun SessionsScreen(
                     }
                 }
 
-                SessionGroupMode.PROJECTS -> {
+                SessionGroupMode.PROJECTS,
+                SessionGroupMode.HOST,
+                -> {
                     val projectDisplayGroups = rawGroups.mapNotNull { group ->
                         val sessionsInGroup = resolveGroupSessions(group)
                         val isPinnedGroup = group.kind == ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED
-                        val isRegisteredProject = !isPinnedGroup && projectMap.containsKey(group.projectId)
-                        val retainEmptyProject = isRegisteredProject && uiState.sessionFilter == SessionFilter.ALL
+                        val registeredProject = if (isPinnedGroup) null else projectMap[group.projectId]
+                        if (!isPinnedGroup) {
+                            val groupHostId = registeredProject?.hostId?.ifBlank { group.hostId }
+                                ?: group.hostId.ifBlank { sessionsInGroup.firstOrNull()?.hostId.orEmpty() }
+                            if (!matchesHostScope(groupHostId)) {
+                                return@mapNotNull null
+                            }
+                        }
+                        val retainEmptyProject = registeredProject != null && uiState.sessionFilter == SessionFilter.ALL
                         if (sessionsInGroup.isNotEmpty() || retainEmptyProject) {
                             group to sessionsInGroup
                         } else {
@@ -873,7 +948,49 @@ fun SessionsScreen(
                         }
                     }.distinctBy { it.first.key }
 
-                    if (uiState.projects.isEmpty() && uiState.sessions.isEmpty() && !uiState.projectModalDismissedEmpty) {
+                    val isPartitionedAllHosts = isMultiHost && effectiveHostFilter.isEmpty()
+                    val pinnedGroup = if (isPartitionedAllHosts) {
+                        projectDisplayGroups.firstOrNull {
+                            it.first.kind == ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED
+                        }
+                    } else {
+                        null
+                    }
+                    val visibleHostPartitions = if (isPartitionedAllHosts) {
+                        val nonPinnedGroups = projectDisplayGroups.filterNot {
+                            it.first.kind == ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED
+                        }
+                        hostScopeEntries.mapNotNull { entry ->
+                            val groupsForHost = nonPinnedGroups.mapNotNull { (group, groupSessions) ->
+                                val regProj = projectMap[group.projectId]
+                                if (regProj != null) {
+                                    val projHost = regProj.hostId.trim().ifEmpty { "host-local" }
+                                    if (projHost == entry.hostId) group to groupSessions else null
+                                } else if (group.hostId.isNotBlank()) {
+                                    if (group.hostId.trim() == entry.hostId) group to groupSessions else null
+                                } else {
+                                    val matchingSessions = groupSessions.filter {
+                                        it.hostId.trim().ifEmpty { "host-local" } == entry.hostId
+                                    }
+                                    if (matchingSessions.isNotEmpty()) group to matchingSessions else null
+                                }
+                            }
+                            if (uiState.sessionFilter == SessionFilter.ALL || groupsForHost.isNotEmpty()) {
+                                entry to groupsForHost
+                            } else {
+                                null
+                            }
+                        }
+                    } else {
+                        emptyList()
+                    }
+                    val isProjectsViewEmpty = if (isPartitionedAllHosts) {
+                        pinnedGroup == null && visibleHostPartitions.isEmpty()
+                    } else {
+                        projectDisplayGroups.isEmpty()
+                    }
+
+                    if (uiState.projects.isEmpty() && uiState.sessions.isEmpty() && !uiState.projectModalDismissedEmpty && !isMultiHost) {
                         item(key = "projects-empty") {
                             Box(modifier = Modifier.padding(horizontal = horizontalPad, vertical = Space2)) {
                                 EmptyProjectOnboardingCard(
@@ -883,148 +1000,140 @@ fun SessionsScreen(
                                 )
                             }
                         }
-                    } else if (projectDisplayGroups.isEmpty()) {
-                        item(key = "all-clear-proj") {
+                    } else if (isProjectsViewEmpty) {
+                        val showSelectedHostEmpty = !isPartitionedAllHosts &&
+                            effectiveHostFilter.isNotEmpty() &&
+                            uiState.sessionFilter == SessionFilter.ALL
+                        val selectedHostEntry = if (showSelectedHostEmpty) {
+                            hostScopeEntries.firstOrNull { it.hostId == effectiveHostFilter }
+                        } else {
+                            null
+                        }
+                        item(key = if (showSelectedHostEmpty) "host-scope-empty:$effectiveHostFilter" else "all-clear-proj") {
+                            val selectedHostTitle = selectedHostEntry?.let { localizedHostScopeName(it) }
+                                ?: (hostNames[effectiveHostFilter] ?: effectiveHostFilter)
                             SkeinEmptyState(
-                                icon = Icons.Outlined.Forum,
-                                title = skeinString(SkeinStr.sidebar_all_clear),
-                                body = skeinString(SkeinStr.sessions_empty),
+                                icon = if (showSelectedHostEmpty) Icons.Outlined.FolderOpen else Icons.Outlined.Forum,
+                                title = skeinString(
+                                    if (showSelectedHostEmpty) SkeinStr.sidebar_host_empty_projects else SkeinStr.sidebar_all_clear,
+                                ),
+                                body = if (showSelectedHostEmpty) selectedHostTitle else skeinString(SkeinStr.sessions_empty),
                                 mascot = if (compactPane && selectedSessionId == null) null else SkeinMascot.Empty,
+                                action = if (showSelectedHostEmpty) {
+                                    {
+                                        Button(
+                                            onClick = { actions.onOpenProjectModalForHost(effectiveHostFilter) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = skeinPrimaryButtonColors(),
+                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                            modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Add,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = skeinString(SkeinStr.sidebar_host_open_project, selectedHostTitle),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
                             )
                         }
-                    } else {
-                        projectDisplayGroups.forEachIndexed { groupIdx, (group, groupSessions) ->
-                            val groupKey = group.key.ifBlank { "idx-$groupIdx" }
-                            val isCollapsed = group.key in uiState.collapsedGroupKeys
-                            val isPinnedGroup = group.kind == ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED
-                            val registeredProject = if (isPinnedGroup) null else projectMap[group.projectId]
+                    } else if (isPartitionedAllHosts) {
+                        // All Hosts + PROJECTS mode: Pinned first, then collapsible Host Partition Headers
+                        if (pinnedGroup != null) {
+                            skeinProjectGroupItems(
+                                groups = listOf(pinnedGroup),
+                                keyNamespace = "pj",
+                                uiState = uiState,
+                                actions = actions,
+                                projectMap = projectMap,
+                                hostNames = hostNames,
+                                approvalsBySession = approvalsBySession,
+                                selectedSessionId = selectedSessionId,
+                                compactPane = compactPane,
+                                horizontalPad = horizontalPad,
+                                containerBg = containerBg,
+                                openSwipeSessionId = openSwipeSessionId,
+                                onOpenSwipeSessionChange = { openSwipeSessionId = it },
+                                onRequestRename = {
+                                    openSwipeSessionId = null
+                                    renamingSession = it
+                                },
+                                onRequestDelete = {
+                                    openSwipeSessionId = null
+                                    deleteConfirmState.request(it)
+                                },
+                            )
+                        }
 
-                            if (isPinnedGroup) {
-                                item(key = "proj-pinned-hdr:$groupKey") {
-                                    SkeinClassifiedGroupHeader(
-                                        title = skeinString(SkeinStr.sidebar_section_pinned),
-                                        count = groupSessions.size,
-                                        collapsed = isCollapsed,
-                                        horizontalPad = horizontalPad,
-                                        onToggle = { actions.onToggleGroupCollapsed(group.key) },
-                                        accentColor = colors.activeControlTint,
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Filled.PushPin,
-                                                contentDescription = null,
-                                                tint = colors.activeControlTint,
-                                                modifier = Modifier.size(13.dp),
-                                            )
-                                        },
-                                        modifier = Modifier.animateItem(),
-                                    )
-                                }
-                            } else if (registeredProject != null) {
-                                item(key = "proj-hdr:$groupKey") {
-                                    ProjectSectionHeader(
-                                        project = registeredProject,
-                                        sessionCount = groupSessions.size,
-                                        collapsed = isCollapsed,
-                                        horizontalPad = horizontalPad,
-                                        onToggle = { actions.onToggleGroupCollapsed(group.key) },
-                                        onNewDraft = {
-                                            actions.onStartDraftSession(registeredProject.hostId, registeredProject.id, "")
-                                        },
-                                        onRefreshWorktrees = {
-                                            actions.onRefreshWorktrees(registeredProject.hostId, registeredProject.id)
-                                            if (registeredProject.isGit) {
-                                                actions.onRefreshBranches(registeredProject.hostId, registeredProject.id)
-                                            } else {
-                                                actions.onLoadWorkspaceArtifacts(
-                                                    registeredProject.hostId,
-                                                    registeredProject.id,
-                                                    "",
-                                                    "",
-                                                    "",
-                                                )
-                                            }
-                                        },
-                                        onRemoveProject = {
-                                            actions.onRemoveProject(registeredProject.hostId, registeredProject.id)
-                                        },
-                                        modifier = Modifier.animateItem(),
-                                    )
-                                }
-                            } else {
-                                item(key = "proj-orphan-hdr:$groupKey") {
-                                    val orphanTitle = if (group.projectId.isBlank() || group.projectId == "unassigned") {
-                                        skeinString(SkeinStr.sidebar_no_project)
-                                    } else {
-                                        group.label.ifBlank { group.projectId }
-                                    }
-                                    SkeinSectionHeader(
-                                        title = orphanTitle,
-                                        count = groupSessions.size,
-                                        accentColor = colors.textMuted,
-                                        collapsed = isCollapsed,
-                                        onToggle = { actions.onToggleGroupCollapsed(group.key) },
-                                        modifier = Modifier.animateItem(),
-                                    )
-                                }
+                        visibleHostPartitions.forEachIndexed { partIdx, (entry, groupsForHost) ->
+                            val hostCollapseKey = "host:${entry.hostId}"
+                            val isHostCollapsed = hostCollapseKey in uiState.collapsedGroupKeys
+                            item(key = "host-part-hdr:${entry.hostId}") {
+                                HostPartitionSectionHeader(
+                                    entry = entry,
+                                    collapsed = isHostCollapsed,
+                                    horizontalPad = horizontalPad,
+                                    showTopDivider = partIdx > 0 || pinnedGroup != null,
+                                    onToggle = { actions.onToggleGroupCollapsed(hostCollapseKey) },
+                                    onOpenProject = { actions.onOpenProjectModalForHost(entry.hostId) },
+                                    modifier = Modifier.animateItem(),
+                                )
                             }
 
-                            if (!isCollapsed) {
-                                if (groupSessions.isEmpty() && registeredProject != null) {
-                                    item(key = "proj-empty:$groupKey") {
-                                        Row(
+                            if (!isHostCollapsed) {
+                                if (groupsForHost.isEmpty()) {
+                                    item(key = "host-part-empty:${entry.hostId}") {
+                                        val hostTitle = localizedHostScopeName(entry)
+                                        Box(
                                             modifier = Modifier
                                                 .animateItem()
                                                 .fillMaxWidth()
-                                                .padding(horizontal = horizontalPad)
-                                                .height(IntrinsicSize.Min),
-                                            verticalAlignment = Alignment.CenterVertically,
+                                                .padding(horizontal = horizontalPad, vertical = 2.dp),
                                         ) {
-                                            SkeinTreeConnector(
-                                                isLast = true,
-                                                elbowOffsetY = 20.dp,
-                                                modifier = Modifier
-                                                    .width(24.dp)
-                                                    .fillMaxHeight(),
-                                            )
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .padding(vertical = 2.dp),
+                                            SkeinSegmentedRow(
+                                                shape = RoundedCornerShape(10.dp),
+                                                containerColor = Color.Transparent,
+                                                selectedContainerColor = tokens.insetSidebarSelectedBg,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                                onClick = { actions.onOpenProjectModalForHost(entry.hostId) },
                                             ) {
-                                                SkeinSegmentedRow(
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    containerColor = Color.Transparent,
-                                                    selectedContainerColor = tokens.insetSidebarSelectedBg,
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                                    onClick = {
-                                                        actions.onStartDraftSession(registeredProject.hostId, registeredProject.id, "")
-                                                    },
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
                                                 ) {
-                                                    Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                                    ) {
-                                                        Text(
-                                                            text = skeinString(SkeinStr.sidebar_project_empty_threads),
-                                                            color = colors.textMuted,
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                        )
-                                                        Icon(
-                                                            imageVector = Icons.Outlined.Add,
-                                                            contentDescription = skeinString(SkeinStr.sidebar_new_thread),
-                                                            tint = colors.activeControlTint,
-                                                            modifier = Modifier.size(16.dp),
-                                                        )
-                                                    }
+                                                    Text(
+                                                        text = skeinString(SkeinStr.sidebar_host_empty_projects),
+                                                        color = colors.textMuted,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                    )
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.Add,
+                                                        contentDescription = skeinString(SkeinStr.sidebar_host_open_project, hostTitle),
+                                                        tint = colors.activeControlTint,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
                                                 }
                                             }
                                         }
                                     }
                                 } else {
-                                    skeinSessionBucketItems(
-                                        keyPrefix = "pj:$groupKey",
-                                        sessions = groupSessions,
+                                    skeinProjectGroupItems(
+                                        groups = groupsForHost,
+                                        keyNamespace = "hp:${entry.hostId}",
                                         uiState = uiState,
                                         actions = actions,
                                         projectMap = projectMap,
@@ -1033,8 +1142,7 @@ fun SessionsScreen(
                                         selectedSessionId = selectedSessionId,
                                         compactPane = compactPane,
                                         horizontalPad = horizontalPad,
-                                        showProjectBadge = isPinnedGroup || registeredProject == null,
-                                        enableSwipeArchive = true,
+                                        containerBg = containerBg,
                                         openSwipeSessionId = openSwipeSessionId,
                                         onOpenSwipeSessionChange = { openSwipeSessionId = it },
                                         onRequestRename = {
@@ -1045,17 +1153,38 @@ fun SessionsScreen(
                                             openSwipeSessionId = null
                                             deleteConfirmState.request(it)
                                         },
-                                        treeConnected = true,
-                                        containerBg = containerBg,
                                     )
                                 }
                             }
                         }
+                    } else {
+                        skeinProjectGroupItems(
+                            groups = projectDisplayGroups,
+                            keyNamespace = "pj",
+                            uiState = uiState,
+                            actions = actions,
+                            projectMap = projectMap,
+                            hostNames = hostNames,
+                            approvalsBySession = approvalsBySession,
+                            selectedSessionId = selectedSessionId,
+                            compactPane = compactPane,
+                            horizontalPad = horizontalPad,
+                            containerBg = containerBg,
+                            openSwipeSessionId = openSwipeSessionId,
+                            onOpenSwipeSessionChange = { openSwipeSessionId = it },
+                            onRequestRename = {
+                                openSwipeSessionId = null
+                                renamingSession = it
+                            },
+                            onRequestDelete = {
+                                openSwipeSessionId = null
+                                deleteConfirmState.request(it)
+                            },
+                        )
                     }
                 }
 
                 SessionGroupMode.STATUS,
-                SessionGroupMode.HOST,
                 SessionGroupMode.HARNESS,
                 -> {
                     val displayGroups = rawGroups.mapNotNull { group ->
@@ -1106,7 +1235,7 @@ fun SessionsScreen(
                                         modifier = Modifier.animateItem(),
                                     )
                                 } else {
-                                    when (uiState.groupMode) {
+                                    when (effectiveGroupMode) {
                                         SessionGroupMode.STATUS -> {
                                             val dotColor = when (group.label) {
                                                 ProtocolConstants.SIDEBAR_STATUS_NEEDS_YOU ->
@@ -1126,32 +1255,6 @@ fun SessionsScreen(
                                                 onToggle = { actions.onToggleGroupCollapsed(group.key) },
                                                 accentColor = dotColor,
                                                 statusDotColor = dotColor,
-                                                modifier = Modifier.animateItem(),
-                                            )
-                                        }
-
-                                        SessionGroupMode.HOST -> {
-                                            val isLocal = group.hostId == "host-local" ||
-                                                group.hostId == "local" ||
-                                                group.subtitle.equals(ProtocolConstants.TRANSPORT_LOCAL, ignoreCase = true)
-                                            val hostTitle = if (
-                                                isLocal && (
-                                                    group.label.equals("local", ignoreCase = true) ||
-                                                        group.label.equals("localhost", ignoreCase = true) ||
-                                                        group.label == "host-local"
-                                                    )
-                                            ) {
-                                                skeinString(SkeinStr.sidebar_host_local)
-                                            } else {
-                                                group.label.ifBlank { group.hostId }
-                                            }
-                                            SkeinClassifiedGroupHeader(
-                                                title = hostTitle,
-                                                subtitlePill = localizedTransportLabel(group.subtitle),
-                                                count = groupSessions.size,
-                                                collapsed = isCollapsed,
-                                                horizontalPad = horizontalPad,
-                                                onToggle = { actions.onToggleGroupCollapsed(group.key) },
                                                 modifier = Modifier.animateItem(),
                                             )
                                         }
@@ -1405,6 +1508,182 @@ fun SessionsScreen(
             onDismiss = { deleteConfirmState.cancel() },
             onConfirm = { deleteConfirmState.confirm(actions.onDeleteSession) },
         )
+    }
+}
+
+private fun LazyListScope.skeinProjectGroupItems(
+    groups: List<Pair<SidebarGroup, List<Session>>>,
+    keyNamespace: String,
+    uiState: SkeinUiState,
+    actions: SkeinUiActions,
+    projectMap: Map<String, Project>,
+    hostNames: Map<String, String>,
+    approvalsBySession: Map<String, List<ApprovalRequest>>,
+    selectedSessionId: String?,
+    compactPane: Boolean,
+    horizontalPad: Dp,
+    containerBg: Color,
+    openSwipeSessionId: String?,
+    onOpenSwipeSessionChange: (String?) -> Unit,
+    onRequestRename: (Session) -> Unit,
+    onRequestDelete: (Session) -> Unit,
+) {
+    groups.forEachIndexed { groupIdx, (group, groupSessions) ->
+        val groupKey = group.key.ifBlank { "idx-$groupIdx" }
+        val namespacedKey = "$keyNamespace:$groupKey"
+        val isCollapsed = group.key in uiState.collapsedGroupKeys
+        val isPinnedGroup = group.kind == ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED
+        val registeredProject = if (isPinnedGroup) null else projectMap[group.projectId]
+
+        if (isPinnedGroup) {
+            item(key = "proj-pinned-hdr:$namespacedKey") {
+                val colors = SkeinTheme.colors
+                SkeinClassifiedGroupHeader(
+                    title = skeinString(SkeinStr.sidebar_section_pinned),
+                    count = groupSessions.size,
+                    collapsed = isCollapsed,
+                    horizontalPad = horizontalPad,
+                    onToggle = { actions.onToggleGroupCollapsed(group.key) },
+                    accentColor = colors.activeControlTint,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.PushPin,
+                            contentDescription = null,
+                            tint = colors.activeControlTint,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    },
+                    modifier = Modifier.animateItem(),
+                )
+            }
+        } else if (registeredProject != null) {
+            item(key = "proj-hdr:$namespacedKey") {
+                ProjectSectionHeader(
+                    project = registeredProject,
+                    sessionCount = groupSessions.size,
+                    collapsed = isCollapsed,
+                    horizontalPad = horizontalPad,
+                    onToggle = { actions.onToggleGroupCollapsed(group.key) },
+                    onNewDraft = {
+                        actions.onStartDraftSession(registeredProject.hostId, registeredProject.id, "")
+                    },
+                    onRefreshWorktrees = {
+                        actions.onRefreshWorktrees(registeredProject.hostId, registeredProject.id)
+                        if (registeredProject.isGit) {
+                            actions.onRefreshBranches(registeredProject.hostId, registeredProject.id)
+                        } else {
+                            actions.onLoadWorkspaceArtifacts(
+                                registeredProject.hostId,
+                                registeredProject.id,
+                                "",
+                                "",
+                                "",
+                            )
+                        }
+                    },
+                    onRemoveProject = {
+                        actions.onRemoveProject(registeredProject.hostId, registeredProject.id)
+                    },
+                    modifier = Modifier.animateItem(),
+                )
+            }
+        } else {
+            item(key = "proj-orphan-hdr:$namespacedKey") {
+                val colors = SkeinTheme.colors
+                val orphanTitle = if (group.projectId.isBlank() || group.projectId == "unassigned") {
+                    skeinString(SkeinStr.sidebar_no_project)
+                } else {
+                    group.label.ifBlank { group.projectId }
+                }
+                SkeinSectionHeader(
+                    title = orphanTitle,
+                    count = groupSessions.size,
+                    accentColor = colors.textMuted,
+                    collapsed = isCollapsed,
+                    onToggle = { actions.onToggleGroupCollapsed(group.key) },
+                    modifier = Modifier.animateItem(),
+                )
+            }
+        }
+
+        if (!isCollapsed) {
+            if (groupSessions.isEmpty() && registeredProject != null) {
+                item(key = "proj-empty:$namespacedKey") {
+                    val colors = SkeinTheme.colors
+                    val tokens = SkeinTheme.tokens
+                    Row(
+                        modifier = Modifier
+                            .animateItem()
+                            .fillMaxWidth()
+                            .padding(horizontal = horizontalPad)
+                            .height(IntrinsicSize.Min),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SkeinTreeConnector(
+                            isLast = true,
+                            elbowOffsetY = 20.dp,
+                            modifier = Modifier
+                                .width(24.dp)
+                                .fillMaxHeight(),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(vertical = 2.dp),
+                        ) {
+                            SkeinSegmentedRow(
+                                shape = RoundedCornerShape(8.dp),
+                                containerColor = Color.Transparent,
+                                selectedContainerColor = tokens.insetSidebarSelectedBg,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                onClick = {
+                                    actions.onStartDraftSession(registeredProject.hostId, registeredProject.id, "")
+                                },
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = skeinString(SkeinStr.sidebar_project_empty_threads),
+                                        color = colors.textMuted,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Outlined.Add,
+                                        contentDescription = skeinString(SkeinStr.sidebar_new_thread),
+                                        tint = colors.activeControlTint,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                skeinSessionBucketItems(
+                    keyPrefix = namespacedKey,
+                    sessions = groupSessions,
+                    uiState = uiState,
+                    actions = actions,
+                    projectMap = projectMap,
+                    hostNames = hostNames,
+                    approvalsBySession = approvalsBySession,
+                    selectedSessionId = selectedSessionId,
+                    compactPane = compactPane,
+                    horizontalPad = horizontalPad,
+                    showProjectBadge = isPinnedGroup || registeredProject == null,
+                    enableSwipeArchive = true,
+                    openSwipeSessionId = openSwipeSessionId,
+                    onOpenSwipeSessionChange = onOpenSwipeSessionChange,
+                    onRequestRename = onRequestRename,
+                    onRequestDelete = onRequestDelete,
+                    treeConnected = true,
+                    containerBg = containerBg,
+                )
+            }
+        }
     }
 }
 
@@ -1780,6 +2059,243 @@ private fun SessionsHostStatusRow(
 }
 
 @Composable
+private fun SkeinHostScopePill(
+    label: String,
+    selected: Boolean,
+    statusDotColor: Color?,
+    count: Int?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
+    val container by animateColorAsState(
+        targetValue = if (selected) tokens.menuSelectedBg else SkeinTheme.cardBg,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "host-scope-pill-bg",
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) colors.activeControlTint else colors.text,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "host-scope-pill-fg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) colors.activeControlTint.copy(alpha = 0.55f) else tokens.hairlineBorder,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "host-scope-pill-border",
+    )
+    SkeinCompactSurface(
+        onClick = onClick,
+        shape = RoundedCornerShape(9.dp),
+        color = container,
+        contentColor = fg,
+        border = BorderStroke(if (selected) 1.dp else 0.5.dp, borderColor),
+        pressedScale = 0.97f,
+        modifier = modifier.semantics { this.selected = selected },
+    ) {
+        Row(
+            modifier = Modifier
+                .defaultMinSize(minHeight = 30.dp)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (statusDotColor != null) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(statusDotColor),
+                )
+            }
+            Text(
+                text = label,
+                color = fg,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+            )
+            if (count != null && count > 0) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(
+                            if (selected) {
+                                colors.activeControlTint.copy(alpha = 0.14f)
+                            } else {
+                                colors.surfaceInset
+                            },
+                        )
+                        .padding(horizontal = 4.5.dp, vertical = 0.5.dp),
+                ) {
+                    Text(
+                        text = "$count",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = if (selected) colors.activeControlTint else colors.textMuted,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HostPartitionSectionHeader(
+    entry: SidebarHostScopeEntry,
+    collapsed: Boolean,
+    horizontalPad: Dp,
+    showTopDivider: Boolean,
+    onToggle: () -> Unit,
+    onOpenProject: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
+    val hostTitle = localizedHostScopeName(entry)
+    val transportLabel = localizedTransportLabel(entry.transport)
+    val dotColor = if (entry.connected || entry.isLocal) tokens.statusDone else tokens.statusMuted
+    val toggleInteraction = remember { MutableInteractionSource() }
+    val togglePressed by toggleInteraction.collectIsPressedAsState()
+    val toggleBg by animateColorAsState(
+        targetValue = if (togglePressed) tokens.surfacePressed else Color.Transparent,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "host-partition-toggle-bg",
+    )
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (collapsed) -90f else 0f,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "host-partition-chevron",
+    )
+    val addInteraction = remember { MutableInteractionSource() }
+    val openProjectCd = skeinString(SkeinStr.sidebar_host_open_project, hostTitle)
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (showTopDivider) {
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = tokens.hairlineBorder,
+                modifier = Modifier.padding(horizontal = horizontalPad, vertical = 4.dp),
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = horizontalPad,
+                    end = (horizontalPad - 8.dp).coerceAtLeast(4.dp),
+                    top = if (showTopDivider) 2.dp else 6.dp,
+                    bottom = 0.dp,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(toggleBg)
+                    .clickable(
+                        interactionSource = toggleInteraction,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onToggle,
+                    )
+                    .padding(start = 2.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ExpandMore,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .rotate(chevronRotation),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+                Text(
+                    text = hostTitle,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp,
+                    ),
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (transportLabel.isNotBlank()) {
+                    SkeinPill(
+                        label = transportLabel,
+                        accentColor = colors.textMuted,
+                        monospace = true,
+                    )
+                }
+                GroupCountCapsule(count = entry.projectCount)
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = addInteraction,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onOpenProject,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .skeinPressScale(addInteraction, pressedScale = 0.92f)
+                        .clip(CircleShape)
+                        .background(tokens.secondaryBtnBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = openProjectCd,
+                        tint = colors.text,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun localizedHostScopeName(entry: SidebarHostScopeEntry): String {
+    val isGenericLocalName = entry.name.isBlank() ||
+        entry.name.equals("local", ignoreCase = true) ||
+        entry.name.equals("localhost", ignoreCase = true) ||
+        entry.name == "host-local"
+    return if (entry.isLocal && isGenericLocalName) {
+        skeinString(SkeinStr.sidebar_host_local)
+    } else {
+        entry.name.ifBlank { entry.hostId }
+    }
+}
+
+@Composable
 private fun SkeinGroupSortTrigger(
     activeMode: SessionGroupMode,
     activeSort: SessionSortOrder,
@@ -1789,6 +2305,7 @@ private fun SkeinGroupSortTrigger(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val displayMode = SidebarGroupingFallback.normalizeGroupMode(activeMode)
     var menuExpanded by remember { mutableStateOf(false) }
 
     Box(modifier = modifier) {
@@ -1814,7 +2331,7 @@ private fun SkeinGroupSortTrigger(
                     modifier = Modifier.size(12.dp),
                 )
                 Text(
-                    text = localizedGroupModeLabel(activeMode),
+                    text = localizedGroupModeLabel(displayMode),
                     color = colors.text,
                     style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
                     fontWeight = FontWeight.SemiBold,
@@ -1843,8 +2360,8 @@ private fun SkeinGroupSortTrigger(
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
             )
-            SessionGroupMode.entries.forEach { mode ->
-                val selected = activeMode == mode
+            SessionGroupMode.selectableModes.forEach { mode ->
+                val selected = displayMode == mode
                 DropdownMenuItem(
                     modifier = Modifier
                         .defaultMinSize(minHeight = 42.dp)

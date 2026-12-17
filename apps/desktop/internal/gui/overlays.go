@@ -877,7 +877,9 @@ func (app *App) executeCommandLine(raw string) {
 		app.closeCommandBar()
 		return
 	case "host":
-		app.setSidebarViewPreference(string(client.SidebarGroupHost))
+		app.sidebarHostFilter = ""
+		app.setSidebarViewPreference(string(client.SidebarGroupProjects))
+		app.notifyShell()
 		app.closeCommandBar()
 		return
 	case "harness":

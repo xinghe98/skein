@@ -487,9 +487,9 @@ sidebar_view = "attention"
 		}
 	}
 
-	// 4. Cycle across all 6 classification modes via <Space>sv (ActionSidebarCycleView).
-	// Starting from config-pinned "attention": attention -> status -> host -> harness -> recent -> projects -> attention.
-	wantCycle := []string{"status", "host", "harness", "recent", "projects", "attention"}
+	// 4. Cycle across all 5 classification modes via <Space>sv (ActionSidebarCycleView).
+	// Starting from config-pinned "attention": attention -> status -> harness -> recent -> projects -> attention.
+	wantCycle := []string{"status", "harness", "recent", "projects", "attention"}
 	for _, want := range wantCycle {
 		tt.Type(" sv")
 		if app.SidebarView() != want {

@@ -10,6 +10,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -147,6 +148,7 @@ type Server struct {
 
 	shutdownOnce sync.Once
 	shutdownCh   chan struct{}
+	shutdownDone chan struct{}
 	relayCancel  context.CancelFunc
 	bgWG         sync.WaitGroup
 }
@@ -182,7 +184,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	version := strings.TrimSpace(cfg.DaemonVersion)
 	if version == "" {
-		version = "0.1.3-wave2"
+		version = "0.1.4-wave2"
 	}
 
 	localToken := strings.TrimSpace(cfg.LocalToken)
@@ -310,6 +312,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		pushSenderOverride: cfg.PushSender,
 		conns:              make(map[*rpcConn]struct{}),
 		shutdownCh:         make(chan struct{}),
+		shutdownDone:       make(chan struct{}),
 	}
 
 	srv.peerAuth = NewPeerAuthManager(homeDir, func() (string, string) {
@@ -872,11 +875,22 @@ func (s *Server) activePushSender() (transport.RelayPushSender, bool) {
 	return nil, false
 }
 
+// Done returns a channel closed as soon as graceful shutdown begins.
+func (s *Server) Done() <-chan struct{} {
+	return s.shutdownCh
+}
+
+// ShutdownDone returns a channel closed once graceful shutdown finishes completely.
+func (s *Server) ShutdownDone() <-chan struct{} {
+	return s.shutdownDone
+}
+
 // Shutdown gracefully stops all listeners, active RPC streams, harness subprocesses,
 // PTY sessions, and removes <HomeDir>/daemon.json if written by this Server.
 func (s *Server) Shutdown(ctx context.Context) error {
 	var shutdownErr error
 	s.shutdownOnce.Do(func() {
+		defer close(s.shutdownDone)
 		close(s.shutdownCh)
 
 		s.wssStartMu.Lock()
@@ -977,7 +991,41 @@ func (s *Server) buildHTTPMux(mode protocol.TransportMode) *http.ServeMux {
 		s.handleRPCWebSocket(w, r, mode)
 	})
 	mux.HandleFunc("/ws/pty/", s.handlePTYWebSocket)
+	if mode == protocol.TransportLocal {
+		mux.HandleFunc("/internal/shutdown", s.handleInternalShutdown)
+	}
 	return mux
+}
+
+// handleInternalShutdown handles authenticated loopback-only graceful shutdown requests
+// (used by the desktop self-updater before relaunching with a replaced companion skeind).
+func (s *Server) handleInternalShutdown(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	token := strings.TrimSpace(transport.ExtractBearerToken(r))
+	if token == "" || s.localToken == "" || subtle.ConstantTimeCompare([]byte(token), []byte(s.localToken)) != 1 {
+		writeHTTPJSONError(w, http.StatusUnauthorized, protocol.NewRPCError(
+			protocol.CodeUnauthorized,
+			protocol.ErrUnauthorized,
+			"invalid bearer token",
+			nil,
+		))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`{"ok":true}` + "\n"))
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+	go func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = s.Shutdown(shutdownCtx)
+	}()
 }
 
 func (s *Server) handleRPCWebSocket(w http.ResponseWriter, r *http.Request, mode protocol.TransportMode) {

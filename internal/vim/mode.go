@@ -159,6 +159,11 @@ const (
 	ActionComposerSteer   = "composer.steer"
 	ActionTurnStop        = "turn.stop"
 
+	ActionCompletionNext    = "completion.next"
+	ActionCompletionPrev    = "completion.prev"
+	ActionCompletionAccept  = "completion.accept"
+	ActionCompletionDismiss = "completion.dismiss"
+
 	ActionSidebarViewAttention   = "sidebar.view_attention"
 	ActionSidebarViewProjects    = "sidebar.view_projects"
 	ActionSidebarViewStatus      = "sidebar.view_status"

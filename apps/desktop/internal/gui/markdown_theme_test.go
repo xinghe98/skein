@@ -2,6 +2,7 @@ package gui
 
 import (
 	"math"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/syntax"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
@@ -20,8 +22,8 @@ func TestSyncChatMarkdownThemeAcrossAllThemes(t *testing.T) {
 	}
 
 	wantHeadingSizes := chatHeadingScale
-	wantHeadingTops := [6]float32{1.35, 1.28, 1.18, 1.05, 1.00, 1.00}
-	wantHeadingBottoms := [6]float32{0.48, 0.46, 0.42, 0.38, 0.36, 0.36}
+	wantHeadingTops := [6]float32{24.0 / 15.0, 21.0 / 15.0, 18.0 / 15.0, 15.0 / 15.0, 14.0 / 15.0, 14.0 / 15.0}
+	wantHeadingBottoms := [6]float32{8.0 / 15.0, 8.0 / 15.0, 6.0 / 15.0, 6.0 / 15.0, 5.0 / 15.0, 5.0 / 15.0}
 
 	dst := &markdown.Theme{}
 	for _, spec := range builtins {
@@ -39,8 +41,8 @@ func TestSyncChatMarkdownThemeAcrossAllThemes(t *testing.T) {
 		if dst.Font != platformChatFont() {
 			t.Errorf("%s: Font = %q, want %q", spec.Name, dst.Font, platformChatFont())
 		}
-		if dst.CodeFont != "" {
-			t.Errorf("%s: CodeFont = %q, want empty so MyGo default monospace applies", spec.Name, dst.CodeFont)
+		if dst.CodeFont != platformCodeFont() {
+			t.Errorf("%s: CodeFont = %q, want %q", spec.Name, dst.CodeFont, platformCodeFont())
 		}
 		if dst.Text != spec.UI.Text || dst.Muted != spec.UI.TextMuted || dst.Link != spec.UI.Accent {
 			t.Errorf("%s: prose colors mismatch: Text=%+v Muted=%+v Link=%+v", spec.Name, dst.Text, dst.Muted, dst.Link)
@@ -51,13 +53,13 @@ func TestSyncChatMarkdownThemeAcrossAllThemes(t *testing.T) {
 		if dst.Strong != spec.UI.Text || dst.StrongWeight != s.Semibold {
 			t.Errorf("%s: Strong=%+v StrongWeight=%v, want Text and Semibold (%v)", spec.Name, dst.Strong, dst.StrongWeight, s.Semibold)
 		}
-		if math.Abs(float64(dst.BlockSpacing-0.72)) > 1e-4 ||
-			math.Abs(float64(dst.ItemSpacing-0.28)) > 1e-4 ||
-			math.Abs(float64(dst.ListIndent-1.45)) > 1e-4 {
+		if math.Abs(float64(dst.BlockSpacing-12.0/15.0)) > 1e-4 ||
+			math.Abs(float64(dst.ItemSpacing-6.0/15.0)) > 1e-4 ||
+			math.Abs(float64(dst.ListIndent-24.0/15.0)) > 1e-4 {
 			t.Errorf("%s: spacing mismatch: Block=%v Item=%v Indent=%v", spec.Name, dst.BlockSpacing, dst.ItemSpacing, dst.ListIndent)
 		}
 
-		// Chat-proportional H1-H6 ladder: semibold, no bottom rules, H6 muted.
+		// Atelier Editorial H1-H6 ladder: exact integer DIPs, H2 hairline rule, H6 muted.
 		for i := range dst.Headings {
 			h := dst.Headings[i]
 			if math.Abs(float64(h.Size-wantHeadingSizes[i])) > 1e-4 {
@@ -66,8 +68,9 @@ func TestSyncChatMarkdownThemeAcrossAllThemes(t *testing.T) {
 			if h.Weight != s.Semibold {
 				t.Errorf("%s: Headings[%d].Weight = %v, want %v", spec.Name, i, h.Weight, s.Semibold)
 			}
-			if h.Rule {
-				t.Errorf("%s: Headings[%d].Rule = true, want false", spec.Name, i)
+			wantRule := i == 1
+			if h.Rule != wantRule {
+				t.Errorf("%s: Headings[%d].Rule = %v, want %v", spec.Name, i, h.Rule, wantRule)
 			}
 			if math.Abs(float64(h.Top-wantHeadingTops[i])) > 1e-4 || math.Abs(float64(h.Bottom-wantHeadingBottoms[i])) > 1e-4 {
 				t.Errorf("%s: Headings[%d] spacing = (%v, %v), want (%v, %v)",
@@ -82,56 +85,69 @@ func TestSyncChatMarkdownThemeAcrossAllThemes(t *testing.T) {
 			}
 		}
 
-		// Inline code
-		if dst.Code != spec.UI.Text || dst.CodeBackground != spec.UI.Text.Alpha(0.09) {
-			t.Errorf("%s: inline code mismatch: Code=%+v Bg=%+v", spec.Name, dst.Code, dst.CodeBackground)
+		// Accent-tinted inline code (calibrated ink + soft accent wash)
+		wantCodeFg, wantCodeBg := markdownInlineCodeStyle(spec)
+		if dst.Code != wantCodeFg || dst.CodeBackground != wantCodeBg {
+			t.Errorf("%s: inline code mismatch: Code=%+v Bg=%+v, want %+v / %+v", spec.Name, dst.Code, dst.CodeBackground, wantCodeFg, wantCodeBg)
+		}
+		if ratio := ContrastRatio(dst.Code, spec.UI.Background); ratio < wcagAAMinContrast {
+			t.Errorf("%s: inline code contrast vs Background %.2f:1 < %.1f:1", spec.Name, ratio, wcagAAMinContrast)
+		}
+		if ratio := ContrastRatio(dst.Code, BlendOver(dst.CodeBackground, spec.UI.Background)); ratio < wcagAAMinContrast {
+			t.Errorf("%s: inline code contrast vs wash %.2f:1 < %.1f:1", spec.Name, ratio, wcagAAMinContrast)
 		}
 		if math.Abs(float64(dst.CodeSize-chatCodeSizeRatio)) > 1e-4 || math.Abs(float64(dst.InlineCodeSize-chatCodeSizeRatio)) > 1e-4 {
 			t.Errorf("%s: CodeSize=%v InlineCodeSize=%v, want %v", spec.Name, dst.CodeSize, dst.InlineCodeSize, chatCodeSizeRatio)
 		}
 
 		// Blockquotes & Alerts
-		if dst.QuoteBar != spec.UI.Text.Alpha(0.32) || dst.QuoteBarWidth != 2 {
-			t.Errorf("%s: QuoteBar=%+v Width=%v, want Text@0.32 and width 2", spec.Name, dst.QuoteBar, dst.QuoteBarWidth)
+		if dst.QuoteBar != markdownQuoteBarColor(spec) || dst.QuoteBarWidth != 2 {
+			t.Errorf("%s: QuoteBar=%+v Width=%v, want %+v and width 2", spec.Name, dst.QuoteBar, dst.QuoteBarWidth, markdownQuoteBarColor(spec))
 		}
-		if ratio := ContrastRatio(dst.QuoteText, spec.UI.Background); ratio < wcagAAMinContrast {
-			t.Errorf("%s: QuoteText contrast %.2f:1 < %.1f:1", spec.Name, ratio, wcagAAMinContrast)
+		if dst.QuoteText != markdownQuoteTextColor(spec) {
+			t.Errorf("%s: QuoteText=%+v, want %+v", spec.Name, dst.QuoteText, markdownQuoteTextColor(spec))
 		}
-		wantAlerts := [5]markdown.Color{
-			spec.Tokens.StatusPlan,
-			spec.BadgeSuccess,
-			spec.UI.Accent,
-			spec.BadgeWarning,
-			spec.BadgeDeletion,
+		if ratio := ContrastRatio(dst.QuoteText, BlendOver(markdownQuoteSurface(spec), spec.UI.Background)); ratio < wcagAAMinContrast {
+			t.Errorf("%s: QuoteText contrast over quote surface %.2f:1 < %.1f:1", spec.Name, ratio, wcagAAMinContrast)
 		}
-		if dst.Alerts != wantAlerts {
-			t.Errorf("%s: Alerts = %+v, want %+v", spec.Name, dst.Alerts, wantAlerts)
-		}
-
-		// Horizontal rule & code block frame
-		wantRule := spec.Tokens.HairlineBorder
-		wantCB := spec.Tokens.HairlineBorder
-		if spec.Dark {
-			wantRule = spec.UI.TextMuted.Alpha(0.30)
-			wantCB = spec.Tokens.HairlineBorder.Alpha(0.55)
-		}
-		if dst.Rule != wantRule {
-			t.Errorf("%s: Rule = %+v, want %+v", spec.Name, dst.Rule, wantRule)
-		}
-		if dst.CodeBlockBackground != spec.Tokens.TrayBg {
-			t.Errorf("%s: CodeBlockBackground = %+v, want %+v", spec.Name, dst.CodeBlockBackground, spec.Tokens.TrayBg)
-		}
-		if dst.CodeBlockBorder != wantCB {
-			t.Errorf("%s: CodeBlockBorder = %+v, want %+v", spec.Name, dst.CodeBlockBorder, wantCB)
-		}
-		if dst.CodeBlockRadius != RadiusLG || math.Abs(float64(dst.CodeBlockPadding-0.85)) > 1e-4 {
-			t.Errorf("%s: CodeBlockRadius=%v Padding=%v, want %v / 0.85", spec.Name, dst.CodeBlockRadius, dst.CodeBlockPadding, RadiusLG)
-		}
-		if dst.CodeColors != nil {
-			t.Errorf("%s: expected CodeColors == nil (MyGo default theme-aware palette)", spec.Name)
+		for idx := range dst.Alerts {
+			wantInk, _, _, _ := markdownAlertColors(spec, idx)
+			if dst.Alerts[idx] != wantInk {
+				t.Errorf("%s: Alerts[%d] = %+v, want %+v", spec.Name, idx, dst.Alerts[idx], wantInk)
+			}
 		}
 
-		// Clean editorial tables (transparent header & stripes, generous padding)
+		// Horizontal rule & recessed SidebarBg code well + calibrated syntax palette
+		if dst.Rule != markdownRuleColor(spec) {
+			t.Errorf("%s: Rule = %+v, want %+v", spec.Name, dst.Rule, markdownRuleColor(spec))
+		}
+		wantSurface := markdownCodeBlockSurface(spec)
+		if dst.CodeBlockBackground != wantSurface || dst.CodeBlockBackground != spec.SidebarBg {
+			t.Errorf("%s: CodeBlockBackground = %+v, want recessed SidebarBg %+v", spec.Name, dst.CodeBlockBackground, spec.SidebarBg)
+		}
+		if dst.CodeBlockBorder != markdownCodeBlockBorderColor(spec) {
+			t.Errorf("%s: CodeBlockBorder = %+v, want %+v", spec.Name, dst.CodeBlockBorder, markdownCodeBlockBorderColor(spec))
+		}
+		if dst.CodeBlockRadius != RadiusLG || math.Abs(float64(dst.CodeBlockPadding-14.0/15.0)) > 1e-4 {
+			t.Errorf("%s: CodeBlockRadius=%v Padding=%v, want %v / %v", spec.Name, dst.CodeBlockRadius, dst.CodeBlockPadding, RadiusLG, float32(14.0/15.0))
+		}
+		if dst.CodeColors == nil {
+			t.Fatalf("%s: expected non-nil calibrated CodeColors", spec.Name)
+		}
+		if dst.CodeColors.Text != spec.UI.Text {
+			t.Errorf("%s: CodeColors.Text = %+v, want %+v", spec.Name, dst.CodeColors.Text, spec.UI.Text)
+		}
+		if dst.CodeColors.Tokens[syntax.TokenComment].Italic {
+			t.Errorf("%s: CodeColors TokenComment should remain upright to avoid synthetic CJK oblique aliasing", spec.Name)
+		}
+		if !dst.CodeColors.Tokens[syntax.TokenHeading].Bold || !dst.CodeColors.Tokens[syntax.TokenStrong].Bold {
+			t.Errorf("%s: CodeColors TokenHeading and TokenStrong should be bold", spec.Name)
+		}
+		if !dst.CodeColors.Tokens[syntax.TokenEmphasis].Italic {
+			t.Errorf("%s: CodeColors TokenEmphasis should be italic", spec.Name)
+		}
+
+		// Editorial ledger tables (transparent header & stripes, integer 12x8 padding)
 		if dst.TableBorder != spec.Tokens.HairlineBorder {
 			t.Errorf("%s: TableBorder = %+v, want %+v", spec.Name, dst.TableBorder, spec.Tokens.HairlineBorder)
 		}
@@ -141,8 +157,8 @@ func TestSyncChatMarkdownThemeAcrossAllThemes(t *testing.T) {
 		if !dst.TableStripe.IsSet() || dst.TableStripe.A != 0 {
 			t.Errorf("%s: TableStripe = %+v, want set transparent (A==0)", spec.Name, dst.TableStripe)
 		}
-		if math.Abs(float64(dst.TableCellPadding[0]-0.75)) > 1e-4 || math.Abs(float64(dst.TableCellPadding[1]-0.45)) > 1e-4 {
-			t.Errorf("%s: TableCellPadding = %+v, want [0.75, 0.45]", spec.Name, dst.TableCellPadding)
+		if math.Abs(float64(dst.TableCellPadding[0]-12.0/15.0)) > 1e-4 || math.Abs(float64(dst.TableCellPadding[1]-8.0/15.0)) > 1e-4 {
+			t.Errorf("%s: TableCellPadding = %+v, want [%v, %v]", spec.Name, dst.TableCellPadding, float32(12.0/15.0), float32(8.0/15.0))
 		}
 		if dst.TableMaxColumn != 24 {
 			t.Errorf("%s: TableMaxColumn = %v, want 24", spec.Name, dst.TableMaxColumn)
@@ -163,26 +179,52 @@ func TestSyncThoughtMarkdownThemeHarmonized(t *testing.T) {
 		if dst.Font != platformChatFont() {
 			t.Errorf("%s: thought Font = %q, want %q", spec.Name, dst.Font, platformChatFont())
 		}
+		if dst.CodeFont != platformCodeFont() {
+			t.Errorf("%s: thought CodeFont = %q, want %q", spec.Name, dst.CodeFont, platformCodeFont())
+		}
 		if math.Abs(float64(dst.LineHeight-chatThoughtLineHeight)) > 1e-4 {
 			t.Errorf("%s: thought LineHeight = %v, want %v", spec.Name, dst.LineHeight, chatThoughtLineHeight)
 		}
-		if math.Abs(float64(dst.CodeLineHeight-chatCodeLineHeight)) > 1e-4 {
-			t.Errorf("%s: thought CodeLineHeight = %v, want %v", spec.Name, dst.CodeLineHeight, chatCodeLineHeight)
+		if math.Abs(float64(dst.CodeLineHeight-chatThoughtCodeLineHeight)) > 1e-4 {
+			t.Errorf("%s: thought CodeLineHeight = %v, want %v", spec.Name, dst.CodeLineHeight, chatThoughtCodeLineHeight)
 		}
-		if math.Abs(float64(dst.CodeSize-0.86)) > 1e-4 || math.Abs(float64(dst.InlineCodeSize-0.86)) > 1e-4 {
-			t.Errorf("%s: thought CodeSize=%v InlineCodeSize=%v, want 0.86", spec.Name, dst.CodeSize, dst.InlineCodeSize)
+		if math.Abs(float64(dst.CodeSize-chatThoughtCodeSizeRatio)) > 1e-4 || math.Abs(float64(dst.InlineCodeSize-chatThoughtCodeSizeRatio)) > 1e-4 {
+			t.Errorf("%s: thought CodeSize=%v InlineCodeSize=%v, want %v", spec.Name, dst.CodeSize, dst.InlineCodeSize, chatThoughtCodeSizeRatio)
 		}
-		if dst.QuoteBarWidth != 2 || dst.QuoteBar != spec.UI.TextMuted.Alpha(0.35) {
-			t.Errorf("%s: thought QuoteBar=%+v Width=%v, want TextMuted@0.35 / 2", spec.Name, dst.QuoteBar, dst.QuoteBarWidth)
+		wantCodeFg, wantCodeBg := markdownThoughtInlineCodeStyle(spec)
+		if dst.Code != wantCodeFg || dst.CodeBackground != wantCodeBg {
+			t.Errorf("%s: thought inline code = (%+v, %+v), want (%+v, %+v)", spec.Name, dst.Code, dst.CodeBackground, wantCodeFg, wantCodeBg)
+		}
+		if dst.CodeBlockBackground != markdownCodeBlockSurface(spec) {
+			t.Errorf("%s: thought CodeBlockBackground = %+v, want %+v", spec.Name, dst.CodeBlockBackground, markdownCodeBlockSurface(spec))
+		}
+		if dst.CodeBlockBorder != markdownCodeBlockBorderColor(spec) {
+			t.Errorf("%s: thought CodeBlockBorder = %+v, want %+v", spec.Name, dst.CodeBlockBorder, markdownCodeBlockBorderColor(spec))
+		}
+		if dst.CodeColors == nil {
+			t.Errorf("%s: thought CodeColors must be non-nil calibrated palette", spec.Name)
+		}
+		wantQuoteBar := spec.UI.Accent.Alpha(0.35)
+		if spec.Dark {
+			wantQuoteBar = spec.UI.Accent.Alpha(0.40)
+		}
+		if dst.QuoteBarWidth != 2 || dst.QuoteBar != wantQuoteBar {
+			t.Errorf("%s: thought QuoteBar=%+v Width=%v, want %+v / 2", spec.Name, dst.QuoteBar, dst.QuoteBarWidth, wantQuoteBar)
+		}
+		if dst.Rule != markdownRuleColor(spec) {
+			t.Errorf("%s: thought Rule = %+v, want %+v", spec.Name, dst.Rule, markdownRuleColor(spec))
 		}
 		if dst.CodeBlockRadius != RadiusLG {
 			t.Errorf("%s: thought CodeBlockRadius = %v, want %v", spec.Name, dst.CodeBlockRadius, RadiusLG)
 		}
+		if math.Abs(float64(dst.BlockSpacing-8.0/14.0)) > 1e-4 || math.Abs(float64(dst.ItemSpacing-4.0/14.0)) > 1e-4 {
+			t.Errorf("%s: thought spacing = (%v, %v), want (%v, %v)", spec.Name, dst.BlockSpacing, dst.ItemSpacing, float32(8.0/14.0), float32(4.0/14.0))
+		}
 		if !dst.TableHeader.IsSet() || dst.TableHeader.A != 0 {
 			t.Errorf("%s: thought TableHeader = %+v, want set transparent", spec.Name, dst.TableHeader)
 		}
-		if math.Abs(float64(dst.TableCellPadding[0]-0.65)) > 1e-4 || math.Abs(float64(dst.TableCellPadding[1]-0.35)) > 1e-4 {
-			t.Errorf("%s: thought TableCellPadding = %+v, want [0.65, 0.35]", spec.Name, dst.TableCellPadding)
+		if math.Abs(float64(dst.TableCellPadding[0]-10.0/14.0)) > 1e-4 || math.Abs(float64(dst.TableCellPadding[1]-6.0/14.0)) > 1e-4 {
+			t.Errorf("%s: thought TableCellPadding = %+v, want [%v, %v]", spec.Name, dst.TableCellPadding, float32(10.0/14.0), float32(6.0/14.0))
 		}
 	}
 }
@@ -303,11 +345,20 @@ func TestHeadlessMarkdownUnifiedCodeRenderingAndThemeSwitching(t *testing.T) {
 	sampleMD := strings.Join([]string{
 		"# Routing Architecture",
 		"",
+		"## Request Pipeline",
+		"",
 		"Updated `HandleRequest` with **strict validation**.",
 		"",
 		"> Editorial note: keep code trays visually quiet.",
 		"",
+		"> [!TIP]",
+		"> Run `go test -race` before shipping desktop releases.",
+		"",
+		"> [!WARNING]",
+		"> Keep schema contracts aligned across desktop and mobile.",
+		"",
 		"```go title=\"router.go\"",
+		"// 验证路由路径是否有效",
 		"func HandleRequest(path string) bool {",
 		"    return path != \"\"",
 		"}",
@@ -317,10 +368,17 @@ func TestHeadlessMarkdownUnifiedCodeRenderingAndThemeSwitching(t *testing.T) {
 		"unlabeled snippet line",
 		"```",
 		"",
-		"| Route | Status |",
-		"| --- | --- |",
-		"| /health | OK |",
+		"| Route | Latency | Status |",
+		"| :--- | :---: | ---: |",
+		"| `/health` | **12ms** | OK |",
+		"| /metrics | 48ms | Ready |",
 	}, "\n")
+
+	for idx, ic := range markdownAlertSVGs() {
+		if ic == nil {
+			t.Fatalf("markdownAlertSVGs()[%d] failed to parse SVG", idx)
+		}
+	}
 
 	th := app.activeThread()
 	th.Messages = []*timelineMessage{
@@ -337,20 +395,33 @@ func TestHeadlessMarkdownUnifiedCodeRenderingAndThemeSwitching(t *testing.T) {
 	}
 	app.notifyTimeline()
 
-	tt := ui.NewTester(app.View, 1380, 860)
+	tt := ui.NewTester(app.View, 1380, 1080)
 	tt.Advance(2 * time.Second)
 
 	joined := strings.Join(tt.Texts(), "\n")
 	for _, want := range []string{
 		"Routing Architecture",
+		"Request Pipeline",
 		"HandleRequest",
 		"strict validation",
 		"Editorial note: keep code trays visually quiet.",
+		"Tip",
+		"go test -race",
+		"Warning",
+		"Keep schema contracts aligned across desktop and mobile.",
 		"router.go",
 		"func HandleRequest(path string) bool {",
 		"unlabeled snippet line",
 		"Route",
+		"Latency",
+		"Status",
 		"/health",
+		"12ms",
+		"/metrics",
+		"Ready",
+		"Copy Excel",
+		"Export CSV",
+		"Expand",
 		"internal/router.go",
 		"var ready = true",
 	} {
@@ -366,14 +437,18 @@ func TestHeadlessMarkdownUnifiedCodeRenderingAndThemeSwitching(t *testing.T) {
 		tt.Frame()
 
 		spec := app.currentTheme()
+		wantCodeBg := markdownCodeBlockSurface(spec)
 		if app.mdOpts.Theme.Text != spec.UI.Text {
 			t.Fatalf("theme %q: mdOpts.Theme.Text = %+v, want %+v", spec.Name, app.mdOpts.Theme.Text, spec.UI.Text)
 		}
-		if app.mdOpts.Theme.CodeBlockBackground != spec.Tokens.TrayBg {
-			t.Fatalf("theme %q: mdOpts.Theme.CodeBlockBackground = %+v, want %+v", spec.Name, app.mdOpts.Theme.CodeBlockBackground, spec.Tokens.TrayBg)
+		if app.mdOpts.Theme.CodeBlockBackground != wantCodeBg {
+			t.Fatalf("theme %q: mdOpts.Theme.CodeBlockBackground = %+v, want %+v", spec.Name, app.mdOpts.Theme.CodeBlockBackground, wantCodeBg)
 		}
-		if app.thoughtMdOpts.Theme.CodeBlockBackground != spec.Tokens.TrayBg {
-			t.Fatalf("theme %q: thoughtMdOpts.Theme.CodeBlockBackground = %+v, want %+v", spec.Name, app.thoughtMdOpts.Theme.CodeBlockBackground, spec.Tokens.TrayBg)
+		if app.thoughtMdOpts.Theme.CodeBlockBackground != wantCodeBg {
+			t.Fatalf("theme %q: thoughtMdOpts.Theme.CodeBlockBackground = %+v, want %+v", spec.Name, app.thoughtMdOpts.Theme.CodeBlockBackground, wantCodeBg)
+		}
+		if app.mdOpts.Theme.CodeColors == nil || app.thoughtMdOpts.Theme.CodeColors == nil {
+			t.Fatalf("theme %q: expected calibrated non-nil CodeColors", spec.Name)
 		}
 	}
 
@@ -385,11 +460,27 @@ func TestPlatformChatFontSeparationAndVimEditorDefaults(t *testing.T) {
 	if chatFont == "" {
 		t.Fatal("platformChatFont() must be non-empty")
 	}
-	if strings.HasPrefix(strings.ToLower(chatFont), "geist") {
-		t.Fatalf("platformChatFont() = %q, must use native OS sans rather than bundled Geist chrome font", chatFont)
+	wantPrimary := GeneratedMetrics().Typography.UIFontFamily
+	if primaryFontFamily(chatFont) != wantPrimary {
+		t.Fatalf("platformChatFont() = %q, must unify Latin/digits on bundled %q", chatFont, wantPrimary)
 	}
-	if primaryFontFamily(platformDefaultUIFont()) != GeneratedMetrics().Typography.UIFontFamily {
-		t.Fatalf("platformDefaultUIFont() = %q, must keep chrome on %q", platformDefaultUIFont(), GeneratedMetrics().Typography.UIFontFamily)
+	if primaryFontFamily(platformDefaultUIFont()) != wantPrimary {
+		t.Fatalf("platformDefaultUIFont() = %q, must keep chrome on %q", platformDefaultUIFont(), wantPrimary)
+	}
+	codeFont := strings.TrimSpace(platformCodeFont())
+	if codeFont == "" {
+		t.Fatal("platformCodeFont() must be non-empty")
+	}
+	if !strings.Contains(codeFont, "Noto Sans SC") {
+		t.Fatalf("platformCodeFont() = %q, must include 2D CJK fallback Noto Sans SC", codeFont)
+	}
+	if runtime.GOOS == "windows" {
+		if !strings.Contains(chatFont, "Noto Sans SC") {
+			t.Fatalf("Windows platformChatFont() = %q, must include Noto Sans SC", chatFont)
+		}
+		if !strings.Contains(codeFont, "Cascadia Mono") {
+			t.Fatalf("Windows platformCodeFont() = %q, must prefer Cascadia Mono", codeFont)
+		}
 	}
 
 	wantFont := editor.Font{Family: platformChatFont(), Size: chatBodyFontSize}

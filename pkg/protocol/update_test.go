@@ -117,3 +117,33 @@ func TestValidateAppUpdateRelease(t *testing.T) {
 		t.Fatalf("expected external URL release without local file to pass, got %v", err)
 	}
 }
+
+func TestDesktopUpdateTargetHelpers(t *testing.T) {
+	if got := DesktopUpdateTarget("Windows", "AMD64"); got != UpdateTargetDesktopWindowsAMD64 {
+		t.Fatalf("DesktopUpdateTarget(windows/amd64) = %q, want %q", got, UpdateTargetDesktopWindowsAMD64)
+	}
+	if got := DesktopUpdateTarget("darwin", "arm64"); got != UpdateTargetDesktopDarwinARM64 {
+		t.Fatalf("DesktopUpdateTarget(darwin/arm64) = %q, want %q", got, UpdateTargetDesktopDarwinARM64)
+	}
+	if got := DesktopUpdateTarget("darwin", "amd64"); got != UpdateTargetDesktopDarwinAMD64 {
+		t.Fatalf("DesktopUpdateTarget(darwin/amd64) = %q, want %q", got, UpdateTargetDesktopDarwinAMD64)
+	}
+	if got := DesktopUpdateTarget("linux", "amd64"); got != UpdateTargetDesktopLinuxAMD64 {
+		t.Fatalf("DesktopUpdateTarget(linux/amd64) = %q, want %q", got, UpdateTargetDesktopLinuxAMD64)
+	}
+	if got := DesktopUpdateTarget("", "amd64"); got != "" {
+		t.Fatalf("expected empty goos to return empty target, got %q", got)
+	}
+	if !IsDesktopUpdateTarget(UpdateTargetDesktopWindowsAMD64) || !IsDesktopUpdateTarget("DESKTOP-LINUX-AMD64") {
+		t.Fatal("expected desktop targets to be classified as desktop")
+	}
+	if IsDesktopUpdateTarget(UpdateTargetAndroid) || IsDesktopUpdateTarget(UpdateTargetIOS) {
+		t.Fatal("expected mobile targets not to be classified as desktop")
+	}
+	if CurrentDesktopUpdateTarget() == "" || !IsDesktopUpdateTarget(CurrentDesktopUpdateTarget()) {
+		t.Fatalf("CurrentDesktopUpdateTarget() = %q", CurrentDesktopUpdateTarget())
+	}
+	if CompareUpdateSemver("0.1.4", "0.1.3") <= 0 || CompareUpdateSemver("0.1.3", "0.1.3") != 0 || CompareUpdateSemver("0.1.2", "0.1.3") >= 0 {
+		t.Fatal("CompareUpdateSemver ordering mismatch")
+	}
+}

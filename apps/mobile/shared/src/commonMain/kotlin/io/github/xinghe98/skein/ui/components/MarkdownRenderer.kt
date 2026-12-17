@@ -99,8 +99,10 @@ import io.github.xinghe98.skein.platform.rememberPlatformClipboard
 import io.github.xinghe98.skein.protocol.MarkdownTableDto
 import io.github.xinghe98.skein.ui.theme.SkeinChatTypography
 import io.github.xinghe98.skein.ui.theme.SkeinColors
+import io.github.xinghe98.skein.ui.theme.SkeinMarkdownPalette
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
+import io.github.xinghe98.skein.ui.theme.markdownPaletteFor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -859,15 +861,17 @@ private fun MarkdownBlockList(
     onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
     imageCacheScopeKey: String = "",
     formatTableTSV: ((MarkdownTableDto) -> String)? = null,
+    baseTextColorOverride: Color? = null,
 ) {
     val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
-    val baseTextColor = if (compactMuted) colors.textMuted else colors.text
-    val bodyStyle = if (compactMuted) {
+    val chatFont = SkeinTheme.chatFontFamily
+    val mdPalette = remember(colors) { markdownPaletteFor(colors) }
+    val baseTextColor = baseTextColorOverride ?: if (compactMuted) colors.textMuted else colors.text
+    val bodyStyle = (if (compactMuted) {
         SkeinChatTypography.thoughtBody
     } else {
         SkeinChatTypography.body
-    }
+    }).copy(fontFamily = chatFont)
     val inlineCodeSize = if (compactMuted) {
         SkeinChatTypography.thoughtInlineCodeSize
     } else {
@@ -880,9 +884,13 @@ private fun MarkdownBlockList(
                 val prev = blocks[index - 1]
                 val gap = when {
                     prev is MarkdownBlock.BulletItem && block is MarkdownBlock.BulletItem ->
-                        if (compactMuted) 3.dp else 4.dp
+                        if (compactMuted) 4.dp else 6.dp
                     block is MarkdownBlock.Heading ->
-                        if (compactMuted) 10.dp else 16.dp
+                        if (block.level <= 2) {
+                            if (compactMuted) 12.dp else 18.dp
+                        } else {
+                            if (compactMuted) 10.dp else 14.dp
+                        }
                     prev is MarkdownBlock.Heading ->
                         if (compactMuted) 4.dp else 6.dp
                     prev is MarkdownBlock.CodeBlock || block is MarkdownBlock.CodeBlock ||
@@ -890,17 +898,17 @@ private fun MarkdownBlockList(
                         prev is MarkdownBlock.Image || block is MarkdownBlock.Image ||
                         prev is MarkdownBlock.ImageGroup || block is MarkdownBlock.ImageGroup ||
                         prev is MarkdownBlock.Blockquote || block is MarkdownBlock.Blockquote ->
-                        if (compactMuted) 8.dp else 10.dp
+                        if (compactMuted) 8.dp else 12.dp
                     else ->
-                        if (compactMuted) 6.dp else 10.dp
+                        if (compactMuted) 8.dp else 12.dp
                 }
                 Spacer(modifier = Modifier.height(gap))
             }
 
             when (block) {
                 is MarkdownBlock.Heading -> {
-                    val headingColor = if (compactMuted || block.level >= 6) colors.textMuted else colors.text
-                    val style = if (compactMuted) {
+                    val headingColor = if (compactMuted || block.level >= 6) colors.textMuted else baseTextColor
+                    val style = (if (compactMuted) {
                         when (block.level) {
                             1, 2 -> SkeinChatTypography.thoughtHeadingLarge
                             else -> SkeinChatTypography.thoughtHeadingSmall
@@ -909,9 +917,12 @@ private fun MarkdownBlockList(
                         when (block.level) {
                             1 -> SkeinChatTypography.heading1
                             2 -> SkeinChatTypography.heading2
-                            else -> SkeinChatTypography.heading3
+                            3 -> SkeinChatTypography.heading3
+                            4 -> SkeinChatTypography.heading4
+                            5 -> SkeinChatTypography.heading5
+                            else -> SkeinChatTypography.heading6
                         }
-                    }
+                    }).copy(fontFamily = chatFont)
                     val headingInlineCodeSize = if (compactMuted) {
                         SkeinChatTypography.thoughtInlineCodeSize
                     } else {
@@ -927,12 +938,31 @@ private fun MarkdownBlockList(
                             inlineCodeFontSize = headingInlineCodeSize,
                         )
                     }
-                    SelectionContainer(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = annotated,
-                            color = headingColor,
-                            style = style,
-                        )
+                    if (block.level == 2 && !compactMuted) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            SelectionContainer(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = annotated,
+                                    color = headingColor,
+                                    style = style,
+                                )
+                            }
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = mdPalette.rule,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp),
+                            )
+                        }
+                    } else {
+                        SelectionContainer(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = annotated,
+                                color = headingColor,
+                                style = style,
+                            )
+                        }
                     }
                 }
 
@@ -984,7 +1014,7 @@ private fun MarkdownBlockList(
                                     Icons.Outlined.CheckBoxOutlineBlank
                                 },
                                 contentDescription = null,
-                                tint = if (block.checked) colors.badgeSuccess else colors.textMuted,
+                                tint = if (block.checked) colors.accent else colors.textMuted,
                                 modifier = Modifier
                                     .padding(top = if (compactMuted) 2.dp else 3.dp)
                                     .size(if (compactMuted) 14.dp else 16.dp),
@@ -1039,10 +1069,10 @@ private fun MarkdownBlockList(
                 is MarkdownBlock.HorizontalRule -> {
                     HorizontalDivider(
                         thickness = 0.5.dp,
-                        color = if (colors.isDark) colors.textMuted.copy(alpha = 0.28f) else tokens.hairlineBorder,
+                        color = mdPalette.rule,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 8.dp),
+                            .padding(vertical = 12.dp),
                     )
                 }
 
@@ -1093,6 +1123,8 @@ private fun MarkdownBlockquoteBlock(
     formatTableTSV: ((MarkdownTableDto) -> String)? = null,
 ) {
     val colors = SkeinTheme.colors
+    val chatFont = SkeinTheme.chatFontFamily
+    val mdPalette = remember(colors) { markdownPaletteFor(colors) }
     val alertKind = block.alertKind
     if (alertKind != null) {
         val alertStyle = resolveAlertVisual(alertKind, colors)
@@ -1100,23 +1132,28 @@ private fun MarkdownBlockquoteBlock(
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(10.dp),
-            color = alertStyle.tint.copy(alpha = if (colors.isDark) 0.10f else 0.06f),
-            border = BorderStroke(0.5.dp, alertStyle.tint.copy(alpha = 0.30f)),
+            color = alertStyle.tint.copy(alpha = markdownAlertBgAlpha(colors.isDark)),
+            border = BorderStroke(0.5.dp, alertStyle.tint.copy(alpha = if (colors.isDark) 0.26f else 0.18f)),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .drawBehind {
-                        val barW = 2.5.dp.toPx()
-                        drawRoundRect(
-                            color = alertStyle.tint,
-                            topLeft = Offset(0f, 0f),
-                            size = Size(barW, size.height),
-                            cornerRadius = CornerRadius(barW / 2f, barW / 2f),
-                        )
+                        val barX = 8.dp.toPx()
+                        val barY = 8.dp.toPx()
+                        val barW = 2.dp.toPx()
+                        val barH = (size.height - 16.dp.toPx()).coerceAtLeast(0f)
+                        if (barH > 0f) {
+                            drawRoundRect(
+                                color = alertStyle.tint.copy(alpha = 0.85f),
+                                topLeft = Offset(barX, barY),
+                                size = Size(barW, barH),
+                                cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                            )
+                        }
                     }
-                    .padding(start = 14.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(start = 20.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1131,11 +1168,11 @@ private fun MarkdownBlockquoteBlock(
                     Text(
                         text = alertLabel,
                         color = alertStyle.tint,
-                        style = if (compactMuted) {
+                        style = (if (compactMuted) {
                             SkeinChatTypography.thoughtCalloutTitle
                         } else {
                             SkeinChatTypography.calloutTitle
-                        },
+                        }).copy(fontFamily = chatFont),
                     )
                 }
                 if (block.blocks.isNotEmpty()) {
@@ -1153,20 +1190,26 @@ private fun MarkdownBlockquoteBlock(
             }
         }
     } else {
-        val railColor = (if (compactMuted) colors.textMuted else colors.text).copy(alpha = 0.32f)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(mdPalette.quoteBg)
                 .drawBehind {
+                    val barX = 8.dp.toPx()
+                    val barY = 8.dp.toPx()
                     val barW = 2.dp.toPx()
-                    drawRoundRect(
-                        color = railColor,
-                        topLeft = Offset(0f, 0f),
-                        size = Size(barW, size.height),
-                        cornerRadius = CornerRadius(barW / 2f, barW / 2f),
-                    )
+                    val barH = (size.height - 16.dp.toPx()).coerceAtLeast(0f)
+                    if (barH > 0f) {
+                        drawRoundRect(
+                            color = mdPalette.quoteBar,
+                            topLeft = Offset(barX, barY),
+                            size = Size(barW, barH),
+                            cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                        )
+                    }
                 }
-                .padding(start = 12.dp, top = 2.dp, bottom = 2.dp),
+                .padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
         ) {
             MarkdownBlockList(
                 blocks = block.blocks,
@@ -1177,6 +1220,7 @@ private fun MarkdownBlockquoteBlock(
                 onLoadWorkspaceImage = onLoadWorkspaceImage,
                 imageCacheScopeKey = imageCacheScopeKey,
                 formatTableTSV = formatTableTSV,
+                baseTextColorOverride = if (compactMuted) null else mdPalette.quoteText,
             )
         }
     }
@@ -1188,14 +1232,28 @@ private data class AlertVisual(
     val titleKey: String,
 )
 
-private fun resolveAlertVisual(kind: MarkdownAlertKind, colors: SkeinColors): AlertVisual =
+internal fun markdownAlertTint(kind: MarkdownAlertKind, colors: SkeinColors): Color =
     when (kind) {
-        MarkdownAlertKind.NOTE -> AlertVisual(colors.statusInfo, Icons.Outlined.Info, SkeinStr.markdown_alert_note)
-        MarkdownAlertKind.TIP -> AlertVisual(colors.badgeSuccess, Icons.Outlined.Lightbulb, SkeinStr.markdown_alert_tip)
-        MarkdownAlertKind.IMPORTANT -> AlertVisual(colors.accent, Icons.Outlined.PriorityHigh, SkeinStr.markdown_alert_important)
-        MarkdownAlertKind.WARNING -> AlertVisual(colors.badgeWarning, Icons.Outlined.WarningAmber, SkeinStr.markdown_alert_warning)
-        MarkdownAlertKind.CAUTION -> AlertVisual(colors.badgeDeletion, Icons.Outlined.ErrorOutline, SkeinStr.markdown_alert_caution)
+        MarkdownAlertKind.NOTE -> colors.statusInfo
+        MarkdownAlertKind.TIP -> colors.badgeSuccess
+        MarkdownAlertKind.IMPORTANT -> colors.accent
+        MarkdownAlertKind.WARNING -> colors.badgeWarning
+        MarkdownAlertKind.CAUTION -> colors.badgeDeletion
     }
+
+internal fun markdownAlertBgAlpha(isDark: Boolean): Float =
+    if (isDark) 0.10f else 0.06f
+
+private fun resolveAlertVisual(kind: MarkdownAlertKind, colors: SkeinColors): AlertVisual {
+    val tint = markdownAlertTint(kind, colors)
+    return when (kind) {
+        MarkdownAlertKind.NOTE -> AlertVisual(tint, Icons.Outlined.Info, SkeinStr.markdown_alert_note)
+        MarkdownAlertKind.TIP -> AlertVisual(tint, Icons.Outlined.Lightbulb, SkeinStr.markdown_alert_tip)
+        MarkdownAlertKind.IMPORTANT -> AlertVisual(tint, Icons.Outlined.PriorityHigh, SkeinStr.markdown_alert_important)
+        MarkdownAlertKind.WARNING -> AlertVisual(tint, Icons.Outlined.WarningAmber, SkeinStr.markdown_alert_warning)
+        MarkdownAlertKind.CAUTION -> AlertVisual(tint, Icons.Outlined.ErrorOutline, SkeinStr.markdown_alert_caution)
+    }
+}
 
 private const val IMAGE_GALLERY_INITIAL_VISIBLE_CAP = 8
 private const val IMAGE_GALLERY_MAX_PREFETCH = 24
@@ -1853,6 +1911,7 @@ private fun MarkdownTableBlock(
     if (block.headers.isEmpty()) return
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val mdPalette = remember(colors) { markdownPaletteFor(colors) }
     val clipboard = rememberPlatformClipboard()
     var copiedTsv by remember(block) { mutableStateOf(false) }
     var expanded by remember(block) { mutableStateOf(false) }
@@ -1871,93 +1930,81 @@ private fun MarkdownTableBlock(
         copiedTsv = true
     }
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
-        // Desktop parity: CodeBlockBackground / fenced frames paint Tokens.TrayBg.
-        color = tokens.trayBg,
-        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Compact flush action toolbar above every table
-            Row(
+    // Editorial booktabs ledger directly on open canvas (no heavy TrayBg box).
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.TableChart,
+                contentDescription = null,
+                tint = colors.textMuted,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = skeinString(SkeinStr.table_preview_dims, block.rows.size, block.headers.size),
+                color = colors.textMuted,
+                style = SkeinTypographyTokens.monoSmall.copy(fontFeatureSettings = "tnum"),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 10.dp, end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(role = Role.Button, onClick = copyAsTsv)
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.TableChart,
-                    contentDescription = null,
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(14.dp),
-                )
-                Text(
-                    text = skeinString(SkeinStr.table_preview_dims, block.rows.size, block.headers.size),
-                    color = colors.textMuted,
-                    style = SkeinTypographyTokens.monoSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Box(
-                    modifier = Modifier
-                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(role = Role.Button, onClick = copyAsTsv)
-                        .padding(horizontal = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (copiedTsv) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                            contentDescription = skeinString(
-                                if (copiedTsv) SkeinStr.table_action_copied_excel else SkeinStr.table_action_copy_excel,
-                            ),
-                            tint = if (copiedTsv) colors.badgeSuccess else colors.activeControlTint,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = skeinString(
-                                if (copiedTsv) SkeinStr.table_action_copied_excel else SkeinStr.table_action_copy_excel,
-                            ),
-                            color = if (copiedTsv) colors.badgeSuccess else colors.activeControlTint,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(role = Role.Button) { expanded = true },
-                    contentAlignment = Alignment.Center,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.OpenInFull,
-                        contentDescription = skeinString(SkeinStr.table_action_expand),
-                        tint = colors.textMuted,
-                        modifier = Modifier.size(15.dp),
+                        imageVector = if (copiedTsv) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                        contentDescription = skeinString(
+                            if (copiedTsv) SkeinStr.table_action_copied_excel else SkeinStr.table_action_copy_excel,
+                        ),
+                        tint = if (copiedTsv) colors.badgeSuccess else colors.textMuted,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = skeinString(
+                            if (copiedTsv) SkeinStr.table_action_copied_excel else SkeinStr.table_action_copy_excel,
+                        ),
+                        color = if (copiedTsv) colors.badgeSuccess else colors.textMuted,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
-            HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
-            Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
-                MarkdownTableGridContent(
-                    block = block,
-                    linkContext = linkContext,
-                    onLinkClick = onLinkClick,
-                    compactMuted = compactMuted,
+            Box(
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(role = Role.Button) { expanded = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.OpenInFull,
+                    contentDescription = skeinString(SkeinStr.table_action_expand),
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(15.dp),
                 )
             }
         }
+        MarkdownTableGridContent(
+            block = block,
+            linkContext = linkContext,
+            onLinkClick = onLinkClick,
+            compactMuted = compactMuted,
+        )
+        HorizontalDivider(thickness = 0.5.dp, color = mdPalette.rule)
     }
 
     if (expanded) {
@@ -2067,17 +2114,18 @@ private fun MarkdownTableGridContent(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val chatFont = SkeinTheme.chatFontFamily
     val baseTextColor = if (compactMuted) colors.textMuted else colors.text
-    val cellStyle = if (compactMuted) {
+    val cellStyle = (if (compactMuted) {
         SkeinChatTypography.thoughtTableCell
     } else {
         SkeinChatTypography.tableCell
-    }
-    val headerStyle = if (compactMuted) {
+    }).copy(fontFamily = chatFont, fontFeatureSettings = "tnum")
+    val headerStyle = (if (compactMuted) {
         SkeinChatTypography.thoughtTableHeader
     } else {
         SkeinChatTypography.tableHeader
-    }
+    }).copy(fontFamily = chatFont, fontFeatureSettings = "tnum")
     val inlineCodeSize = if (compactMuted) {
         SkeinChatTypography.thoughtTableInlineCodeSize
     } else {
@@ -2203,7 +2251,7 @@ private fun MarkdownTableGridContent(
                     if (rowIdx < block.rows.lastIndex) {
                         HorizontalDivider(
                             thickness = 0.5.dp,
-                            color = tokens.hairlineBorder.copy(alpha = 0.7f),
+                            color = tokens.hairlineBorder.copy(alpha = 0.65f),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -2234,7 +2282,7 @@ private fun MarkdownCodeBlock(
     compactMuted: Boolean = false,
 ) {
     val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
+    val mdPalette = remember(colors) { markdownPaletteFor(colors) }
     val locale = LocalSkeinLocale.current
     val clipboard = rememberPlatformClipboard()
     var copied by remember(block) { mutableStateOf(false) }
@@ -2250,17 +2298,34 @@ private fun MarkdownCodeBlock(
     val headerLabel = block.title.ifBlank { block.language }
     val wrapContentDesc = if (SkeinStringCatalog.isChineseLocale(locale)) "自动换行" else "Toggle line wrap"
     val copyContentDesc = skeinString(if (copied) SkeinStr.common_copied else SkeinStr.common_copy)
-    val frameBorderColor = if (colors.isDark) tokens.hairlineBorder.copy(alpha = 0.45f) else tokens.hairlineBorder
+    val isDiff = block.language.equals("diff", ignoreCase = true)
+    val highlightedLines = remember(block.lines, block.language, mdPalette, isDiff) {
+        if (isDiff) {
+            emptyList()
+        } else {
+            block.lines.map { codeLine ->
+                if (codeLine.isEmpty()) {
+                    AnnotatedString(" ")
+                } else {
+                    highlightMarkdownCodeLine(codeLine, block.language, mdPalette)
+                }
+            }
+        }
+    }
+    val codeTextStyle = if (compactMuted) {
+        SkeinChatTypography.thoughtCodeBlock
+    } else {
+        SkeinChatTypography.codeBlock
+    }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(10.dp),
-        // Desktop parity: CodeBlockBackground / fenced frames paint Tokens.TrayBg.
-        color = tokens.trayBg,
-        border = BorderStroke(0.5.dp, frameBorderColor),
+        color = mdPalette.codeBlockBg,
+        border = BorderStroke(0.5.dp, mdPalette.codeBlockBorder),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Seamless flush header inside the same recessed surface
+            // Seamless flush header inside the same recessed well
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2330,48 +2395,61 @@ private fun MarkdownCodeBlock(
                 }
             }
 
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = mdPalette.codeBlockHeaderDivider,
+            )
+
             SelectionContainer {
                 val bodyModifier = if (softWrap) {
                     Modifier
                         .fillMaxWidth()
-                        .padding(top = 4.dp, bottom = 10.dp)
+                        .padding(vertical = 10.dp)
                 } else {
                     Modifier
                         .fillMaxWidth()
                         .horizontalScroll(scrollState)
-                        .padding(top = 4.dp, bottom = 10.dp)
+                        .padding(vertical = 10.dp)
                 }
                 Column(modifier = bodyModifier) {
-                    val isDiff = block.language.equals("diff", ignoreCase = true)
-                    block.lines.forEach { codeLine ->
-                        val isAdd = isDiff && codeLine.startsWith("+") && !codeLine.startsWith("+++")
-                        val isDel = isDiff && codeLine.startsWith("-") && !codeLine.startsWith("---")
-                        val isHunk = isDiff && codeLine.startsWith("@@")
-                        val lineColor = when {
-                            isAdd -> colors.badgeAddition
-                            isDel -> colors.badgeDeletion
-                            isHunk -> colors.statusInfo
-                            else -> colors.text
+                    if (isDiff) {
+                        block.lines.forEach { codeLine ->
+                            val isAdd = codeLine.startsWith("+") && !codeLine.startsWith("+++")
+                            val isDel = codeLine.startsWith("-") && !codeLine.startsWith("---")
+                            val isHunk = codeLine.startsWith("@@")
+                            val lineColor = when {
+                                isAdd -> colors.badgeAddition
+                                isDel -> colors.badgeDeletion
+                                isHunk -> colors.statusInfo
+                                else -> mdPalette.syntaxText
+                            }
+                            val lineBg = when {
+                                isAdd -> colors.badgeAddition.copy(alpha = 0.12f)
+                                isDel -> colors.badgeDeletion.copy(alpha = 0.12f)
+                                isHunk -> colors.statusInfo.copy(alpha = 0.08f)
+                                else -> Color.Transparent
+                            }
+                            Text(
+                                text = codeLine.ifEmpty { " " },
+                                color = lineColor,
+                                style = codeTextStyle,
+                                softWrap = softWrap,
+                                modifier = (if (softWrap) Modifier.fillMaxWidth() else Modifier)
+                                    .background(lineBg)
+                                    .padding(horizontal = 12.dp),
+                            )
                         }
-                        val lineBg = when {
-                            isAdd -> colors.badgeAddition.copy(alpha = 0.12f)
-                            isDel -> colors.badgeDeletion.copy(alpha = 0.12f)
-                            isHunk -> colors.statusInfo.copy(alpha = 0.08f)
-                            else -> Color.Transparent
+                    } else {
+                        highlightedLines.forEach { highlighted ->
+                            Text(
+                                text = highlighted,
+                                color = mdPalette.syntaxText,
+                                style = codeTextStyle,
+                                softWrap = softWrap,
+                                modifier = (if (softWrap) Modifier.fillMaxWidth() else Modifier)
+                                    .padding(horizontal = 12.dp),
+                            )
                         }
-                        Text(
-                            text = codeLine.ifEmpty { " " },
-                            color = lineColor,
-                            style = if (compactMuted) {
-                                SkeinChatTypography.thoughtCodeBlock
-                            } else {
-                                SkeinChatTypography.codeBlock
-                            },
-                            softWrap = softWrap,
-                            modifier = (if (softWrap) Modifier.fillMaxWidth() else Modifier)
-                                .background(lineBg)
-                                .padding(horizontal = 12.dp),
-                        )
                     }
                 }
             }
@@ -2380,11 +2458,583 @@ private fun MarkdownCodeBlock(
 }
 
 // -----------------------------------------------------------------------------
+// Lightweight Single-Pass O(N) Syntax Highlighter for Fenced Code Blocks
+// -----------------------------------------------------------------------------
+
+private enum class CodeHighlightLang {
+    GO,
+    KOTLIN,
+    SWIFT,
+    RUST,
+    JS_TS,
+    PYTHON,
+    JSON,
+    SHELL,
+    SQL,
+    YAML,
+    TOML,
+    C_LIKE,
+}
+
+private fun resolveCodeHighlightLang(language: String): CodeHighlightLang? =
+    when (language.trim().lowercase()) {
+        "go", "golang" -> CodeHighlightLang.GO
+        "kotlin", "kt", "kts" -> CodeHighlightLang.KOTLIN
+        "swift" -> CodeHighlightLang.SWIFT
+        "rust", "rs" -> CodeHighlightLang.RUST
+        "ts", "tsx", "js", "jsx", "mjs", "cjs", "typescript", "javascript" -> CodeHighlightLang.JS_TS
+        "py", "python", "python3" -> CodeHighlightLang.PYTHON
+        "json", "jsonc" -> CodeHighlightLang.JSON
+        "sh", "bash", "zsh", "shell", "fish", "pwsh", "powershell", "ps1" -> CodeHighlightLang.SHELL
+        "sql", "postgres", "postgresql", "sqlite", "mysql" -> CodeHighlightLang.SQL
+        "yaml", "yml" -> CodeHighlightLang.YAML
+        "toml" -> CodeHighlightLang.TOML
+        "c", "h", "cpp", "cc", "cxx", "hpp", "c++", "java" -> CodeHighlightLang.C_LIKE
+        else -> null
+    }
+
+private fun CodeHighlightLang.supportsSlashComments(): Boolean =
+    when (this) {
+        CodeHighlightLang.GO,
+        CodeHighlightLang.KOTLIN,
+        CodeHighlightLang.SWIFT,
+        CodeHighlightLang.RUST,
+        CodeHighlightLang.JS_TS,
+        CodeHighlightLang.JSON,
+        CodeHighlightLang.C_LIKE,
+        -> true
+        else -> false
+    }
+
+private fun CodeHighlightLang.supportsBlockComments(): Boolean =
+    supportsSlashComments() || this == CodeHighlightLang.SQL
+
+private fun CodeHighlightLang.isHashCommentStart(line: String, index: Int): Boolean =
+    when (this) {
+        CodeHighlightLang.PYTHON,
+        CodeHighlightLang.TOML,
+        -> true
+        CodeHighlightLang.YAML ->
+            index == 0 || line[index - 1].isWhitespace()
+        CodeHighlightLang.SHELL ->
+            index == 0 ||
+                line[index - 1].isWhitespace() ||
+                line[index - 1] == ';' ||
+                line[index - 1] == '|' ||
+                line[index - 1] == '&' ||
+                line[index - 1] == '('
+        else -> false
+    }
+
+private fun CodeHighlightLang.supportsBacktickStrings(): Boolean =
+    when (this) {
+        CodeHighlightLang.GO,
+        CodeHighlightLang.JS_TS,
+        CodeHighlightLang.SHELL,
+        CodeHighlightLang.SQL,
+        -> true
+        else -> false
+    }
+
+private fun CodeHighlightLang.supportsDecorators(): Boolean =
+    when (this) {
+        CodeHighlightLang.KOTLIN,
+        CodeHighlightLang.SWIFT,
+        CodeHighlightLang.PYTHON,
+        CodeHighlightLang.JS_TS,
+        CodeHighlightLang.C_LIKE,
+        -> true
+        else -> false
+    }
+
+private fun CodeHighlightLang.keywords(): Set<String> =
+    when (this) {
+        CodeHighlightLang.GO -> GO_KEYWORDS
+        CodeHighlightLang.KOTLIN -> KOTLIN_KEYWORDS
+        CodeHighlightLang.SWIFT -> SWIFT_KEYWORDS
+        CodeHighlightLang.RUST -> RUST_KEYWORDS
+        CodeHighlightLang.JS_TS -> JS_TS_KEYWORDS
+        CodeHighlightLang.PYTHON -> PYTHON_KEYWORDS
+        CodeHighlightLang.JSON -> emptySet()
+        CodeHighlightLang.SHELL -> SHELL_KEYWORDS
+        CodeHighlightLang.SQL -> SQL_KEYWORDS
+        CodeHighlightLang.YAML -> emptySet()
+        CodeHighlightLang.TOML -> emptySet()
+        CodeHighlightLang.C_LIKE -> C_LIKE_KEYWORDS
+    }
+
+private fun CodeHighlightLang.primitiveTypes(): Set<String> =
+    when (this) {
+        CodeHighlightLang.GO -> GO_PRIMITIVE_TYPES
+        CodeHighlightLang.KOTLIN -> KOTLIN_PRIMITIVE_TYPES
+        CodeHighlightLang.SWIFT -> SWIFT_PRIMITIVE_TYPES
+        CodeHighlightLang.RUST -> RUST_PRIMITIVE_TYPES
+        CodeHighlightLang.JS_TS -> JS_TS_PRIMITIVE_TYPES
+        CodeHighlightLang.PYTHON -> PYTHON_PRIMITIVE_TYPES
+        CodeHighlightLang.JSON -> emptySet()
+        CodeHighlightLang.SHELL -> emptySet()
+        CodeHighlightLang.SQL -> SQL_PRIMITIVE_TYPES
+        CodeHighlightLang.YAML -> emptySet()
+        CodeHighlightLang.TOML -> emptySet()
+        CodeHighlightLang.C_LIKE -> C_LIKE_PRIMITIVE_TYPES
+    }
+
+private fun CodeHighlightLang.literals(): Set<String> =
+    when (this) {
+        CodeHighlightLang.GO -> GO_LITERALS
+        CodeHighlightLang.PYTHON -> PYTHON_LITERALS
+        CodeHighlightLang.JS_TS -> JS_TS_LITERALS
+        CodeHighlightLang.SQL -> SQL_LITERALS
+        else -> COMMON_LITERALS
+    }
+
+internal fun highlightMarkdownCodeLine(
+    line: String,
+    language: String,
+    palette: SkeinMarkdownPalette,
+): AnnotatedString {
+    if (line.isEmpty()) return AnnotatedString("")
+    val lang = resolveCodeHighlightLang(language) ?: return AnnotatedString(line)
+
+    // Keep comments upright (parity with desktop: crisp CJK comments with zero synthetic oblique slant).
+    val commentStyle = SpanStyle(color = palette.syntaxComment)
+    val stringStyle = SpanStyle(color = palette.syntaxString)
+    val keywordStyle = SpanStyle(color = palette.syntaxKeyword)
+    val numberStyle = SpanStyle(color = palette.syntaxNumber)
+    val typeStyle = SpanStyle(color = palette.syntaxType)
+    val functionStyle = SpanStyle(color = palette.syntaxFunction)
+
+    val keywords = lang.keywords()
+    val primitiveTypes = lang.primitiveTypes()
+    val literals = lang.literals()
+    val n = line.length
+
+    return buildAnnotatedString {
+        var i = 0
+        while (i < n) {
+            val ch = line[i]
+
+            // 1. Line comments
+            if (ch == '/' && i + 1 < n && line[i + 1] == '/' && lang.supportsSlashComments()) {
+                withStyle(commentStyle) { append(line, i, n) }
+                break
+            }
+            if (ch == '-' && i + 1 < n && line[i + 1] == '-' && lang == CodeHighlightLang.SQL) {
+                withStyle(commentStyle) { append(line, i, n) }
+                break
+            }
+            if (ch == '#' && lang.isHashCommentStart(line, i)) {
+                withStyle(commentStyle) { append(line, i, n) }
+                break
+            }
+
+            // 2. Inline block comments /* ... */
+            if (ch == '/' && i + 1 < n && line[i + 1] == '*' && lang.supportsBlockComments()) {
+                var end = i + 2
+                while (end + 1 < n && !(line[end] == '*' && line[end + 1] == '/')) {
+                    end++
+                }
+                val closedEnd = if (end + 1 < n && line[end] == '*' && line[end + 1] == '/') end + 2 else n
+                withStyle(commentStyle) { append(line, i, closedEnd) }
+                i = closedEnd
+                continue
+            }
+
+            // 3. Double-quoted strings (including single-line triple-quoted literals and JSON keys)
+            if (ch == '"') {
+                val end = scanDoubleQuotedString(line, i, lang)
+                val style = if (lang == CodeHighlightLang.JSON && isFollowedByColon(line, end)) {
+                    functionStyle
+                } else {
+                    stringStyle
+                }
+                withStyle(style) { append(line, i, end) }
+                i = end
+                continue
+            }
+
+            // 4. Single-quoted strings / char literals
+            if (ch == '\'' && lang != CodeHighlightLang.JSON) {
+                val end = scanSingleQuotedString(line, i, lang)
+                if (end > i) {
+                    withStyle(stringStyle) { append(line, i, end) }
+                    i = end
+                    continue
+                }
+            }
+
+            // 5. Backtick strings / template literals
+            if (ch == '`' && lang.supportsBacktickStrings()) {
+                val end = scanBacktickString(line, i, supportsEscape = lang == CodeHighlightLang.JS_TS || lang == CodeHighlightLang.SHELL)
+                withStyle(stringStyle) { append(line, i, end) }
+                i = end
+                continue
+            }
+
+            // 6. Numeric literals
+            if (ch in '0'..'9') {
+                val end = scanNumericLiteral(line, i)
+                withStyle(numberStyle) { append(line, i, end) }
+                i = end
+                continue
+            }
+
+            // 7. Annotations / decorators (@Composable, @dataclass, @MainActor)
+            if (ch == '@' && i + 1 < n && isCodeIdentStart(line[i + 1]) && lang.supportsDecorators()) {
+                var end = i + 2
+                while (end < n && isCodeIdentPart(line[end])) end++
+                withStyle(typeStyle) { append(line, i, end) }
+                i = end
+                continue
+            }
+
+            // 8. Identifiers (keywords, booleans/null, primitive types, YAML/TOML keys, calls, PascalCase types)
+            if (isCodeIdentStart(ch)) {
+                var end = i + 1
+                while (end < n && isCodeIdentPart(line[end])) end++
+                val word = line.substring(i, end)
+
+                if ((lang == CodeHighlightLang.YAML || lang == CodeHighlightLang.TOML) &&
+                    isConfigKeyToken(line, i, end, lang)
+                ) {
+                    withStyle(keywordStyle) { append(line, i, end) }
+                    i = end
+                    continue
+                }
+
+                val lookup = if (lang == CodeHighlightLang.SQL) word.lowercase() else word
+                val style = when {
+                    lookup in keywords -> keywordStyle
+                    lookup in literals -> numberStyle
+                    lookup in primitiveTypes -> typeStyle
+                    isFollowedByOpenParen(line, end) -> functionStyle
+                    isPascalCaseTypeIdent(word) -> typeStyle
+                    else -> null
+                }
+                if (style != null) {
+                    withStyle(style) { append(line, i, end) }
+                } else {
+                    append(line, i, end)
+                }
+                i = end
+                continue
+            }
+
+            append(ch)
+            i++
+        }
+    }
+}
+
+private fun scanDoubleQuotedString(line: String, start: Int, lang: CodeHighlightLang): Int {
+    val n = line.length
+    val supportsTriple = lang == CodeHighlightLang.PYTHON ||
+        lang == CodeHighlightLang.KOTLIN ||
+        lang == CodeHighlightLang.SWIFT ||
+        lang == CodeHighlightLang.TOML
+    if (supportsTriple && start + 2 < n && line[start + 1] == '"' && line[start + 2] == '"') {
+        var j = start + 3
+        while (j < n) {
+            if (line[j] == '\\' && j + 1 < n) {
+                j += 2
+                continue
+            }
+            if (j + 2 < n && line[j] == '"' && line[j + 1] == '"' && line[j + 2] == '"') {
+                return j + 3
+            }
+            j++
+        }
+        return n
+    }
+    var j = start + 1
+    while (j < n) {
+        val c = line[j]
+        if (c == '\\' && j + 1 < n) {
+            j += 2
+            continue
+        }
+        if (c == '"') return j + 1
+        j++
+    }
+    return n
+}
+
+private fun scanSingleQuotedString(line: String, start: Int, lang: CodeHighlightLang): Int {
+    val n = line.length
+    if (lang == CodeHighlightLang.RUST) {
+        // Distinguish Rust char literals ('a', '\n', '\x7f') from lifetimes ('a, 'static).
+        if (start + 2 < n && line[start + 1] != '\\' && line[start + 1] != '\'' && line[start + 2] == '\'') {
+            return start + 3
+        }
+        if (start + 3 < n && line[start + 1] == '\\') {
+            var j = start + 2
+            val limit = minOf(n, start + 12)
+            while (j < limit) {
+                if (line[j] == '\'') return j + 1
+                if (line[j].isWhitespace()) break
+                j++
+            }
+        }
+        return -1
+    }
+    if (lang == CodeHighlightLang.PYTHON && start + 2 < n && line[start + 1] == '\'' && line[start + 2] == '\'') {
+        var j = start + 3
+        while (j < n) {
+            if (line[j] == '\\' && j + 1 < n) {
+                j += 2
+                continue
+            }
+            if (j + 2 < n && line[j] == '\'' && line[j + 1] == '\'' && line[j + 2] == '\'') {
+                return j + 3
+            }
+            j++
+        }
+        return n
+    }
+    val supportsBackslash = lang != CodeHighlightLang.SQL && lang != CodeHighlightLang.TOML
+    var j = start + 1
+    while (j < n) {
+        val c = line[j]
+        if (supportsBackslash && c == '\\' && j + 1 < n) {
+            j += 2
+            continue
+        }
+        if (c == '\'') {
+            if (lang == CodeHighlightLang.SQL && j + 1 < n && line[j + 1] == '\'') {
+                j += 2
+                continue
+            }
+            return j + 1
+        }
+        j++
+    }
+    return n
+}
+
+private fun scanBacktickString(line: String, start: Int, supportsEscape: Boolean): Int {
+    val n = line.length
+    var j = start + 1
+    while (j < n) {
+        val c = line[j]
+        if (supportsEscape && c == '\\' && j + 1 < n) {
+            j += 2
+            continue
+        }
+        if (c == '`') return j + 1
+        j++
+    }
+    return n
+}
+
+private fun scanNumericLiteral(line: String, start: Int): Int {
+    val n = line.length
+    var j = start
+    if (line[j] == '0' && j + 1 < n) {
+        when (line[j + 1]) {
+            'x', 'X' -> {
+                j += 2
+                while (j < n && (line[j] in '0'..'9' || line[j] in 'a'..'f' || line[j] in 'A'..'F' || line[j] == '_')) j++
+                return consumeNumericSuffix(line, j)
+            }
+            'b', 'B' -> {
+                j += 2
+                while (j < n && (line[j] == '0' || line[j] == '1' || line[j] == '_')) j++
+                return consumeNumericSuffix(line, j)
+            }
+            'o', 'O' -> {
+                j += 2
+                while (j < n && (line[j] in '0'..'7' || line[j] == '_')) j++
+                return consumeNumericSuffix(line, j)
+            }
+        }
+    }
+    while (j < n && (line[j] in '0'..'9' || line[j] == '_')) j++
+    if (j + 1 < n && line[j] == '.' && line[j + 1] in '0'..'9') {
+        j++
+        while (j < n && (line[j] in '0'..'9' || line[j] == '_')) j++
+    }
+    if (j < n && (line[j] == 'e' || line[j] == 'E')) {
+        var expIdx = j + 1
+        if (expIdx < n && (line[expIdx] == '+' || line[expIdx] == '-')) expIdx++
+        if (expIdx < n && line[expIdx] in '0'..'9') {
+            j = expIdx + 1
+            while (j < n && (line[j] in '0'..'9' || line[j] == '_')) j++
+        }
+    }
+    return consumeNumericSuffix(line, j)
+}
+
+private fun consumeNumericSuffix(line: String, index: Int): Int {
+    val n = line.length
+    var j = index
+    while (j < n && line[j] in NUMERIC_SUFFIX_CHARS) j++
+    return j
+}
+
+private fun isFollowedByOpenParen(line: String, index: Int): Boolean {
+    var j = index
+    while (j < line.length && (line[j] == ' ' || line[j] == '\t')) j++
+    return j < line.length && line[j] == '('
+}
+
+private fun isFollowedByColon(line: String, index: Int): Boolean {
+    var j = index
+    while (j < line.length && (line[j] == ' ' || line[j] == '\t')) j++
+    return j < line.length && line[j] == ':'
+}
+
+private fun isConfigKeyToken(line: String, start: Int, end: Int, lang: CodeHighlightLang): Boolean {
+    var p = 0
+    while (p < start && (line[p] == ' ' || line[p] == '\t')) p++
+    if (lang == CodeHighlightLang.YAML && p + 1 < start && line[p] == '-' && line[p + 1] == ' ') {
+        p += 2
+        while (p < start && (line[p] == ' ' || line[p] == '\t')) p++
+    }
+    if (p != start) return false
+    var j = end
+    while (j < line.length && (line[j] == '-' || line[j] == '.' || isCodeIdentPart(line[j]))) j++
+    while (j < line.length && (line[j] == ' ' || line[j] == '\t')) j++
+    return j < line.length && when (lang) {
+        CodeHighlightLang.YAML -> line[j] == ':'
+        CodeHighlightLang.TOML -> line[j] == '='
+        else -> false
+    }
+}
+
+private fun isCodeIdentStart(c: Char): Boolean =
+    c in 'a'..'z' || c in 'A'..'Z' || c == '_'
+
+private fun isCodeIdentPart(c: Char): Boolean =
+    c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_'
+
+private fun isPascalCaseTypeIdent(word: String): Boolean {
+    if (word.length < 2 || word[0] !in 'A'..'Z') return false
+    for (idx in 1 until word.length) {
+        if (word[idx] in 'a'..'z') return true
+    }
+    return false
+}
+
+private val NUMERIC_SUFFIX_CHARS = setOf('u', 'U', 'l', 'L', 'f', 'F', 'd', 'D')
+private val COMMON_LITERALS = setOf("true", "false", "null", "nil")
+private val GO_LITERALS = setOf("true", "false", "nil", "iota")
+private val PYTHON_LITERALS = setOf("True", "False", "None")
+private val JS_TS_LITERALS = setOf("true", "false", "null", "undefined", "NaN", "Infinity")
+private val SQL_LITERALS = setOf("true", "false", "null")
+
+private val GO_KEYWORDS = setOf(
+    "break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough",
+    "for", "func", "go", "goto", "if", "import", "interface", "map", "package", "range",
+    "return", "select", "struct", "switch", "type", "var",
+)
+private val GO_PRIMITIVE_TYPES = setOf(
+    "any", "bool", "byte", "comparable", "complex64", "complex128", "error", "float32", "float64",
+    "int", "int8", "int16", "int32", "int64", "rune", "string", "uint", "uint8", "uint16",
+    "uint32", "uint64", "uintptr",
+)
+
+private val KOTLIN_KEYWORDS = setOf(
+    "abstract", "actual", "annotation", "as", "break", "by", "catch", "class", "companion",
+    "const", "constructor", "continue", "crossinline", "data", "do", "else", "enum", "expect",
+    "external", "final", "finally", "for", "fun", "get", "if", "import", "in", "infix", "init",
+    "inline", "inner", "interface", "internal", "is", "lateinit", "noinline", "object", "open",
+    "operator", "out", "override", "package", "private", "protected", "public", "reified",
+    "return", "sealed", "set", "super", "suspend", "tailrec", "this", "throw", "try", "typealias",
+    "val", "var", "vararg", "when", "where", "while",
+)
+private val KOTLIN_PRIMITIVE_TYPES = setOf(
+    "Any", "Boolean", "Byte", "Char", "Double", "Float", "Int", "Long", "Nothing", "Short", "String", "Unit",
+)
+
+private val SWIFT_KEYWORDS = setOf(
+    "actor", "as", "associatedtype", "async", "await", "break", "case", "catch", "class",
+    "continue", "default", "defer", "deinit", "do", "else", "enum", "extension", "fallthrough",
+    "fileprivate", "for", "func", "guard", "if", "import", "in", "init", "inout", "internal",
+    "is", "let", "mutating", "nonisolated", "open", "operator", "override", "private", "protocol",
+    "public", "repeat", "rethrows", "return", "self", "Self", "some", "static", "struct",
+    "subscript", "super", "switch", "throw", "throws", "try", "typealias", "var", "where", "while",
+)
+private val SWIFT_PRIMITIVE_TYPES = setOf(
+    "Any", "Bool", "Double", "Float", "Int", "Int32", "Int64", "String", "UInt", "Void",
+)
+
+private val RUST_KEYWORDS = setOf(
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
+    "extern", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut",
+    "pub", "ref", "return", "self", "static", "struct", "super", "trait", "type", "unsafe",
+    "use", "where", "while",
+)
+private val RUST_PRIMITIVE_TYPES = setOf(
+    "bool", "char", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize", "Self", "str",
+    "u8", "u16", "u32", "u64", "u128", "usize",
+)
+
+private val JS_TS_KEYWORDS = setOf(
+    "abstract", "as", "async", "await", "break", "case", "catch", "class", "const", "continue",
+    "debugger", "declare", "default", "delete", "do", "else", "enum", "export", "extends",
+    "finally", "for", "from", "function", "get", "if", "implements", "import", "in", "instanceof",
+    "interface", "keyof", "let", "module", "namespace", "new", "of", "override", "package",
+    "private", "protected", "public", "readonly", "return", "satisfies", "set", "static", "super",
+    "switch", "this", "throw", "try", "type", "typeof", "var", "void", "while", "with", "yield",
+)
+private val JS_TS_PRIMITIVE_TYPES = setOf(
+    "any", "bigint", "boolean", "never", "number", "object", "string", "symbol", "unknown", "void",
+)
+
+private val PYTHON_KEYWORDS = setOf(
+    "and", "as", "assert", "async", "await", "break", "case", "class", "continue", "def", "del",
+    "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is",
+    "lambda", "match", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while",
+    "with", "yield",
+)
+private val PYTHON_PRIMITIVE_TYPES = setOf(
+    "bool", "bytes", "complex", "dict", "float", "frozenset", "int", "list", "object", "set",
+    "str", "tuple",
+)
+
+private val SHELL_KEYWORDS = setOf(
+    "break", "case", "continue", "do", "done", "elif", "else", "esac", "export", "fi", "for",
+    "foreach", "function", "if", "in", "local", "param", "readonly", "return", "select", "set",
+    "shift", "then", "trap", "unset", "until", "while",
+)
+
+private val SQL_KEYWORDS = setOf(
+    "add", "all", "alter", "and", "as", "asc", "between", "by", "case", "check", "constraint",
+    "create", "cross", "default", "delete", "desc", "distinct", "drop", "else", "end", "exists",
+    "foreign", "from", "full", "group", "having", "in", "index", "inner", "insert", "into", "is",
+    "join", "key", "left", "like", "limit", "not", "offset", "on", "or", "order", "outer",
+    "primary", "references", "returning", "right", "select", "set", "table", "then", "union",
+    "unique", "update", "values", "view", "when", "where", "with",
+)
+private val SQL_PRIMITIVE_TYPES = setOf(
+    "bigint", "blob", "bool", "boolean", "bytea", "char", "date", "decimal", "double", "float",
+    "int", "integer", "json", "jsonb", "numeric", "real", "serial", "smallint", "text",
+    "timestamp", "timestamptz", "uuid", "varchar",
+)
+
+private val C_LIKE_KEYWORDS = setOf(
+    "abstract", "alignas", "auto", "break", "case", "catch", "class", "const", "constexpr",
+    "continue", "default", "delete", "do", "else", "enum", "explicit", "export", "extends",
+    "extern", "final", "finally", "for", "friend", "goto", "if", "implements", "import", "inline",
+    "instanceof", "interface", "mutable", "namespace", "native", "new", "noexcept", "nullptr",
+    "operator", "override", "package", "private", "protected", "public", "record", "return",
+    "sealed", "sizeof", "static", "struct", "super", "switch", "synchronized", "template", "this",
+    "throw", "throws", "try", "typedef", "typename", "union", "using", "virtual", "volatile",
+    "while",
+)
+private val C_LIKE_PRIMITIVE_TYPES = setOf(
+    "bool", "boolean", "byte", "char", "double", "float", "int", "int8_t", "int16_t", "int32_t",
+    "int64_t", "long", "short", "signed", "size_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t",
+    "unsigned", "void",
+)
+
+// -----------------------------------------------------------------------------
 // Recursive Inline Markdown Parser (Links, File Refs, Code, Bold/Italic/Strike)
 // -----------------------------------------------------------------------------
 
 private data class InlineStyleEnv(
     val colors: SkeinColors,
+    val mdPalette: SkeinMarkdownPalette,
     val linkContext: MarkdownLinkContext,
     val onLinkClick: (MarkdownLinkTarget) -> Unit,
     val baseTextColor: Color,
@@ -2456,6 +3106,7 @@ internal fun buildInlineMarkdownAnnotated(
     val built = buildAnnotatedString {
         val env = InlineStyleEnv(
             colors = colors,
+            mdPalette = markdownPaletteFor(colors),
             linkContext = linkContext,
             onLinkClick = onLinkClick,
             baseTextColor = baseTextColor,
@@ -2557,11 +3208,15 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                         append(code)
                     }
                 } else {
-                    val codeColor = if (insideLink) env.colors.accent else env.baseTextColor
-                    val codeBg = if (insideLink) {
-                        env.colors.accent.copy(alpha = if (env.colors.isDark) 0.14f else 0.09f)
-                    } else {
-                        env.baseTextColor.copy(alpha = 0.09f)
+                    val codeColor = when {
+                        insideLink -> env.colors.accent
+                        env.baseTextColor == env.colors.text -> env.mdPalette.inlineCodeFg
+                        else -> env.baseTextColor
+                    }
+                    val codeBg = when {
+                        insideLink -> env.colors.accent.copy(alpha = if (env.colors.isDark) 0.14f else 0.09f)
+                        env.baseTextColor == env.colors.text -> env.mdPalette.inlineCodeBg
+                        else -> env.colors.accent.copy(alpha = if (env.colors.isDark) 0.08f else 0.06f)
                     }
                     withStyle(
                         SpanStyle(
