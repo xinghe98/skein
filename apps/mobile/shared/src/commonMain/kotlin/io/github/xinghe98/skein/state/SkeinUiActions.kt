@@ -73,6 +73,9 @@ data class SkeinUiActions(
 
     // Projects, Worktrees, Branches, Files, Diff & Linear Merge
     val onOpenProject: (hostId: String, rootPath: String, name: String) -> Unit = { _, _, _ -> },
+    val onOpenProjectDirBrowser: (hostId: String, initialPath: String) -> Unit = { _, _ -> },
+    val onBrowseProjectDirs: (hostId: String, path: String, includeHidden: Boolean?, query: String?) -> Unit = { _, _, _, _ -> },
+    val onCloseProjectDirBrowser: () -> Unit = {},
     val onRemoveProject: (hostId: String, projectId: String) -> Unit = { _, _ -> },
     val onRefreshWorktrees: (hostId: String, projectId: String) -> Unit = { _, _ -> },
     val onCreateWorktree: (hostId: String, projectId: String, branch: String, baseBranch: String) -> Unit = { _, _, _, _ -> },
@@ -305,6 +308,9 @@ fun SkeinAppViewModel.toUiActions(): SkeinUiActions =
         onRefreshPairedClients = ::refreshPairedClients,
         onRevokePairedClient = ::revokePairedClient,
         onOpenProject = ::openProject,
+        onOpenProjectDirBrowser = ::openProjectDirBrowser,
+        onBrowseProjectDirs = ::browseProjectDirs,
+        onCloseProjectDirBrowser = ::closeProjectDirBrowser,
         onRemoveProject = ::removeProject,
         onRefreshWorktrees = ::refreshWorktrees,
         onCreateWorktree = ::createWorktree,

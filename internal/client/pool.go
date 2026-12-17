@@ -25,7 +25,7 @@ import (
 
 const (
 	defaultClientName         = "skein-client"
-	defaultClientVersion      = "0.1.2"
+	defaultClientVersion      = "0.1.3"
 	defaultWSSDialTimeout     = 4 * time.Second
 	defaultResumePingTimeout  = 2 * time.Second
 	defaultWSSCandidateStagger = 150 * time.Millisecond
@@ -3577,6 +3577,29 @@ func (p *Pool) RemoveProject(ctx context.Context, hostID, projectID string) erro
 	p.mu.Unlock()
 	p.notifySubscribers()
 	return nil
+}
+
+// BrowseProjectDirs lists direct subdirectories on hostID for selecting a folder or Git repository.
+func (p *Pool) BrowseProjectDirs(
+	ctx context.Context,
+	hostID string,
+	params protocol.BrowseProjectDirsParams,
+) (protocol.BrowseProjectDirsResult, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return protocol.BrowseProjectDirsResult{}, err
+	}
+	var res protocol.BrowseProjectDirsResult
+	if err := conn.Call(ctx, protocol.MethodProjectBrowseDirs, params, &res); err != nil {
+		return protocol.BrowseProjectDirsResult{}, err
+	}
+	if res.Roots == nil {
+		res.Roots = []protocol.ProjectBrowseRoot{}
+	}
+	if res.Entries == nil {
+		res.Entries = []protocol.ProjectDirEntry{}
+	}
+	return res, nil
 }
 
 // ListBranches fetches Git branches belonging to projectID on hostID and updates projected state.

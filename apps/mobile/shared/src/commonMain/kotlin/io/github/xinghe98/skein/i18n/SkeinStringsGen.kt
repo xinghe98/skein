@@ -469,6 +469,23 @@ enum class SkeinStringKey(val id: String) {
     PLAN_UNSENT_BADGE("plan_unsent_badge"),
     PLATFORM_CAMERA_IOS_DENIED("platform_camera_ios_denied"),
     PLATFORM_CAMERA_IOS_HINT("platform_camera_ios_hint"),
+    PROJECT_BROWSE_BTN("project_browse_btn"),
+    PROJECT_BROWSE_EMPTY("project_browse_empty"),
+    PROJECT_BROWSE_EMPTY_FILTERED("project_browse_empty_filtered"),
+    PROJECT_BROWSE_ERROR_WITH_REASON("project_browse_error_with_reason"),
+    PROJECT_BROWSE_GIT_BADGE("project_browse_git_badge"),
+    PROJECT_BROWSE_LOAD_FAILED("project_browse_load_failed"),
+    PROJECT_BROWSE_LOADING("project_browse_loading"),
+    PROJECT_BROWSE_NO_HOST("project_browse_no_host"),
+    PROJECT_BROWSE_PARENT_DIR("project_browse_parent_dir"),
+    PROJECT_BROWSE_RETRY("project_browse_retry"),
+    PROJECT_BROWSE_ROOT_HOME("project_browse_root_home"),
+    PROJECT_BROWSE_SEARCH_PLACEHOLDER("project_browse_search_placeholder"),
+    PROJECT_BROWSE_SELECT_CURRENT("project_browse_select_current"),
+    PROJECT_BROWSE_SHOW_HIDDEN("project_browse_show_hidden"),
+    PROJECT_BROWSE_TITLE("project_browse_title"),
+    PROJECT_BROWSE_TRUNCATED("project_browse_truncated"),
+    PROJECT_BROWSE_UNSUPPORTED("project_browse_unsupported"),
     PROJECT_EMPTY_LANDING_BODY("project_empty_landing_body"),
     PROJECT_EMPTY_LANDING_TITLE("project_empty_landing_title"),
     PROJECT_ERR_EMPTY_PATH("project_err_empty_path"),
@@ -1568,6 +1585,23 @@ object SkeinStr {
     const val plan_unsent_badge: String = "plan_unsent_badge"
     const val platform_camera_ios_denied: String = "platform_camera_ios_denied"
     const val platform_camera_ios_hint: String = "platform_camera_ios_hint"
+    const val project_browse_btn: String = "project_browse_btn"
+    const val project_browse_empty: String = "project_browse_empty"
+    const val project_browse_empty_filtered: String = "project_browse_empty_filtered"
+    const val project_browse_error_with_reason: String = "project_browse_error_with_reason"
+    const val project_browse_git_badge: String = "project_browse_git_badge"
+    const val project_browse_load_failed: String = "project_browse_load_failed"
+    const val project_browse_loading: String = "project_browse_loading"
+    const val project_browse_no_host: String = "project_browse_no_host"
+    const val project_browse_parent_dir: String = "project_browse_parent_dir"
+    const val project_browse_retry: String = "project_browse_retry"
+    const val project_browse_root_home: String = "project_browse_root_home"
+    const val project_browse_search_placeholder: String = "project_browse_search_placeholder"
+    const val project_browse_select_current: String = "project_browse_select_current"
+    const val project_browse_show_hidden: String = "project_browse_show_hidden"
+    const val project_browse_title: String = "project_browse_title"
+    const val project_browse_truncated: String = "project_browse_truncated"
+    const val project_browse_unsupported: String = "project_browse_unsupported"
     const val project_empty_landing_body: String = "project_empty_landing_body"
     const val project_empty_landing_title: String = "project_empty_landing_title"
     const val project_err_empty_path: String = "project_err_empty_path"
@@ -2280,7 +2314,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1087) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1104) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2746,10 +2780,27 @@ object SkeinStringCatalog {
         put("plan_unsent_badge", "Unsent")
         put("platform_camera_ios_denied", "Camera access is denied. Enable Camera in iOS Settings or switch to Paste JSON.")
         put("platform_camera_ios_hint", "Point the camera at a PairingBundle QR code. Scanning stays completely on-device.")
+        put("project_browse_btn", "Browse")
+        put("project_browse_empty", "No subfolders in this directory.")
+        put("project_browse_empty_filtered", "No folders match your filter.")
+        put("project_browse_error_with_reason", "Unable to read directory: %1\$s")
+        put("project_browse_git_badge", "Git")
+        put("project_browse_load_failed", "Unable to read directory.")
+        put("project_browse_loading", "Loading folders…")
+        put("project_browse_no_host", "Connect a host first to browse folders.")
+        put("project_browse_parent_dir", "Up")
+        put("project_browse_retry", "Retry")
+        put("project_browse_root_home", "Home")
+        put("project_browse_search_placeholder", "Filter folders…")
+        put("project_browse_select_current", "Select This Folder")
+        put("project_browse_show_hidden", "Hidden")
+        put("project_browse_title", "Select Folder")
+        put("project_browse_truncated", "Showing first %1\$d folders. Use filter to narrow results.")
+        put("project_browse_unsupported", "This host version does not support directory browsing yet. Update the host or enter the path manually.")
         put("project_empty_landing_body", "Open any folder or Git repository on a connected host to start a workspace thread.")
         put("project_empty_landing_title", "No workspace open")
         put("project_err_empty_path", "Please enter a folder or repository path.")
-        put("project_modal_subtitle", "Choose a connected host and enter any folder or Git repository path to get started.")
+        put("project_modal_subtitle", "Choose a connected host, then browse or enter any folder or Git repository path to get started.")
         put("project_modal_title", "Open Folder or Repository")
         put("project_name_label", "Display Name (optional)")
         put("project_name_placeholder", "Derived from folder name if blank")
@@ -3370,7 +3421,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1087) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1104) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -3836,10 +3887,27 @@ object SkeinStringCatalog {
         put("plan_unsent_badge", "未发送")
         put("platform_camera_ios_denied", "相机权限已被拒绝。请在 iOS 设置中开启相机权限，或切换至粘贴 JSON 配对。")
         put("platform_camera_ios_hint", "将相机对准配对二维码，扫码过程完全在设备本地完成。")
+        put("project_browse_btn", "浏览目录")
+        put("project_browse_empty", "当前目录下没有子文件夹。")
+        put("project_browse_empty_filtered", "没有匹配筛选条件的文件夹。")
+        put("project_browse_error_with_reason", "无法读取该目录：%1\$s")
+        put("project_browse_git_badge", "Git")
+        put("project_browse_load_failed", "无法读取该目录。")
+        put("project_browse_loading", "正在读取目录…")
+        put("project_browse_no_host", "请先连接主机后再浏览目录。")
+        put("project_browse_parent_dir", "上一级")
+        put("project_browse_retry", "重试")
+        put("project_browse_root_home", "主目录")
+        put("project_browse_search_placeholder", "筛选子目录…")
+        put("project_browse_select_current", "选择当前目录")
+        put("project_browse_show_hidden", "显示隐藏")
+        put("project_browse_title", "选择目录")
+        put("project_browse_truncated", "仅显示前 %1\$d 个文件夹，可使用筛选缩小范围。")
+        put("project_browse_unsupported", "当前主机版本暂不支持浏览目录，请升级主机端或手动输入路径。")
         put("project_empty_landing_body", "在已连接主机上打开任意文件夹或 Git 仓库，即可开始多 Agent 编排会话。")
         put("project_empty_landing_title", "尚未打开工作区")
         put("project_err_empty_path", "请输入文件夹或仓库路径。")
-        put("project_modal_subtitle", "选择已连接主机并输入任意文件夹或 Git 仓库路径以开始工作。")
+        put("project_modal_subtitle", "选择已连接主机，浏览或输入任意文件夹或 Git 仓库路径以开始工作。")
         put("project_modal_title", "打开文件夹或仓库")
         put("project_name_label", "显示名称（可选）")
         put("project_name_placeholder", "留空则默认使用目录名")

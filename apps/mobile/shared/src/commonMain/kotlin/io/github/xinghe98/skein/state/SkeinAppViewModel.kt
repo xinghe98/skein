@@ -39,6 +39,7 @@ import io.github.xinghe98.skein.protocol.AppUpdateRelease
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.AttentionBucketsDto
 import io.github.xinghe98.skein.protocol.BranchRef
+import io.github.xinghe98.skein.protocol.BrowseProjectDirsResult
 import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.ContextHandoffPacket
 import io.github.xinghe98.skein.protocol.DiffFileStat
@@ -63,6 +64,8 @@ import io.github.xinghe98.skein.protocol.PeerPolicy
 import io.github.xinghe98.skein.protocol.PeerPresence
 import io.github.xinghe98.skein.protocol.PlanStep
 import io.github.xinghe98.skein.protocol.Project
+import io.github.xinghe98.skein.protocol.ProjectBrowseRoot
+import io.github.xinghe98.skein.protocol.ProjectDirEntry
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
 import io.github.xinghe98.skein.protocol.PushStatusResultDto
@@ -578,6 +581,25 @@ data class AppUpdateUiState(
     }
 }
 
+private const val DEFAULT_PROJECT_BROWSE_LIMIT = 300
+
+data class ProjectDirBrowserState(
+    val visible: Boolean = false,
+    val hostId: String = "",
+    val currentPath: String = "",
+    val parentPath: String = "",
+    val pathSep: String = "/",
+    val homePath: String = "",
+    val roots: List<ProjectBrowseRoot> = emptyList(),
+    val entries: List<ProjectDirEntry> = emptyList(),
+    val truncated: Boolean = false,
+    val includeHidden: Boolean = false,
+    val filterQuery: String = "",
+    val isLoading: Boolean = false,
+    val errorMessage: String = "",
+    val isUnsupported: Boolean = false,
+)
+
 data class SkeinUiState(
     val currentTab: MainTab = MainTab.SESSIONS,
     val detailRoute: DetailRoute? = null,
@@ -627,6 +649,7 @@ data class SkeinUiState(
     val newSessionProjectPickerOpen: Boolean = false,
     val projectOpenModalVisible: Boolean = false,
     val projectModalDismissedEmpty: Boolean = false,
+    val projectDirBrowser: ProjectDirBrowserState = ProjectDirBrowserState(),
     val defaultHarness: String = ProtocolConstants.HARNESS_CODEX,
     val defaultAccessMode: String = ProtocolConstants.ACCESS_FULL_AUTO,
     val approvalPolicy: ApprovalPolicyMode = ApprovalPolicyMode.BOUNDARY,
@@ -1144,6 +1167,7 @@ class SkeinAppViewModel(
     @kotlin.concurrent.Volatile
     private var lastUsageRefreshAtMs: Long = 0L
     private var archivedSessionsRequestSeq = 0L
+    private var projectBrowseRequestSeq = 0L
     private var returnSettingsCategoryAfterPairing: SettingsCategory? = null
     private var draftSubmissionSeq = 0L
     private var updateCheckSeq = 0L
@@ -1785,6 +1809,7 @@ class SkeinAppViewModel(
                 appUpdate = AppUpdateUiState(),
                 retryingHostAttempts = emptyMap(),
                 connectionFailedHostIds = emptySet(),
+                projectDirBrowser = ProjectDirBrowserState(),
             )
         }
         attachClient(demoMode = enabled, restorePersisted = !enabled)
@@ -2808,6 +2833,9 @@ class SkeinAppViewModel(
                 connectingHostIds.remove(trimmed)
                 retryingHostAttemptsMap.remove(trimmed)
                 connectionFailedHostIdSet.remove(trimmed)
+                if (_uiState.value.projectDirBrowser.hostId == trimmed) {
+                    projectBrowseRequestSeq += 1L
+                }
                 Triple(cancelled, retryingHostAttemptsMap.toMap(), connectionFailedHostIdSet.toSet())
             }
             prevJob?.cancel()
@@ -2829,6 +2857,11 @@ class SkeinAppViewModel(
                     hosts = updatedHosts,
                     retryingHostAttempts = retrySnapshot,
                     connectionFailedHostIds = failedSnapshot,
+                    projectDirBrowser = if (cur.projectDirBrowser.hostId == trimmed) {
+                        ProjectDirBrowserState()
+                    } else {
+                        cur.projectDirBrowser
+                    },
                 )
             }
         }
@@ -2924,6 +2957,9 @@ class SkeinAppViewModel(
                 connectingHostIds.remove(trimmed)
                 retryingHostAttemptsMap.remove(trimmed)
                 connectionFailedHostIdSet.remove(trimmed)
+                if (_uiState.value.projectDirBrowser.hostId == trimmed) {
+                    projectBrowseRequestSeq += 1L
+                }
                 Triple(cancelled, retryingHostAttemptsMap.toMap(), connectionFailedHostIdSet.toSet())
             }
             prevJob?.cancel()
@@ -2933,6 +2969,11 @@ class SkeinAppViewModel(
                 cur.copy(
                     retryingHostAttempts = retrySnapshot,
                     connectionFailedHostIds = failedSnapshot,
+                    projectDirBrowser = if (cur.projectDirBrowser.hostId == trimmed) {
+                        ProjectDirBrowserState()
+                    } else {
+                        cur.projectDirBrowser
+                    },
                 )
             }
         }
@@ -3286,12 +3327,250 @@ class SkeinAppViewModel(
     }
 
     fun closeProjectModal(dismissedEmpty: Boolean = false) {
+        mapLock.withLock {
+            projectBrowseRequestSeq += 1L
+        }
         _uiState.update {
             it.copy(
                 projectOpenModalVisible = false,
                 projectModalDismissedEmpty = dismissedEmpty || it.projectModalDismissedEmpty,
+                projectDirBrowser = ProjectDirBrowserState(),
             )
         }
+    }
+
+    fun openProjectDirBrowser(hostId: String, initialPath: String = "") {
+        val trimmedHost = hostId.trim()
+        if (trimmedHost.isEmpty()) {
+            showToast(UiMessageSpec.StringKeySpec(SkeinStr.project_browse_no_host), SkeinToastTone.WARNING)
+            return
+        }
+        val trimmedPath = initialPath.trim()
+        _uiState.update {
+            it.copy(
+                projectDirBrowser = ProjectDirBrowserState(
+                    visible = true,
+                    hostId = trimmedHost,
+                    currentPath = trimmedPath,
+                    isLoading = true,
+                ),
+            )
+        }
+        loadProjectDirs(
+            hostId = trimmedHost,
+            path = trimmedPath,
+            includeHidden = false,
+            query = "",
+            fallbackToDefaultOnNotFound = trimmedPath.isNotEmpty(),
+        )
+    }
+
+    fun browseProjectDirs(
+        hostId: String,
+        path: String,
+        includeHidden: Boolean? = null,
+        query: String? = null,
+    ) {
+        val trimmedHost = hostId.trim()
+        if (trimmedHost.isEmpty()) {
+            showToast(UiMessageSpec.StringKeySpec(SkeinStr.project_browse_no_host), SkeinToastTone.WARNING)
+            return
+        }
+        val trimmedPath = path.trim()
+        val existing = _uiState.value.projectDirBrowser
+        val hostChanged = existing.hostId != trimmedHost
+        val nextIncludeHidden = includeHidden ?: if (hostChanged) false else existing.includeHidden
+        val nextQuery = query ?: if (hostChanged) "" else existing.filterQuery
+        _uiState.update { cur ->
+            val prev = cur.projectDirBrowser
+            val base = if (prev.hostId != trimmedHost) {
+                ProjectDirBrowserState(visible = true, hostId = trimmedHost)
+            } else {
+                prev.copy(visible = true, hostId = trimmedHost)
+            }
+            cur.copy(
+                projectDirBrowser = base.copy(
+                    currentPath = if (trimmedPath.isNotEmpty()) trimmedPath else base.currentPath,
+                    includeHidden = nextIncludeHidden,
+                    filterQuery = nextQuery,
+                    isLoading = true,
+                    errorMessage = "",
+                    isUnsupported = false,
+                ),
+            )
+        }
+        loadProjectDirs(
+            hostId = trimmedHost,
+            path = trimmedPath,
+            includeHidden = nextIncludeHidden,
+            query = nextQuery,
+            fallbackToDefaultOnNotFound = false,
+        )
+    }
+
+    fun closeProjectDirBrowser() {
+        mapLock.withLock {
+            projectBrowseRequestSeq += 1L
+        }
+        _uiState.update { cur ->
+            cur.copy(projectDirBrowser = ProjectDirBrowserState())
+        }
+    }
+
+    private fun loadProjectDirs(
+        hostId: String,
+        path: String,
+        includeHidden: Boolean,
+        query: String,
+        fallbackToDefaultOnNotFound: Boolean,
+    ) {
+        val client = activeClient ?: run {
+            val fallbackMsg = SkeinStringCatalog.resolve(
+                resolveEffectiveLocaleTag(_uiState.value.language.tag),
+                SkeinStr.project_browse_load_failed,
+            )
+            _uiState.update { cur ->
+                if (!cur.projectDirBrowser.visible || cur.projectDirBrowser.hostId != hostId) return@update cur
+                cur.copy(
+                    projectDirBrowser = cur.projectDirBrowser.copy(
+                        isLoading = false,
+                        errorMessage = fallbackMsg,
+                    ),
+                )
+            }
+            return
+        }
+        val reqSeq = mapLock.withLock {
+            projectBrowseRequestSeq += 1L
+            projectBrowseRequestSeq
+        }
+        vmScope.launch {
+            val result = try {
+                client.browseProjectDirs(
+                    hostId = hostId,
+                    path = path,
+                    includeHidden = includeHidden,
+                    query = query,
+                    limit = DEFAULT_PROJECT_BROWSE_LIMIT,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                Result.failure(err)
+            }
+            val isLatest = mapLock.withLock { reqSeq == projectBrowseRequestSeq && activeClient === client }
+            if (!isLatest || activeClient !== client || !_uiState.value.projectDirBrowser.visible) return@launch
+            result.onSuccess { res ->
+                applyBrowseProjectDirsResult(hostId, includeHidden, query, res)
+            }.onFailure { err ->
+                val unsupported = isBrowseProjectDirsUnsupported(err)
+                if (fallbackToDefaultOnNotFound && !unsupported && path.isNotEmpty() && isBrowsePathNotFound(err)) {
+                    val curBrowser = _uiState.value.projectDirBrowser
+                    if (!curBrowser.visible || curBrowser.hostId != hostId) return@launch
+                    _uiState.update { cur ->
+                        if (!cur.projectDirBrowser.visible || cur.projectDirBrowser.hostId != hostId) return@update cur
+                        cur.copy(
+                            projectDirBrowser = cur.projectDirBrowser.copy(
+                                currentPath = "",
+                                isLoading = true,
+                                errorMessage = "",
+                                isUnsupported = false,
+                            ),
+                        )
+                    }
+                    loadProjectDirs(
+                        hostId = hostId,
+                        path = "",
+                        includeHidden = includeHidden,
+                        query = query,
+                        fallbackToDefaultOnNotFound = false,
+                    )
+                    return@launch
+                }
+                val fallbackMsg = SkeinStringCatalog.resolve(
+                    resolveEffectiveLocaleTag(_uiState.value.language.tag),
+                    SkeinStr.project_browse_load_failed,
+                )
+                val reason = if (unsupported) "" else err.message?.trim().orEmpty().ifBlank { fallbackMsg }
+                _uiState.update { cur ->
+                    if (!cur.projectDirBrowser.visible || cur.projectDirBrowser.hostId != hostId) return@update cur
+                    cur.copy(
+                        projectDirBrowser = cur.projectDirBrowser.copy(
+                            isLoading = false,
+                            errorMessage = reason,
+                            isUnsupported = unsupported,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun applyBrowseProjectDirsResult(
+        hostId: String,
+        includeHidden: Boolean,
+        query: String,
+        res: BrowseProjectDirsResult,
+    ) {
+        _uiState.update { cur ->
+            if (!cur.projectDirBrowser.visible || cur.projectDirBrowser.hostId != hostId) return@update cur
+            cur.copy(
+                projectDirBrowser = cur.projectDirBrowser.copy(
+                    currentPath = res.path,
+                    parentPath = res.parentPath,
+                    pathSep = res.pathSep.ifBlank { "/" },
+                    homePath = res.homePath,
+                    roots = res.roots,
+                    entries = res.entries,
+                    truncated = res.truncated,
+                    includeHidden = includeHidden,
+                    filterQuery = query,
+                    isLoading = false,
+                    errorMessage = "",
+                    isUnsupported = false,
+                ),
+            )
+        }
+    }
+
+    private fun isBrowseProjectDirsUnsupported(err: Throwable): Boolean {
+        var cur: Throwable? = err
+        var depth = 0
+        while (cur != null && depth < 6) {
+            if (cur is UnsupportedOperationException) return true
+            val lower = cur.message.orEmpty().lowercase()
+            if (lower.contains(ProtocolConstants.ERR_METHOD_NOT_FOUND.lowercase()) ||
+                lower.contains("-32601") ||
+                lower.contains("unknown rpc method") ||
+                lower.contains("method not found")
+            ) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
+
+    private fun isBrowsePathNotFound(err: Throwable): Boolean {
+        var cur: Throwable? = err
+        var depth = 0
+        while (cur != null && depth < 6) {
+            val lower = cur.message.orEmpty().lowercase()
+            if (lower.contains(ProtocolConstants.ERR_PROJECT_NOT_FOUND.lowercase()) ||
+                lower.contains("directory not found") ||
+                lower.contains("path is not a directory") ||
+                lower.contains("no such file") ||
+                lower.contains("cannot find the path") ||
+                lower.contains("cannot find the file") ||
+                lower.contains("does not exist")
+            ) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
     }
 
     // --- Projects, Worktrees, Branches, Files, Diff & Linear Merge ---
@@ -3309,6 +3588,9 @@ class SkeinAppViewModel(
         val client = activeClient ?: return
         vmScope.launch {
             client.openProjectWithName(hostId, trimmedPath, name.trim()).onSuccess { proj ->
+                mapLock.withLock {
+                    projectBrowseRequestSeq += 1L
+                }
                 _uiState.update { cur ->
                     val mergedProjects = if (cur.projects.any { it.id == proj.id }) {
                         cur.projects.map { if (it.id == proj.id) proj else it }
@@ -3319,6 +3601,7 @@ class SkeinAppViewModel(
                         projects = mergedProjects,
                         projectOpenModalVisible = false,
                         projectModalDismissedEmpty = false,
+                        projectDirBrowser = ProjectDirBrowserState(),
                     )
                     if (updatedState.groupMode == SessionGroupMode.PROJECTS) {
                         updatedState.copy(
@@ -5823,6 +6106,7 @@ class SkeinAppViewModel(
             usageRefreshInFlight = false
             usageQuotasRequestSeq += 1L
             usageQuotasRefreshInFlight = false
+            projectBrowseRequestSeq += 1L
             connectingHostIds.clear()
             manualDisconnectHostIds.clear()
             retryingHostAttemptsMap.clear()
@@ -5845,6 +6129,7 @@ class SkeinAppViewModel(
                 worktreeMoveError = null,
                 retryingHostAttempts = emptyMap(),
                 connectionFailedHostIds = emptySet(),
+                projectDirBrowser = ProjectDirBrowserState(),
             )
         }
 

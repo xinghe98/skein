@@ -2519,6 +2519,44 @@ data class PushStatusResultDto(
 )
 
 // -----------------------------------------------------------------------------
+// Project Directory Browser DTOs (pkg/protocol/project_browse.go)
+// -----------------------------------------------------------------------------
+
+@Serializable
+data class BrowseProjectDirsParams(
+    val path: String = "",
+    @SerialName("include_hidden") val includeHidden: Boolean = false,
+    val query: String = "",
+    val limit: Int = 300,
+)
+
+@Serializable
+data class ProjectBrowseRoot(
+    val label: String = "",
+    val path: String = "",
+    val kind: String = "",
+)
+
+@Serializable
+data class ProjectDirEntry(
+    val name: String = "",
+    val path: String = "",
+    @SerialName("is_git") val isGit: Boolean = false,
+    @SerialName("is_hidden") val isHidden: Boolean = false,
+)
+
+@Serializable
+data class BrowseProjectDirsResult(
+    val path: String = "",
+    @SerialName("parent_path") val parentPath: String = "",
+    @SerialName("path_sep") val pathSep: String = "/",
+    @SerialName("home_path") val homePath: String = "",
+    val roots: List<ProjectBrowseRoot> = emptyList(),
+    val entries: List<ProjectDirEntry> = emptyList(),
+    val truncated: Boolean = false,
+)
+
+// -----------------------------------------------------------------------------
 // Null-Tolerant Collection Serializers for Go nil-slice / nil-pointer Maps
 // -----------------------------------------------------------------------------
 

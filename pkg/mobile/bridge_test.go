@@ -2098,6 +2098,21 @@ func TestMobileBridgeExpandedFacadeAndPureRules(t *testing.T) {
 				removedProjID = p.ProjectID
 				mu.Unlock()
 				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			case protocol.MethodProjectBrowseDirs:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.BrowseProjectDirsResult{
+					Path:       "/srv",
+					ParentPath: "/",
+					PathSep:    "/",
+					HomePath:   "/home/dev",
+					Roots: []protocol.ProjectBrowseRoot{
+						{Label: "Home", Path: "/home/dev", Kind: protocol.ProjectBrowseRootHome},
+						{Label: "/", Path: "/", Kind: protocol.ProjectBrowseRootSystem},
+					},
+					Entries: []protocol.ProjectDirEntry{
+						{Name: "skein", Path: "/srv/skein", IsGit: true},
+						{Name: "docs", Path: "/srv/docs"},
+					},
+				})
 			case protocol.MethodWorktreeList:
 				resp, _ = protocol.NewResponse(*req.ID, []protocol.WorktreeInfo{{
 					ID:        "wt-exp-1",
@@ -2405,6 +2420,15 @@ func TestMobileBridgeExpandedFacadeAndPureRules(t *testing.T) {
 	mu.Unlock()
 	if gotRemovedProj != "proj-opened" {
 		t.Fatalf("removedProjID = %q, want proj-opened", gotRemovedProj)
+	}
+
+	// 3b. BrowseProjectDirsJSON
+	browseRes, err := bridge.BrowseProjectDirsJSON("host-exp", `{"path":"/srv","include_hidden":false}`)
+	if err != nil {
+		t.Fatalf("BrowseProjectDirsJSON: %v", err)
+	}
+	if !strings.Contains(browseRes, `"path":"/srv"`) || !strings.Contains(browseRes, `"name":"skein"`) {
+		t.Fatalf("unexpected BrowseProjectDirsJSON response: %s", browseRes)
 	}
 
 	// 4. ListBranchesJSON, ListWorktreeFilesJSON, ApplyHunk, RevertHunk

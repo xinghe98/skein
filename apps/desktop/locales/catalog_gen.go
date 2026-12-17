@@ -2726,6 +2726,222 @@ func (msgs Messages) ProjectRemoteHostBrowseHint() string {
 	return Catalog.Format(msgs.locale, "projectRemoteHostBrowseHint", nil)
 }
 
+// ProjectBrowseRemoteTitle says "Browse Remote Host"
+// in the language the app shows.
+func ProjectBrowseRemoteTitle() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectBrowseRemoteTitle() })
+}
+
+// ProjectBrowseRemoteTitle says "Browse Remote Host"
+// in the language of msgs.
+func (msgs Messages) ProjectBrowseRemoteTitle() string {
+	return Catalog.Format(msgs.locale, "projectBrowseRemoteTitle", nil)
+}
+
+// ProjectBrowseRemoteDesc says "Browse folders on the selected remote host without typing full paths."
+// in the language the app shows.
+func ProjectBrowseRemoteDesc() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectBrowseRemoteDesc() })
+}
+
+// ProjectBrowseRemoteDesc says "Browse folders on the selected remote host without typing full paths."
+// in the language of msgs.
+func (msgs Messages) ProjectBrowseRemoteDesc() string {
+	return Catalog.Format(msgs.locale, "projectBrowseRemoteDesc", nil)
+}
+
+// ProjectBrowseRemoteBtn says "Browse Host Folders…"
+// in the language the app shows.
+func ProjectBrowseRemoteBtn() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectBrowseRemoteBtn() })
+}
+
+// ProjectBrowseRemoteBtn says "Browse Host Folders…"
+// in the language of msgs.
+func (msgs Messages) ProjectBrowseRemoteBtn() string {
+	return Catalog.Format(msgs.locale, "projectBrowseRemoteBtn", nil)
+}
+
+// ProjectBrowseRemoteBack says "Back"
+// in the language the app shows.
+func ProjectBrowseRemoteBack() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectBrowseRemoteBack() })
+}
+
+// ProjectBrowseRemoteBack says "Back"
+// in the language of msgs.
+func (msgs Messages) ProjectBrowseRemoteBack() string {
+	return Catalog.Format(msgs.locale, "projectBrowseRemoteBack", nil)
+}
+
+// ProjectBrowseRemoteUp says "Up"
+// in the language the app shows.
+func ProjectBrowseRemoteUp() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectBrowseRemoteUp() })
+}
+
+// ProjectBrowseRemoteUp says "Up"
+// in the language of msgs.
+func (msgs Messages) ProjectBrowseRemoteUp() string {
+	return Catalog.Format(msgs.locale, "projectBrowseRemoteUp", nil)
+}
+
+// ProjectBrowseRemoteSelectCurrent says "Select This Folder"
+// in the language the app shows.
+func ProjectBrowseRemoteSelectCurrent() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectBrowseRemoteSelectCurrent() })
+}
+
+// ProjectBrowseRemoteSelectCurrent says "Select This Folder"
+// in the language of msgs.
+func (msgs Messages) ProjectBrowseRemoteSelectCurrent() string {
+	return Catalog.Format(msgs.locale, "projectBrowseRemoteSelectCurrent", nil)
+}
+
+// ProjectBrowseRemoteShowHidden says "Show Hidden"
+// in the language the app shows.
+func ProjectBrowseRemoteShowHidden() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectBrowseRemoteShowHidden() })
+}
+
+// ProjectBrowseRemoteShowHidden says "Show Hidden"
+// in the language of msgs.
+func (msgs Messages) ProjectBrowseRemoteShowHidden() string {
+	return Catalog.Format(msgs.locale, "projectBrowseRemoteShowHidden", nil)
+}
+
+// ProjectBrowseRemoteFilterPlaceholder says "Filter subfolders…"
+// in the language the app shows.
+func ProjectBrowseRemoteFilterPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectBrowseRemoteFilterPlaceholder() })
+}
+
+// ProjectBrowseRemoteFilterPlaceholder says "Filter subfolders…"
+// in the language of msgs.
+func (msgs Messages) ProjectBrowseRemoteFilterPlaceholder() string {
+	return Catalog.Format(msgs.locale, "projectBrowseRemoteFilterPlaceholder", nil)
+}
+
+// ProjectBrowseRemoteEmpty says "No subfolders in this directory."
+// in the language the app shows.
+func ProjectBrowseRemoteEmpty() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectBrowseRemoteEmpty() })
+}
+
+// ProjectBrowseRemoteEmpty says "No subfolders in this directory."
+// in the language of msgs.
+func (msgs Messages) ProjectBrowseRemoteEmpty() string {
+	return Catalog.Format(msgs.locale, "projectBrowseRemoteEmpty", nil)
+}
+
+// ProjectBrowseRemoteEmptyFiltered says "No folders match your filter."
+// in the language the app shows.
+func ProjectBrowseRemoteEmptyFiltered() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectBrowseRemoteEmptyFiltered() })
+}
+
+// ProjectBrowseRemoteEmptyFiltered says "No folders match your filter."
+// in the language of msgs.
+func (msgs Messages) ProjectBrowseRemoteEmptyFiltered() string {
+	return Catalog.Format(msgs.locale, "projectBrowseRemoteEmptyFiltered", nil)
+}
+
+// ProjectBrowseRemoteTruncated says "Showing first {count} folders. Use filter to narrow results."
+// in the language the app shows.
+func ProjectBrowseRemoteTruncated(count int) string {
+	return i18n.Say(func(l string) string { return In(l).ProjectBrowseRemoteTruncated(count) })
+}
+
+// ProjectBrowseRemoteTruncated says "Showing first {count} folders. Use filter to narrow results."
+// in the language of msgs.
+func (msgs Messages) ProjectBrowseRemoteTruncated(count int) string {
+	return Catalog.Format(msgs.locale, "projectBrowseRemoteTruncated", map[string]any{"count": count})
+}
+
+// ProjectBrowseRemoteLoading says "Loading folders…"
+// in the language the app shows.
+func ProjectBrowseRemoteLoading() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectBrowseRemoteLoading() })
+}
+
+// ProjectBrowseRemoteLoading says "Loading folders…"
+// in the language of msgs.
+func (msgs Messages) ProjectBrowseRemoteLoading() string {
+	return Catalog.Format(msgs.locale, "projectBrowseRemoteLoading", nil)
+}
+
+// ProjectBrowseRemoteUnsupported says "This host version does not support remote directory browsing yet. Update the host or enter the path manually."
+// in the language the app shows.
+func ProjectBrowseRemoteUnsupported() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectBrowseRemoteUnsupported() })
+}
+
+// ProjectBrowseRemoteUnsupported says "This host version does not support remote directory browsing yet. Update the host or enter the path manually."
+// in the language of msgs.
+func (msgs Messages) ProjectBrowseRemoteUnsupported() string {
+	return Catalog.Format(msgs.locale, "projectBrowseRemoteUnsupported", nil)
+}
+
+// ProjectBrowseRemoteRetry says "Retry"
+// in the language the app shows.
+func ProjectBrowseRemoteRetry() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectBrowseRemoteRetry() })
+}
+
+// ProjectBrowseRemoteRetry says "Retry"
+// in the language of msgs.
+func (msgs Messages) ProjectBrowseRemoteRetry() string {
+	return Catalog.Format(msgs.locale, "projectBrowseRemoteRetry", nil)
+}
+
+// ProjectBrowseRemoteRootHome says "Home"
+// in the language the app shows.
+func ProjectBrowseRemoteRootHome() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectBrowseRemoteRootHome() })
+}
+
+// ProjectBrowseRemoteRootHome says "Home"
+// in the language of msgs.
+func (msgs Messages) ProjectBrowseRemoteRootHome() string {
+	return Catalog.Format(msgs.locale, "projectBrowseRemoteRootHome", nil)
+}
+
+// ProjectBrowseRemoteDisconnectedHint says "Remote host is disconnected. Reconnect first or enter a path manually."
+// in the language the app shows.
+func ProjectBrowseRemoteDisconnectedHint() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectBrowseRemoteDisconnectedHint() })
+}
+
+// ProjectBrowseRemoteDisconnectedHint says "Remote host is disconnected. Reconnect first or enter a path manually."
+// in the language of msgs.
+func (msgs Messages) ProjectBrowseRemoteDisconnectedHint() string {
+	return Catalog.Format(msgs.locale, "projectBrowseRemoteDisconnectedHint", nil)
+}
+
+// ProjectBrowseRemoteLoadFailed says "Unable to read directory."
+// in the language the app shows.
+func ProjectBrowseRemoteLoadFailed() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectBrowseRemoteLoadFailed() })
+}
+
+// ProjectBrowseRemoteLoadFailed says "Unable to read directory."
+// in the language of msgs.
+func (msgs Messages) ProjectBrowseRemoteLoadFailed() string {
+	return Catalog.Format(msgs.locale, "projectBrowseRemoteLoadFailed", nil)
+}
+
+// ProjectBrowseRemoteGitBadge says "Git"
+// in the language the app shows.
+func ProjectBrowseRemoteGitBadge() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectBrowseRemoteGitBadge() })
+}
+
+// ProjectBrowseRemoteGitBadge says "Git"
+// in the language of msgs.
+func (msgs Messages) ProjectBrowseRemoteGitBadge() string {
+	return Catalog.Format(msgs.locale, "projectBrowseRemoteGitBadge", nil)
+}
+
 // ProjectLocalHostDisconnectedHint says "Local host is not connected. Connect the local daemon or check Hosts & Pairing in Settings."
 // in the language the app shows.
 func ProjectLocalHostDisconnectedHint() string {

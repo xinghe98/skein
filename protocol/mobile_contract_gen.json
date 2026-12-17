@@ -352,6 +352,29 @@
       "throws": true
     },
     {
+      "go_name": "BrowseProjectDirsJSON",
+      "kotlin_name": "browseProjectDirsJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "paramsJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
       "go_name": "BuildAttentionBucketsJSON",
       "kotlin_name": "buildAttentionBucketsJSON",
       "source_file": "pkg/mobile/bridge.go",

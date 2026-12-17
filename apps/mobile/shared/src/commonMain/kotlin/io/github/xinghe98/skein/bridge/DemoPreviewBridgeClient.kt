@@ -13,6 +13,7 @@ import io.github.xinghe98.skein.protocol.AppUpdateDownloadState
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.ArtifactInfo
 import io.github.xinghe98.skein.protocol.BranchRef
+import io.github.xinghe98.skein.protocol.BrowseProjectDirsResult
 import io.github.xinghe98.skein.protocol.Capabilities
 import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.ContextHandoffPacket
@@ -43,6 +44,8 @@ import io.github.xinghe98.skein.protocol.PeerPolicy
 import io.github.xinghe98.skein.protocol.PeerPresence
 import io.github.xinghe98.skein.protocol.PlanStep
 import io.github.xinghe98.skein.protocol.Project
+import io.github.xinghe98.skein.protocol.ProjectBrowseRoot
+import io.github.xinghe98.skein.protocol.ProjectDirEntry
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
 import io.github.xinghe98.skein.protocol.PtyClosedEvent
@@ -647,6 +650,64 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             cur.copy(snapshot = cur.snapshot.copy(projects = cur.snapshot.projects + project))
         }
         project
+    }
+
+    override suspend fun browseProjectDirs(
+        hostId: String,
+        path: String,
+        includeHidden: Boolean,
+        query: String,
+        limit: Int,
+    ): Result<BrowseProjectDirsResult> = runCatching {
+        val homePath = "/Users/demo"
+        val rawPath = path.trim()
+        val resolvedPath = when {
+            rawPath.isEmpty() || rawPath == "~" -> homePath
+            rawPath.startsWith("~/") || rawPath.startsWith("~\\") -> "$homePath/${rawPath.drop(2)}"
+            else -> rawPath
+        }.replace('\\', '/').trimEnd('/').ifEmpty { "/" }
+
+        val children = DEMO_DIR_TREE[resolvedPath]
+            ?: throw IllegalArgumentException("ERR_PROJECT_NOT_FOUND: directory not found: $resolvedPath")
+
+        val normalizedQuery = query.trim().lowercase()
+        val filtered = children.mapNotNull { name ->
+            val hidden = name.startsWith('.')
+            if (hidden && !includeHidden) return@mapNotNull null
+            if (normalizedQuery.isNotEmpty() && !name.lowercase().contains(normalizedQuery)) {
+                return@mapNotNull null
+            }
+            val childPath = if (resolvedPath == "/") "/$name" else "$resolvedPath/$name"
+            ProjectDirEntry(
+                name = name,
+                path = childPath,
+                isGit = childPath in DEMO_GIT_DIRS,
+                isHidden = hidden,
+            )
+        }.sortedWith(
+            compareBy<ProjectDirEntry> { it.isHidden }
+                .thenBy { it.name.lowercase() }
+                .thenBy { it.name },
+        )
+
+        val effectiveLimit = when {
+            limit <= 0 -> 300
+            limit > 1000 -> 1000
+            else -> limit
+        }
+        val truncated = filtered.size > effectiveLimit
+        val entries = filtered.take(effectiveLimit)
+        val parentPath = if (resolvedPath == "/") "" else resolvedPath.substringBeforeLast('/').ifEmpty { "/" }
+
+        BrowseProjectDirsResult(
+            path = resolvedPath,
+            parentPath = parentPath,
+            pathSep = "/",
+            homePath = homePath,
+            roots = DEMO_BROWSE_ROOTS,
+            entries = entries,
+            truncated = truncated,
+        )
     }
 
     override suspend fun listWorktrees(hostId: String, projectId: String): Result<List<WorktreeInfo>> = runCatching {
@@ -2460,6 +2521,51 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
     }
 
     companion object {
+        private val DEMO_BROWSE_ROOTS: List<ProjectBrowseRoot> = listOf(
+            ProjectBrowseRoot(label = "Home", path = "/Users/demo", kind = "home"),
+            ProjectBrowseRoot(label = "Projects", path = "/Users/demo/Projects", kind = "shortcut"),
+            ProjectBrowseRoot(label = "Documents", path = "/Users/demo/Documents", kind = "shortcut"),
+            ProjectBrowseRoot(label = "/", path = "/", kind = "root"),
+        )
+
+        private val DEMO_GIT_DIRS: Set<String> = setOf(
+            "/Users/demo/Projects/skein",
+            "/Users/demo/Projects/relay-ops",
+        )
+
+        private val DEMO_DIR_TREE: Map<String, List<String>> = mapOf(
+            "/" to listOf("Users", "srv", "opt"),
+            "/Users" to listOf("demo"),
+            "/Users/demo" to listOf("Desktop", "Documents", "Projects", ".cache", ".config"),
+            "/Users/demo/Desktop" to listOf("notes-archive"),
+            "/Users/demo/Desktop/notes-archive" to emptyList(),
+            "/Users/demo/Documents" to listOf("Specs", "Quarterly-Reports"),
+            "/Users/demo/Documents/Specs" to emptyList(),
+            "/Users/demo/Documents/Quarterly-Reports" to emptyList(),
+            "/Users/demo/Projects" to listOf("skein", "docs-q4", "relay-ops", "sandbox-notes", ".templates"),
+            "/Users/demo/Projects/skein" to listOf("apps", "cmd", "internal", "pkg", ".git"),
+            "/Users/demo/Projects/skein/apps" to listOf("desktop", "mobile"),
+            "/Users/demo/Projects/skein/apps/desktop" to emptyList(),
+            "/Users/demo/Projects/skein/apps/mobile" to emptyList(),
+            "/Users/demo/Projects/skein/cmd" to emptyList(),
+            "/Users/demo/Projects/skein/internal" to emptyList(),
+            "/Users/demo/Projects/skein/pkg" to emptyList(),
+            "/Users/demo/Projects/skein/.git" to emptyList(),
+            "/Users/demo/Projects/docs-q4" to listOf("briefs", "tables"),
+            "/Users/demo/Projects/docs-q4/briefs" to emptyList(),
+            "/Users/demo/Projects/docs-q4/tables" to emptyList(),
+            "/Users/demo/Projects/relay-ops" to listOf("deploy", "scripts"),
+            "/Users/demo/Projects/relay-ops/deploy" to emptyList(),
+            "/Users/demo/Projects/relay-ops/scripts" to emptyList(),
+            "/Users/demo/Projects/sandbox-notes" to emptyList(),
+            "/Users/demo/Projects/.templates" to emptyList(),
+            "/Users/demo/.cache" to emptyList(),
+            "/Users/demo/.config" to emptyList(),
+            "/srv" to listOf("worktrees"),
+            "/srv/worktrees" to emptyList(),
+            "/opt" to emptyList(),
+        )
+
         private data class DemoUsageEntry(
             val daysAgo: Int,
             val hostId: String,

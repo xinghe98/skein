@@ -14,6 +14,8 @@ import io.github.xinghe98.skein.protocol.AppUpdateDownloadState
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.AttentionBucketsDto
 import io.github.xinghe98.skein.protocol.BranchRef
+import io.github.xinghe98.skein.protocol.BrowseProjectDirsParams
+import io.github.xinghe98.skein.protocol.BrowseProjectDirsResult
 import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.ContextHandoffPacket
 import io.github.xinghe98.skein.protocol.DiffFileStat
@@ -603,6 +605,28 @@ class GomobileBridgeClient(
                 val project = ProtocolJson.decodeFromString<Project>(raw)
                 refreshSnapshotInternal()
                 project
+            }
+        }
+
+    override suspend fun browseProjectDirs(
+        hostId: String,
+        path: String,
+        includeHidden: Boolean,
+        query: String,
+        limit: Int,
+    ): Result<BrowseProjectDirsResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val params = ProtocolJson.encodeToString(
+                    BrowseProjectDirsParams(
+                        path = path,
+                        includeHidden = includeHidden,
+                        query = query,
+                        limit = limit,
+                    ),
+                )
+                val raw = bridge.browseProjectDirsJSON(hostId, params)
+                ProtocolJson.decodeFromString<BrowseProjectDirsResult>(raw)
             }
         }
 

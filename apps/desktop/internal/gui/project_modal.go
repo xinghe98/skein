@@ -98,6 +98,7 @@ func (app *App) openProjectModal(auto bool) {
 	app.commandErr = ""
 	app.closeComposerNonModalPopovers()
 	app.resetNewThreadProjectPickerForDismiss()
+	app.resetRemoteDirectoryBrowser()
 	ensureBool(&app.projectModalOpen).Set(true)
 	app.openProjModalErr = ""
 	app.openProjFocusPending = true
@@ -115,6 +116,7 @@ func (app *App) closeOpenProjectModal(userDismissed bool) {
 	}
 	ensureBool(&app.projectModalOpen).Set(false)
 	app.openProjModalErr = ""
+	app.resetRemoteDirectoryBrowser()
 	if userDismissed && len(app.projects) == 0 {
 		app.projectModalDismissedEmpty = true
 	}
@@ -398,6 +400,7 @@ func (app *App) submitOpenProject(rawPath string) {
 	app.applyDefaultRightTabForProject(pg)
 	ensureString(&app.openProjDraft).Set("")
 	app.openProjModalErr = ""
+	app.resetRemoteDirectoryBrowser()
 	ensureBool(&app.projectModalOpen).Set(false)
 	app.projectModalDismissedEmpty = false
 	app.settingsOpen = false
@@ -452,6 +455,7 @@ func (app *App) focusProject(pg *projectGroup) {
 	}
 	ensureBool(&app.projectModalOpen).Set(false)
 	app.openProjModalErr = ""
+	app.resetRemoteDirectoryBrowser()
 	app.settingsOpen = false
 	for i, item := range app.projects {
 		if item.ID == pg.ID {
@@ -465,10 +469,726 @@ func (app *App) focusProject(pg *projectGroup) {
 	app.notifyWorkspace()
 }
 
+func isRemoteBrowseUnsupportedErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rpcErr *protocol.RPCError
+	if errors.As(err, &rpcErr) && rpcErr != nil {
+		return rpcErr.Code == protocol.CodeMethodNotFound ||
+			rpcErr.ErrorCode == protocol.ErrMethodNotFound ||
+			rpcErr.Code == protocol.CodeCapabilityUnsupported ||
+			rpcErr.ErrorCode == protocol.ErrCapabilityUnsupported
+	}
+	return false
+}
+
+func isRemoteBrowseNotFoundErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	var rpcErr *protocol.RPCError
+	if errors.As(err, &rpcErr) && rpcErr != nil {
+		if rpcErr.Code == protocol.CodeNotFound || rpcErr.ErrorCode == protocol.ErrProjectNotFound {
+			return true
+		}
+		if rpcErr.Code == protocol.CodeInvalidParams &&
+			strings.Contains(strings.ToLower(rpcErr.Message), "not a directory") {
+			return true
+		}
+	}
+	return false
+}
+
+func (app *App) localizeRemoteBrowseError(err error) string {
+	if err == nil {
+		return ""
+	}
+	m := app.msgs()
+	if isRemoteBrowseUnsupportedErr(err) {
+		return m.ProjectBrowseRemoteUnsupported()
+	}
+	var rpcErr *protocol.RPCError
+	if errors.As(err, &rpcErr) && rpcErr != nil {
+		if rpcErr.ErrorCode == protocol.ErrProjectNotFound {
+			if p := extractRPCStringArg(rpcErr.Args, "path"); p != "" {
+				return m.ProjectErrNotDir(p)
+			}
+			return m.ProjectBrowseRemoteLoadFailed()
+		}
+		if rpcErr.Code == protocol.CodePolicyViolation ||
+			(rpcErr.Code == protocol.CodeInvalidParams &&
+				(strings.Contains(strings.ToLower(rpcErr.Message), "not readable") ||
+					strings.Contains(strings.ToLower(rpcErr.Message), "not a directory"))) {
+			return m.ProjectBrowseRemoteLoadFailed()
+		}
+	}
+	if localized := strings.TrimSpace(app.localizeRPCError(err)); localized != "" {
+		return localized
+	}
+	return m.ProjectBrowseRemoteLoadFailed()
+}
+
+func (app *App) resetRemoteDirectoryBrowser() {
+	if app == nil {
+		return
+	}
+	app.remoteBrowseOpen = false
+	app.remoteBrowseHostID = ""
+	app.remoteBrowsePath = ""
+	app.remoteBrowseParentPath = ""
+	app.remoteBrowseRoots = nil
+	app.remoteBrowseEntries = nil
+	app.remoteBrowseTruncated = false
+	app.remoteBrowseIncludeHidden = false
+	app.remoteBrowseInFlight = false
+	app.remoteBrowseErr = ""
+	app.remoteBrowseUnsupported = false
+	app.remoteBrowseLastPath = ""
+	app.remoteBrowseLastFallbackHome = false
+	app.remoteBrowseServerQuery = ""
+	app.remoteBrowseReqID++
+	ensureString(&app.remoteBrowseFilter).Set("")
+	app.poolMu.Lock()
+	app.pendingRemoteBrowseDone = false
+	app.pendingRemoteBrowseReqID = 0
+	app.pendingRemoteBrowseHostID = ""
+	app.pendingRemoteBrowseRes = protocol.BrowseProjectDirsResult{}
+	app.pendingRemoteBrowseErr = nil
+	app.pendingRemoteBrowseFallbackHome = false
+	app.pendingRemoteBrowseQuery = ""
+	app.poolMu.Unlock()
+}
+
+func (app *App) exitRemoteDirectoryBrowser() {
+	if !app.remoteBrowseOpen {
+		return
+	}
+	app.resetRemoteDirectoryBrowser()
+	app.openProjFocusPending = true
+	app.notifyOverlay()
+}
+
+func (app *App) openRemoteDirectoryBrowser(hostID string) {
+	if app.pool == nil || app.openProjInFlight || app.browseDirInFlight {
+		return
+	}
+	hid := app.resolvePoolHostID(strings.TrimSpace(hostID))
+	if hid == "" || !app.hasLivePoolHost(hid) {
+		app.openProjModalErr = app.msgs().ProjectBrowseRemoteDisconnectedHint()
+		app.notifyOverlay()
+		return
+	}
+	app.resetRemoteDirectoryBrowser()
+	app.remoteBrowseOpen = true
+	app.remoteBrowseHostID = hid
+	app.openProjModalErr = ""
+	initialPath := strings.TrimSpace(ensureString(&app.openProjDraft).Peek())
+	fallbackHome := initialPath != ""
+	app.fetchRemoteDirectory(hid, initialPath, fallbackHome)
+	app.notifyOverlay()
+}
+
+func (app *App) fetchRemoteDirectory(hostID, targetPath string, fallbackHome bool) {
+	if app.pool == nil {
+		return
+	}
+	hid := app.resolvePoolHostID(strings.TrimSpace(hostID))
+	if hid == "" || !app.hasLivePoolHost(hid) {
+		app.remoteBrowseInFlight = false
+		app.remoteBrowseUnsupported = false
+		app.remoteBrowseErr = app.msgs().ProjectBrowseRemoteDisconnectedHint()
+		app.notifyOverlay()
+		return
+	}
+	app.remoteBrowseReqID++
+	reqID := app.remoteBrowseReqID
+	cleanTarget := strings.TrimSpace(targetPath)
+	includeHidden := app.remoteBrowseIncludeHidden
+	query := strings.TrimSpace(ensureString(&app.remoteBrowseFilter).Peek())
+	app.remoteBrowseInFlight = true
+	app.remoteBrowseErr = ""
+	app.remoteBrowseUnsupported = false
+	app.remoteBrowseLastPath = cleanTarget
+	app.remoteBrowseLastFallbackHome = fallbackHome
+	app.notifyOverlay()
+
+	app.bgWG.Add(1)
+	go func() {
+		defer app.bgWG.Done()
+		ctx, cancel := context.WithTimeout(app.bgCtx, 12*time.Second)
+		defer cancel()
+		res, err := app.pool.BrowseProjectDirs(ctx, hid, protocol.BrowseProjectDirsParams{
+			Path:          cleanTarget,
+			IncludeHidden: includeHidden,
+			Query:         query,
+			Limit:         300,
+		})
+		if app.bgCtx.Err() != nil {
+			return
+		}
+		app.poolMu.Lock()
+		if !app.pendingRemoteBrowseDone || reqID >= app.pendingRemoteBrowseReqID {
+			app.pendingRemoteBrowseDone = true
+			app.pendingRemoteBrowseReqID = reqID
+			app.pendingRemoteBrowseHostID = hid
+			app.pendingRemoteBrowseRes = res
+			app.pendingRemoteBrowseErr = err
+			app.pendingRemoteBrowseFallbackHome = fallbackHome
+			app.pendingRemoteBrowseQuery = query
+		}
+		app.poolMu.Unlock()
+		app.invalidateUI()
+	}()
+}
+
+func (app *App) remoteBrowseHostCapsule() string {
+	for _, hs := range app.availableProjectHosts() {
+		if hs.Host.ID == app.remoteBrowseHostID {
+			if capsule := formatHostCapsule(hs); capsule != "" {
+				return capsule
+			}
+			if hs.Host.Name != "" {
+				return hs.Host.Name
+			}
+		}
+	}
+	return app.remoteBrowseHostID
+}
+
+func (app *App) renderRemoteDirectoryBrowserPanel(
+	filterSig *ui.Signal[string],
+	isBusy func() bool,
+	busyFn func() bool,
+) {
+	ui.Column().Key("remote-browse-panel").
+		Style(s.Width(s.Fill), s.Gap(SpaceSnug)).
+		Children(func() {
+			// Header row: Back button, Title, Host capsule, Close (✕)
+			ui.Row().Key("remote-browse-header").
+				Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(Space2)).
+				Children(func() {
+					ui.Button(func() string {
+						app.shellRev.Get()
+						return "← " + app.msgs().ProjectBrowseRemoteBack()
+					}).Key("btn-remote-browse-back").
+						Style(
+							s.Padding(Space1, SpaceSnug),
+							s.FontSize(12),
+							s.NoShrink(true),
+							transitionInteractiveColors().attr(),
+							s.Hover(s.Background(s.Palette.SurfaceHover)),
+						).
+						OnClick(func() {
+							app.exitRemoteDirectoryBrowser()
+						})
+
+					ui.Text(func() string {
+						app.shellRev.Get()
+						return app.msgs().ProjectBrowseRemoteTitle()
+					}).Style(
+						s.FontSize(15),
+						s.FontWeight(s.Bold),
+						s.TextColor(s.Palette.Text),
+						s.SingleLine(true),
+						s.Grow(1),
+						s.MinWidth(0),
+					)
+
+					ui.Dynamic(func() {
+						app.overlayRev.Get()
+						app.settingsRev.Get()
+						app.themeRev.Get()
+						capsule := app.remoteBrowseHostCapsule()
+						if capsule == "" {
+							return
+						}
+						spec := app.currentTheme()
+						ui.Text("["+capsule+"]").Key("remote-browse-host-capsule").
+							Style(
+								s.FontSize(11),
+								s.SingleLine(true),
+								s.NoShrink(true),
+								s.TextColor(s.Palette.TextMuted),
+								s.Background(spec.SidebarBg),
+								s.Padding(SpaceHair, SpaceTight),
+								s.Radius(RadiusSM),
+							)
+					})
+
+					closeBtn := ui.Button("✕").Key("btn-project-modal-close").
+						Role(ui.RoleButton).
+						Label(func() string {
+							app.shellRev.Get()
+							return app.msgs().CommonClose()
+						}).
+						Disabled(busyFn).
+						Style(
+							s.MinWidth(32),
+							s.MinHeight(32),
+							s.NoShrink(true),
+							s.TextColor(s.Palette.TextMuted),
+							s.Padding(4, 8),
+							transitionInteractiveColors().attr(),
+							s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+							s.Pressed(s.Background(s.Palette.SurfaceHover)),
+						)
+					closeBtn.OnClick(func() {
+						if !isBusy() {
+							app.closeOpenProjectModal(true)
+						}
+					})
+				})
+
+			// Quick roots row (wrapping chips)
+			ui.Dynamic(func() {
+				app.overlayRev.Get()
+				app.shellRev.Get()
+				app.themeRev.Get()
+				if len(app.remoteBrowseRoots) == 0 {
+					return
+				}
+				m := app.msgs()
+				ui.Row().Key("remote-browse-roots").
+					Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(SpaceTight), s.Wrap(true)).
+					Children(func() {
+						for idx, root := range app.remoteBrowseRoots {
+							root := root
+							label := root.Label
+							if root.Kind == protocol.ProjectBrowseRootHome || label == "Home" {
+								label = m.ProjectBrowseRemoteRootHome()
+							}
+							if strings.TrimSpace(label) == "" {
+								label = root.Path
+							}
+							active := app.remoteBrowsePath != "" && app.remoteBrowsePath == root.Path
+							chipStyle := s.Of(
+								s.Background(s.Palette.Surface),
+								s.BorderColor(s.Palette.Border),
+								s.TextColor(s.Palette.TextMuted),
+								s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+							)
+							if active {
+								chipStyle = s.Of(
+									s.Background(s.Palette.SurfaceHover),
+									s.BorderColor(s.Palette.Accent),
+									s.TextColor(s.Palette.Text),
+								)
+							}
+							ui.Button(label).Key(fmt.Sprintf("remote-browse-root-%d", idx)).
+								Disabled(app.remoteBrowseInFlight).
+								Tooltip(root.Path).
+								Style(
+									s.FontSize(11),
+									s.Padding(SpaceHair, Space2),
+									s.BorderWidth(1),
+									s.Radius(RadiusPill),
+									transitionInteractiveColors().attr(),
+									chipStyle,
+								).
+								OnClick(func() {
+									if !app.remoteBrowseInFlight {
+										filterSig.Set("")
+										app.fetchRemoteDirectory(app.remoteBrowseHostID, root.Path, false)
+									}
+								})
+						}
+					})
+			})
+
+			// Current path bar (monospace, TruncateMiddle, Tooltip) + Up button
+			ui.Row().Key("remote-browse-path-bar").
+				Style(
+					s.Width(s.Fill),
+					s.Align(s.Center),
+					s.Gap(Space2),
+					s.Padding(SpaceTight, SpaceSnug),
+					s.Background(s.Palette.Surface),
+					s.BorderWidth(1),
+					s.BorderColor(s.Palette.Border),
+					s.Radius(RadiusLG),
+				).
+				Children(func() {
+					ui.Dynamic(func() {
+						app.overlayRev.Get()
+						app.shellRev.Get()
+						curPath := app.remoteBrowsePath
+						display := curPath
+						textCol := s.Palette.Text
+						if display == "" {
+							if app.remoteBrowseInFlight {
+								display = app.msgs().ProjectBrowseRemoteLoading()
+							} else {
+								display = "—"
+							}
+							textCol = s.Palette.TextMuted
+						}
+						txt := ui.Text(display).Key("remote-browse-current-path").
+							Style(
+								s.Font("monospace"),
+								s.FontSize(12),
+								s.SingleLine(true),
+								s.Grow(1),
+								s.MinWidth(0),
+								s.TextColor(textCol),
+							).
+							TruncateMiddle()
+						if curPath != "" {
+							txt.Tooltip(curPath)
+						}
+					})
+
+					ui.Button(func() string {
+						app.shellRev.Get()
+						return "↑ " + app.msgs().ProjectBrowseRemoteUp()
+					}).Key("btn-remote-browse-up").
+						Role(ui.RoleButton).
+						Label(func() string {
+							app.shellRev.Get()
+							return app.msgs().ProjectBrowseRemoteUp()
+						}).
+						Disabled(func() bool {
+							app.overlayRev.Get()
+							return app.remoteBrowseParentPath == "" || app.remoteBrowseInFlight
+						}).
+						Style(
+							s.Padding(Space1, SpaceSnug),
+							s.FontSize(12),
+							s.NoShrink(true),
+							transitionInteractiveColors().attr(),
+							s.Hover(s.Background(s.Palette.SurfaceHover)),
+						).
+						OnClick(func() {
+							if app.remoteBrowseParentPath != "" && !app.remoteBrowseInFlight {
+								filterSig.Set("")
+								app.fetchRemoteDirectory(app.remoteBrowseHostID, app.remoteBrowseParentPath, false)
+							}
+						})
+				})
+
+			// Filter input + Show Hidden toggle
+			ui.Row().Key("remote-browse-filter-row").
+				Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(Space2)).
+				Children(func() {
+					filterInp := ui.TextInput(filterSig).
+						Placeholder(func() string {
+							app.shellRev.Get()
+							return app.msgs().ProjectBrowseRemoteFilterPlaceholder()
+						}).
+						OnTextKey(func(k ui.TextKey) bool {
+							if k.Key == ui.KeyEscape && k.Mods == 0 {
+								app.exitRemoteDirectoryBrowser()
+								return true
+							}
+							if k.Key == ui.KeyEnter && k.Mods == 0 {
+								filterSig.Set(k.Text())
+								if !app.remoteBrowseInFlight && app.remoteBrowseOpen && !app.remoteBrowseUnsupported {
+									target := app.remoteBrowsePath
+									if target == "" {
+										target = app.remoteBrowseLastPath
+									}
+									app.fetchRemoteDirectory(app.remoteBrowseHostID, target, false)
+								}
+								return true
+							}
+							return false
+						}).
+						Key("remote-browse-filter-input").
+						Label(func() string {
+							app.shellRev.Get()
+							return app.msgs().ProjectBrowseRemoteFilterPlaceholder()
+						}).
+						Style(s.Grow(1), s.MinWidth(0))
+
+					filterInp.OnChange(func() {
+						if !app.remoteBrowseOpen || app.remoteBrowseUnsupported || app.remoteBrowseHostID == "" {
+							return
+						}
+						needRPC := app.remoteBrowseTruncated
+						if !needRPC && app.remoteBrowseServerQuery != "" {
+							curQ := strings.ToLower(strings.TrimSpace(filterSig.Peek()))
+							prevQ := strings.ToLower(strings.TrimSpace(app.remoteBrowseServerQuery))
+							if !strings.Contains(curQ, prevQ) {
+								needRPC = true
+							}
+						}
+						if needRPC {
+							target := app.remoteBrowsePath
+							if target == "" {
+								target = app.remoteBrowseLastPath
+							}
+							app.fetchRemoteDirectory(app.remoteBrowseHostID, target, false)
+						}
+					})
+
+					ui.Button(func() string {
+						app.shellRev.Get()
+						return app.msgs().ProjectBrowseRemoteShowHidden()
+					}).Key("btn-remote-browse-hidden").
+						Role(ui.RoleButton).
+						Label(func() string {
+							app.shellRev.Get()
+							return app.msgs().ProjectBrowseRemoteShowHidden()
+						}).
+						Checked(func() bool {
+							app.overlayRev.Get()
+							return app.remoteBrowseIncludeHidden
+						}).
+						Disabled(func() bool {
+							app.overlayRev.Get()
+							return app.remoteBrowseInFlight
+						}).
+						Style(
+							s.Padding(Space1, SpaceSnug),
+							s.FontSize(12),
+							s.NoShrink(true),
+							s.BorderWidth(1),
+							s.BorderColor(s.Palette.Border),
+							s.Background(s.Palette.Surface),
+							s.TextColor(s.Palette.TextMuted),
+							transitionInteractiveColors().attr(),
+							s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+							s.Checked(
+								s.Background(s.Palette.SurfaceHover),
+								s.BorderColor(s.Palette.Accent),
+								s.TextColor(s.Palette.Text),
+							),
+						).
+						OnClick(func() {
+							if !app.remoteBrowseInFlight && app.remoteBrowseOpen {
+								app.remoteBrowseIncludeHidden = !app.remoteBrowseIncludeHidden
+								target := app.remoteBrowsePath
+								if target == "" {
+									target = app.remoteBrowseLastPath
+								}
+								app.fetchRemoteDirectory(app.remoteBrowseHostID, target, false)
+							}
+						})
+				})
+
+			// Scrollable directory list
+			ui.ScrollView().Key("remote-browse-list-scroll").
+				Style(
+					s.Width(s.Fill),
+					s.MinHeight(140),
+					s.MaxHeight(260),
+					s.Background(s.Palette.Surface),
+					s.BorderWidth(1),
+					s.BorderColor(s.Palette.Border),
+					s.Radius(RadiusLG),
+					s.Padding(Space1),
+				).
+				Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(SpaceHair)).Children(func() {
+						ui.Dynamic(func() {
+							app.overlayRev.Get()
+							app.shellRev.Get()
+							app.themeRev.Get()
+							filterRaw := filterSig.Get()
+							m := app.msgs()
+							spec := app.currentTheme()
+
+							if app.remoteBrowseErr != "" {
+								ui.Row().Key("remote-browse-error").
+									Role(ui.RoleAlert).
+									Style(
+										s.Width(s.Fill),
+										s.Padding(Space2, SpaceSnug),
+										s.Gap(Space2),
+										s.Align(s.Center),
+										s.BorderWidth(1),
+										s.Radius(RadiusLG),
+										s.Background(spec.BadgeDeletion.Alpha(0.10)),
+										s.BorderColor(spec.BadgeDeletion.Alpha(0.60)),
+									).
+									Children(func() {
+										ui.Text("⚠ "+app.remoteBrowseErr).
+											Style(
+												s.FontSize(12),
+												s.Grow(1),
+												s.MinWidth(0),
+												s.TextColor(spec.BadgeDeletion),
+											)
+										if !app.remoteBrowseUnsupported {
+											ui.Button(m.ProjectBrowseRemoteRetry()).
+												Key("btn-remote-browse-retry").
+												Disabled(app.remoteBrowseInFlight).
+												Style(
+													s.FontSize(11),
+													s.Padding(Space1, SpaceSnug),
+													s.NoShrink(true),
+													transitionInteractiveColors().attr(),
+													s.Hover(s.Background(s.Palette.SurfaceHover)),
+												).
+												OnClick(func() {
+													if !app.remoteBrowseInFlight {
+														app.fetchRemoteDirectory(app.remoteBrowseHostID, app.remoteBrowseLastPath, app.remoteBrowseLastFallbackHome)
+													}
+												})
+										}
+									})
+								if app.remoteBrowseUnsupported {
+									return
+								}
+							}
+
+							if app.remoteBrowseInFlight {
+								ui.Row().Key("remote-browse-loading").
+									Style(s.Width(s.Fill), s.Padding(Space4, Space3), s.Align(s.Center), s.Justify(s.Center), s.Gap(Space2)).
+									Children(func() {
+										ui.Text(m.ProjectBrowseRemoteLoading()).
+											Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+									})
+								return
+							}
+
+							if app.remoteBrowseErr != "" && len(app.remoteBrowseEntries) == 0 {
+								return
+							}
+
+							q := strings.ToLower(strings.TrimSpace(filterRaw))
+							filtered := app.remoteBrowseEntries
+							if q != "" {
+								filtered = make([]protocol.ProjectDirEntry, 0, len(app.remoteBrowseEntries))
+								for _, ent := range app.remoteBrowseEntries {
+									if strings.Contains(strings.ToLower(ent.Name), q) {
+										filtered = append(filtered, ent)
+									}
+								}
+							}
+
+							if len(filtered) == 0 {
+								emptyText := m.ProjectBrowseRemoteEmpty()
+								if q != "" || strings.TrimSpace(app.remoteBrowseServerQuery) != "" {
+									emptyText = m.ProjectBrowseRemoteEmptyFiltered()
+								}
+								ui.Row().Key("remote-browse-empty").
+									Style(s.Width(s.Fill), s.Padding(Space4, Space3), s.Align(s.Center), s.Justify(s.Center)).
+									Children(func() {
+										ui.Text(emptyText).
+											Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+									})
+								return
+							}
+
+							for idx, ent := range filtered {
+								ent := ent
+								row := ui.Row().Key(fmt.Sprintf("remote-browse-entry-%d-%s", idx, ent.Name)).
+									Role(ui.RoleButton).
+									Label(ent.Name).
+									Focusable().
+									Style(
+										s.Width(s.Fill),
+										s.Align(s.Center),
+										s.Gap(Space2),
+										s.Padding(SpaceTight, SpaceSnug),
+										s.Radius(RadiusMD),
+										s.Cursor(s.CursorPointer),
+										transitionInteractiveColors().attr(),
+										s.Hover(s.Background(s.Palette.SurfaceHover)),
+										s.Pressed(s.Background(s.Palette.SurfaceHover)),
+									)
+								row.OnClick(func() {
+									if !app.remoteBrowseInFlight {
+										filterSig.Set("")
+										app.fetchRemoteDirectory(app.remoteBrowseHostID, ent.Path, false)
+									}
+								})
+								row.Children(func() {
+									ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+										if ent.IsGit {
+											ui.Icon(iconFolderGit2).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.Accent))
+										} else {
+											ui.Text("▸").Style(s.FontSize(12), s.SingleLine(true), s.TextColor(s.Palette.TextMuted))
+										}
+									})
+									nameCol := s.Palette.Text
+									if ent.IsHidden {
+										nameCol = s.Palette.TextMuted
+									}
+									ui.Text(ent.Name).
+										Style(
+											s.FontSize(13),
+											s.SingleLine(true),
+											s.Grow(1),
+											s.MinWidth(0),
+											s.TextColor(nameCol),
+										).
+										TruncateMiddle().
+										Tooltip(ent.Path)
+									if ent.IsGit {
+										ui.Text(m.ProjectBrowseRemoteGitBadge()).
+											Style(
+												s.FontSize(10),
+												s.FontWeight(s.Bold),
+												s.SingleLine(true),
+												s.NoShrink(true),
+												s.TextColor(spec.BadgeSuccess),
+												s.Background(spec.BadgeSuccess.Alpha(0.14)),
+												s.Padding(SpaceHair, SpaceTight),
+												s.Radius(RadiusSM),
+											)
+									}
+									ui.Text("→").Style(s.FontSize(12), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+								})
+							}
+
+							if app.remoteBrowseTruncated {
+								ui.Row().Key("remote-browse-truncated").
+									Style(s.Width(s.Fill), s.Padding(SpaceTight, SpaceSnug), s.Align(s.Center)).
+									Children(func() {
+										ui.Text(m.ProjectBrowseRemoteTruncated(len(app.remoteBrowseEntries))).
+											Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+									})
+							}
+						})
+					})
+				})
+
+			// Footer row: Back + Select This Folder
+			ui.Row().Key("remote-browse-footer").
+				Style(s.Width(s.Fill), s.Gap(Space2), s.Justify(s.End), s.Align(s.Center)).
+				Children(func() {
+					ui.Button(func() string {
+						app.shellRev.Get()
+						return app.msgs().ProjectBrowseRemoteBack()
+					}).Key("btn-remote-browse-footer-back").
+						Style(s.Padding(6, 14)).
+						OnClick(func() {
+							app.exitRemoteDirectoryBrowser()
+						})
+
+					ui.PrimaryButton(func() string {
+						app.shellRev.Get()
+						return app.msgs().ProjectBrowseRemoteSelectCurrent()
+					}).Key("btn-remote-browse-select").
+						Disabled(func() bool {
+							app.overlayRev.Get()
+							return app.remoteBrowsePath == "" || app.remoteBrowseInFlight
+						}).
+						Style(s.Padding(6, 16)).
+						OnClick(func() {
+							if app.remoteBrowsePath != "" && !app.remoteBrowseInFlight {
+								chosen := app.remoteBrowsePath
+								ensureString(&app.openProjDraft).Set(chosen)
+								app.openProjModalErr = ""
+								app.resetRemoteDirectoryBrowser()
+								app.openProjFocusPending = true
+								app.notifyOverlay()
+							}
+						})
+				})
+		})
+}
+
 func (app *App) renderOpenProjectModal(_ ThemeSpec) {
 	open := ensureBool(&app.projectModalOpen)
 	onSignalFall(open, func() {
 		app.openProjModalErr = ""
+		app.resetRemoteDirectoryBrowser()
 		if app.settingsOpen {
 			app.vim.SetMode(vim.ModeOverlay)
 			app.vim.SetContext(vim.CtxOverlay)
@@ -482,6 +1202,7 @@ func (app *App) renderOpenProjectModal(_ ThemeSpec) {
 
 	ui.DialogBase(open, func(backdrop, panel ui.Element) {
 		draftSig := ensureString(&app.openProjDraft)
+		filterSig := ensureString(&app.remoteBrowseFilter)
 		isBusy := func() bool {
 			return app.openProjInFlight || app.browseDirInFlight
 		}
@@ -491,7 +1212,7 @@ func (app *App) renderOpenProjectModal(_ ThemeSpec) {
 		}
 
 		// Strict modal scrim: backdrop click swallows pointer events and NEVER auto-dismisses;
-		// Escape is guarded while openProjInFlight || browseDirInFlight.
+		// Escape closes the inline remote browser first, and is guarded while openProjInFlight || browseDirInFlight.
 		backdrop.Key("open-project-modal-scrim").
 			Style(
 				s.Padding(Space5),
@@ -503,6 +1224,10 @@ func (app *App) renderOpenProjectModal(_ ThemeSpec) {
 			).
 			OnClick(func() {})
 		backdrop.OverlayShortcut(0, ui.KeyEscape, func() {
+			if app.remoteBrowseOpen {
+				app.exitRemoteDirectoryBrowser()
+				return
+			}
 			if !isBusy() {
 				app.closeOpenProjectModal(true)
 			}
@@ -536,390 +1261,457 @@ func (app *App) renderOpenProjectModal(_ ThemeSpec) {
 			OnClick(func() {})
 		animateModalPanelEnter(panel)
 
-		// Tier 1: Modal Header with explicit close button (×)
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(12)).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
-				ui.Text(func() string {
-					app.shellRev.Get()
-					return app.msgs().ProjectModalTitle()
-				}).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-				ui.Text(func() string {
-					app.shellRev.Get()
-					return app.msgs().ProjectModalSubtitle()
-				}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-			})
-			closeBtn := ui.Button("✕").Key("btn-project-modal-close").
-				Role(ui.RoleButton).
-				Label(func() string {
-					app.shellRev.Get()
-					return app.msgs().CommonClose()
-				}).
-				Disabled(busyFn).
-				Style(
-					s.MinWidth(32),
-					s.MinHeight(32),
-					s.TextColor(s.Palette.TextMuted),
-					s.Padding(4, 8),
-					transitionInteractiveColors().attr(),
-					s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
-					s.Pressed(s.Background(s.Palette.SurfaceHover)),
-				)
-			closeBtn.OnClick(func() {
-				if !isBusy() {
-					app.closeOpenProjectModal(true)
-				}
-			})
-		})
-
-		// Target Host Selector (when multiple hosts exist)
-		ui.Dynamic(func() {
-			app.overlayRev.Get()
-			app.settingsRev.Get()
-			app.shellRev.Get()
-			hosts := app.availableProjectHosts()
-			if len(hosts) <= 1 {
-				return
-			}
-			m := app.msgs()
-			targetHost := app.selectedProjectTargetHost()
-			busy := isBusy()
-			ui.Row().Key("project-target-host-row").
-				Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).
-				Children(func() {
-					ui.Text(m.ProjectTargetHostLabel()).
-						Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
-					ui.Row().Key("project-host-group").
-						Role(ui.RoleRadioGroup).
-						Style(s.Gap(6), s.Wrap(true)).
-						Children(func() {
-							for _, hs := range hosts {
-								hs := hs
-								hostConnecting := app.isHostConnectingOrSyncing(hs.Host.ID)
-								selected := !hostConnecting && hs.Host.ID == targetHost.Host.ID
-								lbl := formatHostCapsule(hs)
-								if lbl == "" {
-									lbl = hs.Host.Name
-								}
-								stateStyle := s.Hover(s.Background(s.Palette.SurfaceHover))
-								if selected {
-									stateStyle = s.Of(
-										s.Background(s.Palette.SurfaceHover),
-										s.BorderWidth(1),
-										s.BorderColor(s.Palette.Accent),
-										s.TextColor(s.Palette.Text),
-									)
-								}
-								btn := ui.Button(lbl).Key("project-host-" + hs.Host.ID).
-									Role(ui.RoleRadio).
-									Checked(selected).
-									Disabled(busy || hostConnecting).
-									Style(
-										s.Padding(3, 10),
-										transitionInteractiveColors().attr(),
-										stateStyle,
-									)
-								btn.OnClick(func() {
-									if !isBusy() && !hostConnecting {
-										app.openProjTargetHostID = hs.Host.ID
-										app.openProjModalErr = ""
-										app.notifyOverlay()
-									}
-								})
-							}
-						})
-				})
-		})
-
-		// Tier 2: Primary Entry Card — Open from Local Computer
-		ui.Column().Key("project-local-card").
-			Style(
-				s.Width(s.Fill),
-				s.Padding(10, 14),
-				s.Gap(6),
-				s.Background(s.Palette.Surface),
-				s.BorderWidth(1),
-				s.BorderColor(s.Palette.Border),
-				s.Radius(10),
-			).
-			Children(func() {
-				browseDisabledFn := func() bool {
-					app.overlayRev.Get()
-					app.settingsRev.Get()
-					app.shellRev.Get()
-					targetHost := app.selectedProjectTargetHost()
-					localTarget := isLocalHostState(targetHost)
-					localDisconnected := localTarget && app.pool != nil && !app.hasLivePoolHost(targetHost.Host.ID)
-					return !localTarget || localDisconnected || isBusy()
-				}
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12), s.Wrap(true)).Children(func() {
-					ui.Column().Style(s.Grow(1), s.MinWidth(200), s.Gap(2)).Children(func() {
-						ui.Text(func() string {
-							app.shellRev.Get()
-							return app.msgs().ProjectBrowseLocalTitle()
-						}).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-						ui.Text(func() string {
-							app.shellRev.Get()
-							return app.msgs().ProjectBrowseLocalDesc()
-						}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-					})
-					ui.PrimaryButton(func() string {
-						app.overlayRev.Get()
-						app.shellRev.Get()
-						if app.browseDirInFlight {
-							return app.msgs().ProjectBrowsingBtn()
-						}
-						return app.msgs().ProjectBrowseLocalBtn()
-					}).Key("btn-browse-local-folder").
-						Disabled(browseDisabledFn).
-						Style(s.Padding(6, 14)).
-						OnClick(func() {
-							targetHost := app.selectedProjectTargetHost()
-							localTarget := isLocalHostState(targetHost)
-							localDisconnected := localTarget && app.pool != nil && !app.hasLivePoolHost(targetHost.Host.ID)
-							if localTarget && !localDisconnected && !isBusy() {
-								app.triggerBrowseLocalDirectory()
-							}
-						})
-				})
-				ui.Dynamic(func() {
-					app.overlayRev.Get()
-					app.settingsRev.Get()
-					app.shellRev.Get()
-					app.themeRev.Get()
-					targetHost := app.selectedProjectTargetHost()
-					localTarget := isLocalHostState(targetHost)
-					localDisconnected := localTarget && app.pool != nil && !app.hasLivePoolHost(targetHost.Host.ID)
-					if !localTarget {
-						ui.Text(app.msgs().ProjectRemoteHostBrowseHint()).
-							Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-					} else if localDisconnected {
-						spec := app.currentTheme()
-						m := app.msgs()
-						errDetail := app.localConnectErrorText()
-						connecting := app.isLocalConnecting()
-						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
-								ui.Text(m.ProjectLocalHostDisconnectedHint()).
-									Style(s.Grow(1), s.FontSize(11), s.TextColor(spec.BadgeWarning))
-								ui.Button(m.RemoteReconnectAction()).
-									Key("btn-project-modal-reconnect-local").
-									Disabled(connecting).
-									Style(
-										s.FontSize(11),
-										s.TextColor(spec.BadgeWarning),
-										s.Background(spec.BadgeWarning.Alpha(0.14)),
-										s.Padding(SpaceHair, SpaceTight),
-										s.Radius(RadiusPill),
-									).
-									OnClick(func() {
-										app.retryLocalConnect()
-									})
-							})
-							if errDetail != "" {
-								ui.Text(errDetail).
-									Key("project-local-connect-err").
-									Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-							}
-						})
-					}
-				})
-			})
-
-		// Tier 3: Existing / Opened Projects (wrapped in ui.ScrollView so wheel scrolling works cleanly)
 		ui.Show(func() bool {
-			app.sidebarRev.Get()
-			app.shellRev.Get()
-			return len(app.projects) > 0
+			app.overlayRev.Get()
+			return app.remoteBrowseOpen
 		}, func() {
-			ui.Column().Key("project-recent-section").Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-				ui.Text(func() string {
-					app.shellRev.Get()
-					return app.msgs().ProjectRecentSection()
-				}).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
-				ui.ScrollView().Key("project-modal-recent-scroll").
-					Style(
-						s.Width(s.Fill),
-						s.MaxHeight(104),
-						s.Background(s.Palette.Surface),
-						s.BorderWidth(1),
-						s.BorderColor(s.Palette.Border),
-						s.Radius(10),
-						s.Padding(4),
-					).
-					Children(func() {
-						ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-							ui.Dynamic(func() {
-								app.sidebarRev.Get()
-								app.themeRev.Get()
+			app.renderRemoteDirectoryBrowserPanel(filterSig, isBusy, busyFn)
+		}, func() {
+			ui.Column().Key("open-project-form-panel").
+				Style(s.Width(s.Fill), s.Gap(SpaceSnug)).
+				Children(func() {
+					// Tier 1: Modal Header with explicit close button (×)
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(12)).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+							ui.Text(func() string {
 								app.shellRev.Get()
-								spec := app.currentTheme()
-								for _, pg := range app.projects {
-									pg := pg
-									row := ui.Row().Key("project-modal-item-"+pg.ID).
-										Role(ui.RoleButton).
-										Label(pg.Name).
-										Focusable().
-										Style(
-											s.Width(s.Fill),
-											s.Align(s.Center),
-											s.Gap(8),
-											s.Padding(7, 10),
-											s.Radius(6),
-											s.Cursor(s.CursorPointer),
-											transitionInteractiveColors().attr(),
-											s.Hover(s.Background(s.Palette.SurfaceHover)),
-											s.Pressed(s.Background(s.Palette.SurfaceHover)),
-										)
-									row.OnClick(func() {
-										if !isBusy() {
-											app.focusProject(pg)
+								return app.msgs().ProjectModalTitle()
+							}).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+							ui.Text(func() string {
+								app.shellRev.Get()
+								return app.msgs().ProjectModalSubtitle()
+							}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+						})
+						closeBtn := ui.Button("✕").Key("btn-project-modal-close").
+							Role(ui.RoleButton).
+							Label(func() string {
+								app.shellRev.Get()
+								return app.msgs().CommonClose()
+							}).
+							Disabled(busyFn).
+							Style(
+								s.MinWidth(32),
+								s.MinHeight(32),
+								s.TextColor(s.Palette.TextMuted),
+								s.Padding(4, 8),
+								transitionInteractiveColors().attr(),
+								s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+								s.Pressed(s.Background(s.Palette.SurfaceHover)),
+							)
+						closeBtn.OnClick(func() {
+							if !isBusy() {
+								app.closeOpenProjectModal(true)
+							}
+						})
+					})
+
+					// Target Host Selector (when multiple hosts exist)
+					ui.Dynamic(func() {
+						app.overlayRev.Get()
+						app.settingsRev.Get()
+						app.shellRev.Get()
+						hosts := app.availableProjectHosts()
+						if len(hosts) <= 1 {
+							return
+						}
+						m := app.msgs()
+						targetHost := app.selectedProjectTargetHost()
+						busy := isBusy()
+						ui.Row().Key("project-target-host-row").
+							Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).
+							Children(func() {
+								ui.Text(m.ProjectTargetHostLabel()).
+									Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+								ui.Row().Key("project-host-group").
+									Role(ui.RoleRadioGroup).
+									Style(s.Gap(6), s.Wrap(true)).
+									Children(func() {
+										for _, hs := range hosts {
+											hs := hs
+											hostConnecting := app.isHostConnectingOrSyncing(hs.Host.ID)
+											selected := !hostConnecting && hs.Host.ID == targetHost.Host.ID
+											lbl := formatHostCapsule(hs)
+											if lbl == "" {
+												lbl = hs.Host.Name
+											}
+											stateStyle := s.Hover(s.Background(s.Palette.SurfaceHover))
+											if selected {
+												stateStyle = s.Of(
+													s.Background(s.Palette.SurfaceHover),
+													s.BorderWidth(1),
+													s.BorderColor(s.Palette.Accent),
+													s.TextColor(s.Palette.Text),
+												)
+											}
+											btn := ui.Button(lbl).Key("project-host-" + hs.Host.ID).
+												Role(ui.RoleRadio).
+												Checked(selected).
+												Disabled(busy || hostConnecting).
+												Style(
+													s.Padding(3, 10),
+													transitionInteractiveColors().attr(),
+													stateStyle,
+												)
+											btn.OnClick(func() {
+												if !isBusy() && !hostConnecting {
+													app.openProjTargetHostID = hs.Host.ID
+													app.openProjModalErr = ""
+													app.resetRemoteDirectoryBrowser()
+													app.notifyOverlay()
+												}
+											})
 										}
 									})
-									row.Children(func() {
-										renderProjectBadge(spec, pg.ID, pg.Name, pg.IconHash, pg.IconPNGBase64, 20, 20, 9, 0, 0)
-										ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-											ui.Text(pg.Name).
-												Style(s.FontSize(13), s.FontWeight(s.Bold), s.SingleLine(true), s.TextColor(s.Palette.Text))
-											if pg.RootPath != "" {
-												ui.Text(pg.RootPath).
-													Style(s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.TextMuted)).
-													TruncateMiddle().
-													Tooltip(pg.RootPath)
+							})
+					})
+
+					// Tier 2: Primary Entry Card — Local Computer folder chooser or Remote Host directory browser
+					ui.Column().Key("project-local-card").
+						Style(
+							s.Width(s.Fill),
+							s.Padding(10, 14),
+							s.Gap(6),
+							s.Background(s.Palette.Surface),
+							s.BorderWidth(1),
+							s.BorderColor(s.Palette.Border),
+							s.Radius(10),
+						).
+						Children(func() {
+							useRemoteBrowseCard := func() bool {
+								app.overlayRev.Get()
+								app.settingsRev.Get()
+								app.shellRev.Get()
+								if app.pool == nil {
+									return false
+								}
+								return !isLocalHostState(app.selectedProjectTargetHost())
+							}
+							ui.Show(useRemoteBrowseCard, func() {
+								remoteDisabledFn := func() bool {
+									app.overlayRev.Get()
+									app.settingsRev.Get()
+									app.shellRev.Get()
+									targetHost := app.selectedProjectTargetHost()
+									return !app.hasLivePoolHost(targetHost.Host.ID) || isBusy()
+								}
+								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12), s.Wrap(true)).Children(func() {
+									ui.Column().Style(s.Grow(1), s.MinWidth(200), s.Gap(2)).Children(func() {
+										ui.Text(func() string {
+											app.shellRev.Get()
+											return app.msgs().ProjectBrowseRemoteTitle()
+										}).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+										ui.Text(func() string {
+											app.shellRev.Get()
+											return app.msgs().ProjectBrowseRemoteDesc()
+										}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+									})
+									ui.PrimaryButton(func() string {
+										app.shellRev.Get()
+										return app.msgs().ProjectBrowseRemoteBtn()
+									}).Key("btn-browse-remote-folder").
+										Disabled(remoteDisabledFn).
+										Style(s.Padding(6, 14)).
+										OnClick(func() {
+											targetHost := app.selectedProjectTargetHost()
+											if app.pool != nil && app.hasLivePoolHost(targetHost.Host.ID) && !isBusy() {
+												app.openRemoteDirectoryBrowser(targetHost.Host.ID)
 											}
 										})
-										ui.Text("["+pg.HostCapsule+"]").
-											Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Background(spec.SidebarBg), s.Padding(2, 6), s.Radius(4))
-										ui.Text("→").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-									})
+								})
+								ui.Dynamic(func() {
+									app.overlayRev.Get()
+									app.settingsRev.Get()
+									app.shellRev.Get()
+									app.themeRev.Get()
+									targetHost := app.selectedProjectTargetHost()
+									if !app.hasLivePoolHost(targetHost.Host.ID) {
+										spec := app.currentTheme()
+										ui.Text(app.msgs().ProjectBrowseRemoteDisconnectedHint()).
+											Style(s.FontSize(11), s.TextColor(spec.BadgeWarning))
+									}
+								})
+							}, func() {
+								browseDisabledFn := func() bool {
+									app.overlayRev.Get()
+									app.settingsRev.Get()
+									app.shellRev.Get()
+									targetHost := app.selectedProjectTargetHost()
+									localTarget := isLocalHostState(targetHost)
+									localDisconnected := localTarget && app.pool != nil && !app.hasLivePoolHost(targetHost.Host.ID)
+									return !localTarget || localDisconnected || isBusy()
 								}
+								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12), s.Wrap(true)).Children(func() {
+									ui.Column().Style(s.Grow(1), s.MinWidth(200), s.Gap(2)).Children(func() {
+										ui.Text(func() string {
+											app.shellRev.Get()
+											return app.msgs().ProjectBrowseLocalTitle()
+										}).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+										ui.Text(func() string {
+											app.shellRev.Get()
+											return app.msgs().ProjectBrowseLocalDesc()
+										}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+									})
+									ui.PrimaryButton(func() string {
+										app.overlayRev.Get()
+										app.shellRev.Get()
+										if app.browseDirInFlight {
+											return app.msgs().ProjectBrowsingBtn()
+										}
+										return app.msgs().ProjectBrowseLocalBtn()
+									}).Key("btn-browse-local-folder").
+										Disabled(browseDisabledFn).
+										Style(s.Padding(6, 14)).
+										OnClick(func() {
+											targetHost := app.selectedProjectTargetHost()
+											localTarget := isLocalHostState(targetHost)
+											localDisconnected := localTarget && app.pool != nil && !app.hasLivePoolHost(targetHost.Host.ID)
+											if localTarget && !localDisconnected && !isBusy() {
+												app.triggerBrowseLocalDirectory()
+											}
+										})
+								})
+								ui.Dynamic(func() {
+									app.overlayRev.Get()
+									app.settingsRev.Get()
+									app.shellRev.Get()
+									app.themeRev.Get()
+									targetHost := app.selectedProjectTargetHost()
+									localTarget := isLocalHostState(targetHost)
+									localDisconnected := localTarget && app.pool != nil && !app.hasLivePoolHost(targetHost.Host.ID)
+									if !localTarget {
+										ui.Text(app.msgs().ProjectRemoteHostBrowseHint()).
+											Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+									} else if localDisconnected {
+										spec := app.currentTheme()
+										m := app.msgs()
+										errDetail := app.localConnectErrorText()
+										connecting := app.isLocalConnecting()
+										ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+											ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+												ui.Text(m.ProjectLocalHostDisconnectedHint()).
+													Style(s.Grow(1), s.FontSize(11), s.TextColor(spec.BadgeWarning))
+												ui.Button(m.RemoteReconnectAction()).
+													Key("btn-project-modal-reconnect-local").
+													Disabled(connecting).
+													Style(
+														s.FontSize(11),
+														s.TextColor(spec.BadgeWarning),
+														s.Background(spec.BadgeWarning.Alpha(0.14)),
+														s.Padding(SpaceHair, SpaceTight),
+														s.Radius(RadiusPill),
+													).
+													OnClick(func() {
+														app.retryLocalConnect()
+													})
+											})
+											if errDetail != "" {
+												ui.Text(errDetail).
+													Key("project-local-connect-err").
+													Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+											}
+										})
+									}
+								})
 							})
 						})
+
+					// Tier 3: Existing / Opened Projects (wrapped in ui.ScrollView so wheel scrolling works cleanly)
+					ui.Show(func() bool {
+						app.sidebarRev.Get()
+						app.shellRev.Get()
+						return len(app.projects) > 0
+					}, func() {
+						ui.Column().Key("project-recent-section").Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+							ui.Text(func() string {
+								app.shellRev.Get()
+								return app.msgs().ProjectRecentSection()
+							}).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+							ui.ScrollView().Key("project-modal-recent-scroll").
+								Style(
+									s.Width(s.Fill),
+									s.MaxHeight(104),
+									s.Background(s.Palette.Surface),
+									s.BorderWidth(1),
+									s.BorderColor(s.Palette.Border),
+									s.Radius(10),
+									s.Padding(4),
+								).
+								Children(func() {
+									ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+										ui.Dynamic(func() {
+											app.sidebarRev.Get()
+											app.themeRev.Get()
+											app.shellRev.Get()
+											spec := app.currentTheme()
+											for _, pg := range app.projects {
+												pg := pg
+												row := ui.Row().Key("project-modal-item-"+pg.ID).
+													Role(ui.RoleButton).
+													Label(pg.Name).
+													Focusable().
+													Style(
+														s.Width(s.Fill),
+														s.Align(s.Center),
+														s.Gap(8),
+														s.Padding(7, 10),
+														s.Radius(6),
+														s.Cursor(s.CursorPointer),
+														transitionInteractiveColors().attr(),
+														s.Hover(s.Background(s.Palette.SurfaceHover)),
+														s.Pressed(s.Background(s.Palette.SurfaceHover)),
+													)
+												row.OnClick(func() {
+													if !isBusy() {
+														app.focusProject(pg)
+													}
+												})
+												row.Children(func() {
+													renderProjectBadge(spec, pg.ID, pg.Name, pg.IconHash, pg.IconPNGBase64, 20, 20, 9, 0, 0)
+													ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+														ui.Text(pg.Name).
+															Style(s.FontSize(13), s.FontWeight(s.Bold), s.SingleLine(true), s.TextColor(s.Palette.Text))
+														if pg.RootPath != "" {
+															ui.Text(pg.RootPath).
+																Style(s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.TextColor(s.Palette.TextMuted)).
+																TruncateMiddle().
+																Tooltip(pg.RootPath)
+														}
+													})
+													ui.Text("["+pg.HostCapsule+"]").
+														Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Background(spec.SidebarBg), s.Padding(2, 6), s.Radius(4))
+													ui.Text("→").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+												})
+											}
+										})
+									})
+								})
+						})
 					})
-			})
-		})
 
-		// Tier 4: Manual Path Input (kept mounted outside dynamic error banner) + Footer Buttons
-		ui.Column().Key("project-manual-section").Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-			ui.Text(func() string {
-				app.shellRev.Get()
-				return app.msgs().ProjectManualPathLabel()
-			}).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
-			inp := ui.TextInput(draftSig).
-				Placeholder(func() string {
-					app.shellRev.Get()
-					return app.msgs().ProjectManualPathPlaceholder(platformPathExample())
-				}).
-				OnTextKey(func(k ui.TextKey) bool {
-					if k.Key == ui.KeyEscape && k.Mods == 0 {
-						if !isBusy() {
-							app.closeOpenProjectModal(true)
-						}
-						return true
-					}
-					if k.Key == ui.KeyEnter && k.Mods == 0 {
-						draftSig.Set(k.Text())
-						app.submitOpenProject(k.Text())
-						return true
-					}
-					return false
-				}).Key("open-project-manual-input").
-				Ref(&app.openProjHandle).
-				Label(func() string {
-					app.shellRev.Get()
-					return app.msgs().ProjectManualPathLabel()
-				}).
-				Style(s.Width(s.Fill))
-
-			if app.openProjFocusPending {
-				app.openProjFocusPending = false
-				inp.AutoFocus()
-			}
-			ui.Watch(app.overlayRev.Get, func(_, _ uint64) {
-				if app.openProjFocusPending && app.openProjHandle.Valid() {
-					app.openProjFocusPending = false
-					app.openProjHandle.Focus()
-				}
-			})
-			inp.OnChange(func() {
-				if app.openProjModalErr != "" {
-					app.openProjModalErr = ""
-					app.notifyOverlay()
-				}
-			})
-
-			ui.Show(func() bool {
-				app.overlayRev.Get()
-				return app.openProjModalErr != ""
-			}, func() {
-				ui.Row().Key("project-modal-error").
-					Role(ui.RoleAlert).
-					Style(
-						s.Width(s.Fill),
-						s.Padding(8, 10),
-						s.Gap(8),
-						s.Align(s.Center),
-						s.BorderWidth(1),
-						s.Radius(8),
-						transitionInlineBanner().attr(),
-						s.Dynamic(func() s.Attr {
-							app.themeRev.Get()
-							spec := app.currentTheme()
-							return s.Of(
-								s.Background(spec.BadgeDeletion.Alpha(0.10)),
-								s.BorderColor(spec.BadgeDeletion.Alpha(0.60)),
-							)
-						}),
-					).
-					Children(func() {
+					// Tier 4: Manual Path Input (kept mounted outside dynamic error banner) + Footer Buttons
+					ui.Column().Key("project-manual-section").Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 						ui.Text(func() string {
-							app.overlayRev.Get()
-							return "⚠ " + app.openProjModalErr
-						}).Style(
-							s.FontSize(12),
-							s.Grow(1),
-							s.MinWidth(0),
-							s.TextColor(func() s.Color {
-								app.themeRev.Get()
-								return app.currentTheme().BadgeDeletion
-							}),
-						)
-					})
-			})
-		})
+							app.shellRev.Get()
+							return app.msgs().ProjectManualPathLabel()
+						}).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+						inp := ui.TextInput(draftSig).
+							Placeholder(func() string {
+								app.shellRev.Get()
+								return app.msgs().ProjectManualPathPlaceholder(platformPathExample())
+							}).
+							OnTextKey(func(k ui.TextKey) bool {
+								if k.Key == ui.KeyEscape && k.Mods == 0 {
+									if !isBusy() {
+										app.closeOpenProjectModal(true)
+									}
+									return true
+								}
+								if k.Key == ui.KeyEnter && k.Mods == 0 {
+									draftSig.Set(k.Text())
+									app.submitOpenProject(k.Text())
+									return true
+								}
+								return false
+							}).Key("open-project-manual-input").
+							Ref(&app.openProjHandle).
+							Label(func() string {
+								app.shellRev.Get()
+								return app.msgs().ProjectManualPathLabel()
+							}).
+							Style(s.Width(s.Fill))
 
-		// Footer Actions: Cancel + Open Project
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End), s.Align(s.Center)).Children(func() {
-			ui.Button(func() string {
-				app.shellRev.Get()
-				return app.msgs().CommonCancel()
-			}).Key("btn-project-modal-cancel").
-				Disabled(busyFn).
-				Style(s.Padding(6, 14)).
-				OnClick(func() {
-					if !isBusy() {
-						app.closeOpenProjectModal(true)
-					}
-				})
-			ui.PrimaryButton(func() string {
-				app.overlayRev.Get()
-				app.shellRev.Get()
-				if app.openProjInFlight {
-					return app.msgs().ProjectOpeningBtn()
-				}
-				return app.msgs().EmptyWorkspaceOpenProject()
-			}).Key("btn-project-modal-submit").
-				Disabled(func() bool {
-					app.overlayRev.Get()
-					app.shellRev.Get()
-					targetHost := app.selectedProjectTargetHost()
-					return strings.TrimSpace(draftSig.Get()) == "" || isBusy() || app.isHostConnectingOrSyncing(targetHost.Host.ID)
-				}).
-				Style(s.Padding(6, 16)).
-				OnClick(func() {
-					targetHost := app.selectedProjectTargetHost()
-					if strings.TrimSpace(draftSig.Peek()) != "" && !isBusy() && !app.isHostConnectingOrSyncing(targetHost.Host.ID) {
-						app.submitOpenProject(draftSig.Peek())
-					}
+						if app.openProjFocusPending {
+							app.openProjFocusPending = false
+							inp.AutoFocus()
+						}
+						ui.Watch(app.overlayRev.Get, func(_, _ uint64) {
+							if app.openProjFocusPending && app.openProjHandle.Valid() {
+								app.openProjFocusPending = false
+								app.openProjHandle.Focus()
+							}
+						})
+						inp.OnChange(func() {
+							if app.openProjModalErr != "" {
+								app.openProjModalErr = ""
+								app.notifyOverlay()
+							}
+						})
+
+						ui.Show(func() bool {
+							app.overlayRev.Get()
+							return app.openProjModalErr != ""
+						}, func() {
+							ui.Row().Key("project-modal-error").
+								Role(ui.RoleAlert).
+								Style(
+									s.Width(s.Fill),
+									s.Padding(8, 10),
+									s.Gap(8),
+									s.Align(s.Center),
+									s.BorderWidth(1),
+									s.Radius(8),
+									transitionInlineBanner().attr(),
+									s.Dynamic(func() s.Attr {
+										app.themeRev.Get()
+										spec := app.currentTheme()
+										return s.Of(
+											s.Background(spec.BadgeDeletion.Alpha(0.10)),
+											s.BorderColor(spec.BadgeDeletion.Alpha(0.60)),
+										)
+									}),
+								).
+								Children(func() {
+									ui.Text(func() string {
+										app.overlayRev.Get()
+										return "⚠ " + app.openProjModalErr
+									}).Style(
+										s.FontSize(12),
+										s.Grow(1),
+										s.MinWidth(0),
+										s.TextColor(func() s.Color {
+											app.themeRev.Get()
+											return app.currentTheme().BadgeDeletion
+										}),
+									)
+								})
+						})
+					})
+
+					// Footer Actions: Cancel + Open Project
+					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End), s.Align(s.Center)).Children(func() {
+						ui.Button(func() string {
+							app.shellRev.Get()
+							return app.msgs().CommonCancel()
+						}).Key("btn-project-modal-cancel").
+							Disabled(busyFn).
+							Style(s.Padding(6, 14)).
+							OnClick(func() {
+								if !isBusy() {
+									app.closeOpenProjectModal(true)
+								}
+							})
+						ui.PrimaryButton(func() string {
+							app.overlayRev.Get()
+							app.shellRev.Get()
+							if app.openProjInFlight {
+								return app.msgs().ProjectOpeningBtn()
+							}
+							return app.msgs().EmptyWorkspaceOpenProject()
+						}).Key("btn-project-modal-submit").
+							Disabled(func() bool {
+								app.overlayRev.Get()
+								app.shellRev.Get()
+								targetHost := app.selectedProjectTargetHost()
+								return strings.TrimSpace(draftSig.Get()) == "" || isBusy() || app.isHostConnectingOrSyncing(targetHost.Host.ID)
+							}).
+							Style(s.Padding(6, 16)).
+							OnClick(func() {
+								targetHost := app.selectedProjectTargetHost()
+								if strings.TrimSpace(draftSig.Peek()) != "" && !isBusy() && !app.isHostConnectingOrSyncing(targetHost.Host.ID) {
+									app.submitOpenProject(draftSig.Peek())
+								}
+							})
+					})
 				})
 		})
 	})

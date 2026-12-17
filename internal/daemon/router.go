@@ -853,6 +853,13 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		}
 		return s.handleProjectRemove(ctx, params.ProjectID)
 
+	case protocol.MethodProjectBrowseDirs:
+		var params protocol.BrowseProjectDirsParams
+		if err := decodeParams(rawParams, &params, false); err != nil {
+			return nil, err
+		}
+		return s.handleProjectBrowseDirs(ctx, params)
+
 	case protocol.MethodWorkspaceArtifacts:
 		var params protocol.WorkspaceArtifactsParams
 		if err := decodeParams(rawParams, &params, true); err != nil {

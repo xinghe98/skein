@@ -12,7 +12,7 @@ import kotlinx.coroutines.sync.withLock
  * Ensures that at most ONE native `SnapshotJSON()` / `HydrateHostWorkspaceJSON()` string
  * allocation and `kotlinx.serialization` decode can ever be in flight at any instant,
  * eliminating concurrent dual-snapshot heap doubling on memory-constrained mobile devices.
- * On [OutOfMemoryError], proactively evicts decoded image caches before propagating so
+ * On out-of-memory errors, proactively evicts decoded image caches before propagating so
  * transient memory spikes never leave caches pinned.
  */
 internal class SingleFlightSnapshotExecutor(
@@ -27,9 +27,11 @@ internal class SingleFlightSnapshotExecutor(
         mutex.withLock {
             try {
                 block()
-            } catch (oom: OutOfMemoryError) {
-                runCatching { onMemoryPressure() }
-                throw oom
+            } catch (err: Error) {
+                if (err::class.simpleName == "OutOfMemoryError") {
+                    runCatching { onMemoryPressure() }
+                }
+                throw err
             }
         }
 }

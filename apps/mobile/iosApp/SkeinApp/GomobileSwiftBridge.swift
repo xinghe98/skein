@@ -217,7 +217,7 @@ extension SkeinSnapshotListenerAdapter: MobileSnapshotListenerProtocol {}
 extension SkeinPTYListenerAdapter: MobilePTYListenerProtocol {}
 #endif
 
-// MARK: - GomobileSwiftBridge (133/133 Bridge Methods + 6/6 Callback Interfaces)
+// MARK: - GomobileSwiftBridge (134/134 Bridge Methods + 6/6 Callback Interfaces)
 
 /// Native Swift bridge binding `pkg/mobile` (`SkeinCore.xcframework` / `Mobile`) to KMP's
 /// `IosNativeBridgeDelegate` JSON RPC dispatch surface.
@@ -232,13 +232,14 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "TokenListener"
     ]
 
-    /// Complete registry of all 133 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
+    /// Complete registry of all 134 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
     public static let supportedBridgeMethods: Set<String> = [
         "AddLocalOrSSHHostJSON",
         "AllApprovalsJSON",
         "AppUpdateDownloadStateJSON",
         "ApplyHunk",
         "ArchiveSession",
+        "BrowseProjectDirsJSON",
         "BuildAttentionBucketsJSON",
         "BuildInterleavedTimelineJSON",
         "CancelAppUpdateDownload",
@@ -481,6 +482,14 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                     archived: boolArg(args, 2)
                 )
                 return encodeVoid()
+
+            case "BrowseProjectDirsJSON":
+                return encodeResult(
+                    try bridge.browseProjectDirsJSON(
+                        stringArg(args, 0),
+                        paramsJSON: stringArg(args, 1)
+                    )
+                )
 
             case "BuildAttentionBucketsJSON":
                 return encodeResult(try bridge.buildAttentionBucketsJSON())

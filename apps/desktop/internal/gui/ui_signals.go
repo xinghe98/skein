@@ -31,6 +31,7 @@ func (app *App) initSignals() {
 	app.bundleJSONDraft = ui.NewSignal("")
 	app.archivedQuery = ui.NewSignal("")
 	app.openProjDraft = ui.NewSignal("")
+	app.remoteBrowseFilter = ui.NewSignal("")
 	app.whereCreateBranchDraft = ui.NewSignal("")
 	app.whereBranchQuery = ui.NewSignal("")
 	app.whereProjectQuerySig = ui.NewSignal("")

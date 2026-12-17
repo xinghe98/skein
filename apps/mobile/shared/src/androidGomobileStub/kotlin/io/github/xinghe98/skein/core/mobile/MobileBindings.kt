@@ -557,6 +557,102 @@ class Bridge internal constructor(
     }
 
     @Throws(Exception::class)
+    fun browseProjectDirsJSON(hostID: String, paramsJSON: String): String {
+        requireConnectedHost(hostID)
+        val obj = if (paramsJSON.isBlank()) {
+            buildJsonObject {}
+        } else {
+            json.parseToJsonElement(paramsJSON).jsonObject
+        }
+        val rawPath = obj["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val includeHidden = obj["include_hidden"]?.jsonPrimitive?.booleanOrNull ?: false
+        val query = obj["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().lowercase()
+        val rawLimit = obj["limit"]?.jsonPrimitive?.intOrNull ?: 300
+        val limit = when {
+            rawLimit <= 0 -> 300
+            rawLimit > 1000 -> 1000
+            else -> rawLimit
+        }
+        val homePath = "/Users/stub"
+        val resolvedPath = when {
+            rawPath.isEmpty() || rawPath == "~" -> homePath
+            rawPath.startsWith("~/") || rawPath.startsWith("~\\") -> "$homePath/${rawPath.drop(2)}"
+            else -> rawPath
+        }.replace('\\', '/').trimEnd('/').ifEmpty { "/" }
+        val stubTree = mapOf(
+            "/" to listOf("Users"),
+            "/Users" to listOf("stub"),
+            "/Users/stub" to listOf("Documents", "Projects", ".cache"),
+            "/Users/stub/Documents" to emptyList(),
+            "/Users/stub/Projects" to listOf("skein", "docs-q4"),
+            "/Users/stub/Projects/skein" to emptyList(),
+            "/Users/stub/Projects/docs-q4" to emptyList(),
+            "/Users/stub/.cache" to emptyList(),
+        )
+        val gitPaths = setOf("/Users/stub/Projects/skein")
+        val children = stubTree[resolvedPath]
+            ?: throw IllegalStateException("ERR_PROJECT_NOT_FOUND: directory not found: $resolvedPath")
+        val filtered = children.mapNotNull { name ->
+            val hidden = name.startsWith('.')
+            if (hidden && !includeHidden) return@mapNotNull null
+            if (query.isNotEmpty() && !name.lowercase().contains(query)) return@mapNotNull null
+            val childPath = if (resolvedPath == "/") "/$name" else "$resolvedPath/$name"
+            Triple(name, childPath, hidden)
+        }.sortedWith(compareBy<Triple<String, String, Boolean>> { it.third }.thenBy { it.first.lowercase() }.thenBy { it.first })
+        val truncated = filtered.size > limit
+        val sliced = filtered.take(limit)
+        val parentPath = if (resolvedPath == "/") "" else resolvedPath.substringBeforeLast('/').ifEmpty { "/" }
+        return buildJsonObject {
+            put("path", JsonPrimitive(resolvedPath))
+            if (parentPath.isNotEmpty()) put("parent_path", JsonPrimitive(parentPath))
+            put("path_sep", JsonPrimitive("/"))
+            put("home_path", JsonPrimitive(homePath))
+            put(
+                "roots",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("label", JsonPrimitive("Home"))
+                            put("path", JsonPrimitive(homePath))
+                            put("kind", JsonPrimitive("home"))
+                        },
+                    )
+                    add(
+                        buildJsonObject {
+                            put("label", JsonPrimitive("Projects"))
+                            put("path", JsonPrimitive("/Users/stub/Projects"))
+                            put("kind", JsonPrimitive("shortcut"))
+                        },
+                    )
+                    add(
+                        buildJsonObject {
+                            put("label", JsonPrimitive("/"))
+                            put("path", JsonPrimitive("/"))
+                            put("kind", JsonPrimitive("root"))
+                        },
+                    )
+                },
+            )
+            put(
+                "entries",
+                buildJsonArray {
+                    sliced.forEach { (name, childPath, hidden) ->
+                        add(
+                            buildJsonObject {
+                                put("name", JsonPrimitive(name))
+                                put("path", JsonPrimitive(childPath))
+                                if (childPath in gitPaths) put("is_git", JsonPrimitive(true))
+                                if (hidden) put("is_hidden", JsonPrimitive(true))
+                            },
+                        )
+                    }
+                },
+            )
+            if (truncated) put("truncated", JsonPrimitive(true))
+        }.toString()
+    }
+
+    @Throws(Exception::class)
     fun removeProject(hostID: String, projectID: String) {
         requireConnectedHost(hostID)
         projects.remove(projectID)

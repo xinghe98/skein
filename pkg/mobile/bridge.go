@@ -536,6 +536,26 @@ func (b *Bridge) RemoveProject(hostID, projectID string) error {
 	return b.pool.RemoveProject(ctx, hostID, projectID)
 }
 
+// BrowseProjectDirsJSON lists direct subdirectories on hostID from a JSON object
+// (`{"path":"...","include_hidden":false,"query":"...","limit":300}`) and returns
+// the serialized protocol.BrowseProjectDirsResult JSON.
+func (b *Bridge) BrowseProjectDirsJSON(hostID, paramsJSON string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.BrowseProjectDirsJSON")
+	var p protocol.BrowseProjectDirsParams
+	if strings.TrimSpace(paramsJSON) != "" {
+		if err := json.Unmarshal([]byte(paramsJSON), &p); err != nil {
+			return "", err
+		}
+	}
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	res, err := b.pool.BrowseProjectDirs(ctx, hostID, p)
+	if err != nil {
+		return "", err
+	}
+	return marshalJSONString(res)
+}
+
 // ListBranchesJSON returns a JSON array of protocol.BranchRef entries for projectID on hostID.
 func (b *Bridge) ListBranchesJSON(hostID, projectID string) (string, error) {
 	ctx, cancel := b.rpcContext()

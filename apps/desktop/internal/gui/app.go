@@ -176,9 +176,16 @@ type App struct {
 	pendingDraftRestoreWTID     string
 	pendingDraftRestoreWTBranch string
 	pendingDraftRestoreCreateWT bool
-	pendingBrowseDirDone        bool
-	pendingBrowseDirPath        string
-	pendingBrowseDirErr         error
+	pendingBrowseDirDone            bool
+	pendingBrowseDirPath            string
+	pendingBrowseDirErr             error
+	pendingRemoteBrowseDone         bool
+	pendingRemoteBrowseReqID        uint64
+	pendingRemoteBrowseHostID       string
+	pendingRemoteBrowseRes          protocol.BrowseProjectDirsResult
+	pendingRemoteBrowseErr          error
+	pendingRemoteBrowseFallbackHome bool
+	pendingRemoteBrowseQuery        string
 	pendingHarnessDone          bool
 	pendingHarnessSucceeded     bool
 	pendingHarnessErr           string
@@ -248,6 +255,22 @@ type App struct {
 	deleteConfirmTargetID      string
 	deleteConfirmTargetTitle   string
 	browseDirInFlight          bool
+	remoteBrowseOpen           bool
+	remoteBrowseHostID         string
+	remoteBrowsePath           string
+	remoteBrowseParentPath     string
+	remoteBrowseRoots          []protocol.ProjectBrowseRoot
+	remoteBrowseEntries        []protocol.ProjectDirEntry
+	remoteBrowseTruncated      bool
+	remoteBrowseIncludeHidden  bool
+	remoteBrowseFilter         *ui.Signal[string]
+	remoteBrowseInFlight         bool
+	remoteBrowseErr              string
+	remoteBrowseUnsupported      bool
+	remoteBrowseReqID            uint64
+	remoteBrowseLastPath         string
+	remoteBrowseLastFallbackHome bool
+	remoteBrowseServerQuery      string
 	bootConnecting             bool
 	directoryPicker            DirectoryPickerFunc
 
@@ -1580,6 +1603,7 @@ func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
 	ensureBool(&app.usageQuotasDrawerOpen).Set(false)
 	app.projectModalOpen.Set(false)
 	app.openProjModalErr = ""
+	app.resetRemoteDirectoryBrowser()
 	app.deleteConfirmOpen.Set(false)
 	app.deleteConfirmTargetID = ""
 	app.deleteConfirmTargetTitle = ""
@@ -1976,6 +2000,12 @@ func (app *App) EffectiveLocale() string { return app.effectiveLocale() }
 // IsProjectModalOpen reports whether the strict Open Project modal is open.
 func (app *App) IsProjectModalOpen() bool {
 	return app.projectModalOpen.Peek()
+}
+
+// IsRemoteDirectoryBrowserOpen reports whether the inline remote directory browser
+// inside the Open Project modal is currently active.
+func (app *App) IsRemoteDirectoryBrowserOpen() bool {
+	return app.remoteBrowseOpen
 }
 
 // IsDeleteConfirmOpen reports whether the Delete Session confirmation modal is open.
@@ -6572,6 +6602,12 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 	// and unhandled root modal keys are swallowed so they never leak to workspace Vim.
 	if app.projectModalOpen.Peek() {
 		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
+			if app.remoteBrowseOpen {
+				app.resetRemoteDirectoryBrowser()
+				app.openProjFocusPending = true
+				app.notifyOverlay()
+				return true
+			}
 			if !app.openProjInFlight && !app.browseDirInFlight {
 				app.closeOpenProjectModal(true)
 			}

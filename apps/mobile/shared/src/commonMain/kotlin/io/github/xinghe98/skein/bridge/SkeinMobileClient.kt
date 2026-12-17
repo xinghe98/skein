@@ -9,6 +9,7 @@ import io.github.xinghe98.skein.protocol.AppUpdateDownloadState
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.AttentionBucketsDto
 import io.github.xinghe98.skein.protocol.BranchRef
+import io.github.xinghe98.skein.protocol.BrowseProjectDirsResult
 import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.ContextHandoffPacket
 import io.github.xinghe98.skein.protocol.DiffFileStat
@@ -180,6 +181,15 @@ interface SkeinMobileClient {
 
     suspend fun openProject(hostId: String, rootPath: String): Result<Project> =
         Result.failure(UnsupportedOperationException("openProject is not implemented"))
+
+    suspend fun browseProjectDirs(
+        hostId: String,
+        path: String = "",
+        includeHidden: Boolean = false,
+        query: String = "",
+        limit: Int = 300,
+    ): Result<BrowseProjectDirsResult> =
+        Result.failure(UnsupportedOperationException("browseProjectDirs is not implemented"))
 
     suspend fun listWorktrees(hostId: String, projectId: String): Result<List<WorktreeInfo>> =
         Result.failure(UnsupportedOperationException("listWorktrees is not implemented"))

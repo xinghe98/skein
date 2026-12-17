@@ -13,9 +13,10 @@ const (
 	MethodAuthHandshake         = "auth.handshake"
 	MethodAuthPair              = "auth.pair"
 
-	MethodProjectList   = "project.list"
-	MethodProjectOpen   = "project.open"
-	MethodProjectRemove = "project.remove"
+	MethodProjectList       = "project.list"
+	MethodProjectOpen       = "project.open"
+	MethodProjectRemove     = "project.remove"
+	MethodProjectBrowseDirs = "project.browse_dirs"
 
 	MethodWorkspaceArtifacts       = "workspace.artifacts"
 	MethodWorkspaceReadFile        = "workspace.read_file"

@@ -292,6 +292,20 @@ func (app *App) drainPendingAsyncStateCore() bool {
 	app.pendingBrowseDirPath = ""
 	browseDirErr := app.pendingBrowseDirErr
 	app.pendingBrowseDirErr = nil
+	remoteBrowseDone := app.pendingRemoteBrowseDone
+	app.pendingRemoteBrowseDone = false
+	remoteBrowseReqID := app.pendingRemoteBrowseReqID
+	app.pendingRemoteBrowseReqID = 0
+	remoteBrowseHostID := app.pendingRemoteBrowseHostID
+	app.pendingRemoteBrowseHostID = ""
+	remoteBrowseRes := app.pendingRemoteBrowseRes
+	app.pendingRemoteBrowseRes = protocol.BrowseProjectDirsResult{}
+	remoteBrowseErr := app.pendingRemoteBrowseErr
+	app.pendingRemoteBrowseErr = nil
+	remoteBrowseFallbackHome := app.pendingRemoteBrowseFallbackHome
+	app.pendingRemoteBrowseFallbackHome = false
+	remoteBrowseQuery := app.pendingRemoteBrowseQuery
+	app.pendingRemoteBrowseQuery = ""
 	harnessDone := app.pendingHarnessDone
 	app.pendingHarnessDone = false
 	harnessSucceeded := app.pendingHarnessSucceeded
@@ -348,6 +362,7 @@ func (app *App) drainPendingAsyncStateCore() bool {
 		browseDirDone ||
 		browseDirPath != "" ||
 		browseDirErr != nil ||
+		remoteBrowseDone ||
 		harnessDone ||
 		harnessSucceeded ||
 		harnessErr != "" ||
@@ -411,6 +426,7 @@ func (app *App) drainPendingAsyncStateCore() bool {
 	}
 	if openProjSucceeded {
 		app.openProjModalErr = ""
+		app.resetRemoteDirectoryBrowser()
 		ensureBool(&app.projectModalOpen).Set(false)
 		app.projectModalDismissedEmpty = false
 		if app.settingsOpen {
@@ -493,6 +509,35 @@ func (app *App) drainPendingAsyncStateCore() bool {
 			clean := filepath.Clean(strings.TrimSpace(browseDirPath))
 			ensureString(&app.openProjDraft).Set(clean)
 			app.submitOpenProject(clean)
+		}
+	}
+	if remoteBrowseDone {
+		if app.remoteBrowseOpen &&
+			remoteBrowseReqID == app.remoteBrowseReqID &&
+			remoteBrowseHostID == app.remoteBrowseHostID {
+			if remoteBrowseErr != nil {
+				if isRemoteBrowseUnsupportedErr(remoteBrowseErr) {
+					app.remoteBrowseInFlight = false
+					app.remoteBrowseUnsupported = true
+					app.remoteBrowseErr = app.msgs().ProjectBrowseRemoteUnsupported()
+				} else if remoteBrowseFallbackHome && isRemoteBrowseNotFoundErr(remoteBrowseErr) {
+					app.fetchRemoteDirectory(app.remoteBrowseHostID, "", false)
+				} else {
+					app.remoteBrowseInFlight = false
+					app.remoteBrowseUnsupported = false
+					app.remoteBrowseErr = app.localizeRemoteBrowseError(remoteBrowseErr)
+				}
+			} else {
+				app.remoteBrowseInFlight = false
+				app.remoteBrowseErr = ""
+				app.remoteBrowseUnsupported = false
+				app.remoteBrowsePath = remoteBrowseRes.Path
+				app.remoteBrowseParentPath = remoteBrowseRes.ParentPath
+				app.remoteBrowseRoots = remoteBrowseRes.Roots
+				app.remoteBrowseEntries = remoteBrowseRes.Entries
+				app.remoteBrowseTruncated = remoteBrowseRes.Truncated
+				app.remoteBrowseServerQuery = remoteBrowseQuery
+			}
 		}
 	}
 	if harnessDone {
