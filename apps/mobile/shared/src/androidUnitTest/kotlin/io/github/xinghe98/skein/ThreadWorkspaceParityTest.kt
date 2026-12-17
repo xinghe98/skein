@@ -6,9 +6,12 @@ import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.SkeinStringCatalog
 import io.github.xinghe98.skein.platform.ATTACHMENT_MAX_BYTES
 import io.github.xinghe98.skein.platform.AttachmentTooLargeException
+import io.github.xinghe98.skein.platform.ClipboardPasteResult
+import io.github.xinghe98.skein.platform.PlatformClipboard
 import io.github.xinghe98.skein.platform.buildUploadedContextAttachment
 import io.github.xinghe98.skein.platform.detectSupportedImageMime
 import io.github.xinghe98.skein.platform.ensureCanonicalImageFileName
+import io.github.xinghe98.skein.platform.mergeComposerUploadedAttachments
 import io.github.xinghe98.skein.protocol.ActivityItem
 import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.ApprovalRequest
@@ -35,8 +38,15 @@ import io.github.xinghe98.skein.protocol.ToolCallState
 import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.state.DraftSessionState
+import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.ui.components.AutocompleteKind
+import io.github.xinghe98.skein.ui.components.MentionHighlightOutputTransformation
+import io.github.xinghe98.skein.ui.components.MentionLookup
+import io.github.xinghe98.skein.ui.components.MentionRoleRef
+import io.github.xinghe98.skein.ui.components.MentionSpanKind
 import io.github.xinghe98.skein.ui.components.PeerDirection
+import io.github.xinghe98.skein.ui.components.mentionSpanColor
+import io.github.xinghe98.skein.ui.theme.skeinColorsFor
 import io.github.xinghe98.skein.ui.components.PeerTurnTrigger
 import io.github.xinghe98.skein.ui.components.buildQuestionAnswers
 import io.github.xinghe98.skein.ui.components.detectAutocompleteTrigger
@@ -69,6 +79,7 @@ import io.github.xinghe98.skein.ui.screens.resolveComposerActionPresentation
 import io.github.xinghe98.skein.ui.screens.resolveDraftSubmittingOptimisticMessage
 import io.github.xinghe98.skein.ui.screens.resolveParentLineage
 import io.github.xinghe98.skein.ui.screens.validateLinearMergeMessage
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -1871,5 +1882,122 @@ class ThreadWorkspaceParityTest {
         assertEquals(2, byId.getValue(sessLiveFiles.id).deletions)
         assertEquals(42, byId.getValue(sessFallback.id).additions)
         assertEquals(5, byId.getValue(sessFallback.id).deletions)
+    }
+
+    @Test
+    fun `mergeComposerUploadedAttachments batches distinct images dedups exact duplicates and disambiguates colliding names`() {
+        val img1 = ContextAttachment(kind = "file", path = "photo-a.png", content = "BASE64_A")
+        val img2 = ContextAttachment(kind = "file", path = "photo-b.jpg", content = "BASE64_B")
+        val img3 = ContextAttachment(kind = "file", path = "photo-c.webp", content = "BASE64_C")
+
+        // 1. Batch adding 3 distinct images in a single turn
+        val batched = mergeComposerUploadedAttachments(
+            existing = emptyList(),
+            incoming = listOf(img1, img2, img3),
+        )
+        assertEquals(listOf("photo-a.png", "photo-b.jpg", "photo-c.webp"), batched.map { it.path })
+        assertEquals(listOf("BASE64_A", "BASE64_B", "BASE64_C"), batched.map { it.content })
+
+        // 2. Empty incoming is a no-op
+        assertEquals(batched, mergeComposerUploadedAttachments(batched, emptyList()))
+
+        // 3. Exact duplicates (same kind + path + content, including case-insensitive kind) are skipped
+        val afterExactDup = mergeComposerUploadedAttachments(
+            existing = batched,
+            incoming = listOf(
+                img1,
+                img2.copy(kind = "FILE"),
+            ),
+        )
+        assertEquals(3, afterExactDup.size)
+        assertEquals(batched, afterExactDup)
+
+        // 4. Distinct images sharing the same filename (e.g., pasted screenshots or camera image.png)
+        //    are disambiguated cleanly with -2, -3 before the extension
+        val sameNameBatch = mergeComposerUploadedAttachments(
+            existing = listOf(ContextAttachment(kind = "file", path = "image.png", content = "SHOT_1")),
+            incoming = listOf(
+                ContextAttachment(kind = "file", path = "image.png", content = "SHOT_1"), // exact dup -> skipped
+                ContextAttachment(kind = "file", path = "image.png", content = "SHOT_2"), // -> image-2.png
+                ContextAttachment(kind = "file", path = "image.png", content = "SHOT_3"), // -> image-3.png
+            ),
+        )
+        assertEquals(listOf("image.png", "image-2.png", "image-3.png"), sameNameBatch.map { it.path })
+        assertEquals(listOf("SHOT_1", "SHOT_2", "SHOT_3"), sameNameBatch.map { it.content })
+
+        // 5. Extensionless names, hidden dotfiles, and directories containing dots disambiguate cleanly
+        val edgeBatch = mergeComposerUploadedAttachments(
+            existing = listOf(
+                ContextAttachment(kind = "file", path = "screenshot", content = "RAW_1"),
+                ContextAttachment(kind = "file", path = ".env", content = "ENV_1"),
+                ContextAttachment(kind = "file", path = "dir.v1/photo", content = "DIR_1"),
+            ),
+            incoming = listOf(
+                ContextAttachment(kind = "file", path = "screenshot", content = "RAW_2"),
+                ContextAttachment(kind = "file", path = "screenshot", content = "RAW_3"),
+                ContextAttachment(kind = "file", path = ".env", content = "ENV_2"),
+                ContextAttachment(kind = "file", path = "dir.v1/photo", content = "DIR_2"),
+            ),
+        )
+        assertEquals(
+            listOf("screenshot", ".env", "dir.v1/photo", "screenshot-2", "screenshot-3", ".env-2", "dir.v1/photo-2"),
+            edgeBatch.map { it.path },
+        )
+    }
+
+    @Test
+    fun `clipboard paste result defaults output transformation equality and bilingual multi-image strings align`() = runTest {
+        val emptyResult = ClipboardPasteResult()
+        assertTrue(emptyResult.attachments.isEmpty())
+        assertNull(emptyResult.text)
+        assertNull(emptyResult.errorMessage)
+
+        val minimalFake = object : PlatformClipboard {
+            override fun copyText(label: String, text: String) = Unit
+            override suspend fun pasteText(): String? = "plain"
+        }
+        assertEquals("plain", minimalFake.pasteText())
+        assertEquals(ClipboardPasteResult(), minimalFake.pasteAttachments("en-US"))
+
+        val colors = skeinColorsFor(SkeinThemeId.SKEIN_DARK)
+        val tokens = colors.tokens
+        val lookupA = MentionLookup(roles = mapOf("task" to MentionRoleRef(name = "task")))
+        val lookupB = MentionLookup(roles = mapOf("review" to MentionRoleRef(name = "review")))
+        val ot1 = MentionHighlightOutputTransformation(
+            lookup = lookupA,
+            sessionColor = mentionSpanColor(MentionSpanKind.SESSION, colors, tokens),
+            roleColor = mentionSpanColor(MentionSpanKind.ROLE, colors, tokens),
+            fileColor = mentionSpanColor(MentionSpanKind.FILE, colors, tokens),
+            surfaceBg = colors.composerBg,
+        )
+        val ot2 = MentionHighlightOutputTransformation(
+            lookup = lookupA,
+            sessionColor = mentionSpanColor(MentionSpanKind.SESSION, colors, tokens),
+            roleColor = mentionSpanColor(MentionSpanKind.ROLE, colors, tokens),
+            fileColor = mentionSpanColor(MentionSpanKind.FILE, colors, tokens),
+            surfaceBg = colors.composerBg,
+        )
+        val ot3 = MentionHighlightOutputTransformation(
+            lookup = lookupB,
+            sessionColor = mentionSpanColor(MentionSpanKind.SESSION, colors, tokens),
+            roleColor = mentionSpanColor(MentionSpanKind.ROLE, colors, tokens),
+            fileColor = mentionSpanColor(MentionSpanKind.FILE, colors, tokens),
+            surfaceBg = colors.composerBg,
+        )
+        assertEquals(ot1, ot2)
+        assertEquals(ot1.hashCode(), ot2.hashCode())
+        assertNotEquals(ot1, ot3)
+
+        // Verify new and updated mobile bilingual strings resolve cleanly
+        assertEquals("Choose one or more photos", SkeinStringCatalog.resolve("en-US", SkeinStr.composer_upload_image_hint))
+        assertEquals("从相册选择一张或多张图片", SkeinStringCatalog.resolve("zh-CN", SkeinStr.composer_upload_image_hint))
+        assertEquals("Attach one or more local files", SkeinStringCatalog.resolve("en-US", SkeinStr.composer_upload_file_hint))
+        assertEquals("选择一个或多个本地文档或代码文件", SkeinStringCatalog.resolve("zh-CN", SkeinStr.composer_upload_file_hint))
+        assertEquals("Paste Image from Clipboard", SkeinStringCatalog.resolve("en-US", SkeinStr.composer_paste_clipboard))
+        assertEquals("粘贴剪贴板图片", SkeinStringCatalog.resolve("zh-CN", SkeinStr.composer_paste_clipboard))
+        assertEquals("Attach copied images or screenshots directly", SkeinStringCatalog.resolve("en-US", SkeinStr.composer_paste_clipboard_hint))
+        assertEquals("直接上传剪贴板中的图片或截图", SkeinStringCatalog.resolve("zh-CN", SkeinStr.composer_paste_clipboard_hint))
+        assertEquals("No image found in clipboard.", SkeinStringCatalog.resolve("en-US", SkeinStr.composer_clipboard_no_image))
+        assertEquals("剪贴板中未检测到图片。", SkeinStringCatalog.resolve("zh-CN", SkeinStr.composer_clipboard_no_image))
     }
 }

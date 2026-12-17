@@ -16,16 +16,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/config"
 	"github.com/xinghe98/skein/internal/transport"
+	"github.com/xinghe98/skein/internal/vim"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
 type officeMockPipeStream struct {
-	r *io.PipeReader
-	w *io.PipeWriter
+	r       *io.PipeReader
+	w       *io.PipeWriter
+	writeMu sync.Mutex
 }
 
 func (s *officeMockPipeStream) ReadFrame(_ context.Context) ([]byte, error) {
@@ -42,6 +46,8 @@ func (s *officeMockPipeStream) ReadFrame(_ context.Context) ([]byte, error) {
 }
 
 func (s *officeMockPipeStream) WriteFrame(_ context.Context, payload []byte) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	n := len(payload)
 	hdr := [4]byte{byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n)}
 	if _, err := s.w.Write(hdr[:]); err != nil {
@@ -70,6 +76,7 @@ type officeMockRPCServer struct {
 	memories      []protocol.MemoryRecord
 	toolchain     protocol.OfficeToolchainReport
 	stagedFiles   []string
+	stageHook     func(fileName string)
 	restoredIDs   []string
 	sheetRequests []string
 }
@@ -179,15 +186,26 @@ func (s *officeMockRPCServer) serve(st *officeMockPipeStream) {
 			_ = json.Unmarshal(req.Params, &p)
 			s.mu.Lock()
 			s.stagedFiles = append(s.stagedFiles, p.FileName)
+			hook := s.stageHook
 			s.mu.Unlock()
-			sendOK(protocol.WorkspaceStageAttachmentResult{
-				Path:         ".skein/inbox/" + p.FileName,
-				RelativePath: ".skein/inbox/" + p.FileName,
-				SizeBytes:    int64(len(p.DataBase64)),
-				MimeType:     p.MimeType,
-				Category:     protocol.ClassifyArtifactCategory(p.FileName),
-				Summary:      "2 sheets · 45 rows",
-			})
+			go func(id json.RawMessage, params protocol.WorkspaceStageAttachmentParams) {
+				if hook != nil {
+					hook(params.FileName)
+				}
+				resp, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      id,
+					"result": protocol.WorkspaceStageAttachmentResult{
+						Path:         ".skein/inbox/" + params.FileName,
+						RelativePath: ".skein/inbox/" + params.FileName,
+						SizeBytes:    int64(len(params.DataBase64)),
+						MimeType:     params.MimeType,
+						Category:     protocol.ClassifyArtifactCategory(params.FileName),
+						Summary:      "2 sheets · 45 rows",
+					},
+				})
+				_ = st.WriteFrame(context.Background(), resp)
+			}(req.ID, p)
 		case protocol.MethodWorkspaceBackups:
 			s.mu.Lock()
 			bks := append([]protocol.WorkspaceBackupEntry(nil), s.backups...)
@@ -259,10 +277,15 @@ func (s *officeMockRPCServer) serve(st *officeMockPipeStream) {
 
 func makeTestPNGBytes(t *testing.T) []byte {
 	t.Helper()
+	return makeTestPNGWithColor(t, color.RGBA{R: 40, G: 120, B: 220, A: 255})
+}
+
+func makeTestPNGWithColor(t *testing.T, col color.RGBA) []byte {
+	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
 	for y := 0; y < 4; y++ {
 		for x := 0; x < 4; x++ {
-			img.Set(x, y, color.RGBA{R: 40, G: 120, B: 220, A: 255})
+			img.Set(x, y, col)
 		}
 	}
 	var buf bytes.Buffer
@@ -893,5 +916,657 @@ func TestOfficeAssistantExportOutlineAndMarkdownLoadImage(t *testing.T) {
 	// Ensure base64 import stays verified on image data encoding path.
 	if encoded := base64.StdEncoding.EncodeToString(makeTestPNGBytes(t)); encoded == "" {
 		t.Fatal("unexpected empty base64")
+	}
+}
+
+func TestOfficeMultiImageBatchUploadDisambiguationAndPicker(t *testing.T) {
+	wsDir := t.TempDir()
+	extDirA := t.TempDir()
+	extDirB := t.TempDir()
+
+	imgA := filepath.Join(extDirA, "image.png")
+	imgB := filepath.Join(extDirB, "image.png")
+	imgC := filepath.Join(extDirA, "diagram.webp")
+
+	pngA := makeTestPNGWithColor(t, color.RGBA{R: 220, G: 60, B: 60, A: 255})
+	pngB := makeTestPNGWithColor(t, color.RGBA{R: 60, G: 200, B: 90, A: 255})
+	webpC := []byte("RIFF\x10\x00\x00\x00WEBPVP8 \x04\x00\x00\x00\x00\x00\x00\x00")
+	if err := os.WriteFile(imgA, pngA, 0o644); err != nil {
+		t.Fatalf("write imgA: %v", err)
+	}
+	if err := os.WriteFile(imgB, pngB, 0o644); err != nil {
+		t.Fatalf("write imgB: %v", err)
+	}
+	if err := os.WriteFile(imgC, webpC, 0o644); err != nil {
+		t.Fatalf("write imgC: %v", err)
+	}
+
+	var pickedOpts mygo.OpenDialogOptions
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		FilePickerFunc: func(_ context.Context, opts mygo.OpenDialogOptions) ([]string, error) {
+			pickedOpts = opts
+			return []string{imgA, imgB, imgC}, nil
+		},
+	})
+	defer app.Close()
+
+	if pg := app.activeProject(); pg != nil {
+		pg.RootPath = wsDir
+	}
+	if th := app.activeThread(); th != nil {
+		th.WorktreePath = wsDir
+		th.PendingApproval = nil
+	}
+
+	tt := ui.NewTester(app.View, 1380, 860)
+
+	// 1. Open '+' attach menu and verify "Upload Images…" appears alongside "Attach Files…".
+	attachBtn, ok := tt.AccessByRole(ui.RoleButton, "Attach or insert")
+	if !ok {
+		t.Fatalf("missing composer attach '+' button; texts=%v", tt.Texts())
+	}
+	tt.ClickAt(ui.Point{X: attachBtn.Bounds.X + attachBtn.Bounds.W/2, Y: attachBtn.Bounds.Y + attachBtn.Bounds.H/2})
+	if !tt.HasText("Upload Images…") || !tt.HasText("Attach Files…") {
+		t.Fatalf("expected both Upload Images… and Attach Files… in attach menu; texts=%v", tt.Texts())
+	}
+
+	// Click "Upload Images…" -> invokes native picker with Multiple=true and image filters.
+	if err := tt.Click("Upload Images…"); err != nil {
+		t.Fatalf("click Upload Images…: %v", err)
+	}
+	if !pickedOpts.Multiple {
+		t.Fatal("expected openComposerImagePicker to set Multiple=true")
+	}
+	if len(pickedOpts.Filters) == 0 || len(pickedOpts.Filters[0].Extensions) < 5 {
+		t.Fatalf("expected image FileFilter extensions, got %+v", pickedOpts.Filters)
+	}
+
+	// All 3 images must be attached with disambiguated keys ("image.png", "image-2.png", "diagram.webp").
+	if len(app.composerAttachments) != 3 {
+		t.Fatalf("expected 3 attachments, got %d: %+v", len(app.composerAttachments), app.composerAttachments)
+	}
+	gotPaths := []string{
+		app.composerAttachments[0].Path,
+		app.composerAttachments[1].Path,
+		app.composerAttachments[2].Path,
+	}
+	wantPaths := []string{"image.png", "image-2.png", "diagram.webp"}
+	for i := range wantPaths {
+		if gotPaths[i] != wantPaths[i] {
+			t.Fatalf("attachment[%d].Path = %q, want %q (all=%v)", i, gotPaths[i], wantPaths[i], gotPaths)
+		}
+		if !strings.HasPrefix(app.composerAttachments[i].Content, "data:image/") {
+			t.Fatalf("attachment[%d] expected data:image/ URI, got %q", i, app.composerAttachments[i].Content)
+		}
+	}
+	if app.composerAttachments[0].Content == app.composerAttachments[1].Content {
+		t.Fatal("distinct image.png files must retain their own distinct image bytes")
+	}
+	if app.toastText != "Attached 3 files" {
+		t.Fatalf("expected batch toast 'Attached 3 files', got %q", app.toastText)
+	}
+	for _, wantChip := range wantPaths {
+		if !tt.HasText(wantChip) {
+			t.Fatalf("expected chip %q rendered in composer; texts=%v", wantChip, tt.Texts())
+		}
+	}
+
+	// Re-dropping the exact same imgA must be idempotent (no duplicate).
+	app.handleDroppedLocalFiles([]string{imgA})
+	tt.Frame()
+	if len(app.composerAttachments) != 3 {
+		t.Fatalf("re-dropping exact same image should stay at 3 attachments, got %d", len(app.composerAttachments))
+	}
+
+	// Removing "image.png" removes ONLY "image.png", keeping "image-2.png" and "diagram.webp".
+	app.removeComposerAttachment("image.png")
+	tt.Frame()
+	if len(app.composerAttachments) != 2 || app.composerAttachments[0].Path != "image-2.png" || app.composerAttachments[1].Path != "diagram.webp" {
+		t.Fatalf("expected only image.png removed, got %+v", app.composerAttachments)
+	}
+
+	// Re-attach imgA (now takes free "image.png" slot again) -> single-file toast shown -> submit sends all 3!
+	app.handleDroppedLocalFiles([]string{imgA})
+	tt.Frame()
+	if app.toastText != "Attached image.png" {
+		t.Fatalf("expected single-file toast 'Attached image.png', got %q", app.toastText)
+	}
+	if len(app.composerAttachments) != 3 {
+		t.Fatalf("expected 3 attachments before submit, got %d", len(app.composerAttachments))
+	}
+
+	th := app.activeThread()
+	beforeMsgs := len(th.Messages)
+	app.submitPrompt()
+	tt.Frame()
+	if len(app.composerAttachments) != 0 {
+		t.Fatalf("expected composerAttachments cleared on submit, got %d", len(app.composerAttachments))
+	}
+	var submittedUser *timelineMessage
+	for i := beforeMsgs; i < len(th.Messages); i++ {
+		if th.Messages[i].Role == protocol.RoleUser {
+			submittedUser = th.Messages[i]
+			break
+		}
+	}
+	if submittedUser == nil || len(submittedUser.RawAttachments) != 3 {
+		t.Fatalf("expected submitted user message with all 3 attachments, got %+v", submittedUser)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("owned-scope signal writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("store writes: %v", sw)
+	}
+}
+
+func TestOfficeMultiImageClipboardPasteFrozenSecondAndTransferData(t *testing.T) {
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+	})
+	defer app.Close()
+	if th := app.activeThread(); th != nil {
+		th.PendingApproval = nil
+	}
+
+	tt := ui.NewTester(app.View, 1380, 860)
+
+	png1 := makeTestPNGWithColor(t, color.RGBA{R: 250, G: 50, B: 50, A: 255})
+	png2 := makeTestPNGWithColor(t, color.RGBA{R: 50, G: 250, B: 50, A: 255})
+	png3 := makeTestPNGWithColor(t, color.RGBA{R: 50, G: 50, B: 250, A: 255})
+	png4 := makeTestPNGWithColor(t, color.RGBA{R: 240, G: 200, B: 40, A: 255})
+
+	// 1. Real multi-item transfer.Data on MyGo clipboard: 2 PNG items in a single paste.
+	multiImgData := transfer.New(
+		transfer.NewItem(transfer.Bytes(transfer.PNG, png1)),
+		transfer.NewItem(transfer.Bytes(transfer.PNG, png2)),
+	)
+	app.uiCtx.Clipboard().SetData(multiImgData)
+	app.pasteOfficeClipboardIntoComposer()
+	tt.Frame()
+
+	if len(app.composerAttachments) != 2 {
+		t.Fatalf("expected 2 attachments from multi-item clipboard paste, got %d", len(app.composerAttachments))
+	}
+	if app.toastText != "Attached 2 clipboard images." {
+		t.Fatalf("expected multi-image clipboard toast, got %q", app.toastText)
+	}
+
+	// 2. Two consecutive clipboard pastes in the exact same frozen second -> zero overwrites!
+	app.uiCtx.Clipboard().SetData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, png3))))
+	app.pasteOfficeClipboardIntoComposer()
+	app.uiCtx.Clipboard().SetData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, png4))))
+	app.pasteOfficeClipboardIntoComposer()
+	tt.Frame()
+
+	if len(app.composerAttachments) != 4 {
+		t.Fatalf("expected 4 unique clipboard images in same frozen second, got %d", len(app.composerAttachments))
+	}
+	seenNames := make(map[string]bool)
+	seenContents := make(map[string]bool)
+	for _, att := range app.composerAttachments {
+		if seenNames[att.Path] {
+			t.Fatalf("duplicate screenshot name %q in %+v", att.Path, app.composerAttachments)
+		}
+		if seenContents[att.Content] {
+			t.Fatalf("duplicate screenshot content for %q", att.Path)
+		}
+		seenNames[att.Path] = true
+		seenContents[att.Content] = true
+	}
+	if !strings.HasSuffix(app.composerAttachments[1].Path, "-2.png") ||
+		!strings.HasSuffix(app.composerAttachments[2].Path, "-3.png") ||
+		!strings.HasSuffix(app.composerAttachments[3].Path, "-4.png") {
+		t.Fatalf("expected -2/-3/-4 disambiguated screenshot names, got %q, %q, %q, %q",
+			app.composerAttachments[0].Path, app.composerAttachments[1].Path,
+			app.composerAttachments[2].Path, app.composerAttachments[3].Path)
+	}
+
+	// 3. Oversized item in batch shows error without dropping valid sibling image.
+	oversized := make([]byte, composerMaxAttachmentBytes+1)
+	png5 := makeTestPNGWithColor(t, color.RGBA{R: 180, G: 80, B: 220, A: 255})
+	attached := app.attachClipboardImages([][]byte{oversized, png5})
+	if attached != 1 || len(app.composerAttachments) != 5 {
+		t.Fatalf("expected valid image attached despite oversized sibling; attached=%d total=%d", attached, len(app.composerAttachments))
+	}
+
+	// 4. Real transfer.FileData on MyGo clipboard is read cleanly by readClipboardPastePayload.
+	tmpDir := t.TempDir()
+	f1 := filepath.Join(tmpDir, "a.png")
+	f2 := filepath.Join(tmpDir, "b.png")
+	if err := os.WriteFile(f1, png1, 0o644); err != nil {
+		t.Fatalf("write f1: %v", err)
+	}
+	if err := os.WriteFile(f2, png2, 0o644); err != nil {
+		t.Fatalf("write f2: %v", err)
+	}
+	fileData, err := transfer.FileData(f1, f2)
+	if err != nil {
+		t.Fatalf("transfer.FileData: %v", err)
+	}
+	app.uiCtx.Clipboard().SetData(fileData)
+	gotPayload := app.readClipboardPastePayload(false)
+	if len(gotPayload.Files) != 2 {
+		t.Fatalf("expected 2 files from transfer.FileData clipboard, got %+v", gotPayload.Files)
+	}
+}
+
+func TestOfficeDirectCtrlVPasteInStandardVimAndRootFocus(t *testing.T) {
+	wsDir := t.TempDir()
+	extDir := t.TempDir()
+	imgFile1 := filepath.Join(extDir, "snap-1.png")
+	imgFile2 := filepath.Join(extDir, "snap-2.png")
+	png1 := makeTestPNGWithColor(t, color.RGBA{R: 25, G: 110, B: 220, A: 255})
+	png2 := makeTestPNGWithColor(t, color.RGBA{R: 220, G: 110, B: 25, A: 255})
+	png3 := makeTestPNGWithColor(t, color.RGBA{R: 90, G: 210, B: 90, A: 255})
+	png4 := makeTestPNGWithColor(t, color.RGBA{R: 190, G: 60, B: 200, A: 255})
+	png5 := makeTestPNGWithColor(t, color.RGBA{R: 40, G: 190, B: 190, A: 255})
+	if err := os.WriteFile(imgFile1, png1, 0o644); err != nil {
+		t.Fatalf("write snap-1.png: %v", err)
+	}
+	if err := os.WriteFile(imgFile2, png2, 0o644); err != nil {
+		t.Fatalf("write snap-2.png: %v", err)
+	}
+
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+	})
+	defer app.Close()
+
+	if pg := app.activeProject(); pg != nil {
+		pg.RootPath = wsDir
+	}
+	if th := app.activeThread(); th != nil {
+		th.WorktreePath = wsDir
+		th.PendingApproval = nil
+	}
+
+	tt := ui.NewTester(app.View, 1380, 860)
+
+	// --- A. Standard mode (Vim OFF) with Composer focused ---
+	app.applyVimMode(false)
+	tt.Frame()
+
+	// A1. Ctrl+V / Cmd+V with clipboard PNG attaches image directly, zero text inserted.
+	app.clipboardPasteReader = func() clipboardPastePayload {
+		return clipboardPastePayload{Images: [][]byte{png1}}
+	}
+	tt.Key(ui.Cmd, ui.KeyV)
+	tt.Frame()
+	if len(app.composerAttachments) != 1 || app.ComposerDraft() != "" {
+		t.Fatalf("Standard Ctrl+V PNG: expected 1 attachment and empty draft, got atts=%d draft=%q",
+			len(app.composerAttachments), app.ComposerDraft())
+	}
+	if app.toastText != "Attached clipboard screenshot." {
+		t.Fatalf("Standard Ctrl+V PNG toast = %q, want screenshot toast", app.toastText)
+	}
+
+	// A2. Ctrl+V / Cmd+V with multiple copied image files attaches all copied files directly.
+	app.clipboardPasteReader = func() clipboardPastePayload {
+		return clipboardPastePayload{Files: []string{imgFile1, imgFile2}}
+	}
+	tt.Key(ui.Cmd, ui.KeyV)
+	tt.Frame()
+	if len(app.composerAttachments) != 3 || app.ComposerDraft() != "" {
+		t.Fatalf("Standard Ctrl+V Files: expected 3 attachments and empty draft, got atts=%d draft=%q",
+			len(app.composerAttachments), app.ComposerDraft())
+	}
+	if app.toastText != "Attached 2 files" {
+		t.Fatalf("Standard Ctrl+V Files toast = %q, want 'Attached 2 files'", app.toastText)
+	}
+
+	// A3. Ctrl+V / Cmd+V with Excel HTML table + preview PNG converts to Markdown table instead of attaching bitmap!
+	app.clipboardPasteReader = func() clipboardPastePayload {
+		return clipboardPastePayload{
+			Images: [][]byte{png3},
+			HTML:   `<table><tr><th>Item</th><th>Qty</th></tr><tr><td>GPU</td><td>8</td></tr></table>`,
+		}
+	}
+	tt.Key(ui.Cmd, ui.KeyV)
+	tt.Frame()
+	if len(app.composerAttachments) != 3 {
+		t.Fatalf("Excel HTML+PNG paste must not attach blurry bitmap; got %d attachments", len(app.composerAttachments))
+	}
+	if !strings.Contains(app.ComposerDraft(), "| Item | Qty |") {
+		t.Fatalf("expected Markdown table in draft, got %q", app.ComposerDraft())
+	}
+	if app.toastText != "Pasted spreadsheet table as Markdown." {
+		t.Fatalf("expected table paste toast, got %q", app.toastText)
+	}
+
+	// A4. Ctrl+V / Cmd+V with plain text ONLY must NOT intercept and must paste text normally with ZERO warning toast!
+	app.composerDraft = ""
+	app.syncComposerFromDraft()
+	app.toastText = ""
+	app.clipboardPasteReader = nil
+	tt.SetClipboard("plain standard paste")
+	tt.Key(ui.Cmd, ui.KeyV)
+	tt.Frame()
+	if app.ComposerDraft() != "plain standard paste" {
+		t.Fatalf("Standard plain-text Ctrl+V draft = %q, want %q", app.ComposerDraft(), "plain standard paste")
+	}
+	if len(app.composerAttachments) != 3 {
+		t.Fatalf("Standard plain-text Ctrl+V must not add attachments, got %d", len(app.composerAttachments))
+	}
+	if app.toastText != "" {
+		t.Fatalf("Standard plain-text Ctrl+V must show zero warning toast, got %q", app.toastText)
+	}
+
+	// --- B. Standard mode with Workspace Root / Timeline focus (composer NOT focused) ---
+	app.blurWorkspaceRootFocus(vim.CtxTimeline)
+	tt.Frame()
+	app.toastText = ""
+	tt.SetClipboard("root plain text")
+	tt.Key(ui.Cmd, ui.KeyV)
+	tt.Frame()
+	if len(app.composerAttachments) != 3 || app.toastText != "" {
+		t.Fatalf("Standard root plain-text Ctrl+V must be a silent no-op, got atts=%d toast=%q",
+			len(app.composerAttachments), app.toastText)
+	}
+
+	app.clipboardPasteReader = func() clipboardPastePayload {
+		return clipboardPastePayload{Images: [][]byte{png3}}
+	}
+	tt.Key(ui.Cmd, ui.KeyV)
+	tt.Frame()
+	if len(app.composerAttachments) != 4 {
+		t.Fatalf("Standard root Ctrl+V PNG expected 4 attachments, got %d", len(app.composerAttachments))
+	}
+	if app.vim.Context() != vim.CtxComposer {
+		t.Fatalf("Standard root Ctrl+V PNG expected composer focused, got ctx=%s", app.vim.Context())
+	}
+
+	// --- C. Vim Insert mode ---
+	app.applyVimMode(true)
+	app.composerDraft = ""
+	app.syncComposerFromDraft()
+	app.enterComposerInsert("i")
+	tt.Frame()
+
+	app.clipboardPasteReader = func() clipboardPastePayload {
+		return clipboardPastePayload{Images: [][]byte{png4}}
+	}
+	tt.Key(ui.Cmd, ui.KeyV)
+	tt.Frame()
+	if len(app.composerAttachments) != 5 || app.ComposerDraft() != "" {
+		t.Fatalf("Vim Insert Ctrl+V PNG expected 5 attachments and empty draft, got atts=%d draft=%q",
+			len(app.composerAttachments), app.ComposerDraft())
+	}
+
+	app.toastText = ""
+	app.clipboardPasteReader = nil
+	tt.SetClipboard("vim insert plain")
+	tt.Key(ui.Cmd, ui.KeyV)
+	tt.Frame()
+	if app.ComposerDraft() != "vim insert plain" {
+		t.Fatalf("Vim Insert plain-text Ctrl+V draft = %q, want %q", app.ComposerDraft(), "vim insert plain")
+	}
+	if app.toastText != "" {
+		t.Fatalf("Vim Insert plain-text Ctrl+V must show zero warning toast, got %q", app.toastText)
+	}
+
+	// --- D. Vim Normal mode on Timeline / workspace root focus ---
+	app.returnToNormalFocus(vim.CtxTimeline)
+	tt.Frame()
+	app.toastText = ""
+	tt.SetClipboard("ignored root text")
+	tt.Key(ui.Cmd, ui.KeyV)
+	tt.Frame()
+	if len(app.composerAttachments) != 5 || app.toastText != "" {
+		t.Fatalf("Vim root plain-text Ctrl+V must not attach or toast; atts=%d toast=%q",
+			len(app.composerAttachments), app.toastText)
+	}
+
+	app.clipboardPasteReader = func() clipboardPastePayload {
+		return clipboardPastePayload{Images: [][]byte{png5}}
+	}
+	tt.Key(ui.Cmd, ui.KeyV)
+	tt.Frame()
+	if len(app.composerAttachments) != 6 {
+		t.Fatalf("Vim root Ctrl+V PNG expected 6 attachments, got %d", len(app.composerAttachments))
+	}
+	if app.vim.Context() != vim.CtxComposer {
+		t.Fatalf("Vim root Ctrl+V PNG expected composer context, got %s", app.vim.Context())
+	}
+
+	// --- D2. Vim Composer NORMAL mode Ctrl+V and InputCommand("paste") ---
+	app.focusComposerNormal()
+	tt.Frame()
+	pngModal := makeTestPNGWithColor(t, color.RGBA{R: 15, G: 180, B: 130, A: 255})
+	app.clipboardPasteReader = func() clipboardPastePayload {
+		return clipboardPastePayload{Images: [][]byte{pngModal}}
+	}
+	tt.Key(ui.Cmd, ui.KeyV)
+	tt.Frame()
+	if len(app.composerAttachments) != 7 {
+		t.Fatalf("Vim Composer NORMAL Ctrl+V PNG expected 7 attachments, got %d", len(app.composerAttachments))
+	}
+
+	pngCmd := makeTestPNGWithColor(t, color.RGBA{R: 210, G: 70, B: 140, A: 255})
+	app.clipboardPasteReader = func() clipboardPastePayload {
+		return clipboardPastePayload{Images: [][]byte{pngCmd}}
+	}
+	if !tt.Command("paste") {
+		t.Fatal("expected InputCommand('paste') handled in Vim Composer NORMAL mode for image")
+	}
+	tt.Frame()
+	if len(app.composerAttachments) != 8 {
+		t.Fatalf("Vim Composer NORMAL Command('paste') PNG expected 8 attachments, got %d", len(app.composerAttachments))
+	}
+
+	// --- D3. Right-click Context Menu on writable Composer (Cut / Copy / Paste / Select All) ---
+	app.applyVimMode(false)
+	app.composerDraft = ""
+	app.syncComposerFromDraft()
+	tt.Frame()
+	composerRect := app.composerHandle.Bounds()
+	if composerRect.W <= 0 || composerRect.H <= 0 {
+		t.Fatalf("expected non-zero composer bounds for context menu test, got %+v", composerRect)
+	}
+	{
+		pt := ui.Point{X: composerRect.X + composerRect.W/2, Y: composerRect.Y + composerRect.H/2}
+		pngMenu := makeTestPNGWithColor(t, color.RGBA{R: 130, G: 90, B: 245, A: 255})
+		app.clipboardPasteReader = func() clipboardPastePayload {
+			return clipboardPastePayload{Images: [][]byte{pngMenu}}
+		}
+		tt.RightClickAt(pt)
+		menuItems := tt.Menu()
+		hasCut, hasCopy, hasPaste, hasSelectAll := false, false, false, false
+		for _, item := range menuItems {
+			switch item {
+			case "Cut":
+				hasCut = true
+			case "Copy":
+				hasCopy = true
+			case "Paste":
+				hasPaste = true
+			case "Select All":
+				hasSelectAll = true
+			}
+		}
+		if !hasCut || !hasCopy || !hasPaste || !hasSelectAll {
+			t.Fatalf("expected Cut/Copy/Paste/Select All in composer context menu, got %v", menuItems)
+		}
+		if err := tt.ChooseMenuItem("Paste"); err != nil {
+			t.Fatalf("choose context menu Paste (image): %v", err)
+		}
+		tt.Frame()
+		if len(app.composerAttachments) != 9 || app.ComposerDraft() != "" {
+			t.Fatalf("context menu Paste (image) expected 9 attachments and empty draft, got atts=%d draft=%q",
+				len(app.composerAttachments), app.ComposerDraft())
+		}
+
+		// Right-click Paste with plain text only -> pastes text normally with zero warning toast.
+		app.toastText = ""
+		app.clipboardPasteReader = nil
+		tt.SetClipboard("menu pasted text")
+		tt.RightClickAt(pt)
+		if err := tt.ChooseMenuItem("Paste"); err != nil {
+			t.Fatalf("choose context menu Paste (text): %v", err)
+		}
+		tt.Frame()
+		if app.ComposerDraft() != "menu pasted text" || app.toastText != "" {
+			t.Fatalf("context menu Paste (text) expected 'menu pasted text' and no toast, got draft=%q toast=%q",
+				app.ComposerDraft(), app.toastText)
+		}
+	}
+
+	// --- E. Blocked modal / Settings guard ---
+	app.openSettings(settingsPageGeneral)
+	tt.Frame()
+	png6 := makeTestPNGWithColor(t, color.RGBA{R: 120, G: 120, B: 120, A: 255})
+	app.clipboardPasteReader = func() clipboardPastePayload {
+		return clipboardPastePayload{Images: [][]byte{png6}}
+	}
+	tt.Key(ui.Cmd, ui.KeyV)
+	tt.Frame()
+	if len(app.composerAttachments) != 9 {
+		t.Fatalf("Ctrl+V while Settings is open must not attach images to composer; got %d", len(app.composerAttachments))
+	}
+	app.closeSettings()
+	tt.Frame()
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("owned-scope signal writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("store writes: %v", sw)
+	}
+}
+
+func TestOfficeConcurrentExternalAttachmentStagingCounter(t *testing.T) {
+	wsDir := t.TempDir()
+	extDir := t.TempDir()
+	extFile1 := filepath.Join(extDir, "q1.xlsx")
+	extFile2 := filepath.Join(extDir, "q2.docx")
+	if err := os.WriteFile(extFile1, []byte("PK-mock-xlsx-1"), 0o644); err != nil {
+		t.Fatalf("write q1.xlsx: %v", err)
+	}
+	if err := os.WriteFile(extFile2, []byte("PK-mock-docx-2"), 0o644); err != nil {
+		t.Fatalf("write q2.docx: %v", err)
+	}
+
+	release1 := make(chan struct{})
+	release2 := make(chan struct{})
+	started := make(chan string, 2)
+
+	srv := &officeMockRPCServer{
+		hostID: "host-local",
+		project: protocol.Project{
+			ID:            "proj-stage",
+			HostID:        "host-local",
+			Name:          "Stage Project",
+			RootPath:      wsDir,
+			WorkspaceKind: protocol.WorkspaceKindFolder,
+		},
+		session: protocol.Session{
+			ID:         "sess-stage-1",
+			HostID:     "host-local",
+			ProjectID:  "proj-stage",
+			Title:      "Staging Test",
+			Harness:    protocol.HarnessOMP,
+			Status:     protocol.SessionIdle,
+			AccessMode: protocol.AccessAsk,
+		},
+		stageHook: func(fileName string) {
+			started <- fileName
+			switch fileName {
+			case "q1.xlsx":
+				<-release1
+			case "q2.docx":
+				<-release2
+			}
+		},
+	}
+
+	pool := client.NewPool(client.PoolOptions{
+		LocalDialer:          srv,
+		DisableAutoReconnect: true,
+	})
+	defer pool.Close()
+
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      "host-local",
+		Name:    "local",
+		Mode:    protocol.TransportLocal,
+		Address: "127.0.0.1",
+	}, "tok-stage"); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(context.Background(), "host-local"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	if _, err := pool.ListProjects(context.Background(), "host-local"); err != nil {
+		t.Fatalf("ListProjects: %v", err)
+	}
+	if _, err := pool.ListSessions(context.Background(), "host-local", "", false); err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+	waitOfficeCond(t, tt, 3*time.Second, func() bool {
+		return len(app.projects) == 1 && app.activeThread() != nil
+	}, "live pool sync")
+
+	// Drop 2 external files concurrently -> attachStagingCount == 2.
+	app.handleDroppedLocalFiles([]string{extFile1, extFile2})
+	tt.Frame()
+	if app.attachStagingCount != 2 || !app.isAttachStagingInFlight() {
+		t.Fatalf("expected attachStagingCount=2 while both staging, got %d", app.attachStagingCount)
+	}
+	if !tt.HasText("Staging attachment…") {
+		t.Fatalf("expected staging indicator visible; texts=%v", tt.Texts())
+	}
+
+	// Wait for both RPC calls to enter the mock server.
+	for i := 0; i < 2; i++ {
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for both staging RPCs to start")
+		}
+	}
+
+	// Finish ONLY the first staging call -> counter must drop to 1 and stay in-flight!
+	close(release1)
+	waitOfficeCond(t, tt, 3*time.Second, func() bool {
+		return len(app.composerAttachments) == 1 && app.attachStagingCount == 1
+	}, "first staged attachment completed while second still in flight")
+	if !app.isAttachStagingInFlight() || !tt.HasText("Staging attachment…") {
+		t.Fatalf("expected staging indicator to remain visible until ALL staged files finish; count=%d texts=%v",
+			app.attachStagingCount, tt.Texts())
+	}
+
+	// Finish the second staging call -> counter drops to 0 and indicator clears!
+	close(release2)
+	waitOfficeCond(t, tt, 3*time.Second, func() bool {
+		return len(app.composerAttachments) == 2 && app.attachStagingCount == 0
+	}, "second staged attachment completed")
+	if app.isAttachStagingInFlight() || tt.HasText("Staging attachment…") {
+		t.Fatalf("expected staging indicator cleared once all staged files finish; count=%d", app.attachStagingCount)
 	}
 }

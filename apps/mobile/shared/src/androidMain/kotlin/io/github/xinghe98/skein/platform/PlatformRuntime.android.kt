@@ -28,7 +28,14 @@ import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.content.MediaType
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -37,6 +44,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
@@ -274,6 +291,43 @@ actual fun rememberPlatformClipboard(): PlatformClipboard {
                     runCatching { item.coerceToText(context)?.toString() }.getOrNull()
                 }
             }.getOrNull()
+
+            override suspend fun pasteAttachments(locale: String): ClipboardPasteResult {
+                val clip = runCatching { manager?.primaryClip }.getOrNull()
+                    ?: return ClipboardPasteResult()
+                val uris = extractClipUris(clip)
+                val descHasImage = clip.description?.hasMimeType("image/*") == true
+                if (uris.isEmpty()) {
+                    val plainText = runCatching {
+                        if (clip.itemCount <= 0) return@runCatching null
+                        val item = clip.getItemAt(0) ?: return@runCatching null
+                        if (item.text != null) {
+                            item.text?.toString()
+                        } else {
+                            runCatching { item.coerceToText(context)?.toString() }.getOrNull()
+                        }
+                    }.getOrNull()
+                    return ClipboardPasteResult(text = plainText)
+                }
+                return runCatching {
+                    val (picked, firstError) = readAndroidClipUris(
+                        context = context,
+                        uris = uris,
+                        descHasImage = descHasImage,
+                        locale = locale,
+                    )
+                    val fallbackText = if (picked.isEmpty()) pasteText() else null
+                    ClipboardPasteResult(
+                        attachments = picked,
+                        text = fallbackText,
+                        errorMessage = firstError,
+                    )
+                }.getOrElse { err ->
+                    ClipboardPasteResult(
+                        errorMessage = formatAndroidAttachmentError(locale, err),
+                    )
+                }
+            }
         }
     }
 }
@@ -869,9 +923,48 @@ private fun readAndroidAttachmentFromUri(
     )
 }
 
+private fun formatAndroidAttachmentError(locale: String, err: Throwable): String =
+    if (err is AttachmentTooLargeException) {
+        skeinString(locale, SkeinStr.composer_attachment_too_large, err.maxMb)
+    } else {
+        skeinString(locale, SkeinStr.composer_attachment_read_failed)
+    }
+
+private fun extractClipUris(clip: ClipData): List<Uri> {
+    val count = clip.itemCount
+    if (count <= 0) return emptyList()
+    val uris = ArrayList<Uri>(count)
+    for (idx in 0 until count) {
+        clip.getItemAt(idx)?.uri?.let { uris.add(it) }
+    }
+    return uris
+}
+
+private suspend fun readAndroidClipUris(
+    context: Context,
+    uris: List<Uri>,
+    descHasImage: Boolean,
+    locale: String,
+): Pair<List<ContextAttachment>, String?> = withContext(Dispatchers.IO) {
+    val picked = ArrayList<ContextAttachment>(uris.size)
+    var firstError: String? = null
+    for (uri in uris) {
+        val resolvedType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        val isImage = descHasImage || resolvedType?.startsWith("image/", ignoreCase = true) == true
+        readAndroidAttachmentFromUri(context, uri, forceImage = isImage)
+            .onSuccess { picked.add(it) }
+            .onFailure { err ->
+                if (firstError == null) {
+                    firstError = formatAndroidAttachmentError(locale, err)
+                }
+            }
+    }
+    picked to firstError
+}
+
 @Composable
 actual fun rememberPlatformAttachmentPicker(
-    onPicked: (ContextAttachment) -> Unit,
+    onPicked: (List<ContextAttachment>) -> Unit,
     onError: (String) -> Unit,
 ): PlatformAttachmentPicker {
     val context = LocalContext.current.applicationContext
@@ -880,47 +973,166 @@ actual fun rememberPlatformAttachmentPicker(
     val currentOnPicked by rememberUpdatedState(onPicked)
     val currentOnError by rememberUpdatedState(onError)
     val currentLocale by rememberUpdatedState(locale)
-    var pendingImagePick by remember { mutableStateOf(false) }
+    var pendingFilePickerForceImage by remember { mutableStateOf(false) }
 
-    val launcher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent(),
-    ) { uri: Uri? ->
-        val forceImage = pendingImagePick
-        pendingImagePick = false
-        if (uri == null) return@rememberLauncherForActivityResult
+    fun processPickedUris(uris: List<Uri>, forceImage: Boolean) {
+        if (uris.isEmpty()) return
         coroutineScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                readAndroidAttachmentFromUri(context, uri, forceImage = forceImage)
-            }
-            result.onSuccess { attachment ->
-                currentOnPicked(attachment)
-            }.onFailure { err ->
-                val msg = if (err is AttachmentTooLargeException) {
-                    skeinString(currentLocale, SkeinStr.composer_attachment_too_large, err.maxMb)
-                } else {
-                    skeinString(currentLocale, SkeinStr.composer_attachment_read_failed)
+            val (picked, firstError) = withContext(Dispatchers.IO) {
+                val collected = ArrayList<ContextAttachment>(uris.size)
+                var errMsg: String? = null
+                for (uri in uris) {
+                    readAndroidAttachmentFromUri(context, uri, forceImage = forceImage)
+                        .onSuccess { collected.add(it) }
+                        .onFailure { err ->
+                            if (errMsg == null) {
+                                errMsg = formatAndroidAttachmentError(currentLocale, err)
+                            }
+                        }
                 }
-                currentOnError(msg)
+                collected to errMsg
+            }
+            if (picked.isNotEmpty()) {
+                currentOnPicked(picked)
+            }
+            if (firstError != null) {
+                currentOnError(firstError)
             }
         }
     }
 
-    return remember(launcher) {
+    val hasRegistry = LocalActivityResultRegistryOwner.current != null
+    val imageLauncher = if (hasRegistry) {
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.PickMultipleVisualMedia(),
+        ) { uris: List<Uri> ->
+            processPickedUris(uris, forceImage = true)
+        }
+    } else {
+        null
+    }
+
+    val fileLauncher = if (hasRegistry) {
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.GetMultipleContents(),
+        ) { uris: List<Uri> ->
+            val forceImage = pendingFilePickerForceImage
+            pendingFilePickerForceImage = false
+            processPickedUris(uris, forceImage = forceImage)
+        }
+    } else {
+        null
+    }
+
+    return remember(imageLauncher, fileLauncher) {
         object : PlatformAttachmentPicker {
             override fun launchImagePicker() {
-                pendingImagePick = true
-                runCatching { launcher.launch("image/*") }.onFailure {
-                    pendingImagePick = false
+                val launchedVisual = imageLauncher != null && runCatching {
+                    imageLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                }.isSuccess
+                if (launchedVisual) return
+
+                val launchedFallback = fileLauncher != null && runCatching {
+                    pendingFilePickerForceImage = true
+                    fileLauncher.launch("image/*")
+                }.isSuccess
+                if (!launchedFallback) {
+                    pendingFilePickerForceImage = false
                     currentOnError(skeinString(currentLocale, SkeinStr.composer_attachment_read_failed))
                 }
             }
 
             override fun launchFilePicker() {
-                pendingImagePick = false
-                runCatching { launcher.launch("*/*") }.onFailure {
+                pendingFilePickerForceImage = false
+                val launched = fileLauncher != null && runCatching {
+                    fileLauncher.launch("*/*")
+                }.isSuccess
+                if (!launched) {
                     currentOnError(skeinString(currentLocale, SkeinStr.composer_attachment_read_failed))
                 }
             }
         }
     }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+actual fun Modifier.platformImagePasteReceiver(
+    onPasteAttachments: (List<ContextAttachment>) -> Unit,
+    onError: (String) -> Unit,
+): Modifier {
+    val appContext = LocalContext.current.applicationContext
+    val locale = LocalSkeinLocale.current
+    val coroutineScope = rememberCoroutineScope()
+    val currentOnPasteAttachments by rememberUpdatedState(onPasteAttachments)
+    val currentOnError by rememberUpdatedState(onError)
+    val currentLocale by rememberUpdatedState(locale)
+
+    val clipboardManager = remember(appContext) {
+        runCatching {
+            appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        }.getOrNull()
+    }
+
+    val receiveContentListener = remember(appContext, coroutineScope) {
+        ReceiveContentListener { transferableContent ->
+            val clipData = transferableContent.clipEntry.clipData
+            val uris = extractClipUris(clipData)
+            if (uris.isEmpty()) {
+                return@ReceiveContentListener transferableContent
+            }
+            val descHasImage = transferableContent.hasMediaType(MediaType.Image) ||
+                clipData.description?.hasMimeType("image/*") == true
+            coroutineScope.launch {
+                val (picked, firstError) = readAndroidClipUris(
+                    context = appContext,
+                    uris = uris,
+                    descHasImage = descHasImage,
+                    locale = currentLocale,
+                )
+                if (picked.isNotEmpty()) {
+                    currentOnPasteAttachments(picked)
+                }
+                if (firstError != null) {
+                    currentOnError(firstError)
+                }
+            }
+            transferableContent.consume { item -> item.uri != null }
+        }
+    }
+
+    return this
+        .contentReceiver(receiveContentListener)
+        .onPreviewKeyEvent { keyEvent ->
+            val isPasteShortcut = keyEvent.type == KeyEventType.KeyDown &&
+                keyEvent.key == Key.V &&
+                (keyEvent.isCtrlPressed || keyEvent.isMetaPressed) &&
+                !keyEvent.isAltPressed &&
+                !keyEvent.isShiftPressed
+            if (!isPasteShortcut) return@onPreviewKeyEvent false
+
+            val clip = runCatching { clipboardManager?.primaryClip }.getOrNull()
+                ?: return@onPreviewKeyEvent false
+            val uris = extractClipUris(clip)
+            if (uris.isEmpty()) return@onPreviewKeyEvent false
+
+            val descHasImage = clip.description?.hasMimeType("image/*") == true
+            coroutineScope.launch {
+                val (picked, firstError) = readAndroidClipUris(
+                    context = appContext,
+                    uris = uris,
+                    descHasImage = descHasImage,
+                    locale = currentLocale,
+                )
+                if (picked.isNotEmpty()) {
+                    currentOnPasteAttachments(picked)
+                }
+                if (firstError != null) {
+                    currentOnError(firstError)
+                }
+            }
+            true
+        }
 }

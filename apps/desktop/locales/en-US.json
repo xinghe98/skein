@@ -379,7 +379,9 @@
   "hostPhaseConnectingSSH": "connecting_ssh",
   "hostPhaseConnectingLocal": "connecting_local",
   "hostPhaseDisconnected": "disconnected",
+  "cutLabel": "Cut",
   "copyLabel": "Copy",
+  "pasteLabel": "Paste",
   "selectAllLabel": "Select All",
   "remoteCopyBundleJSON": "Copy Bundle JSON",
   "copiedFeedback": "✓ Copied",
@@ -2541,6 +2543,7 @@
   "headerWideReadingToggle": "Wide Reading",
   "headerWideReadingTooltip": "Toggle wide reading width for tables and long documents",
   "composerAttachButton": "Attach or insert",
+  "composerAttachImages": "Upload Images…",
   "composerAttachFiles": "Attach Files…",
   "composerAttachPasteClipboard": "Paste Image / Table from Clipboard",
   "composerAttachMentionFile": "Mention @file",
@@ -2559,6 +2562,12 @@
       "name": { "type": "String" }
     }
   },
+  "composerAttachmentsAddedCountToast": "Attached {count} files",
+  "@composerAttachmentsAddedCountToast": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
   "composerAttachmentTooLargeErr": "File {name} exceeds the 20 MB attachment limit.",
   "@composerAttachmentTooLargeErr": {
     "placeholders": {
@@ -2567,6 +2576,12 @@
   },
   "composerClipboardTablePastedToast": "Pasted spreadsheet table as Markdown.",
   "composerClipboardImagePastedToast": "Attached clipboard screenshot.",
+  "composerClipboardImagesPastedCountToast": "Attached {count} clipboard images.",
+  "@composerClipboardImagesPastedCountToast": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
   "composerClipboardNoTableOrImageToast": "No image or table found in clipboard.",
   "composerDefaultAttachPrompt": "Please inspect the attached file(s).",
   "markdownLinkPreviewInSkein": "Preview in Skein",

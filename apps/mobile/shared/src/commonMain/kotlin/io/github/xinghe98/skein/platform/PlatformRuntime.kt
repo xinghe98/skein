@@ -48,9 +48,16 @@ expect fun rememberPlatformAppUpdater(
     onInstallPermissionRefreshed: (Boolean) -> Unit = {},
 ): PlatformAppUpdater
 
+data class ClipboardPasteResult(
+    val attachments: List<ContextAttachment> = emptyList(),
+    val text: String? = null,
+    val errorMessage: String? = null,
+)
+
 interface PlatformClipboard {
     fun copyText(label: String, text: String)
     suspend fun pasteText(): String?
+    suspend fun pasteAttachments(locale: String): ClipboardPasteResult = ClipboardPasteResult()
 }
 
 @Composable
@@ -163,9 +170,63 @@ interface PlatformAttachmentPicker {
 
 @Composable
 expect fun rememberPlatformAttachmentPicker(
-    onPicked: (ContextAttachment) -> Unit,
+    onPicked: (List<ContextAttachment>) -> Unit,
     onError: (String) -> Unit,
 ): PlatformAttachmentPicker
+
+@Composable
+expect fun Modifier.platformImagePasteReceiver(
+    onPasteAttachments: (List<ContextAttachment>) -> Unit,
+    onError: (String) -> Unit,
+): Modifier
+
+private fun disambiguateAttachmentPath(
+    path: String,
+    existing: List<ContextAttachment>,
+    kind: String,
+): String {
+    val lastSlash = maxOf(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+    val lastDot = path.lastIndexOf('.')
+    val hasExt = lastDot > lastSlash + 1 && lastDot < path.length - 1
+    val stem = if (hasExt) path.substring(0, lastDot) else path
+    val ext = if (hasExt) path.substring(lastDot) else ""
+    var suffix = 2
+    while (true) {
+        val candidate = "$stem-$suffix$ext"
+        if (existing.none { it.kind.equals(kind, ignoreCase = true) && it.path == candidate }) {
+            return candidate
+        }
+        suffix++
+    }
+}
+
+internal fun mergeComposerUploadedAttachments(
+    existing: List<ContextAttachment>,
+    incoming: List<ContextAttachment>,
+): List<ContextAttachment> {
+    if (incoming.isEmpty()) return existing
+    val result = existing.toMutableList()
+    for (item in incoming) {
+        val exactDuplicate = result.any {
+            it.kind.equals(item.kind, ignoreCase = true) &&
+                it.path == item.path &&
+                it.content == item.content
+        }
+        if (exactDuplicate) continue
+
+        val samePathExists = result.any {
+            it.kind.equals(item.kind, ignoreCase = true) &&
+                it.path == item.path
+        }
+        if (samePathExists) {
+            val uniquePath = disambiguateAttachmentPath(item.path, result, item.kind)
+            result.add(item.copy(path = uniquePath))
+        } else {
+            result.add(item)
+        }
+    }
+    return result
+}
 
 internal val IMAGE_INPUT_EXTENSIONS = setOf(
     "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "avif",

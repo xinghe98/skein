@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -9,6 +10,20 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/xinghe98/skein/internal/vim"
 )
+
+func isPrimaryPasteKeyEvent(key ui.Key, mods ui.Modifiers) bool {
+	if key != ui.KeyV {
+		return false
+	}
+	shift, ctrlMod, altMod, cmdMod := splitPlatformMods(mods)
+	if shift || altMod {
+		return false
+	}
+	if runtime.GOOS == "darwin" {
+		return cmdMod && !ctrlMod
+	}
+	return ctrlMod && !cmdMod
+}
 
 func editorToUIInput(ev editor.InputEvent) ui.InputEvent {
 	var kind ui.InputKind
@@ -409,6 +424,7 @@ func (ctrl *vimEditorController) buildView(key string) ui.Element {
 	el := editor.View(&ctrl.state).Key(key)
 	if !ctrl.readOnly && ctrl.app != nil {
 		el.Ref(&ctrl.app.composerHandle)
+		el.ContextMenu(ctrl.composerContextMenu)
 	} else {
 		el.Ref(&ctrl.handle)
 		if ctrl.readOnly {
@@ -506,6 +522,69 @@ func (ctrl *vimEditorController) readOnlyContextMenu(m *ui.Menu) {
 	})
 	m.Item(selectAllLabel).Shortcut(ui.Cmd, ui.KeyA).Disabled(!hasText).OnClick(func() {
 		ctrl.selectAllReadOnly()
+	})
+}
+
+func (ctrl *vimEditorController) composerContextMenu(m *ui.Menu) {
+	if ctrl == nil || m == nil || ctrl.app == nil {
+		return
+	}
+	app := ctrl.app
+	msgs := app.msgs()
+	blocked := app.isComposerInputBlocked()
+	sel := ui.Untrack(ctrl.state.Selection)
+	hasSelection := sel.Anchor != sel.Head || (ctrl.buf != nil && ctrl.buf.Visual() != vim.VisualNone)
+	hasText := (ctrl.state.Buffer != nil && ctrl.state.Buffer.Len() > 0) || (ctrl.buf != nil && ctrl.buf.Text() != "")
+
+	m.Item(msgs.CutLabel()).Shortcut(ui.Cmd, ui.KeyX).Disabled(blocked || !hasSelection).OnClick(func() {
+		if app.isComposerInputBlocked() {
+			return
+		}
+		if app.vimEnabled && app.vim.Mode() != vim.ModeInsert {
+			ctrl.syncVimToEditorState()
+		}
+		ctrl.state.Run(editor.Cut)
+		if ctrl.buf != nil && ctrl.buf.Visual() != vim.VisualNone {
+			ctrl.buf.CancelVisual()
+			if app.vimEnabled {
+				app.vim.SetMode(vim.ModeNormal)
+			}
+		}
+		ctrl.syncFromEditorInInsert()
+		app.syncComposerAutocompleteState()
+		app.notifyVim()
+		app.notifyComposer()
+	})
+	m.Item(msgs.CopyLabel()).Shortcut(ui.Cmd, ui.KeyC).Disabled(!hasSelection).OnClick(func() {
+		if app.vimEnabled && app.vim.Mode() != vim.ModeInsert {
+			ctrl.syncVimToEditorState()
+		}
+		ctrl.state.Run(editor.Copy)
+	})
+	m.Item(msgs.PasteLabel()).Shortcut(ui.Cmd, ui.KeyV).Disabled(blocked).OnClick(func() {
+		if app.isComposerInputBlocked() {
+			return
+		}
+		if !app.tryDirectPasteAttachmentsIntoComposer() {
+			if app.vimEnabled && app.vim.Mode() != vim.ModeInsert {
+				app.enterComposerInsert("i")
+			}
+			ctrl.state.Run(editor.Paste)
+			ctrl.syncFromEditorInInsert()
+			app.syncComposerAutocompleteState()
+		}
+		app.notifyVim()
+		app.notifyComposer()
+		app.notifyOverlay()
+	})
+	m.Separator()
+	m.Item(msgs.SelectAllLabel()).Shortcut(ui.Cmd, ui.KeyA).Disabled(!hasText).OnClick(func() {
+		ctrl.state.Run(editor.SelectAll)
+		if app.vimEnabled && app.vim.Mode() != vim.ModeInsert {
+			ctrl.syncPointerSelectionToVim()
+		}
+		app.notifyVim()
+		app.notifyComposer()
 	})
 }
 
@@ -782,6 +861,11 @@ func (ctrl *vimEditorController) onReadOnlyTimelineInput(now time.Time, ev edito
 		return true
 
 	case editor.InputKeyDown:
+		if !ctrl.hasBufferPending() && app.vim.PendingSeq() == "" && isPrimaryPasteKeyEvent(ev.Key, ev.Mods) {
+			if app.tryDirectPasteAttachmentsIntoComposer() {
+				return true
+			}
+		}
 		evKey, ok := app.buildVimKeyEventFromKeyDown(now, editorToUIInput(ev))
 		if !ok {
 			// Consume unrecognized / printable-keydown events so editor.dispatch can
@@ -966,7 +1050,15 @@ func (ctrl *vimEditorController) onComposerStandardInput(_ time.Time, ev editor.
 		}
 		return false
 
-	case editor.InputPointerMove, editor.InputPointerUp, editor.InputScroll, editor.InputCommand:
+	case editor.InputPointerMove, editor.InputPointerUp, editor.InputScroll:
+		return false
+
+	case editor.InputCommand:
+		if ev.Text == "paste" || ev.Text == "pasteAndMatchStyle" {
+			if app.tryDirectPasteAttachmentsIntoComposer() {
+				return true
+			}
+		}
 		return false
 
 	case editor.InputKeyDown:
@@ -983,6 +1075,12 @@ func (ctrl *vimEditorController) onComposerStandardInput(_ time.Time, ev editor.
 			if app.handleComposerAutocompleteKey(editorToUIInput(ev)) {
 				return true
 			}
+		}
+		if isPrimaryPasteKeyEvent(ev.Key, ev.Mods) {
+			if app.tryDirectPasteAttachmentsIntoComposer() {
+				return true
+			}
+			return false
 		}
 		shift, ctrlMod, altMod, cmdMod := splitPlatformMods(ev.Mods)
 		hasPrimaryMod := cmdMod || ctrlMod
@@ -1052,6 +1150,14 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.
 	app.syncComposerAutocompleteState()
 
 	switch ev.Kind {
+	case editor.InputCommand:
+		if ev.Text == "paste" || ev.Text == "pasteAndMatchStyle" {
+			if app.tryDirectPasteAttachmentsIntoComposer() {
+				return true
+			}
+		}
+		return false
+
 	case editor.InputKeyDown:
 		if app.handleComposerAutocompleteKey(editorToUIInput(ev)) {
 			return true
@@ -1103,6 +1209,13 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.
 				ctrl.state.Refresh()
 				return true
 			}
+		}
+
+		if isPrimaryPasteKeyEvent(ev.Key, ev.Mods) {
+			if app.tryDirectPasteAttachmentsIntoComposer() {
+				return true
+			}
+			return false
 		}
 
 		// Standard Vim Insert-mode convenience deletions (<C-w>, <C-u>) when unbound in Engine.
@@ -1221,6 +1334,9 @@ func (ctrl *vimEditorController) onComposerModalInput(now time.Time, ev editor.I
 			}
 			return true
 		case "paste", "pasteAndMatchStyle":
+			if app.tryDirectPasteAttachmentsIntoComposer() {
+				return true
+			}
 			_ = ctrl.feedComposerModalChord(now, "p", nil)
 			return true
 		case "undo":
@@ -1242,6 +1358,11 @@ func (ctrl *vimEditorController) onComposerModalInput(now time.Time, ev editor.I
 		}
 
 	case editor.InputKeyDown:
+		if !ctrl.hasBufferPending() && app.vim.PendingSeq() == "" && isPrimaryPasteKeyEvent(ev.Key, ev.Mods) {
+			if app.tryDirectPasteAttachmentsIntoComposer() {
+				return true
+			}
+		}
 		evKey, ok := app.buildVimKeyEventFromKeyDown(now, editorToUIInput(ev))
 		if !ok {
 			return false

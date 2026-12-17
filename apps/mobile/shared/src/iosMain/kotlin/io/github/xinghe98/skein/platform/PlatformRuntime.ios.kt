@@ -17,10 +17,20 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,6 +56,8 @@ import kotlinx.cinterop.useContents
 import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import platform.AVFAudio.AVAudioPlayer
 import platform.AVFAudio.AVAudioPlayerDelegateProtocol
 import platform.AVFAudio.AVAudioSession
@@ -79,6 +91,7 @@ import platform.UIKit.UIDocumentPickerDelegateProtocol
 import platform.UIKit.UIDocumentPickerViewController
 import platform.UIKit.UIImage
 import platform.UIKit.UIImageJPEGRepresentation
+import platform.UIKit.UIImagePNGRepresentation
 import platform.UIKit.UIPasteboard
 import platform.UIKit.UIViewController
 import platform.UIKit.UIWindow
@@ -136,7 +149,7 @@ actual fun platformIoDispatcher(): CoroutineDispatcher = Dispatchers.Default
 
 actual object PlatformBuildInfo {
     actual val versionCode: Long = 1L
-    actual val versionName: String = "0.1.1"
+    actual val versionName: String = "0.1.2"
     actual val targetPlatform: String = ProtocolConstants.UPDATE_TARGET_IOS
     actual val hasNativeGoCore: Boolean
         get() = IosRuntimeBridgeHolder.delegate?.isLinked == true
@@ -185,6 +198,43 @@ actual fun rememberPlatformClipboard(): PlatformClipboard = remember {
         }
 
         override suspend fun pasteText(): String? = UIPasteboard.generalPasteboard.string
+
+        override suspend fun pasteAttachments(locale: String): ClipboardPasteResult = runCatching {
+            val pb = UIPasteboard.generalPasteboard
+            if (!pb.hasImages) {
+                return@runCatching ClipboardPasteResult(text = pb.string)
+            }
+            val images = pb.images?.mapNotNull { it as? UIImage }.orEmpty().ifEmpty {
+                listOfNotNull(pb.image)
+            }
+            if (images.isEmpty()) {
+                return@runCatching ClipboardPasteResult(text = pb.string)
+            }
+            val (picked, firstError) = withContext(Dispatchers.Default) {
+                val collected = ArrayList<ContextAttachment>(images.size)
+                var errMsg: String? = null
+                images.forEachIndexed { idx, img ->
+                    val baseName = if (idx == 0) "clipboard-image.png" else "clipboard-image-${idx + 1}.png"
+                    encodeIosUiImageAttachment(image = img, fileName = baseName)
+                        .onSuccess { collected.add(it) }
+                        .onFailure { err ->
+                            if (errMsg == null) {
+                                errMsg = formatIosAttachmentError(locale, err)
+                            }
+                        }
+                }
+                collected to errMsg
+            }
+            ClipboardPasteResult(
+                attachments = picked,
+                text = if (picked.isEmpty()) pb.string else null,
+                errorMessage = firstError,
+            )
+        }.getOrElse { err ->
+            ClipboardPasteResult(
+                errorMessage = formatIosAttachmentError(locale, err),
+            )
+        }
     }
 }
 
@@ -605,10 +655,132 @@ private fun findTopIosViewController(): UIViewController? {
     return top
 }
 
+private fun formatIosAttachmentError(locale: String, err: Throwable): String =
+    if (err is AttachmentTooLargeException) {
+        skeinString(locale, SkeinStr.composer_attachment_too_large, err.maxMb)
+    } else {
+        skeinString(locale, SkeinStr.composer_attachment_read_failed)
+    }
+
+private fun encodeIosUiImageAttachment(
+    image: UIImage,
+    fileName: String,
+): Result<ContextAttachment> {
+    val pngData = UIImagePNGRepresentation(image)
+    val finalNsData: NSData
+    val finalMime: String
+    if (pngData != null && pngData.length > 0UL && pngData.length <= IMAGE_REENCODE_THRESHOLD_BYTES.toULong()) {
+        finalNsData = pngData
+        finalMime = "image/png"
+    } else {
+        val jpgData = UIImageJPEGRepresentation(image, 0.88)?.let { candidate ->
+            if (candidate.length > IMAGE_REENCODE_THRESHOLD_BYTES.toULong()) {
+                UIImageJPEGRepresentation(image, 0.75) ?: candidate
+            } else {
+                candidate
+            }
+        }
+        if (jpgData != null && jpgData.length > 0UL) {
+            finalNsData = jpgData
+            finalMime = "image/jpeg"
+        } else if (pngData != null && pngData.length > 0UL) {
+            finalNsData = pngData
+            finalMime = "image/png"
+        } else {
+            return Result.failure(IllegalArgumentException("Unable to encode clipboard image"))
+        }
+    }
+    if (finalNsData.length > ATTACHMENT_MAX_BYTES.toULong()) {
+        return Result.failure(AttachmentTooLargeException(ATTACHMENT_MAX_MB))
+    }
+    return buildUploadedContextAttachment(
+        fileName = fileName,
+        mimeType = finalMime,
+        bytes = finalNsData.toByteArray(),
+        base64Encoder = { finalNsData.base64EncodedStringWithOptions(0UL) },
+        forceImage = true,
+    )
+}
+
+private fun readIosAttachmentFromUrl(
+    url: NSURL,
+    isImagePick: Boolean,
+): Result<ContextAttachment> {
+    val secured = url.startAccessingSecurityScopedResource()
+    val nsData = try {
+        NSData.dataWithContentsOfURL(url)
+    } finally {
+        if (secured) {
+            url.stopAccessingSecurityScopedResource()
+        }
+    }
+    if (nsData == null || nsData.length == 0UL) {
+        return Result.failure(IllegalStateException("Unable to read selected file"))
+    }
+    val fileName = url.lastPathComponent ?: if (isImagePick) "image" else "attachment"
+    val ext = if (fileName.contains('.')) fileName.substringAfterLast('.', "").lowercase() else ""
+    val mimeType = if (ext.isNotEmpty()) {
+        UTType.typeWithFilenameExtension(ext)?.preferredMIMEType
+    } else {
+        null
+    }
+    val likelyImage = isImagePick ||
+        mimeType?.startsWith("image/", ignoreCase = true) == true ||
+        ext in IMAGE_INPUT_EXTENSIONS
+    if (nsData.length > ATTACHMENT_MAX_BYTES.toULong() && !likelyImage) {
+        return Result.failure(AttachmentTooLargeException(ATTACHMENT_MAX_MB))
+    }
+
+    var finalNsData: NSData = nsData
+    var finalBytes: ByteArray = if (nsData.length <= ATTACHMENT_MAX_BYTES.toULong()) {
+        nsData.toByteArray()
+    } else {
+        ByteArray(0)
+    }
+    var finalMime: String? = mimeType
+    val isImage = likelyImage || isImageAttachmentCandidate(fileName, mimeType, finalBytes, forceImage = isImagePick)
+
+    if (isImage) {
+        val detectedMime = detectSupportedImageMime(finalBytes)
+        val needsTranscode = detectedMime == null ||
+            nsData.length > IMAGE_REENCODE_THRESHOLD_BYTES.toULong()
+        if (needsTranscode) {
+            val decoded = UIImage.imageWithData(nsData)
+                ?: return Result.failure(IllegalArgumentException("Unable to decode image attachment"))
+            val encoded = UIImageJPEGRepresentation(decoded, 0.88)?.let { candidate ->
+                if (candidate.length > IMAGE_REENCODE_THRESHOLD_BYTES.toULong()) {
+                    UIImageJPEGRepresentation(decoded, 0.75) ?: candidate
+                } else {
+                    candidate
+                }
+            }
+            if (encoded == null || encoded.length == 0UL) {
+                return Result.failure(IllegalArgumentException("Unable to encode image attachment"))
+            }
+            if (encoded.length > ATTACHMENT_MAX_BYTES.toULong()) {
+                return Result.failure(AttachmentTooLargeException(ATTACHMENT_MAX_MB))
+            }
+            finalNsData = encoded
+            finalBytes = encoded.toByteArray()
+            finalMime = "image/jpeg"
+        } else {
+            finalMime = detectedMime
+        }
+    }
+
+    return buildUploadedContextAttachment(
+        fileName = fileName,
+        mimeType = finalMime,
+        bytes = finalBytes,
+        base64Encoder = { finalNsData.base64EncodedStringWithOptions(0UL) },
+        forceImage = isImage,
+    )
+}
+
 private class IosDocumentPickerDelegate(
     private val isImagePick: Boolean,
     private val getLocale: () -> String,
-    private val onPicked: (ContextAttachment) -> Unit,
+    private val onPicked: (List<ContextAttachment>) -> Unit,
     private val onError: (String) -> Unit,
     private val onComplete: () -> Unit,
 ) : NSObject(), UIDocumentPickerDelegateProtocol {
@@ -618,91 +790,25 @@ private class IosDocumentPickerDelegate(
         didPickDocumentsAtURLs: List<*>,
     ) {
         try {
-            val url = didPickDocumentsAtURLs.firstOrNull() as? NSURL ?: return
+            val urls = didPickDocumentsAtURLs.mapNotNull { it as? NSURL }
+            if (urls.isEmpty()) return
             val locale = getLocale()
-            val secured = url.startAccessingSecurityScopedResource()
-            val nsData = try {
-                NSData.dataWithContentsOfURL(url)
-            } finally {
-                if (secured) {
-                    url.stopAccessingSecurityScopedResource()
-                }
-            }
-            if (nsData == null || nsData.length == 0UL) {
-                onError(skeinString(locale, SkeinStr.composer_attachment_read_failed))
-                return
-            }
-            val fileName = url.lastPathComponent ?: if (isImagePick) "image" else "attachment"
-            val ext = if (fileName.contains('.')) fileName.substringAfterLast('.', "").lowercase() else ""
-            val mimeType = if (ext.isNotEmpty()) {
-                UTType.typeWithFilenameExtension(ext)?.preferredMIMEType
-            } else {
-                null
-            }
-            val likelyImage = isImagePick ||
-                mimeType?.startsWith("image/", ignoreCase = true) == true ||
-                ext in IMAGE_INPUT_EXTENSIONS
-            if (nsData.length > ATTACHMENT_MAX_BYTES.toULong() && !likelyImage) {
-                onError(skeinString(locale, SkeinStr.composer_attachment_too_large, ATTACHMENT_MAX_MB))
-                return
-            }
-
-            var finalNsData: NSData = nsData
-            var finalBytes: ByteArray = if (nsData.length <= ATTACHMENT_MAX_BYTES.toULong()) {
-                nsData.toByteArray()
-            } else {
-                ByteArray(0)
-            }
-            var finalMime: String? = mimeType
-            val isImage = likelyImage || isImageAttachmentCandidate(fileName, mimeType, finalBytes, forceImage = isImagePick)
-
-            if (isImage) {
-                val detectedMime = detectSupportedImageMime(finalBytes)
-                val needsTranscode = detectedMime == null ||
-                    nsData.length > IMAGE_REENCODE_THRESHOLD_BYTES.toULong()
-                if (needsTranscode) {
-                    val decoded = UIImage.imageWithData(nsData)
-                    if (decoded == null) {
-                        onError(skeinString(locale, SkeinStr.composer_attachment_read_failed))
-                        return
-                    }
-                    val encoded = UIImageJPEGRepresentation(decoded, 0.88)?.let { candidate ->
-                        if (candidate.length > IMAGE_REENCODE_THRESHOLD_BYTES.toULong()) {
-                            UIImageJPEGRepresentation(decoded, 0.75) ?: candidate
-                        } else {
-                            candidate
+            val picked = ArrayList<ContextAttachment>(urls.size)
+            var firstError: String? = null
+            for (url in urls) {
+                readIosAttachmentFromUrl(url = url, isImagePick = isImagePick)
+                    .onSuccess { picked.add(it) }
+                    .onFailure { err ->
+                        if (firstError == null) {
+                            firstError = formatIosAttachmentError(locale, err)
                         }
                     }
-                    if (encoded == null || encoded.length == 0UL) {
-                        onError(skeinString(locale, SkeinStr.composer_attachment_read_failed))
-                        return
-                    }
-                    if (encoded.length > ATTACHMENT_MAX_BYTES.toULong()) {
-                        onError(skeinString(locale, SkeinStr.composer_attachment_too_large, ATTACHMENT_MAX_MB))
-                        return
-                    }
-                    finalNsData = encoded
-                    finalBytes = encoded.toByteArray()
-                    finalMime = "image/jpeg"
-                } else {
-                    finalMime = detectedMime
-                }
             }
-
-            val result = buildUploadedContextAttachment(
-                fileName = fileName,
-                mimeType = finalMime,
-                bytes = finalBytes,
-                base64Encoder = { finalNsData.base64EncodedStringWithOptions(0UL) },
-                forceImage = isImage,
-            )
-            result.onSuccess(onPicked).onFailure { err ->
-                val msg = if (err is AttachmentTooLargeException) {
-                    skeinString(locale, SkeinStr.composer_attachment_too_large, err.maxMb)
-                } else {
-                    skeinString(locale, SkeinStr.composer_attachment_read_failed)
-                }
-                onError(msg)
+            if (picked.isNotEmpty()) {
+                onPicked(picked)
+            }
+            if (firstError != null) {
+                onError(firstError)
             }
         } finally {
             onComplete()
@@ -716,7 +822,7 @@ private class IosDocumentPickerDelegate(
 
 @Composable
 actual fun rememberPlatformAttachmentPicker(
-    onPicked: (ContextAttachment) -> Unit,
+    onPicked: (List<ContextAttachment>) -> Unit,
     onError: (String) -> Unit,
 ): PlatformAttachmentPicker {
     val locale = LocalSkeinLocale.current
@@ -746,7 +852,7 @@ actual fun rememberPlatformAttachmentPicker(
                     forOpeningContentTypes = contentTypes,
                     asCopy = true,
                 ).apply {
-                    allowsMultipleSelection = false
+                    allowsMultipleSelection = true
                     this.delegate = delegate
                 }
                 presenter.presentViewController(picker, animated = true, completion = null)
@@ -769,6 +875,43 @@ actual fun rememberPlatformAttachmentPicker(
     }
 
     return holder
+}
+
+@Composable
+actual fun Modifier.platformImagePasteReceiver(
+    onPasteAttachments: (List<ContextAttachment>) -> Unit,
+    onError: (String) -> Unit,
+): Modifier {
+    val clipboard = rememberPlatformClipboard()
+    val locale = LocalSkeinLocale.current
+    val coroutineScope = rememberCoroutineScope()
+    val currentOnPasteAttachments by rememberUpdatedState(onPasteAttachments)
+    val currentOnError by rememberUpdatedState(onError)
+    val currentLocale by rememberUpdatedState(locale)
+
+    return this.onPreviewKeyEvent { keyEvent ->
+        val isCmdV = keyEvent.type == KeyEventType.KeyDown &&
+            keyEvent.key == Key.V &&
+            keyEvent.isMetaPressed &&
+            !keyEvent.isCtrlPressed &&
+            !keyEvent.isAltPressed &&
+            !keyEvent.isShiftPressed
+        if (!isCmdV) return@onPreviewKeyEvent false
+
+        val hasImages = runCatching { UIPasteboard.generalPasteboard.hasImages }.getOrDefault(false)
+        if (!hasImages) return@onPreviewKeyEvent false
+
+        coroutineScope.launch {
+            val result = clipboard.pasteAttachments(currentLocale)
+            if (result.attachments.isNotEmpty()) {
+                currentOnPasteAttachments(result.attachments)
+            }
+            if (result.errorMessage != null) {
+                currentOnError(result.errorMessage)
+            }
+        }
+        true
+    }
 }
 
 @OptIn(ExperimentalForeignApi::class)

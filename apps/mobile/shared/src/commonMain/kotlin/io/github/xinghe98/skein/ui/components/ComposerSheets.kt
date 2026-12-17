@@ -45,6 +45,7 @@ import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -191,6 +192,7 @@ fun ComposerAttachSheet(
     isDraftMode: Boolean,
     onUploadImage: () -> Unit,
     onUploadFile: () -> Unit,
+    onPasteClipboard: () -> Unit,
     onInsertAtMention: () -> Unit,
     onInsertSlashCommand: () -> Unit,
     onDismiss: () -> Unit,
@@ -200,6 +202,17 @@ fun ComposerAttachSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val quickActions = buildList {
+        add(
+            AttachQuickAction(
+                icon = Icons.Outlined.ContentPaste,
+                titleKey = SkeinStr.composer_paste_clipboard,
+                hintKey = SkeinStr.composer_paste_clipboard_hint,
+                onClick = {
+                    onDismiss()
+                    onPasteClipboard()
+                },
+            ),
+        )
         add(
             AttachQuickAction(
                 icon = Icons.Outlined.AlternateEmail,

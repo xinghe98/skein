@@ -1658,6 +1658,18 @@ func (msgs Messages) HostPhaseDisconnected() string {
 	return Catalog.Format(msgs.locale, "hostPhaseDisconnected", nil)
 }
 
+// CutLabel says "Cut"
+// in the language the app shows.
+func CutLabel() string {
+	return i18n.Say(func(l string) string { return In(l).CutLabel() })
+}
+
+// CutLabel says "Cut"
+// in the language of msgs.
+func (msgs Messages) CutLabel() string {
+	return Catalog.Format(msgs.locale, "cutLabel", nil)
+}
+
 // CopyLabel says "Copy"
 // in the language the app shows.
 func CopyLabel() string {
@@ -1668,6 +1680,18 @@ func CopyLabel() string {
 // in the language of msgs.
 func (msgs Messages) CopyLabel() string {
 	return Catalog.Format(msgs.locale, "copyLabel", nil)
+}
+
+// PasteLabel says "Paste"
+// in the language the app shows.
+func PasteLabel() string {
+	return i18n.Say(func(l string) string { return In(l).PasteLabel() })
+}
+
+// PasteLabel says "Paste"
+// in the language of msgs.
+func (msgs Messages) PasteLabel() string {
+	return Catalog.Format(msgs.locale, "pasteLabel", nil)
 }
 
 // SelectAllLabel says "Select All"
@@ -13264,6 +13288,18 @@ func (msgs Messages) ComposerAttachButton() string {
 	return Catalog.Format(msgs.locale, "composerAttachButton", nil)
 }
 
+// ComposerAttachImages says "Upload Images…"
+// in the language the app shows.
+func ComposerAttachImages() string {
+	return i18n.Say(func(l string) string { return In(l).ComposerAttachImages() })
+}
+
+// ComposerAttachImages says "Upload Images…"
+// in the language of msgs.
+func (msgs Messages) ComposerAttachImages() string {
+	return Catalog.Format(msgs.locale, "composerAttachImages", nil)
+}
+
 // ComposerAttachFiles says "Attach Files…"
 // in the language the app shows.
 func ComposerAttachFiles() string {
@@ -13360,6 +13396,18 @@ func (msgs Messages) ComposerAttachmentAddedToast(name string) string {
 	return Catalog.Format(msgs.locale, "composerAttachmentAddedToast", map[string]any{"name": name})
 }
 
+// ComposerAttachmentsAddedCountToast says "Attached {count} files"
+// in the language the app shows.
+func ComposerAttachmentsAddedCountToast(count int) string {
+	return i18n.Say(func(l string) string { return In(l).ComposerAttachmentsAddedCountToast(count) })
+}
+
+// ComposerAttachmentsAddedCountToast says "Attached {count} files"
+// in the language of msgs.
+func (msgs Messages) ComposerAttachmentsAddedCountToast(count int) string {
+	return Catalog.Format(msgs.locale, "composerAttachmentsAddedCountToast", map[string]any{"count": count})
+}
+
 // ComposerAttachmentTooLargeErr says "File {name} exceeds the 20 MB attachment limit."
 // in the language the app shows.
 func ComposerAttachmentTooLargeErr(name string) string {
@@ -13394,6 +13442,18 @@ func ComposerClipboardImagePastedToast() string {
 // in the language of msgs.
 func (msgs Messages) ComposerClipboardImagePastedToast() string {
 	return Catalog.Format(msgs.locale, "composerClipboardImagePastedToast", nil)
+}
+
+// ComposerClipboardImagesPastedCountToast says "Attached {count} clipboard images."
+// in the language the app shows.
+func ComposerClipboardImagesPastedCountToast(count int) string {
+	return i18n.Say(func(l string) string { return In(l).ComposerClipboardImagesPastedCountToast(count) })
+}
+
+// ComposerClipboardImagesPastedCountToast says "Attached {count} clipboard images."
+// in the language of msgs.
+func (msgs Messages) ComposerClipboardImagesPastedCountToast(count int) string {
+	return Catalog.Format(msgs.locale, "composerClipboardImagesPastedCountToast", map[string]any{"count": count})
 }
 
 // ComposerClipboardNoTableOrImageToast says "No image or table found in clipboard."

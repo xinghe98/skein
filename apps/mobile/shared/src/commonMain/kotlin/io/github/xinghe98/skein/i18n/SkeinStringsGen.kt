@@ -176,11 +176,14 @@ enum class SkeinStringKey(val id: String) {
     COMPOSER_ATTACHMENT_TOO_LARGE("composer_attachment_too_large"),
     COMPOSER_AUTOCOMPLETE_BADGE_ROLE("composer_autocomplete_badge_role"),
     COMPOSER_AUTOCOMPLETE_SECTION_ROLES("composer_autocomplete_section_roles"),
+    COMPOSER_CLIPBOARD_NO_IMAGE("composer_clipboard_no_image"),
     COMPOSER_CONTEXT_WINDOW_A11Y("composer_context_window_a11y"),
     COMPOSER_CONTEXT_WINDOW_LIMIT("composer_context_window_limit"),
     COMPOSER_CONTEXT_WINDOW_REMAINING("composer_context_window_remaining"),
     COMPOSER_CONTEXT_WINDOW_TITLE("composer_context_window_title"),
     COMPOSER_CONTEXT_WINDOW_USED("composer_context_window_used"),
+    COMPOSER_PASTE_CLIPBOARD("composer_paste_clipboard"),
+    COMPOSER_PASTE_CLIPBOARD_HINT("composer_paste_clipboard_hint"),
     COMPOSER_PLACEHOLDER_AUTO_STEER("composer_placeholder_auto_steer"),
     COMPOSER_PLACEHOLDER_INTERRUPT_SEND("composer_placeholder_interrupt_send"),
     COMPOSER_PLACEHOLDER_QUEUE("composer_placeholder_queue"),
@@ -1272,11 +1275,14 @@ object SkeinStr {
     const val composer_attachment_too_large: String = "composer_attachment_too_large"
     const val composer_autocomplete_badge_role: String = "composer_autocomplete_badge_role"
     const val composer_autocomplete_section_roles: String = "composer_autocomplete_section_roles"
+    const val composer_clipboard_no_image: String = "composer_clipboard_no_image"
     const val composer_context_window_a11y: String = "composer_context_window_a11y"
     const val composer_context_window_limit: String = "composer_context_window_limit"
     const val composer_context_window_remaining: String = "composer_context_window_remaining"
     const val composer_context_window_title: String = "composer_context_window_title"
     const val composer_context_window_used: String = "composer_context_window_used"
+    const val composer_paste_clipboard: String = "composer_paste_clipboard"
+    const val composer_paste_clipboard_hint: String = "composer_paste_clipboard_hint"
     const val composer_placeholder_auto_steer: String = "composer_placeholder_auto_steer"
     const val composer_placeholder_interrupt_send: String = "composer_placeholder_interrupt_send"
     const val composer_placeholder_queue: String = "composer_placeholder_queue"
@@ -2274,7 +2280,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1084) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1087) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2447,20 +2453,23 @@ object SkeinStringCatalog {
         put("composer_attachment_too_large", "File exceeds the %1\$d MB attachment limit.")
         put("composer_autocomplete_badge_role", "Role")
         put("composer_autocomplete_section_roles", "Roles")
+        put("composer_clipboard_no_image", "No image found in clipboard.")
         put("composer_context_window_a11y", "Context window %1\$s, %2\$s of %3\$s tokens")
         put("composer_context_window_limit", "Limit %1\$s")
         put("composer_context_window_remaining", "Free %1\$s")
         put("composer_context_window_title", "Context window")
         put("composer_context_window_used", "Used %1\$s")
+        put("composer_paste_clipboard", "Paste Image from Clipboard")
+        put("composer_paste_clipboard_hint", "Attach copied images or screenshots directly")
         put("composer_placeholder_auto_steer", "Send message (auto-steers after this turn)…")
         put("composer_placeholder_interrupt_send", "Interrupt active turn and send now…")
         put("composer_placeholder_queue", "Queue follow-up prompt after this turn…")
         put("composer_slash_commands", "Slash commands")
         put("composer_slash_commands_hint", "Insert a session slash command")
         put("composer_upload_file", "Upload File")
-        put("composer_upload_file_hint", "Attach a local document or code file")
+        put("composer_upload_file_hint", "Attach one or more local files")
         put("composer_upload_image", "Upload Image")
-        put("composer_upload_image_hint", "Choose from photo library")
+        put("composer_upload_image_hint", "Choose one or more photos")
         put("diff_add_annotation", "Add inline note")
         put("diff_annotation_placeholder", "Write review note for this line…")
         put("diff_annotation_title", "Inline Note · L%1\$d")
@@ -3361,7 +3370,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1084) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1087) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -3534,20 +3543,23 @@ object SkeinStringCatalog {
         put("composer_attachment_too_large", "文件超过 %1\$d MB 附件大小限制。")
         put("composer_autocomplete_badge_role", "角色")
         put("composer_autocomplete_section_roles", "角色")
+        put("composer_clipboard_no_image", "剪贴板中未检测到图片。")
         put("composer_context_window_a11y", "上下文窗口 %1\$s，已用 %2\$s / %3\$s")
         put("composer_context_window_limit", "上限 %1\$s")
         put("composer_context_window_remaining", "剩余 %1\$s")
         put("composer_context_window_title", "上下文窗口")
         put("composer_context_window_used", "已用 %1\$s")
+        put("composer_paste_clipboard", "粘贴剪贴板图片")
+        put("composer_paste_clipboard_hint", "直接上传剪贴板中的图片或截图")
         put("composer_placeholder_auto_steer", "直接发送，本轮结束后自动引导…")
         put("composer_placeholder_interrupt_send", "打断当前轮次并立即发送…")
         put("composer_placeholder_queue", "排队，本轮结束后自动发送…")
         put("composer_slash_commands", "斜杠命令")
         put("composer_slash_commands_hint", "插入会话斜杠命令")
         put("composer_upload_file", "上传文件")
-        put("composer_upload_file_hint", "选择本地文档或代码文件")
+        put("composer_upload_file_hint", "选择一个或多个本地文档或代码文件")
         put("composer_upload_image", "上传图片")
-        put("composer_upload_image_hint", "从相册选择图片")
+        put("composer_upload_image_hint", "从相册选择一张或多张图片")
         put("diff_add_annotation", "添加行内批注")
         put("diff_annotation_placeholder", "输入针对该行的审阅批注…")
         put("diff_annotation_title", "行内批注 · L%1\$d")

@@ -45,6 +45,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.CallMade
@@ -152,7 +154,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -160,12 +161,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.bridge.LocalPresenterRules
+import io.github.xinghe98.skein.i18n.LocalSkeinLocale
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.IsoTimeParser
 import io.github.xinghe98.skein.platform.currentEpochMillis
 import io.github.xinghe98.skein.platform.isImageContextAttachment
+import io.github.xinghe98.skein.platform.mergeComposerUploadedAttachments
 import io.github.xinghe98.skein.platform.partitionUserBubbleAttachments
+import io.github.xinghe98.skein.platform.platformImagePasteReceiver
 import io.github.xinghe98.skein.platform.rememberPlatformAttachmentPicker
 import io.github.xinghe98.skein.platform.rememberPlatformClipboard
 import io.github.xinghe98.skein.platform.rememberPlatformFileSharer
@@ -222,7 +226,7 @@ import io.github.xinghe98.skein.ui.components.MarkdownLinkContext
 import io.github.xinghe98.skein.ui.components.MarkdownLinkTarget
 import io.github.xinghe98.skein.ui.components.MarkdownText
 import io.github.xinghe98.skein.ui.components.MentionAttachmentPill
-import io.github.xinghe98.skein.ui.components.MentionHighlightVisualTransformation
+import io.github.xinghe98.skein.ui.components.MentionHighlightOutputTransformation
 import io.github.xinghe98.skein.ui.components.MentionLookup
 import io.github.xinghe98.skein.ui.components.MentionSpanKind
 import io.github.xinghe98.skein.ui.components.ModelEffortHarnessSheet
@@ -2633,16 +2637,25 @@ fun ThreadWorkspaceScreen(
     }
     var attachmentError by remember(session?.id ?: "draft") { mutableStateOf<String?>(null) }
     var dismissedAutocompleteText by remember { mutableStateOf<String?>(null) }
+    val clipboard = rememberPlatformClipboard()
+    val currentLocale = LocalSkeinLocale.current
+
+    fun appendPickedAttachments(pickedList: List<ContextAttachment>) {
+        if (pickedList.isEmpty()) return
+        val merged = mergeComposerUploadedAttachments(
+            existing = composerAttachments.toList(),
+            incoming = pickedList,
+        )
+        composerAttachments.clear()
+        composerAttachments.addAll(merged)
+        attachmentError = null
+        if (isDraftMode) {
+            actions.onUpdateDraftSession { d -> d.copy(attachments = composerAttachments.toList()) }
+        }
+    }
+
     val attachmentPicker = rememberPlatformAttachmentPicker(
-        onPicked = { picked ->
-            attachmentError = null
-            if (composerAttachments.none { it.path == picked.path && it.content == picked.content }) {
-                composerAttachments.add(picked)
-                if (isDraftMode) {
-                    actions.onUpdateDraftSession { d -> d.copy(attachments = composerAttachments.toList()) }
-                }
-            }
-        },
+        onPicked = { picked -> appendPickedAttachments(picked) },
         onError = { message ->
             attachmentError = message
         },
@@ -3679,6 +3692,8 @@ fun ThreadWorkspaceScreen(
                                     },
                                     onRemoveAttachment = { att -> composerAttachments.remove(att) },
                                     onDismissAttachmentError = { attachmentError = null },
+                                    onPasteAttachments = ::appendPickedAttachments,
+                                    onAttachmentError = { message -> attachmentError = message },
                                     onOpenAttachSheet = {
                                         focusManager.clearFocus()
                                         activeSheet = ActiveComposerSheet.ATTACH
@@ -3877,6 +3892,8 @@ fun ThreadWorkspaceScreen(
                     actions.onUpdateDraftSession { d -> d.copy(attachments = composerAttachments.toList()) }
                 },
                 onDismissAttachmentError = { attachmentError = null },
+                onPasteAttachments = ::appendPickedAttachments,
+                onAttachmentError = { message -> attachmentError = message },
                 onOpenAttachSheet = {
                     focusManager.clearFocus()
                     activeSheet = ActiveComposerSheet.ATTACH
@@ -3957,6 +3974,21 @@ fun ThreadWorkspaceScreen(
                 isDraftMode = isDraftMode,
                 onUploadImage = { attachmentPicker.launchImagePicker() },
                 onUploadFile = { attachmentPicker.launchFilePicker() },
+                onPasteClipboard = {
+                    coroutineScope.launch {
+                        val res = clipboard.pasteAttachments(currentLocale)
+                        if (res.attachments.isNotEmpty()) {
+                            appendPickedAttachments(res.attachments)
+                            if (res.errorMessage != null) {
+                                attachmentError = res.errorMessage
+                            }
+                        } else if (res.errorMessage != null) {
+                            attachmentError = res.errorMessage
+                        } else {
+                            attachmentError = skeinString(currentLocale, SkeinStr.composer_clipboard_no_image)
+                        }
+                    }
+                },
                 onInsertAtMention = {
                     if (resolvedHostId.isNotBlank() && currentWorktreeId.isNotBlank()) {
                         actions.onRefreshWorktreeFiles(resolvedHostId, currentWorktreeId, "")
@@ -6717,6 +6749,8 @@ private fun DraftWorkspaceContent(
     onAddSessionAttachment: (Session) -> Unit,
     onRemoveAttachment: (ContextAttachment) -> Unit,
     onDismissAttachmentError: () -> Unit,
+    onPasteAttachments: (List<ContextAttachment>) -> Unit = {},
+    onAttachmentError: (String) -> Unit = {},
     onOpenAttachSheet: () -> Unit,
     onSubmitDraft: () -> Unit,
     onOpenProjectModal: () -> Unit,
@@ -7036,6 +7070,8 @@ private fun DraftWorkspaceContent(
                 onValueChange = onValueChange,
                 onRemoveAttachment = onRemoveAttachment,
                 onDismissAttachmentError = onDismissAttachmentError,
+                onPasteAttachments = onPasteAttachments,
+                onAttachmentError = onAttachmentError,
                 onOpenAttachSheet = onOpenAttachSheet,
                 onSendOrSteer = onSubmitDraft,
                 onQueueTurn = {},
@@ -7171,6 +7207,8 @@ private fun ExplicitFourVerbComposer(
     onOpenWhereSheet: () -> Unit,
     onOpenModelSheet: () -> Unit,
     onInterruptAndSend: () -> Unit = onSendOrSteer,
+    onPasteAttachments: (List<ContextAttachment>) -> Unit = {},
+    onAttachmentError: (String) -> Unit = {},
     contextUsage: ContextWindowUsage? = null,
     isGitProject: Boolean = true,
     isMovingWorktree: Boolean = false,
@@ -7518,7 +7556,67 @@ private fun ExplicitFourVerbComposer(
                 }
 
                 // Native composer input (16.sp / 22.sp, native OS system sans)
+                // Uses BasicTextField(state = ...) so Android contentReceiver (IME clipboard
+                // images, long-press paste, drag-and-drop) and hardware keyboard Ctrl/Cmd+V work directly.
                 val inputTextStyle = SkeinChatTypography.composerInput
+                val textFieldState = remember {
+                    TextFieldState(
+                        initialText = value.text,
+                        initialSelection = value.selection,
+                    )
+                }
+                val currentValue by rememberUpdatedState(value)
+                val currentOnValueChange by rememberUpdatedState(onValueChange)
+                var lastEmitted by remember { mutableStateOf<Pair<String, TextRange>?>(null) }
+
+                LaunchedEffect(textFieldState) {
+                    snapshotFlow {
+                        Triple(
+                            textFieldState.text.toString(),
+                            textFieldState.selection,
+                            textFieldState.composition,
+                        )
+                    }.collect { (text, selection, composition) ->
+                        val cur = currentValue
+                        if (text != cur.text || selection != cur.selection || composition != cur.composition) {
+                            lastEmitted = text to selection
+                            currentOnValueChange(
+                                TextFieldValue(
+                                    text = text,
+                                    selection = selection,
+                                    composition = composition,
+                                ),
+                            )
+                        }
+                    }
+                }
+
+                LaunchedEffect(value.text, value.selection) {
+                    val currentText = textFieldState.text.toString()
+                    val currentSel = textFieldState.selection
+                    if (lastEmitted == (value.text to value.selection)) {
+                        lastEmitted = null
+                        return@LaunchedEffect
+                    }
+                    if (value.text == currentText && value.selection == currentSel) {
+                        return@LaunchedEffect
+                    }
+                    val textChanged = value.text != currentText
+                    if (!textChanged && textFieldState.composition != null) {
+                        return@LaunchedEffect
+                    }
+                    lastEmitted = null
+                    textFieldState.edit {
+                        if (textChanged) {
+                            replace(0, length, value.text)
+                        }
+                        selection = TextRange(
+                            value.selection.start.coerceIn(0, length),
+                            value.selection.end.coerceIn(0, length),
+                        )
+                    }
+                }
+
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -7526,7 +7624,7 @@ private fun ExplicitFourVerbComposer(
                         .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 4.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    if (value.text.isEmpty()) {
+                    if (textFieldState.text.isEmpty()) {
                         Text(
                             text = placeholder,
                             color = colors.textMuted,
@@ -7536,7 +7634,7 @@ private fun ExplicitFourVerbComposer(
                         )
                     }
                     val composerSurfaceBg = SkeinTheme.composerBg
-                    val mentionVisualTransformation = remember(
+                    val mentionOutputTransformation = remember(
                         mentionLookup,
                         tokens.statusWorking,
                         colors.accent,
@@ -7544,9 +7642,9 @@ private fun ExplicitFourVerbComposer(
                         composerSurfaceBg,
                     ) {
                         if (mentionLookup.isEmpty) {
-                            VisualTransformation.None
+                            null
                         } else {
-                            MentionHighlightVisualTransformation(
+                            MentionHighlightOutputTransformation(
                                 lookup = mentionLookup,
                                 sessionColor = tokens.statusWorking,
                                 roleColor = colors.accent,
@@ -7556,16 +7654,19 @@ private fun ExplicitFourVerbComposer(
                         }
                     }
                     BasicTextField(
-                        value = value,
-                        onValueChange = onValueChange,
+                        state = textFieldState,
                         enabled = !isSubmittingDraft,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onFocusChanged { inputFocused = it.isFocused },
-                        maxLines = 6,
+                            .onFocusChanged { inputFocused = it.isFocused }
+                            .platformImagePasteReceiver(
+                                onPasteAttachments = onPasteAttachments,
+                                onError = onAttachmentError,
+                            ),
+                        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
                         textStyle = inputTextStyle.copy(color = colors.text),
                         cursorBrush = SolidColor(focusAccent),
-                        visualTransformation = mentionVisualTransformation,
+                        outputTransformation = mentionOutputTransformation,
                     )
                 }
 

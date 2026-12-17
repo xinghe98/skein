@@ -27,7 +27,7 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-const daemonVersion = "0.1.1-wave2"
+const daemonVersion = "0.1.2-wave2"
 
 type runOptions struct {
 	HomeDir      string

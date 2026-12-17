@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.input.OutputTransformation
+import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -851,6 +853,62 @@ class MentionHighlightVisualTransformation(
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is MentionHighlightVisualTransformation) return false
+        return lookup == other.lookup &&
+            sessionColor == other.sessionColor &&
+            roleColor == other.roleColor &&
+            fileColor == other.fileColor &&
+            surfaceBg == other.surfaceBg
+    }
+
+    override fun hashCode(): Int {
+        var result = lookup.hashCode()
+        result = 31 * result + sessionColor.hashCode()
+        result = 31 * result + roleColor.hashCode()
+        result = 31 * result + fileColor.hashCode()
+        result = 31 * result + surfaceBg.hashCode()
+        return result
+    }
+}
+
+/**
+ * Live composer [OutputTransformation] for `BasicTextField(state = ...)` that styles
+ * resolved `@` mention tokens while preserving text indices and IME composition.
+ */
+class MentionHighlightOutputTransformation(
+    private val lookup: MentionLookup,
+    private val sessionColor: Color,
+    private val roleColor: Color,
+    private val fileColor: Color,
+    private val surfaceBg: Color,
+) : OutputTransformation {
+
+    override fun TextFieldBuffer.transformOutput() {
+        val raw = asCharSequence().toString()
+        if (raw.isEmpty() || !raw.contains('@') || lookup.isEmpty) {
+            return
+        }
+        val spans = findMentionSpans(raw, lookup)
+        if (spans.isEmpty()) {
+            return
+        }
+        for (span in spans) {
+            addStyle(
+                mentionSpanStyle(
+                    kind = span.kind,
+                    sessionColor = sessionColor,
+                    roleColor = roleColor,
+                    fileColor = fileColor,
+                    surfaceBg = surfaceBg,
+                ),
+                span.start,
+                span.end,
+            )
+        }
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is MentionHighlightOutputTransformation) return false
         return lookup == other.lookup &&
             sessionColor == other.sessionColor &&
             roleColor == other.roleColor &&

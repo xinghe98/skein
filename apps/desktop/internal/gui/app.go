@@ -679,7 +679,8 @@ type App struct {
 	composerFileDragOver          *ui.Signal[bool]
 	composerAttachments           []protocol.ContextAttachment
 	composerAttachmentMeta        map[string]composerAttachmentInfo
-	attachStagingInFlight         bool
+	attachStagingCount            int
+	clipboardPasteReader          func() clipboardPastePayload
 	lastWorkspaceDefaultProjectID string
 
 	artifactsQuery    *ui.Signal[string]
@@ -6833,6 +6834,36 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 			return handled
 		}
 		return false
+	}
+
+	if ev.Kind == ui.InputKeyDown &&
+		isPrimaryPasteKeyEvent(ev.Key, ev.Mods) &&
+		!app.isComposerInputBlocked() &&
+		!app.timelineSearchOpen &&
+		!app.titleEditActive &&
+		!app.sidebarGroupMenuOpen.Peek() &&
+		!app.isNonModalTextFocused() &&
+		(!app.vimEnabled || (app.vim.PendingSeq() == "" && app.vim.PendingCount() == 0)) {
+		if app.tryDirectPasteAttachmentsIntoComposer() {
+			if !app.vimEnabled {
+				if app.vim.Context() != vim.CtxComposer || app.vim.Mode() != vim.ModeInsert {
+					app.enterComposerInsert("i")
+				} else if app.composerCtrl != nil {
+					app.composerCtrl.Focus()
+				}
+			} else {
+				if app.vim.Context() != vim.CtxComposer {
+					app.vim.SetContext(vim.CtxComposer)
+				}
+				if app.composerCtrl != nil {
+					app.composerCtrl.Focus()
+				}
+			}
+			app.notifyVim()
+			app.notifyComposer()
+			app.notifyOverlay()
+			return true
+		}
 	}
 
 	if app.vim.Mode() != vim.ModeNormal && app.vim.Mode() != vim.ModeVisual && app.vim.Mode() != vim.ModeOpPending {

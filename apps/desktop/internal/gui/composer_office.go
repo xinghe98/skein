@@ -31,6 +31,17 @@ type composerAttachmentInfo struct {
 	IsImage   bool
 }
 
+type clipboardPastePayload struct {
+	Files     []string
+	Images    [][]byte
+	HTML      string
+	PlainText string
+}
+
+func (app *App) isAttachStagingInFlight() bool {
+	return app != nil && app.attachStagingCount > 0
+}
+
 type pendingStagedAttachmentOutcome struct {
 	att  protocol.ContextAttachment
 	info composerAttachmentInfo
@@ -121,17 +132,28 @@ func (app *App) drainPendingOfficeResults() {
 	}
 
 	if batch.stagingDoneCount > 0 {
-		app.attachStagingInFlight = false
+		app.attachStagingCount -= batch.stagingDoneCount
+		if app.attachStagingCount < 0 {
+			app.attachStagingCount = 0
+		}
 		composerChanged = true
 	}
+	stagedAdded := 0
+	lastStagedName := ""
 	for _, st := range batch.stagedAttachments {
 		if st.err != "" {
 			app.showToastError(st.err)
 			continue
 		}
 		app.addComposerAttachment(st.att, st.info)
-		app.showToastSuccess(app.msgs().ComposerAttachmentAddedToast(st.info.BaseName))
+		stagedAdded++
+		lastStagedName = st.info.BaseName
 		composerChanged = true
+	}
+	if stagedAdded == 1 {
+		app.showToastSuccess(app.msgs().ComposerAttachmentAddedToast(lastStagedName))
+	} else if stagedAdded > 1 {
+		app.showToastSuccess(app.msgs().ComposerAttachmentsAddedCountToast(stagedAdded))
 	}
 
 	if batch.artifacts != nil {
@@ -259,6 +281,46 @@ func (app *App) drainPendingOfficeResults() {
 	}
 	if settingsChanged {
 		app.notifySettings()
+	}
+}
+
+func (app *App) allocateComposerAttachmentKey(candidate, content string) (string, bool) {
+	candidate = strings.TrimSpace(candidate)
+	if candidate == "" {
+		return "", false
+	}
+	used := make(map[string]protocol.ContextAttachment, len(app.composerAttachments))
+	for _, existing := range app.composerAttachments {
+		if k := strings.TrimSpace(existing.Path); k != "" {
+			used[k] = existing
+		}
+	}
+	if existing, exists := used[candidate]; !exists {
+		return candidate, false
+	} else if existing.Content == content {
+		return candidate, true
+	}
+
+	cleanSlash := strings.ReplaceAll(candidate, "\\", "/")
+	dir := ""
+	base := cleanSlash
+	if idx := strings.LastIndex(cleanSlash, "/"); idx >= 0 {
+		dir = cleanSlash[:idx+1]
+		base = cleanSlash[idx+1:]
+	}
+	ext := path.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	if stem == "" {
+		stem = base
+		ext = ""
+	}
+	for n := 2; ; n++ {
+		next := fmt.Sprintf("%s%s-%d%s", dir, stem, n, ext)
+		if existing, exists := used[next]; !exists {
+			return next, false
+		} else if existing.Content == content {
+			return next, true
+		}
 	}
 }
 
@@ -640,6 +702,8 @@ func (app *App) handleDroppedLocalFiles(files []string) {
 	}
 	hostID, projID, wtID, rootPath, isLocal := app.resolveWorkspaceScope()
 	m := app.msgs()
+	addedCount := 0
+	lastAddedName := ""
 
 	for _, rawPath := range files {
 		localPath := strings.TrimSpace(rawPath)
@@ -678,38 +742,48 @@ func (app *App) handleDroppedLocalFiles(files []string) {
 				}
 			}
 			dataURI := "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data)
-			app.addComposerAttachment(protocol.ContextAttachment{
-				Kind:    protocol.ContextAttachmentFile,
-				Path:    relKey,
-				Content: dataURI,
-			}, composerAttachmentInfo{
-				Key:       relKey,
-				BaseName:  base,
-				RelPath:   relKey,
-				Category:  protocol.ArtifactCategoryImage,
-				SizeBytes: int64(len(data)),
-				Summary:   formatHumanBytes(int64(len(data))),
-				IsImage:   true,
-			})
-			app.showToastSuccess(m.ComposerAttachmentAddedToast(base))
+			key, alreadyExact := app.allocateComposerAttachmentKey(relKey, dataURI)
+			chipBase := path.Base(strings.ReplaceAll(key, "\\", "/"))
+			if !alreadyExact {
+				app.addComposerAttachment(protocol.ContextAttachment{
+					Kind:    protocol.ContextAttachmentFile,
+					Path:    key,
+					Content: dataURI,
+				}, composerAttachmentInfo{
+					Key:       key,
+					BaseName:  chipBase,
+					RelPath:   key,
+					Category:  protocol.ArtifactCategoryImage,
+					SizeBytes: int64(len(data)),
+					Summary:   formatHumanBytes(int64(len(data))),
+					IsImage:   true,
+				})
+				addedCount++
+				lastAddedName = chipBase
+			}
 			continue
 		}
 
 		// Local file already inside active workspace root on local host -> reference directly.
 		if isLocal && rootPath != "" {
 			if stripped, ok := stripWorkspaceRootPrefix(cleanSlashPath(localPath), rootPath); ok && stripped != "" {
-				app.addComposerAttachment(protocol.ContextAttachment{
-					Kind: protocol.ContextAttachmentFile,
-					Path: stripped,
-				}, composerAttachmentInfo{
-					Key:       stripped,
-					BaseName:  base,
-					RelPath:   stripped,
-					Category:  category,
-					SizeBytes: info.Size(),
-					Summary:   formatHumanBytes(info.Size()),
-				})
-				app.showToastSuccess(m.ComposerAttachmentAddedToast(base))
+				key, alreadyExact := app.allocateComposerAttachmentKey(stripped, "")
+				chipBase := path.Base(strings.ReplaceAll(key, "\\", "/"))
+				if !alreadyExact {
+					app.addComposerAttachment(protocol.ContextAttachment{
+						Kind: protocol.ContextAttachmentFile,
+						Path: key,
+					}, composerAttachmentInfo{
+						Key:       key,
+						BaseName:  chipBase,
+						RelPath:   key,
+						Category:  category,
+						SizeBytes: info.Size(),
+						Summary:   formatHumanBytes(info.Size()),
+					})
+					addedCount++
+					lastAddedName = chipBase
+				}
 				continue
 			}
 		}
@@ -723,7 +797,7 @@ func (app *App) handleDroppedLocalFiles(files []string) {
 			}
 			resolvedHost := app.resolvePoolHostID(hostID)
 			b64 := base64.StdEncoding.EncodeToString(data)
-			app.attachStagingInFlight = true
+			app.attachStagingCount++
 			app.notifyComposer()
 			app.bgWG.Add(1)
 			go func(fName, fMime, fB64 string, fSize int64, fCat string) {
@@ -777,18 +851,29 @@ func (app *App) handleDroppedLocalFiles(files []string) {
 
 		// Offline / headless fallback without live pool: attach directly with metadata.
 		cleanRel := cleanSlashPath(localPath)
-		app.addComposerAttachment(protocol.ContextAttachment{
-			Kind: protocol.ContextAttachmentFile,
-			Path: cleanRel,
-		}, composerAttachmentInfo{
-			Key:       cleanRel,
-			BaseName:  base,
-			RelPath:   cleanRel,
-			Category:  category,
-			SizeBytes: info.Size(),
-			Summary:   formatHumanBytes(info.Size()),
-		})
-		app.showToastSuccess(m.ComposerAttachmentAddedToast(base))
+		key, alreadyExact := app.allocateComposerAttachmentKey(cleanRel, "")
+		chipBase := path.Base(strings.ReplaceAll(key, "\\", "/"))
+		if !alreadyExact {
+			app.addComposerAttachment(protocol.ContextAttachment{
+				Kind: protocol.ContextAttachmentFile,
+				Path: key,
+			}, composerAttachmentInfo{
+				Key:       key,
+				BaseName:  chipBase,
+				RelPath:   key,
+				Category:  category,
+				SizeBytes: info.Size(),
+				Summary:   formatHumanBytes(info.Size()),
+			})
+			addedCount++
+			lastAddedName = chipBase
+		}
+	}
+
+	if addedCount == 1 {
+		app.showToastSuccess(m.ComposerAttachmentAddedToast(lastAddedName))
+	} else if addedCount > 1 {
+		app.showToastSuccess(m.ComposerAttachmentsAddedCountToast(addedCount))
 	}
 }
 
@@ -801,12 +886,28 @@ func isMultimodalImageExt(filePath string) bool {
 	}
 }
 
+func (app *App) openComposerImagePicker() {
+	m := app.msgs()
+	app.openComposerPickerWithOptions(m.ComposerAttachImages(), []mygo.FileFilter{
+		{
+			Name:       m.ArtifactsFilterImages(),
+			Extensions: []string{"png", "jpg", "jpeg", "webp", "gif"},
+			MIMETypes:  []string{"image/png", "image/jpeg", "image/webp", "image/gif"},
+		},
+	})
+}
+
 func (app *App) openComposerFilePicker() {
+	app.openComposerPickerWithOptions(app.msgs().ComposerAttachFiles(), nil)
+}
+
+func (app *App) openComposerPickerWithOptions(title string, filters []mygo.FileFilter) {
 	app.closeAttachMenu()
 	_, _, _, rootPath, isLocal := app.resolveWorkspaceScope()
 	opts := mygo.OpenDialogOptions{
 		Parent:   app.window(),
-		Title:    app.msgs().ComposerAttachFiles(),
+		Title:    title,
+		Filters:  filters,
 		Multiple: true,
 	}
 	if isLocal && rootPath != "" {
@@ -842,17 +943,108 @@ func (app *App) openComposerFilePicker() {
 	}()
 }
 
-// pasteClipboardDataIntoComposer converts clipboard PNG image, HTML table, or
-// Excel/WPS TSV data into a composer attachment or Markdown table snippet.
-func (app *App) pasteClipboardDataIntoComposer(pngBytes []byte, htmlText, plainText string) bool {
-	m := app.msgs()
-	if len(pngBytes) > 0 {
-		if len(pngBytes) > composerMaxAttachmentBytes {
-			app.showToastError(m.ComposerAttachmentTooLargeErr("clipboard.png"))
-			return false
+func filterRegularLocalFiles(paths []string) []string {
+	if len(paths) == 0 {
+		return nil
+	}
+	var out []string
+	for _, raw := range paths {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
 		}
-		name := fmt.Sprintf("screenshot-%s.png", app.clockNow().Format("150405"))
-		dataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+		info, err := os.Stat(p)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func filterNonEmptyBlobs(blobs [][]byte) [][]byte {
+	if len(blobs) == 0 {
+		return nil
+	}
+	var out [][]byte
+	for _, b := range blobs {
+		if len(b) > 0 {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+func (app *App) readClipboardPastePayload(includeText bool) clipboardPastePayload {
+	if app == nil {
+		return clipboardPastePayload{}
+	}
+	if app.clipboardPasteReader != nil {
+		p := app.clipboardPasteReader()
+		if !includeText {
+			p.PlainText = ""
+		}
+		return p
+	}
+	var out clipboardPastePayload
+	app.uiCtxMu.Lock()
+	c := app.uiCtx
+	app.uiCtxMu.Unlock()
+	if c != nil {
+		cb := c.Clipboard()
+		if data := cb.Data(transfer.FileList, transfer.URIList); len(data.Formats()) > 0 {
+			if files, err := data.Files(); err == nil && len(files) > 0 {
+				out.Files = files
+			}
+		}
+		if data := cb.Data(transfer.PNG); len(data.Formats()) > 0 {
+			for _, item := range data.Items() {
+				if raw, err := item.Read(transfer.PNG); err == nil && len(raw) > 0 {
+					out.Images = append(out.Images, raw)
+				}
+			}
+			if len(out.Images) == 0 {
+				if raw, err := data.Read(transfer.PNG); err == nil && len(raw) > 0 {
+					out.Images = append(out.Images, raw)
+				}
+			}
+		}
+		if data := cb.Data(transfer.HTML); len(data.Formats()) > 0 {
+			if raw, err := data.Read(transfer.HTML); err == nil && len(raw) > 0 {
+				out.HTML = string(raw)
+			}
+		}
+		if includeText {
+			out.PlainText = cb.Text()
+		}
+	}
+	if includeText && out.PlainText == "" && app.fallbackClipboard != "" {
+		out.PlainText = app.fallbackClipboard
+	}
+	return out
+}
+
+func (app *App) attachClipboardImages(images [][]byte) int {
+	if app == nil || len(images) == 0 {
+		return 0
+	}
+	m := app.msgs()
+	stamp := app.clockNow().Format("150405")
+	attached := 0
+	for _, raw := range images {
+		if len(raw) == 0 {
+			continue
+		}
+		if len(raw) > composerMaxAttachmentBytes {
+			app.showToastError(m.ComposerAttachmentTooLargeErr("clipboard.png"))
+			continue
+		}
+		candidate := fmt.Sprintf("screenshot-%s.png", stamp)
+		dataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(raw)
+		name, alreadyExact := app.allocateComposerAttachmentKey(candidate, dataURI)
+		if alreadyExact {
+			continue
+		}
 		app.addComposerAttachment(protocol.ContextAttachment{
 			Kind:    protocol.ContextAttachmentFile,
 			Path:    name,
@@ -862,12 +1054,54 @@ func (app *App) pasteClipboardDataIntoComposer(pngBytes []byte, htmlText, plainT
 			BaseName:  name,
 			RelPath:   name,
 			Category:  protocol.ArtifactCategoryImage,
-			SizeBytes: int64(len(pngBytes)),
-			Summary:   formatHumanBytes(int64(len(pngBytes))),
+			SizeBytes: int64(len(raw)),
+			Summary:   formatHumanBytes(int64(len(raw))),
 			IsImage:   true,
 		})
+		attached++
+	}
+	if attached == 1 {
 		app.showToastSuccess(m.ComposerClipboardImagePastedToast())
+	} else if attached > 1 {
+		app.showToastSuccess(m.ComposerClipboardImagesPastedCountToast(attached))
+	}
+	return attached
+}
+
+// tryDirectPasteAttachmentsIntoComposer inspects the clipboard on Ctrl+V / Cmd+V
+// or right-click Paste and directly attaches copied files or bitmap image(s)
+// (converting Excel/WPS HTML tables to Markdown instead of blurry preview bitmaps).
+// Returns false silently when the clipboard only carries plain text so native
+// editor text paste proceeds untouched.
+func (app *App) tryDirectPasteAttachmentsIntoComposer() bool {
+	if app == nil || app.isComposerInputBlocked() || !app.hasAvailableComposerWorkspace() {
+		return false
+	}
+	payload := app.readClipboardPastePayload(false)
+	if regularFiles := filterRegularLocalFiles(payload.Files); len(regularFiles) > 0 {
+		app.handleDroppedLocalFiles(regularFiles)
 		return true
+	}
+	if images := filterNonEmptyBlobs(payload.Images); len(images) > 0 {
+		if strings.TrimSpace(payload.HTML) != "" {
+			if mdTable, ok := protocol.HTMLTableToMarkdown(payload.HTML); ok {
+				app.insertTextIntoComposer(mdTable + "\n")
+				app.showToastSuccess(app.msgs().ComposerClipboardTablePastedToast())
+				return true
+			}
+		}
+		app.attachClipboardImages(images)
+		return true
+	}
+	return false
+}
+
+// pasteClipboardDataIntoComposer converts clipboard PNG image, HTML table, or
+// Excel/WPS TSV data into a composer attachment or Markdown table snippet.
+func (app *App) pasteClipboardDataIntoComposer(pngBytes []byte, htmlText, plainText string) bool {
+	m := app.msgs()
+	if len(pngBytes) > 0 {
+		return app.attachClipboardImages([][]byte{pngBytes}) > 0
 	}
 
 	if strings.TrimSpace(htmlText) != "" {
@@ -892,34 +1126,23 @@ func (app *App) pasteClipboardDataIntoComposer(pngBytes []byte, htmlText, plainT
 
 func (app *App) pasteOfficeClipboardIntoComposer() {
 	app.closeAttachMenu()
-	app.uiCtxMu.Lock()
-	c := app.uiCtx
-	app.uiCtxMu.Unlock()
-
-	var pngBytes []byte
-	var htmlText string
-	var plainText string
-
-	if c != nil {
-		cb := c.Clipboard()
-		if data := cb.Data(transfer.PNG); len(data.Formats()) > 0 {
-			if raw, err := data.Read(transfer.PNG); err == nil && len(raw) > 0 {
-				pngBytes = raw
+	payload := app.readClipboardPastePayload(true)
+	if regularFiles := filterRegularLocalFiles(payload.Files); len(regularFiles) > 0 {
+		app.handleDroppedLocalFiles(regularFiles)
+		return
+	}
+	if images := filterNonEmptyBlobs(payload.Images); len(images) > 0 {
+		if strings.TrimSpace(payload.HTML) != "" {
+			if mdTable, ok := protocol.HTMLTableToMarkdown(payload.HTML); ok {
+				app.insertTextIntoComposer(mdTable + "\n")
+				app.showToastSuccess(app.msgs().ComposerClipboardTablePastedToast())
+				return
 			}
 		}
-		if len(pngBytes) == 0 {
-			if data := cb.Data(transfer.HTML); len(data.Formats()) > 0 {
-				if raw, err := data.Read(transfer.HTML); err == nil && len(raw) > 0 {
-					htmlText = string(raw)
-				}
-			}
-		}
-		plainText = cb.Text()
+		app.attachClipboardImages(images)
+		return
 	}
-	if plainText == "" && app.fallbackClipboard != "" {
-		plainText = app.fallbackClipboard
-	}
-	app.pasteClipboardDataIntoComposer(pngBytes, htmlText, plainText)
+	app.pasteClipboardDataIntoComposer(nil, payload.HTML, payload.PlainText)
 }
 
 func (app *App) insertTextIntoComposer(snippet string) {
@@ -1038,7 +1261,7 @@ func (app *App) renderComposerDropBanner() {
 func (app *App) renderComposerAttachmentChips() {
 	ui.Show(func() bool {
 		app.composerRev.Get()
-		return len(app.composerAttachments) > 0 || app.attachStagingInFlight
+		return len(app.composerAttachments) > 0 || app.isAttachStagingInFlight()
 	}, func() {
 		ui.Dynamic(func() {
 			app.composerRev.Get()
@@ -1062,7 +1285,7 @@ func (app *App) renderComposerAttachmentChips() {
 						if info.Summary != "" {
 							tip += " · " + info.Summary
 						}
-						ui.Row().Key(fmt.Sprintf("composer-att-chip-%d-%s", i, baseName)).
+						ui.Row().Key(fmt.Sprintf("composer-att-chip-%d-%s", i, key)).
 							Tooltip(tip).
 							Style(
 								s.Align(s.Center),
@@ -1091,7 +1314,7 @@ func (app *App) renderComposerAttachmentChips() {
 									s.MinWidth(0),
 									s.TextColor(s.Palette.Text),
 								).TruncateMiddle()
-								rmBtn := ui.ButtonBase().Key(fmt.Sprintf("composer-att-rm-%d", i)).
+								rmBtn := ui.ButtonBase().Key(fmt.Sprintf("composer-att-rm-%d-%s", i, key)).
 									Role(ui.RoleButton).
 									Label(m.ComposerAttachmentRemove(baseName)).
 									KeepFocus().
@@ -1110,7 +1333,7 @@ func (app *App) renderComposerAttachmentChips() {
 								})
 							})
 					}
-					if app.attachStagingInFlight {
+					if app.isAttachStagingInFlight() {
 						ui.Text(m.ComposerAttachmentStaging()).Key("composer-att-staging").
 							Role(ui.RoleStatus).
 							Style(
@@ -1222,6 +1445,12 @@ func (app *App) renderComposerAttachButtonAndMenu() {
 				row.OnClick(onClick)
 			}
 
+			renderItem("attach-menu-images", "▣", func() string {
+				app.themeRev.Get()
+				return app.msgs().ComposerAttachImages()
+			}, func() {
+				app.openComposerImagePicker()
+			})
 			renderItem("attach-menu-files", "⊕", func() string {
 				app.themeRev.Get()
 				return app.msgs().ComposerAttachFiles()
