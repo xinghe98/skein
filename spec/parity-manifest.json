@@ -34,6 +34,7 @@
       "internal/client/live_status.go",
       "internal/client/context_usage.go",
       "internal/client/draft.go",
+      "internal/client/active_subagents.go",
       "pkg/protocol/usage.go",
       "pkg/protocol/pricing.go",
       "pkg/protocol/pricing_catalog.go",
@@ -800,6 +801,43 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionsScreen.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ComposerDraftParityTest.kt"
+      ]
+    },
+    {
+      "id": "active_subagents_pinned_tray_and_rollup",
+      "summary": "Pinned collapsible ActiveSubagents telescoping tray above the composer (showing animated subagent/approval indicator, running harness logos, deduplicated active count/title, live peer/child activity detail, and Inspect/Review/Locate actions), live ephemeral child session inspection with 1-click return to parent (banner + header pill on Desktop; smart Back + parent pill on Mobile), ColleagueLedgerDrawer Inspect CTA, and parent-level Working/Needs-You status rollup across sidebar, attention buckets, and Live Activity while keeping single-session Composer Send/Steer/Stop strictly accurate",
+      "shared_go": [
+        "internal/client/active_subagents.go",
+        "internal/client/active_subagents_test.go",
+        "internal/client/sidebar_group.go",
+        "internal/client/presenter.go"
+      ],
+      "desktop": [
+        "apps/desktop/internal/gui/timeline_subagent_tray.go",
+        "apps/desktop/internal/gui/active_subagent_tray_test.go",
+        "apps/desktop/internal/gui/app.go",
+        "apps/desktop/internal/gui/pool_bridge.go",
+        "apps/desktop/internal/gui/timeline.go",
+        "apps/desktop/internal/gui/timeline_subagent.go",
+        "apps/desktop/internal/gui/sidebar.go",
+        "apps/desktop/internal/gui/sidebar_group_popover.go",
+        "apps/desktop/locales/en-US.json",
+        "apps/desktop/locales/zh-CN.json"
+      ],
+      "mobile": [
+        "locales/mobile/en-US.json",
+        "locales/mobile/zh-CN.json",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/ActiveSubagentsFallback.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/SidebarGroupingFallback.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/bridge/LocalPresenterRules.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinAppViewModel.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/TelescopingTrays.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/SubagentCollabCards.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/ActivitySummaryCard.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionsScreen.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ActiveSubagentsParityTest.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/SidebarGroupingTest.kt"
       ]
     }
   ],

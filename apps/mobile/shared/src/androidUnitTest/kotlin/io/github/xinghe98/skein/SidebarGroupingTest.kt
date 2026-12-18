@@ -1517,17 +1517,19 @@ class SidebarGroupingTest {
         assertEquals(listOf("s-c2"), codexGroup.sessionIds)
         assertEquals(listOf("s-detached-child", "s-p2", "s-p1", "s-c1", "s-orphan-child"), agyGroup.sessionIds)
 
-        // 4. STATUS: s-c2 (running) stays in status:working; s-c1 (idle) nests under s-p1 in status:settled.
+        // 4. STATUS: s-c2 (running) rolls parent s-p1 up into status:working (nesting s-c2 beneath s-p1),
+        //    while idle s-c1 remains in status:settled alongside the other idle sessions.
         val statusGroups = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.STATUS, SessionSortOrder.UPDATED)
         assertEquals(listOf("pinned", "status:working", "status:settled"), statusGroups.map { it.key })
-        assertEquals(listOf("s-c2"), statusGroups[1].sessionIds)
-        assertEquals(listOf("s-detached-child", "s-p2", "s-p1", "s-c1", "s-orphan-child"), statusGroups[2].sessionIds)
+        assertEquals(listOf("s-p1", "s-c2"), statusGroups[1].sessionIds)
+        assertEquals(listOf("s-c1", "s-detached-child", "s-p2", "s-orphan-child"), statusGroups[2].sessionIds)
 
-        // 5. ATTENTION: per sub-bucket (pinned -> working -> settled) keeps buckets intact & nests in-bucket children.
+        // 5. ATTENTION: per sub-bucket (pinned -> working -> settled) keeps buckets intact, rolls up s-p1 with s-c2,
+        //    and preserves sort order among detached settled rows.
         val attentionGroups = SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.ATTENTION, SessionSortOrder.UPDATED)
         assertEquals(1, attentionGroups.size)
         assertEquals(
-            listOf("s-pinned-parent", "s-c2", "s-detached-child", "s-p2", "s-p1", "s-c1", "s-orphan-child"),
+            listOf("s-pinned-parent", "s-p1", "s-c2", "s-c1", "s-detached-child", "s-p2", "s-orphan-child"),
             attentionGroups[0].sessionIds,
         )
 

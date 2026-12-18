@@ -3243,5 +3243,47 @@
   "sidebarDraftPrefix": "[Draft]",
   "sidebarDraftDiscard": "Discard draft",
   "sidebarDraftSection": "Drafts",
-  "composerCtrlCClearHint": "Press Ctrl+C again to clear"
+  "composerCtrlCClearHint": "Press Ctrl+C again to clear",
+  "subagentTrayRunningSingle": "Colleague running · {title}",
+  "@subagentTrayRunningSingle": {
+    "placeholders": {
+      "title": { "type": "String" }
+    }
+  },
+  "subagentTrayRunningMany": "{count} colleagues running · {title}",
+  "@subagentTrayRunningMany": {
+    "placeholders": {
+      "count": { "type": "int" },
+      "title": { "type": "String" }
+    }
+  },
+  "subagentTrayApprovalSingle": "Colleague needs approval · {title}",
+  "@subagentTrayApprovalSingle": {
+    "placeholders": {
+      "title": { "type": "String" }
+    }
+  },
+  "subagentTrayApprovalMany": "{count} colleagues active · {waiting} need approval",
+  "@subagentTrayApprovalMany": {
+    "placeholders": {
+      "count": { "type": "int" },
+      "waiting": { "type": "int" }
+    }
+  },
+  "subagentTrayActionInspect": "Inspect",
+  "subagentTrayActionReview": "Review",
+  "subagentTrayActionLocate": "Locate",
+  "subagentTrayViewingChildBanner": "Viewing live colleague · {title}",
+  "@subagentTrayViewingChildBanner": {
+    "placeholders": {
+      "title": { "type": "String" }
+    }
+  },
+  "subagentTrayBackToParent": "Back to parent",
+  "sidebarSubagentRunningBadge": "{count, plural, one {# colleague} other {# colleagues}}",
+  "@sidebarSubagentRunningBadge": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  }
 }

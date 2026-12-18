@@ -508,14 +508,18 @@ object SidebarGroupingFallback {
 
     /**
      * Resolves the effective status for [sessionStatusBucket], promoting sessions with in-flight
-     * streaming messages or uncompleted thought blocks to `running` unless they are already
-     * waiting for approval or errored (mirrors Go `internal/client/sidebar_group.go`).
+     * streaming messages, uncompleted thought blocks, or active child subagents to `running`
+     * unless they are already waiting for approval or errored (mirrors Go `internal/client/sidebar_group.go`).
      */
-    internal fun effectiveStatusForBucket(sess: Session, timeline: SessionTimeline?): String {
+    internal fun effectiveStatusForBucket(
+        sess: Session,
+        timeline: SessionTimeline?,
+        hasActiveSubagents: Boolean = false,
+    ): String {
         val norm = sess.status.trim().lowercase()
         return if (norm != ProtocolConstants.SESSION_WAITING_APPROVAL &&
             norm != ProtocolConstants.SESSION_ERROR &&
-            isSessionEffectivelyRunning(sess, timeline)
+            (isSessionEffectivelyRunning(sess, timeline) || (hasActiveSubagents && !sess.archived))
         ) {
             ProtocolConstants.SESSION_RUNNING
         } else {
@@ -771,6 +775,7 @@ object SidebarGroupingFallback {
         snap: StateSnapshot,
         sessions: List<Session>,
     ): List<SidebarGroup> {
+        val activeSubsByParent = buildActiveSubagentsByParent(snap)
         val pinned = ArrayList<Session>()
         val needsYou = ArrayList<Session>()
         val working = ArrayList<Session>()
@@ -780,8 +785,11 @@ object SidebarGroupingFallback {
                 pinned.add(sess)
                 continue
             }
-            val hasAppr = snap.approvals[sess.id].orEmpty().isNotEmpty() || sess.unreadApprovals > 0
-            val effStatus = effectiveStatusForBucket(sess, snap.timelines[sess.id])
+            val subRollup = rollupParentActiveSubagents(activeSubsByParent, sess.id)
+            val hasAppr = snap.approvals[sess.id].orEmpty().isNotEmpty() ||
+                sess.unreadApprovals > 0 ||
+                subRollup.waitingApproval
+            val effStatus = effectiveStatusForBucket(sess, snap.timelines[sess.id], subRollup.count > 0)
             when (sessionStatusBucket(effStatus, hasAppr)) {
                 ProtocolConstants.SIDEBAR_STATUS_NEEDS_YOU -> needsYou.add(sess)
                 ProtocolConstants.SIDEBAR_STATUS_WORKING -> working.add(sess)
@@ -810,14 +818,18 @@ object SidebarGroupingFallback {
         snap: StateSnapshot,
         sessions: List<Session>,
     ): List<SidebarGroup> {
+        val activeSubsByParent = buildActiveSubagentsByParent(snap)
         val buckets = LinkedHashMap<String, MutableList<Session>>(3).apply {
             put(ProtocolConstants.SIDEBAR_STATUS_NEEDS_YOU, mutableListOf())
             put(ProtocolConstants.SIDEBAR_STATUS_WORKING, mutableListOf())
             put(ProtocolConstants.SIDEBAR_STATUS_SETTLED, mutableListOf())
         }
         for (sess in sessions) {
-            val hasAppr = snap.approvals[sess.id].orEmpty().isNotEmpty() || sess.unreadApprovals > 0
-            val effStatus = effectiveStatusForBucket(sess, snap.timelines[sess.id])
+            val subRollup = rollupParentActiveSubagents(activeSubsByParent, sess.id)
+            val hasAppr = snap.approvals[sess.id].orEmpty().isNotEmpty() ||
+                sess.unreadApprovals > 0 ||
+                subRollup.waitingApproval
+            val effStatus = effectiveStatusForBucket(sess, snap.timelines[sess.id], subRollup.count > 0)
             val bucket = sessionStatusBucket(effStatus, hasAppr)
             buckets.getValue(bucket).add(sess)
         }

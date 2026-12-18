@@ -1,0 +1,517 @@
+package io.github.xinghe98.skein
+
+import io.github.xinghe98.skein.bridge.ClientBridgeState
+import io.github.xinghe98.skein.bridge.IssuedTokenEvent
+import io.github.xinghe98.skein.bridge.LocalPresenterRules
+import io.github.xinghe98.skein.bridge.SecurityAlertEvent
+import io.github.xinghe98.skein.bridge.SkeinMobileClient
+import io.github.xinghe98.skein.protocol.ActivityItem
+import io.github.xinghe98.skein.protocol.ActivitySummary
+import io.github.xinghe98.skein.protocol.ApprovalRequest
+import io.github.xinghe98.skein.protocol.HostInfo
+import io.github.xinghe98.skein.protocol.HostState
+import io.github.xinghe98.skein.protocol.PairingBundle
+import io.github.xinghe98.skein.protocol.PeerPresence
+import io.github.xinghe98.skein.protocol.Project
+import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.Session
+import io.github.xinghe98.skein.protocol.SessionDigest
+import io.github.xinghe98.skein.protocol.SessionGroupMode
+import io.github.xinghe98.skein.protocol.SessionSortOrder
+import io.github.xinghe98.skein.protocol.SessionTimeline
+import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
+import io.github.xinghe98.skein.protocol.StateSnapshot
+import io.github.xinghe98.skein.protocol.SubagentCollab
+import io.github.xinghe98.skein.protocol.SubagentRunMeta
+import io.github.xinghe98.skein.protocol.WorkLogPayload
+import io.github.xinghe98.skein.protocol.buildActiveSubagentsByParent
+import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
+import io.github.xinghe98.skein.protocol.resolveActiveSubagentsForParent
+import io.github.xinghe98.skein.protocol.rollupParentActiveSubagents
+import io.github.xinghe98.skein.security.InMemoryTokenStore
+import io.github.xinghe98.skein.security.StoredHostRecord
+import io.github.xinghe98.skein.state.DetailRoute
+import io.github.xinghe98.skein.state.InMemoryAppPreferences
+import io.github.xinghe98.skein.state.SessionFilter
+import io.github.xinghe98.skein.state.SkeinAppViewModel
+import io.github.xinghe98.skein.state.SkeinUiState
+import io.github.xinghe98.skein.state.matchesSessionFilter
+import io.github.xinghe98.skein.ui.screens.TimelineDisplayItem
+import io.github.xinghe98.skein.ui.screens.locateSubagentBlockInTimeline
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ActiveSubagentsParityTest {
+
+    private class FakeSubagentMobileClient(
+        initialSnapshot: StateSnapshot,
+    ) : SkeinMobileClient {
+        private val _state = MutableStateFlow(ClientBridgeState(snapshot = initialSnapshot))
+        override val state: StateFlow<ClientBridgeState> = _state.asStateFlow()
+
+        private val _tokens = MutableSharedFlow<IssuedTokenEvent>(extraBufferCapacity = 8)
+        override val issuedTokens: Flow<IssuedTokenEvent> = _tokens.asSharedFlow()
+
+        private val _alerts = MutableSharedFlow<SecurityAlertEvent>(extraBufferCapacity = 8)
+        override val securityAlerts: Flow<SecurityAlertEvent> = _alerts.asSharedFlow()
+
+        override suspend fun restoreHosts(records: List<StoredHostRecord>) = Unit
+        override suspend fun registerAndConnectPairing(bundleJson: String): Result<HostInfo> =
+            Result.failure(UnsupportedOperationException())
+
+        override suspend fun connectHost(hostId: String): Result<Unit> = Result.success(Unit)
+        override suspend fun disconnectHost(hostId: String): Result<Unit> = Result.success(Unit)
+        override suspend fun removeHost(hostId: String): Result<Unit> = Result.success(Unit)
+        override suspend fun refreshSnapshot(): Result<Unit> = Result.success(Unit)
+        override suspend fun fetchSessionDigest(hostId: String, sessionId: String): Result<SessionDigest> =
+            Result.success(SessionDigest(sessionId = sessionId))
+
+        override suspend fun startTurn(
+            hostId: String,
+            sessionId: String,
+            prompt: String,
+            clientMsgId: String,
+        ): Result<String> = Result.success("turn-1")
+
+        override suspend fun steerTurn(
+            hostId: String,
+            sessionId: String,
+            turnId: String,
+            instruction: String,
+            clientMsgId: String,
+        ): Result<String> = Result.success(turnId)
+
+        override suspend fun retryOptimistic(clientMsgId: String): Result<Unit> = Result.success(Unit)
+        override suspend fun dismissOptimistic(clientMsgId: String): Boolean = true
+        override suspend fun cancelTurn(hostId: String, sessionId: String, turnId: String): Result<Unit> =
+            Result.success(Unit)
+
+        override suspend fun respondApproval(
+            hostId: String,
+            sessionId: String,
+            approvalId: String,
+            decision: String,
+            note: String,
+        ): Result<Unit> = Result.success(Unit)
+
+        override fun setLocale(localeTag: String) = Unit
+        override fun parsePairingPreview(rawJson: String): Result<PairingBundle> =
+            Result.failure(UnsupportedOperationException())
+
+        override fun close() = Unit
+    }
+
+    @Test
+    fun `deduplicates colleague cards and rolls up idle parent with running ephemeral child`() {
+        val parentId = "sess_parent"
+        val childId = "sess_child_agy"
+
+        val parent = Session(
+            id = parentId,
+            hostId = "local",
+            projectId = "proj1",
+            title = "Review project",
+            harness = ProtocolConstants.HARNESS_DROID,
+            status = ProtocolConstants.SESSION_IDLE,
+            updatedAt = "2026-12-18T01:00:00Z",
+        )
+        val child = Session(
+            id = childId,
+            parentSessionId = parentId,
+            hostId = "local",
+            projectId = "proj1",
+            title = "自动寻边裁剪修复",
+            harness = ProtocolConstants.HARNESS_AGY,
+            model = "gemini-4-neon",
+            reasoningEffort = "high",
+            ephemeral = true,
+            status = ProtocolConstants.SESSION_RUNNING,
+            createdAt = "2026-12-18T00:59:40Z",
+            updatedAt = "2026-12-18T01:00:00Z",
+        )
+        val parentTimeline = SessionTimeline(
+            sessionId = parentId,
+            workLog = listOf(
+                WorkLogPayload(
+                    entryId = "peer_spawn_$childId",
+                    kind = "subagent",
+                    title = "自动寻边裁剪修复",
+                    status = "running",
+                    subagent = SubagentRunMeta(
+                        childSessionId = childId,
+                        harness = ProtocolConstants.HARNESS_AGY,
+                        model = "gemini-4-neon",
+                        reasoningEffort = "high",
+                        ephemeral = true,
+                    ),
+                ),
+                WorkLogPayload(
+                    entryId = "peer_wait_$childId",
+                    kind = "subagent",
+                    title = "自动寻边裁剪修复",
+                    status = "running",
+                    subagent = SubagentRunMeta(
+                        childSessionId = childId,
+                        harness = ProtocolConstants.HARNESS_AGY,
+                        model = "gemini-4-neon",
+                        ephemeral = true,
+                    ),
+                ),
+            ),
+        )
+        val presences = mapOf(
+            childId to PeerPresence(
+                sessionId = childId,
+                status = ProtocolConstants.SESSION_RUNNING,
+                currentIntent = "Fixing autocrop edge detection",
+            ),
+        )
+        val snap = StateSnapshot(
+            hosts = listOf(
+                HostState(
+                    host = HostInfo(id = "local", name = "local", mode = ProtocolConstants.TRANSPORT_LOCAL),
+                    activeMode = ProtocolConstants.TRANSPORT_LOCAL,
+                    phase = ProtocolConstants.PHASE_LIVE,
+                ),
+            ),
+            projects = listOf(Project(id = "proj1", hostId = "local", name = "skein")),
+            sessions = mapOf(parentId to parent, childId to child),
+            timelines = mapOf(parentId to parentTimeline),
+            peerPresences = presences,
+        )
+
+        // Parent's OWN turn must remain idle (keeps Composer Send/Steer/Stop accurate).
+        assertFalse(
+            "Parent own turn should remain idle while only child subagent runs",
+            isSessionEffectivelyRunning(parent, parentTimeline),
+        )
+
+        // Two colleague entries referencing childId collapse to exactly 1 ActiveSubagentItem.
+        val items = resolveActiveSubagentsForParent(
+            parentId = parentId,
+            sessions = listOf(parent, child),
+            timelines = mapOf(parentId to parentTimeline),
+            approvals = emptyList(),
+            peerPresences = presences,
+        )
+        assertEquals(1, items.size)
+        assertEquals(childId, items[0].childSessionId)
+        assertEquals(ProtocolConstants.HARNESS_AGY, items[0].harness)
+        assertEquals("gemini-4-neon", items[0].model)
+        assertEquals("high", items[0].reasoningEffort)
+        assertEquals("Fixing autocrop edge detection", items[0].activityDetail)
+        assertTrue(items[0].ephemeral)
+        assertFalse(items[0].waitingApproval)
+
+        // SidebarGroupingFallback (STATUS + ATTENTION), LocalPresenterRules, and SkeinUiState roll parent up to working.
+        val statusGroups = SidebarGroupingFallback.groupSessions(
+            snap = snap,
+            mode = SessionGroupMode.STATUS,
+            sortOrder = SessionSortOrder.UPDATED,
+        )
+        assertEquals(1, statusGroups.size)
+        assertEquals(ProtocolConstants.SIDEBAR_STATUS_WORKING, statusGroups[0].label)
+        assertEquals(listOf(parentId), statusGroups[0].sessionIds)
+
+        val attentionBuckets = LocalPresenterRules.buildAttentionBuckets(snap)
+        assertEquals(listOf(parentId), attentionBuckets.working.map { it.sessionId })
+
+        val liveActivity = LocalPresenterRules.computeLiveActivityState(snap)
+        assertTrue(liveActivity.active)
+        assertEquals(ProtocolConstants.LIVE_STATUS_RUNNING, liveActivity.status)
+        assertEquals(1, liveActivity.runningSessionCount)
+
+        val uiState = SkeinUiState(
+            hosts = snap.hosts,
+            projects = snap.projects,
+            sessions = listOf(parent, child),
+            timelines = snap.timelines,
+            peerPresences = presences,
+            sessionFilter = SessionFilter.RUNNING,
+        )
+        assertEquals(listOf(parentId), uiState.workingSessions.map { it.id })
+        assertEquals(listOf(parentId), uiState.filteredSessions.map { it.id })
+        assertTrue(uiState.settledSessions.isEmpty())
+
+        val activeByParent = buildActiveSubagentsByParent(
+            sessions = listOf(parent, child),
+            timelines = snap.timelines,
+            approvals = emptyList(),
+            peerPresences = presences,
+        )
+        val rollup = rollupParentActiveSubagents(activeByParent, parentId)
+        assertTrue(matchesSessionFilter(parent, SessionFilter.RUNNING, parentTimeline, rollup))
+        assertFalse(matchesSessionFilter(parent, SessionFilter.IDLE, parentTimeline, rollup))
+    }
+
+    @Test
+    fun `settled child overrides stale running parent WorkLog with zero ghost items`() {
+        val parentId = "sess_parent"
+        val childId = "sess_child_done"
+
+        val parent = Session(
+            id = parentId,
+            status = ProtocolConstants.SESSION_IDLE,
+            updatedAt = "2026-12-18T01:00:00Z",
+        )
+        val child = Session(
+            id = childId,
+            parentSessionId = parentId,
+            title = "Finished child",
+            ephemeral = true,
+            status = ProtocolConstants.SESSION_IDLE,
+            updatedAt = "2026-12-18T01:00:00Z",
+        )
+        val parentTimeline = SessionTimeline(
+            sessionId = parentId,
+            workLog = listOf(
+                WorkLogPayload(
+                    entryId = "peer_spawn_$childId",
+                    kind = "subagent",
+                    title = "Finished child",
+                    status = "running", // stale/lagging worklog entry
+                    subagent = SubagentRunMeta(
+                        childSessionId = childId,
+                        ephemeral = true,
+                    ),
+                ),
+            ),
+        )
+
+        val items = resolveActiveSubagentsForParent(
+            parentId = parentId,
+            sessions = listOf(parent, child),
+            timelines = mapOf(parentId to parentTimeline),
+            approvals = emptyList(),
+            peerPresences = emptyMap(),
+        )
+        assertTrue("Settled child must never appear as ghost active subagent: $items", items.isEmpty())
+    }
+
+    @Test
+    fun `waiting approval child is prioritized first and rolls up parent into needs_you`() {
+        val parentId = "sess_parent"
+        val runningId = "sess_child_run"
+        val waitingId = "sess_child_wait"
+
+        val parent = Session(
+            id = parentId,
+            status = ProtocolConstants.SESSION_IDLE,
+            updatedAt = "2026-12-18T01:00:00Z",
+        )
+        val runningChild = Session(
+            id = runningId,
+            parentSessionId = parentId,
+            title = "Running child",
+            harness = ProtocolConstants.HARNESS_CODEX,
+            ephemeral = true,
+            status = ProtocolConstants.SESSION_RUNNING,
+            updatedAt = "2026-12-18T01:00:00Z",
+        )
+        val waitingChild = Session(
+            id = waitingId,
+            parentSessionId = parentId,
+            title = "Approval child",
+            harness = ProtocolConstants.HARNESS_AGY,
+            ephemeral = true,
+            status = ProtocolConstants.SESSION_WAITING_APPROVAL,
+            unreadApprovals = 1,
+            updatedAt = "2026-12-18T00:59:55Z",
+        )
+        val childApproval = ApprovalRequest(approvalId = "appr_1", sessionId = waitingId)
+
+        val items = resolveActiveSubagentsForParent(
+            parentId = parentId,
+            sessions = listOf(parent, runningChild, waitingChild),
+            timelines = emptyMap(),
+            approvals = listOf(childApproval),
+            peerPresences = emptyMap(),
+        )
+        assertEquals(2, items.size)
+        assertEquals(waitingId, items[0].childSessionId)
+        assertTrue(items[0].waitingApproval)
+        assertEquals(1, items[0].pendingApprovalCount)
+        assertEquals(runningId, items[1].childSessionId)
+        assertFalse(items[1].waitingApproval)
+
+        val snap = StateSnapshot(
+            sessions = mapOf(
+                parentId to parent,
+                runningId to runningChild,
+                waitingId to waitingChild,
+            ),
+            approvals = mapOf(waitingId to listOf(childApproval)),
+        )
+        val statusGroups = SidebarGroupingFallback.groupSessions(
+            snap = snap,
+            mode = SessionGroupMode.STATUS,
+            sortOrder = SessionSortOrder.UPDATED,
+        )
+        assertEquals(1, statusGroups.size)
+        assertEquals(ProtocolConstants.SIDEBAR_STATUS_NEEDS_YOU, statusGroups[0].label)
+        assertEquals(listOf(parentId), statusGroups[0].sessionIds)
+
+        val uiState = SkeinUiState(
+            sessions = listOf(parent, runningChild, waitingChild),
+            approvals = listOf(childApproval),
+            sessionFilter = SessionFilter.NEEDS_APPROVAL,
+        )
+        assertEquals(listOf(parentId), uiState.needsYouSessions.map { it.id })
+        assertEquals(listOf(parentId), uiState.filteredSessions.map { it.id })
+        assertTrue(uiState.workingSessions.isEmpty())
+    }
+
+    @Test
+    fun `in-harness subagent resolves without childSessionId and locates its AssistantTurnBlock`() {
+        val parentId = "sess_parent"
+        val parent = Session(id = parentId, status = ProtocolConstants.SESSION_RUNNING)
+        val itemId = "subagent_research_1"
+        val parentTimeline = SessionTimeline(
+            sessionId = parentId,
+            activitySummary = ActivitySummary(
+                subagentCount = 1,
+                totalCount = 1,
+                activeCount = 1,
+                items = listOf(
+                    ActivityItem(
+                        id = itemId,
+                        turnId = "turn-2",
+                        category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+                        title = "Codebase Researcher",
+                        status = "running",
+                        active = true,
+                        collab = SubagentCollab(
+                            kind = ProtocolConstants.COLLAB_KIND_ASSIGNMENT,
+                            displayName = "Codebase Researcher",
+                            phase = ProtocolConstants.COLLAB_PHASE_WORKING,
+                            summary = "Auditing mobile parity hooks",
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        val active = resolveActiveSubagentsForParent(
+            parentId = parentId,
+            sessions = listOf(parent),
+            timelines = mapOf(parentId to parentTimeline),
+            approvals = emptyList(),
+            peerPresences = emptyMap(),
+        )
+        assertEquals(1, active.size)
+        assertEquals("", active[0].childSessionId)
+        assertEquals(itemId, active[0].sourceItemId)
+        assertEquals("Codebase Researcher", active[0].title)
+        assertEquals("Auditing mobile parity hooks", active[0].activityDetail)
+
+        val timelineBlocks = listOf(
+            TimelineDisplayItem.AssistantTurnBlock(
+                key = "asst-turn-1",
+                turnId = "turn-1",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                message = null,
+                thoughts = emptyList(),
+                toolCalls = emptyList(),
+                pinnedSubagents = emptyList(),
+                regularWorkLogs = emptyList(),
+                isStreaming = false,
+                isSyntheticPlaceholder = false,
+                showDiffSummary = false,
+                diffFilesCount = 0,
+                diffAdditions = 0,
+                diffDeletions = 0,
+            ),
+            TimelineDisplayItem.AssistantTurnBlock(
+                key = "asst-turn-2",
+                turnId = "turn-2",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                message = null,
+                thoughts = emptyList(),
+                toolCalls = emptyList(),
+                pinnedSubagents = emptyList(),
+                regularWorkLogs = emptyList(),
+                isStreaming = true,
+                isSyntheticPlaceholder = false,
+                showDiffSummary = false,
+                diffFilesCount = 0,
+                diffAdditions = 0,
+                diffDeletions = 0,
+                activitySummary = parentTimeline.activitySummary!!,
+            ),
+        )
+        val located = locateSubagentBlockInTimeline(timelineBlocks, active[0])
+        assertNotNull(located)
+        assertEquals(1 to itemId, located)
+    }
+
+    @Test
+    fun `closeDetail from ephemeral child returns smoothly to parent thread while regular thread returns to list`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val parentId = "sess_parent"
+            val childId = "sess_ephemeral_child"
+
+            val parent = Session(
+                id = parentId,
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Parent Thread",
+                harness = ProtocolConstants.HARNESS_DROID,
+                status = ProtocolConstants.SESSION_IDLE,
+                ephemeral = false,
+            )
+            val ephemeralChild = Session(
+                id = childId,
+                parentSessionId = parentId,
+                hostId = "host-1",
+                projectId = "proj-1",
+                title = "Spawned Antigravity Worker",
+                harness = ProtocolConstants.HARNESS_AGY,
+                status = ProtocolConstants.SESSION_RUNNING,
+                ephemeral = true,
+            )
+            val snap = StateSnapshot(
+                hosts = listOf(
+                    HostState(
+                        host = HostInfo(id = "host-1", name = "Workstation", connected = true),
+                        phase = ProtocolConstants.PHASE_LIVE,
+                    ),
+                ),
+                projects = listOf(Project(id = "proj-1", hostId = "host-1", name = "skein")),
+                sessions = mapOf(parentId to parent, childId to ephemeralChild),
+            )
+            val client = FakeSubagentMobileClient(snap)
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            // 1. Open ephemeral child thread and press Back -> lands directly on parent thread.
+            vm.openThread(childId)
+            assertEquals(DetailRoute.ThreadTimeline(childId), vm.uiState.value.detailRoute)
+
+            vm.closeDetail()
+            assertEquals(DetailRoute.ThreadTimeline(parentId), vm.uiState.value.detailRoute)
+
+            // 2. Press Back again from non-ephemeral parent thread -> returns to Sessions list (null).
+            vm.closeDetail()
+            assertNull(vm.uiState.value.detailRoute)
+
+            vm.close()
+        }
+}

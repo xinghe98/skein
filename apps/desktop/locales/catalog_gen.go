@@ -15277,3 +15277,115 @@ func ComposerCtrlCClearHint() string { return In(i18n.Locale()).ComposerCtrlCCle
 func (msgs Messages) ComposerCtrlCClearHint() string {
 	return Catalog.Format(msgs.locale, "composerCtrlCClearHint", nil)
 }
+
+// SubagentTrayRunningSingle says "Colleague running · {title}"
+// in the language the app shows.
+func SubagentTrayRunningSingle(title string) string {
+	return In(i18n.Locale()).SubagentTrayRunningSingle(title)
+}
+
+// SubagentTrayRunningSingle says "Colleague running · {title}"
+// in the language of msgs.
+func (msgs Messages) SubagentTrayRunningSingle(title string) string {
+	return Catalog.Format(msgs.locale, "subagentTrayRunningSingle", map[string]any{"title": title})
+}
+
+// SubagentTrayRunningMany says "{count} colleagues running · {title}"
+// in the language the app shows.
+func SubagentTrayRunningMany(count int, title string) string {
+	return In(i18n.Locale()).SubagentTrayRunningMany(count, title)
+}
+
+// SubagentTrayRunningMany says "{count} colleagues running · {title}"
+// in the language of msgs.
+func (msgs Messages) SubagentTrayRunningMany(count int, title string) string {
+	return Catalog.Format(msgs.locale, "subagentTrayRunningMany", map[string]any{"count": count, "title": title})
+}
+
+// SubagentTrayApprovalSingle says "Colleague needs approval · {title}"
+// in the language the app shows.
+func SubagentTrayApprovalSingle(title string) string {
+	return In(i18n.Locale()).SubagentTrayApprovalSingle(title)
+}
+
+// SubagentTrayApprovalSingle says "Colleague needs approval · {title}"
+// in the language of msgs.
+func (msgs Messages) SubagentTrayApprovalSingle(title string) string {
+	return Catalog.Format(msgs.locale, "subagentTrayApprovalSingle", map[string]any{"title": title})
+}
+
+// SubagentTrayApprovalMany says "{count} colleagues active · {waiting} need approval"
+// in the language the app shows.
+func SubagentTrayApprovalMany(count int, waiting int) string {
+	return In(i18n.Locale()).SubagentTrayApprovalMany(count, waiting)
+}
+
+// SubagentTrayApprovalMany says "{count} colleagues active · {waiting} need approval"
+// in the language of msgs.
+func (msgs Messages) SubagentTrayApprovalMany(count int, waiting int) string {
+	return Catalog.Format(msgs.locale, "subagentTrayApprovalMany", map[string]any{"count": count, "waiting": waiting})
+}
+
+// SubagentTrayActionInspect says "Inspect"
+// in the language the app shows.
+func SubagentTrayActionInspect() string { return In(i18n.Locale()).SubagentTrayActionInspect() }
+
+// SubagentTrayActionInspect says "Inspect"
+// in the language of msgs.
+func (msgs Messages) SubagentTrayActionInspect() string {
+	return Catalog.Format(msgs.locale, "subagentTrayActionInspect", nil)
+}
+
+// SubagentTrayActionReview says "Review"
+// in the language the app shows.
+func SubagentTrayActionReview() string { return In(i18n.Locale()).SubagentTrayActionReview() }
+
+// SubagentTrayActionReview says "Review"
+// in the language of msgs.
+func (msgs Messages) SubagentTrayActionReview() string {
+	return Catalog.Format(msgs.locale, "subagentTrayActionReview", nil)
+}
+
+// SubagentTrayActionLocate says "Locate"
+// in the language the app shows.
+func SubagentTrayActionLocate() string { return In(i18n.Locale()).SubagentTrayActionLocate() }
+
+// SubagentTrayActionLocate says "Locate"
+// in the language of msgs.
+func (msgs Messages) SubagentTrayActionLocate() string {
+	return Catalog.Format(msgs.locale, "subagentTrayActionLocate", nil)
+}
+
+// SubagentTrayViewingChildBanner says "Viewing live colleague · {title}"
+// in the language the app shows.
+func SubagentTrayViewingChildBanner(title string) string {
+	return In(i18n.Locale()).SubagentTrayViewingChildBanner(title)
+}
+
+// SubagentTrayViewingChildBanner says "Viewing live colleague · {title}"
+// in the language of msgs.
+func (msgs Messages) SubagentTrayViewingChildBanner(title string) string {
+	return Catalog.Format(msgs.locale, "subagentTrayViewingChildBanner", map[string]any{"title": title})
+}
+
+// SubagentTrayBackToParent says "Back to parent"
+// in the language the app shows.
+func SubagentTrayBackToParent() string { return In(i18n.Locale()).SubagentTrayBackToParent() }
+
+// SubagentTrayBackToParent says "Back to parent"
+// in the language of msgs.
+func (msgs Messages) SubagentTrayBackToParent() string {
+	return Catalog.Format(msgs.locale, "subagentTrayBackToParent", nil)
+}
+
+// SidebarSubagentRunningBadge says "{count, plural, one {# colleague} other {# colleagues}}"
+// in the language the app shows.
+func SidebarSubagentRunningBadge(count int) string {
+	return In(i18n.Locale()).SidebarSubagentRunningBadge(count)
+}
+
+// SidebarSubagentRunningBadge says "{count, plural, one {# colleague} other {# colleagues}}"
+// in the language of msgs.
+func (msgs Messages) SidebarSubagentRunningBadge(count int) string {
+	return Catalog.Format(msgs.locale, "sidebarSubagentRunningBadge", map[string]any{"count": count})
+}

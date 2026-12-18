@@ -2343,9 +2343,11 @@ func isSidebarWorkingThread(app *App, th *threadItem) bool {
 	if th == nil {
 		return false
 	}
+	rollup := app.parentSubagentRollup(th)
 	return app.isThreadRunning(th) ||
 		th.PendingApproval != nil ||
-		th.Status == protocol.SessionWaitingApproval
+		th.Status == protocol.SessionWaitingApproval ||
+		rollup.Count > 0
 }
 
 // sidebarMainSettledLimit caps how many settled (idle, no-attention) threads
@@ -2364,7 +2366,7 @@ func classifySidebarThreads(app *App, threads []*threadItem) (working, main, set
 			main = append(main, th)
 		case isSidebarWorkingThread(app, th):
 			working = append(working, th)
-		case th.NeedsAttention():
+		case app.threadNeedsAttention(th):
 			main = append(main, th)
 		case settledShown < sidebarMainSettledLimit:
 			main = append(main, th)
@@ -2520,7 +2522,7 @@ func isSidebarThreadReceded(app *App, th *threadItem, isSelected bool) bool {
 	if th == nil || isSelected {
 		return false
 	}
-	return !isSidebarWorkingThread(app, th) && !th.NeedsAttention() && !th.Unread && th.Status == protocol.SessionStopped
+	return !isSidebarWorkingThread(app, th) && !app.threadNeedsAttention(th) && !th.Unread && th.Status == protocol.SessionStopped
 }
 
 func threadIDsOf(threads []*threadItem) []string {
@@ -2598,10 +2600,11 @@ func (app *App) threadStatusDot(th *threadItem) client.SessionCardStatusDot {
 	if th == nil {
 		return client.SessionCardDotNone
 	}
+	rollup := app.parentSubagentRollup(th)
 	return client.ResolveSessionCardStatusDot(
 		th.Status,
-		app.isThreadRunning(th),
-		th.PendingApproval != nil,
+		app.isThreadRunning(th) || rollup.Count > 0,
+		th.PendingApproval != nil || rollup.WaitingApproval,
 		th.Unread,
 		false,
 	)
@@ -2690,9 +2693,11 @@ type threadRowContentKey struct {
 	iconHash           string
 	branch             string
 	isMainWT           bool
-	status             protocol.SessionStatus
-	running            bool
-	hasPendingAppr     bool
+	status                protocol.SessionStatus
+	running               bool
+	activeSubagentCount   int
+	subagentNeedsApproval bool
+	hasPendingAppr        bool
 	apprIsQuestion     bool
 	apprSummary        string
 	hasLastErr         bool
@@ -2847,17 +2852,20 @@ func (app *App) renderThreadRowByID(
 			if strings.TrimSpace(th.ParentSessionID) != "" {
 				_, parentLabel, _ = app.resolveParentThread(th)
 			}
+			subRollup := app.parentSubagentRollup(th)
 			return threadRowContentKey{
-				exists:             true,
-				title:              th.Title,
-				projectID:          th.ProjectID,
-				projectName:        th.ProjectName,
-				iconHash:           iconHash,
-				branch:             th.SourceBranch(),
-				isMainWT:           th.IsMainWorktree,
-				status:             th.Status,
-				running:            app.isThreadRunning(th),
-				hasPendingAppr:     th.PendingApproval != nil,
+				exists:                true,
+				title:                 th.Title,
+				projectID:             th.ProjectID,
+				projectName:           th.ProjectName,
+				iconHash:              iconHash,
+				branch:                th.SourceBranch(),
+				isMainWT:              th.IsMainWorktree,
+				status:                th.Status,
+				running:               app.isThreadRunning(th),
+				activeSubagentCount:   subRollup.Count,
+				subagentNeedsApproval: subRollup.WaitingApproval,
+				hasPendingAppr:        th.PendingApproval != nil,
 				apprIsQuestion:     isQuestionApproval(th.PendingApproval),
 				apprSummary:        apprSummary,
 				hasLastErr:         th.LastError != nil,
@@ -3225,6 +3233,7 @@ func (app *App) renderThreadRowByID(
 
 func (app *App) renderThreadLine1Status(spec ThemeSpec, th *threadItem, animate, reduceMotion bool) {
 	m := app.msgs()
+	rollup := app.parentSubagentRollup(th)
 
 	// Status labels are glyph + colored text only (no tinted pill background).
 	statusText := func(text, tip string, col s.Color) {
@@ -3263,6 +3272,22 @@ func (app *App) renderThreadLine1Status(spec ThemeSpec, th *threadItem, animate,
 		} else {
 			statusText("⚠ "+m.SidebarBadgeApproval(), tip, spec.Tokens.StatusApproval)
 		}
+	case rollup.WaitingApproval:
+		tip := m.SidebarBadgeApproval()
+		if subs := app.activeSubagentsForThread(th); len(subs) > 0 {
+			if len(subs) == 1 {
+				tip = m.SubagentTrayApprovalSingle(subs[0].Title)
+			} else {
+				waiting := 0
+				for _, it := range subs {
+					if it.WaitingApproval {
+						waiting++
+					}
+				}
+				tip = m.SubagentTrayApprovalMany(len(subs), max(1, waiting))
+			}
+		}
+		statusText("⚠ "+m.SidebarBadgeApproval(), tip, spec.Tokens.StatusApproval)
 	case th.Status == protocol.SessionError:
 		tip := m.SidebarBadgeError()
 		if th.LastError != nil {
@@ -3295,6 +3320,50 @@ func (app *App) renderThreadLine1Status(spec ThemeSpec, th *threadItem, animate,
 						drawBootSpinnerLoader(p, r, workingCol, workingCol, liveAnim, reduceMotion)
 					})
 				ui.Text(m.SidebarBadgeWorking()).
+					Style(
+						s.FontSize(sidebarStatusFontSize),
+						s.FontWeight(GeneratedMetrics().Typography.VFWeightMedium),
+						s.SingleLine(true),
+						s.NoShrink(true),
+						s.TextColor(workingCol),
+					)
+			})
+	case rollup.Count > 0:
+		workingCol := spec.Tokens.StatusWorking
+		if workingCol.A == 0 && spec.UI != nil {
+			workingCol = spec.UI.Accent
+		}
+		thID := th.ID
+		badgeText := m.SidebarSubagentRunningBadge(rollup.Count)
+		tip := badgeText
+		if subs := app.activeSubagentsForThread(th); len(subs) > 0 {
+			if len(subs) == 1 {
+				tip = m.SubagentTrayRunningSingle(subs[0].Title)
+			} else {
+				tip = m.SubagentTrayRunningMany(len(subs), subs[0].Title)
+			}
+		}
+		ui.Row().Key("sidebar-subagent-working-badge-"+thID).
+			Tooltip(tip).
+			Style(
+				s.Align(s.Center),
+				s.Gap(Space1),
+				s.NoShrink(true),
+			).
+			Children(func() {
+				ui.Box().Key("sidebar-subagent-working-loader-"+thID).
+					AccessHidden(true).
+					Style(
+						s.Width(sidebarWorkingLoaderSize),
+						s.Height(sidebarWorkingLoaderSize),
+						s.NoShrink(true),
+					).
+					Draw(func(p *ui.Painter, r ui.Rect) {
+						cur := app.threadByID(thID)
+						liveAnim := animate && cur != nil && app.parentSubagentRollup(cur).Count > 0
+						drawBootSpinnerLoader(p, r, workingCol, workingCol, liveAnim, reduceMotion)
+					})
+				ui.Text(badgeText).
 					Style(
 						s.FontSize(sidebarStatusFontSize),
 						s.FontWeight(GeneratedMetrics().Typography.VFWeightMedium),
@@ -4556,7 +4625,7 @@ func sidebarHarnessTint(spec ThemeSpec, _ protocol.HarnessKind) s.Color {
 func (app *App) countNeedsAttentionThreads() int {
 	count := 0
 	for _, th := range app.flatThreads {
-		if th.NeedsAttention() {
+		if app.threadNeedsAttention(th) {
 			count++
 		}
 	}

@@ -173,6 +173,7 @@ import io.github.xinghe98.skein.platform.platformImagePasteReceiver
 import io.github.xinghe98.skein.platform.rememberPlatformAttachmentPicker
 import io.github.xinghe98.skein.platform.rememberPlatformClipboard
 import io.github.xinghe98.skein.platform.rememberPlatformFileSharer
+import io.github.xinghe98.skein.protocol.ActiveSubagentItem
 import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.ActivitySummaryFallback
 import io.github.xinghe98.skein.protocol.ApprovalRequest
@@ -206,6 +207,7 @@ import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.protocol.hasComposerDraftContent
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
+import io.github.xinghe98.skein.protocol.resolveActiveSubagentsForParent
 import io.github.xinghe98.skein.state.DraftSessionState
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
@@ -2369,6 +2371,32 @@ internal fun resolveCachedInterleavedTimelineItems(
     return built
 }
 
+internal fun locateSubagentBlockInTimeline(
+    items: List<TimelineDisplayItem>,
+    target: ActiveSubagentItem,
+): Pair<Int, String>? {
+    val wantSourceId = target.sourceItemId.trim()
+    val wantChildId = target.childSessionId.trim()
+    if (wantSourceId.isNotEmpty()) {
+        for (idx in items.lastIndex downTo 0) {
+            val block = items[idx] as? TimelineDisplayItem.AssistantTurnBlock ?: continue
+            val match = block.activitySummary.items.firstOrNull { it.id == wantSourceId }
+            if (match != null) return idx to match.id
+        }
+    }
+    if (wantChildId.isNotEmpty()) {
+        for (idx in items.lastIndex downTo 0) {
+            val block = items[idx] as? TimelineDisplayItem.AssistantTurnBlock ?: continue
+            val match = block.activitySummary.items.lastOrNull {
+                it.category == ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT &&
+                    it.collab?.childSessionId?.trim() == wantChildId
+            }
+            if (match != null) return idx to match.id
+        }
+    }
+    return null
+}
+
 // -----------------------------------------------------------------------------
 // Primary Thread Workspace Screen (Cross-Slice Contract with 3A & 3C)
 // -----------------------------------------------------------------------------
@@ -2775,6 +2803,26 @@ fun ThreadWorkspaceScreen(
     }
     val isRunning = isSessionEffectivelyRunning(session, timeline)
     val isTurnActive = isRunning || session?.status == ProtocolConstants.SESSION_WAITING_APPROVAL
+    val activeSubagents = remember(
+        session?.id,
+        uiState.sessions,
+        uiState.timelines,
+        uiState.approvals,
+        uiState.peerPresences,
+    ) {
+        val currentSid = session?.id?.trim().orEmpty()
+        if (currentSid.isEmpty()) {
+            emptyList()
+        } else {
+            resolveActiveSubagentsForParent(
+                parentId = currentSid,
+                sessions = uiState.sessions,
+                timelines = uiState.timelines,
+                approvals = uiState.approvals,
+                peerPresences = uiState.peerPresences,
+            )
+        }
+    }
     val peerFallbackLabel = skeinString(SkeinStr.peer_sender_fallback)
     val activeSessionId = session?.id.orEmpty()
     val activeParentSessionId = session?.parentSessionId.orEmpty()
@@ -3402,6 +3450,7 @@ fun ThreadWorkspaceScreen(
                                                 stripMarkdownToPlainText = actions.onStripMarkdownToPlainText,
                                                 extractMarkdownOutline = actions.onExtractMarkdownOutline,
                                                 onOpenOutline = { headings -> activeOutlineHeadings = headings },
+                                                onOpenChildSession = { childSid -> actions.onOpenThread(childSid) },
                                             )
                                         }
 
@@ -3556,7 +3605,9 @@ fun ThreadWorkspaceScreen(
                                     .padding(bottom = 8.dp),
                             ) {
                                 TelescopingTraysStack(
+                                    sessionId = sid,
                                     planSteps = planSteps,
+                                    activeSubagents = activeSubagents,
                                     queuedTurns = timeline?.queuedTurns.orEmpty(),
                                     lastError = timeline?.lastError,
                                     pendingApproval = pendingApproval,
@@ -3568,6 +3619,20 @@ fun ThreadWorkspaceScreen(
                                     isRunning = isTurnActive,
                                     supportsCancel = session.capabilities.supportsCancel,
                                     onOpenPlanTab = { activePane = ThreadPane.PLAN },
+                                    onInspectSubagent = { childSid -> actions.onOpenThread(childSid) },
+                                    onLocateSubagent = { subagent ->
+                                        val located = locateSubagentBlockInTimeline(renderableTimelineItems, subagent)
+                                        if (located != null) {
+                                            val (targetIdx, targetItemId) = located
+                                            val block = renderableTimelineItems[targetIdx] as? TimelineDisplayItem.AssistantTurnBlock
+                                            if (block != null) {
+                                                expandedActivityItems["${block.key}|$targetItemId"] = true
+                                            }
+                                            coroutineScope.launch {
+                                                listState.animateScrollToItem(targetIdx)
+                                            }
+                                        }
+                                    },
                                     onPromoteQueuedTurn = { qid ->
                                         autoScrollController.onUserMessageSubmitted()
                                         actions.onPromoteQueuedTurn(sid, qid)
@@ -5746,6 +5811,7 @@ private fun AssistantTurnCard(
     stripMarkdownToPlainText: ((String) -> String)? = null,
     extractMarkdownOutline: ((String) -> List<OutlineHeadingDto>)? = null,
     onOpenOutline: ((List<OutlineHeadingDto>) -> Unit)? = null,
+    onOpenChildSession: ((String) -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -5993,6 +6059,7 @@ private fun AssistantTurnCard(
                 onLinkClick = onLinkClick,
                 onLoadWorkspaceImage = onLoadWorkspaceImage,
                 imageCacheScopeKey = imageCacheScopeKey,
+                onOpenChildSession = onOpenChildSession,
             )
         }
 

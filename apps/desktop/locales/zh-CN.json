@@ -1389,5 +1389,15 @@
   "sidebarDraftPrefix": "[草稿]",
   "sidebarDraftDiscard": "丢弃草稿",
   "sidebarDraftSection": "草稿",
-  "composerCtrlCClearHint": "再按一次 Ctrl+C 清空输入"
+  "composerCtrlCClearHint": "再按一次 Ctrl+C 清空输入",
+  "subagentTrayRunningSingle": "协作者运行中 · {title}",
+  "subagentTrayRunningMany": "{count} 位协作者运行中 · {title}",
+  "subagentTrayApprovalSingle": "协作者等待审批 · {title}",
+  "subagentTrayApprovalMany": "{count} 位协作者运行中 · {waiting} 项待审批",
+  "subagentTrayActionInspect": "查看",
+  "subagentTrayActionReview": "去审批",
+  "subagentTrayActionLocate": "定位",
+  "subagentTrayViewingChildBanner": "正在查看实时协作者 · {title}",
+  "subagentTrayBackToParent": "返回主会话",
+  "sidebarSubagentRunningBadge": "{count} 位协作者"
 }

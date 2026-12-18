@@ -1878,6 +1878,50 @@ func (app *App) renderColleagueLedgerDrawer(
 										}),
 									)
 								})
+								if sa.Collab != nil {
+									if childID := strings.TrimSpace(sa.Collab.ChildSessionID); childID != "" && app.canInspectChildSubagent(childID) {
+										inspectLabelFn := func() string {
+											app.themeRev.Get()
+											return app.msgs().SubagentTrayActionInspect()
+										}
+										inspectBtn := ui.ButtonBase().Key(fmt.Sprintf("btn-collab-inspect-%d-%s", msg.ID, sa.ID)).
+											Role(ui.RoleButton).
+											Group().
+											Label(inspectLabelFn).
+											KeepFocus().
+											TabStop(false).
+											Style(
+												s.NoShrink(true),
+												s.Padding(SpaceHair, SpaceTight),
+												s.Radius(RadiusSM),
+												s.Cursor(s.CursorPointer),
+												transitionInteractiveColors().attr(),
+												s.Dynamic(func() s.Attr {
+													app.themeRev.Get()
+													curSpec := app.currentTheme()
+													return s.Of(
+														s.Background(curSpec.UI.Accent.Alpha(0.14)),
+														s.BorderWidth(1),
+														s.BorderColor(curSpec.UI.Accent.Alpha(0.35)),
+														s.Hover(s.Background(curSpec.UI.Accent.Alpha(0.22)), s.BorderWidth(1), s.BorderColor(curSpec.UI.Accent.Alpha(0.48))),
+														s.Pressed(s.Background(curSpec.UI.Accent.Alpha(0.28)), s.BorderWidth(1), s.BorderColor(curSpec.UI.Accent.Alpha(0.55))),
+													)
+												}),
+											)
+										inspectBtn.OnClick(func() {
+											app.openChildSubagentThread(childID)
+										})
+										inspectBtn.Children(func() {
+											ui.Text(inspectLabelFn).Style(
+												s.Font(platformChatFont()),
+												s.FontSize(chatBadgeFontSize),
+												s.FontWeight(s.Medium),
+												s.SingleLine(true),
+												s.TextColor(s.Palette.Accent),
+											)
+										})
+									}
+								}
 							})
 						})
 

@@ -572,6 +572,7 @@ internal fun SubagentCollabSection(
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
     onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
     imageCacheScopeKey: String = "",
+    onOpenChildSession: ((String) -> Unit)? = null,
 ) {
     if (subagents.isEmpty()) return
 
@@ -630,6 +631,7 @@ internal fun SubagentCollabSection(
                     onLinkClick = onLinkClick,
                     onLoadWorkspaceImage = onLoadWorkspaceImage,
                     imageCacheScopeKey = imageCacheScopeKey,
+                    onOpenChildSession = onOpenChildSession,
                 )
             }
 
@@ -699,6 +701,7 @@ private fun CollabCardRowWithDrawer(
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
     onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
     imageCacheScopeKey: String = "",
+    onOpenChildSession: ((String) -> Unit)? = null,
 ) {
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
@@ -806,6 +809,7 @@ private fun CollabCardRowWithDrawer(
                         onLinkClick = onLinkClick,
                         onLoadWorkspaceImage = onLoadWorkspaceImage,
                         imageCacheScopeKey = imageCacheScopeKey,
+                        onOpenChildSession = onOpenChildSession,
                     )
                 }
             }
@@ -829,6 +833,7 @@ internal fun ColleagueExpandedDrawerItem(
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
     onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
     imageCacheScopeKey: String = "",
+    onOpenChildSession: ((String) -> Unit)? = null,
 ) {
     val reducedMotion = rememberReducedMotion()
     Column(
@@ -857,6 +862,7 @@ internal fun ColleagueExpandedDrawerItem(
                 onLinkClick = onLinkClick,
                 onLoadWorkspaceImage = onLoadWorkspaceImage,
                 imageCacheScopeKey = imageCacheScopeKey,
+                onOpenChildSession = onOpenChildSession,
             )
         }
     }
@@ -1500,6 +1506,7 @@ internal fun ColleagueLedgerDrawer(
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
     onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
     imageCacheScopeKey: String = "",
+    onOpenChildSession: ((String) -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -1595,6 +1602,42 @@ internal fun ColleagueLedgerDrawer(
                     )
                     ColleagueMiniMonogram(monogram = monogram, tint = tone)
                     Spacer(modifier = Modifier.weight(1f))
+
+                    val childSessionId = collab?.childSessionId?.trim().orEmpty()
+                    if (childSessionId.isNotEmpty() && onOpenChildSession != null) {
+                        val inspectLabel = skeinString(SkeinStr.subagent_tray_action_inspect)
+                        val inspectInteraction = remember { MutableInteractionSource() }
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .skeinPressScale(inspectInteraction, pressedScale = 0.95f)
+                                .clip(CircleShape)
+                                .clickable(
+                                    interactionSource = inspectInteraction,
+                                    indication = null,
+                                    role = Role.Button,
+                                ) {
+                                    onOpenChildSession(childSessionId)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = lerp(SkeinTheme.chipBg, colors.accent, 0.14f),
+                                border = BorderStroke(0.5.dp, colors.accent.copy(alpha = 0.35f)),
+                            ) {
+                                Text(
+                                    text = inspectLabel,
+                                    color = colors.accent,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
 
                     // 48.dp touch-target Copy Transcript pill button
                     val copyLabel = skeinString(

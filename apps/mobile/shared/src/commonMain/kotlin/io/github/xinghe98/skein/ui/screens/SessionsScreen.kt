@@ -133,6 +133,7 @@ import io.github.xinghe98.skein.i18n.resolve
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.IsoTimeParser
 import io.github.xinghe98.skein.platform.currentEpochMillis
+import io.github.xinghe98.skein.protocol.ActiveSubagentItem
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.ComposerDraft
 import io.github.xinghe98.skein.protocol.HostState
@@ -148,6 +149,7 @@ import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.SidebarHostScopeEntry
 import io.github.xinghe98.skein.protocol.SidebarTreeNode
 import io.github.xinghe98.skein.protocol.SidebarTreeRowMeta
+import io.github.xinghe98.skein.protocol.buildActiveSubagentsByParent
 import io.github.xinghe98.skein.protocol.buildSidebarTreeRows
 import io.github.xinghe98.skein.protocol.canonicalHarnessKind
 import io.github.xinghe98.skein.protocol.draftProjectStorageKey
@@ -156,6 +158,7 @@ import io.github.xinghe98.skein.protocol.formatComposerDraftSnippet
 import io.github.xinghe98.skein.protocol.hasComposerDraftContent
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
 import io.github.xinghe98.skein.protocol.resolveSessionCardStatusDot
+import io.github.xinghe98.skein.protocol.rollupParentActiveSubagents
 import io.github.xinghe98.skein.protocol.sessionDisplayHarnesses
 import io.github.xinghe98.skein.state.DraftSessionState
 import io.github.xinghe98.skein.state.MainTab
@@ -452,6 +455,19 @@ fun SessionsScreen(
     val approvalsBySession = remember(uiState.approvals) {
         uiState.approvals.groupBy { it.sessionId }
     }
+    val activeSubagentsByParent = remember(
+        uiState.sessions,
+        uiState.timelines,
+        uiState.approvals,
+        uiState.peerPresences,
+    ) {
+        buildActiveSubagentsByParent(
+            sessions = uiState.sessions,
+            timelines = uiState.timelines,
+            approvals = uiState.approvals,
+            peerPresences = uiState.peerPresences,
+        )
+    }
 
     val liveHostCount = remember(uiState.hosts) {
         uiState.hosts.count { it.isLive || it.host.connected }
@@ -462,19 +478,35 @@ fun SessionsScreen(
     val allUnarchived = remember(uiState.sessions, effectiveHostFilter) {
         uiState.sessions.filter { !it.archived && !it.ephemeral && matchesHostScope(it.hostId) }
     }
-    val needsApprovalBadgeCount = remember(allUnarchived) {
+    val needsApprovalBadgeCount = remember(allUnarchived, activeSubagentsByParent) {
         allUnarchived.count { s ->
+            val rollup = rollupParentActiveSubagents(activeSubagentsByParent, s.id)
             s.status == ProtocolConstants.SESSION_WAITING_APPROVAL ||
                 s.unreadApprovals > 0 ||
-                s.status == ProtocolConstants.SESSION_ERROR
+                s.status == ProtocolConstants.SESSION_ERROR ||
+                rollup.waitingApproval
         }
     }
-    val runningBadgeCount = allUnarchived.count { s ->
-        isSessionEffectivelyRunning(s, uiState.timelines[s.id])
+    val runningBadgeCount = remember(allUnarchived, uiState.timelines, activeSubagentsByParent) {
+        allUnarchived.count { s ->
+            val rollup = rollupParentActiveSubagents(activeSubagentsByParent, s.id)
+            val ownNeedsApproval = s.status == ProtocolConstants.SESSION_WAITING_APPROVAL ||
+                s.unreadApprovals > 0 ||
+                s.status == ProtocolConstants.SESSION_ERROR
+            !ownNeedsApproval &&
+                !rollup.waitingApproval &&
+                s.status != ProtocolConstants.SESSION_STOPPED &&
+                (isSessionEffectivelyRunning(s, uiState.timelines[s.id]) || rollup.count > 0)
+        }
     }
 
     fun matchesFilter(session: Session): Boolean =
-        matchesSessionFilter(session, uiState.sessionFilter, uiState.timelines[session.id])
+        matchesSessionFilter(
+            session = session,
+            filter = uiState.sessionFilter,
+            timeline = uiState.timelines[session.id],
+            activeSubagentRollup = rollupParentActiveSubagents(activeSubagentsByParent, session.id),
+        )
 
     val hasPrecomputedGroups = hasPrecomputedSidebarGroupsForMode(uiState)
     val rawGroups = if (hasPrecomputedGroups) {
@@ -697,18 +729,39 @@ fun SessionsScreen(
                     val pinnedList = orderedUnarchived.filter { it.pinned }
                     val unpinnedList = orderedUnarchived.filterNot { it.pinned }
                     val needsYouList = unpinnedList.filter { s ->
-                        val hasAppr = approvalsBySession[s.id].orEmpty().isNotEmpty() || s.unreadApprovals > 0
-                        val effStatus = SidebarGroupingFallback.effectiveStatusForBucket(s, uiState.timelines[s.id])
+                        val subRollup = rollupParentActiveSubagents(activeSubagentsByParent, s.id)
+                        val hasAppr = approvalsBySession[s.id].orEmpty().isNotEmpty() ||
+                            s.unreadApprovals > 0 ||
+                            subRollup.waitingApproval
+                        val effStatus = SidebarGroupingFallback.effectiveStatusForBucket(
+                            s,
+                            uiState.timelines[s.id],
+                            subRollup.count > 0,
+                        )
                         SidebarGroupingFallback.sessionStatusBucket(effStatus, hasAppr) == ProtocolConstants.SIDEBAR_STATUS_NEEDS_YOU
                     }
                     val workingList = unpinnedList.filter { s ->
-                        val hasAppr = approvalsBySession[s.id].orEmpty().isNotEmpty() || s.unreadApprovals > 0
-                        val effStatus = SidebarGroupingFallback.effectiveStatusForBucket(s, uiState.timelines[s.id])
+                        val subRollup = rollupParentActiveSubagents(activeSubagentsByParent, s.id)
+                        val hasAppr = approvalsBySession[s.id].orEmpty().isNotEmpty() ||
+                            s.unreadApprovals > 0 ||
+                            subRollup.waitingApproval
+                        val effStatus = SidebarGroupingFallback.effectiveStatusForBucket(
+                            s,
+                            uiState.timelines[s.id],
+                            subRollup.count > 0,
+                        )
                         SidebarGroupingFallback.sessionStatusBucket(effStatus, hasAppr) == ProtocolConstants.SIDEBAR_STATUS_WORKING
                     }
                     val readyList = unpinnedList.filter { s ->
-                        val hasAppr = approvalsBySession[s.id].orEmpty().isNotEmpty() || s.unreadApprovals > 0
-                        val effStatus = SidebarGroupingFallback.effectiveStatusForBucket(s, uiState.timelines[s.id])
+                        val subRollup = rollupParentActiveSubagents(activeSubagentsByParent, s.id)
+                        val hasAppr = approvalsBySession[s.id].orEmpty().isNotEmpty() ||
+                            s.unreadApprovals > 0 ||
+                            subRollup.waitingApproval
+                        val effStatus = SidebarGroupingFallback.effectiveStatusForBucket(
+                            s,
+                            uiState.timelines[s.id],
+                            subRollup.count > 0,
+                        )
                         SidebarGroupingFallback.sessionStatusBucket(effStatus, hasAppr) == ProtocolConstants.SIDEBAR_STATUS_SETTLED
                     }
 
@@ -767,6 +820,7 @@ fun SessionsScreen(
                                     projectMap = projectMap,
                                     hostNames = hostNames,
                                     approvalsBySession = approvalsBySession,
+                                    activeSubagentsByParent = activeSubagentsByParent,
                                     selectedSessionId = selectedSessionId,
                                     compactPane = compactPane,
                                     horizontalPad = horizontalPad,
@@ -826,6 +880,7 @@ fun SessionsScreen(
                                 projectMap = projectMap,
                                 hostNames = hostNames,
                                 approvalsBySession = approvalsBySession,
+                                activeSubagentsByParent = activeSubagentsByParent,
                                 selectedSessionId = selectedSessionId,
                                 compactPane = compactPane,
                                 horizontalPad = horizontalPad,
@@ -867,6 +922,7 @@ fun SessionsScreen(
                                     projectMap = projectMap,
                                     hostNames = hostNames,
                                     approvalsBySession = approvalsBySession,
+                                    activeSubagentsByParent = activeSubagentsByParent,
                                     selectedSessionId = selectedSessionId,
                                     compactPane = compactPane,
                                     horizontalPad = horizontalPad,
@@ -909,6 +965,7 @@ fun SessionsScreen(
                                     projectMap = projectMap,
                                     hostNames = hostNames,
                                     approvalsBySession = approvalsBySession,
+                                    activeSubagentsByParent = activeSubagentsByParent,
                                     selectedSessionId = selectedSessionId,
                                     compactPane = compactPane,
                                     horizontalPad = horizontalPad,
@@ -959,6 +1016,7 @@ fun SessionsScreen(
                                     projectMap = projectMap,
                                     hostNames = hostNames,
                                     approvalsBySession = approvalsBySession,
+                                    activeSubagentsByParent = activeSubagentsByParent,
                                     selectedSessionId = selectedSessionId,
                                     compactPane = compactPane,
                                     horizontalPad = horizontalPad,
@@ -1136,6 +1194,7 @@ fun SessionsScreen(
                                 projectMap = projectMap,
                                 hostNames = hostNames,
                                 approvalsBySession = approvalsBySession,
+                                activeSubagentsByParent = activeSubagentsByParent,
                                 selectedSessionId = selectedSessionId,
                                 compactPane = compactPane,
                                 horizontalPad = horizontalPad,
@@ -1215,6 +1274,7 @@ fun SessionsScreen(
                                         projectMap = projectMap,
                                         hostNames = hostNames,
                                         approvalsBySession = approvalsBySession,
+                                        activeSubagentsByParent = activeSubagentsByParent,
                                         selectedSessionId = selectedSessionId,
                                         compactPane = compactPane,
                                         horizontalPad = horizontalPad,
@@ -1256,6 +1316,7 @@ fun SessionsScreen(
                             projectMap = projectMap,
                             hostNames = hostNames,
                             approvalsBySession = approvalsBySession,
+                            activeSubagentsByParent = activeSubagentsByParent,
                             selectedSessionId = selectedSessionId,
                             compactPane = compactPane,
                             horizontalPad = horizontalPad,
@@ -1395,6 +1456,7 @@ fun SessionsScreen(
                                     projectMap = projectMap,
                                     hostNames = hostNames,
                                     approvalsBySession = approvalsBySession,
+                                    activeSubagentsByParent = activeSubagentsByParent,
                                     selectedSessionId = selectedSessionId,
                                     compactPane = compactPane,
                                     horizontalPad = horizontalPad,
@@ -1466,6 +1528,7 @@ fun SessionsScreen(
                                 projectMap = projectMap,
                                 hostNames = hostNames,
                                 approvalsBySession = approvalsBySession,
+                                activeSubagentsByParent = activeSubagentsByParent,
                                 selectedSessionId = selectedSessionId,
                                 compactPane = compactPane,
                                 horizontalPad = horizontalPad,
@@ -1701,6 +1764,7 @@ private fun LazyListScope.skeinProjectGroupItems(
     projectMap: Map<String, Project>,
     hostNames: Map<String, String>,
     approvalsBySession: Map<String, List<ApprovalRequest>>,
+    activeSubagentsByParent: Map<String, List<ActiveSubagentItem>> = emptyMap(),
     selectedSessionId: String?,
     compactPane: Boolean,
     horizontalPad: Dp,
@@ -1915,6 +1979,7 @@ private fun LazyListScope.skeinProjectGroupItems(
                     projectMap = projectMap,
                     hostNames = hostNames,
                     approvalsBySession = approvalsBySession,
+                    activeSubagentsByParent = activeSubagentsByParent,
                     selectedSessionId = selectedSessionId,
                     compactPane = compactPane,
                     horizontalPad = horizontalPad,
@@ -1940,6 +2005,7 @@ private fun LazyListScope.skeinSessionBucketItems(
     projectMap: Map<String, Project>,
     hostNames: Map<String, String>,
     approvalsBySession: Map<String, List<ApprovalRequest>>,
+    activeSubagentsByParent: Map<String, List<ActiveSubagentItem>> = emptyMap(),
     selectedSessionId: String?,
     compactPane: Boolean,
     horizontalPad: Dp,
@@ -1995,6 +2061,14 @@ private fun LazyListScope.skeinSessionBucketItems(
         val pendingApprovals = approvalsBySession[session.id].orEmpty()
         val pendingApproval = pendingApprovals.firstOrNull()
             ?: uiState.digests[session.id]?.pendingApproval
+        val subRollup = rollupParentActiveSubagents(activeSubagentsByParent, session.id)
+        val activeSubHarnesses = activeSubagentsByParent[session.id].orEmpty()
+            .mapNotNull { canonicalHarnessKind(it.harness).takeIf { h -> h.isNotEmpty() } }
+        val rowExtraHarnesses = if (activeSubHarnesses.isEmpty()) {
+            childHarnessesByParent[session.id].orEmpty()
+        } else {
+            (childHarnessesByParent[session.id].orEmpty() + activeSubHarnesses).distinct()
+        }
         val project = projectMap[session.projectId]
         val projectName = project?.name.orEmpty()
             .ifBlank { hostNames[session.hostId] ?: session.hostId }
@@ -2055,7 +2129,7 @@ private fun LazyListScope.skeinSessionBucketItems(
                 SkeinSessionRow(
                     session = session,
                     digest = uiState.digests[session.id],
-                    extraHarnesses = childHarnessesByParent[session.id].orEmpty(),
+                    extraHarnesses = rowExtraHarnesses,
                     projectName = projectName,
                     projectIconPngBase64 = project?.iconPngBase64.orEmpty(),
                     projectIconHash = project?.iconHash.orEmpty(),
@@ -2063,6 +2137,9 @@ private fun LazyListScope.skeinSessionBucketItems(
                     overlapCount = overlapCount,
                     pendingApproval = pendingApproval,
                     pendingApprovalCount = maxOf(pendingApprovals.size, session.unreadApprovals),
+                    activeSubagentCount = subRollup.count,
+                    subagentNeedsApproval = subRollup.waitingApproval,
+                    subagentApprovalCount = subRollup.approvalCount,
                     shape = if (isSwipeOffset) RectangleShape else shape,
                     showBottomDivider = showDivider,
                     selected = isSelected,
@@ -3518,6 +3595,9 @@ internal fun SkeinSessionRow(
     overlapCount: Int,
     pendingApproval: ApprovalRequest?,
     pendingApprovalCount: Int,
+    activeSubagentCount: Int = 0,
+    subagentNeedsApproval: Boolean = false,
+    subagentApprovalCount: Int = 0,
     shape: Shape,
     showBottomDivider: Boolean,
     selected: Boolean,
@@ -3560,16 +3640,25 @@ internal fun SkeinSessionRow(
     val isError = session.status == ProtocolConstants.SESSION_ERROR
     val isSleeping = session.status == ProtocolConstants.SESSION_STOPPED
     val isRunning = !isNeedsApproval && !isError && !isSleeping && !session.archived && isEffectivelyRunning
+    val effectiveNeedsApproval = isNeedsApproval || (!session.archived && subagentNeedsApproval)
+    val effectivePendingApprovalCount = pendingApprovalCount + if (!session.archived) subagentApprovalCount else 0
+    val effectiveWorking = !effectiveNeedsApproval &&
+        (isRunning || (!session.archived && !isError && !isSleeping && activeSubagentCount > 0))
+    val visibleSubagentCount = if (!effectiveNeedsApproval && !isError && !isSleeping && !session.archived) {
+        activeSubagentCount
+    } else {
+        0
+    }
     val statusDot = resolveSessionCardStatusDot(
         status = session.status,
-        isRunning = isRunning,
-        hasPendingApproval = isNeedsApproval,
+        isRunning = effectiveWorking,
+        hasPendingApproval = effectiveNeedsApproval,
         unread = session.unread,
         archived = session.archived,
     )
-    val showsDoneCheckCircle = !isNeedsApproval &&
+    val showsDoneCheckCircle = !effectiveNeedsApproval &&
         !isError &&
-        !isRunning &&
+        !effectiveWorking &&
         !isSleeping &&
         !session.archived
 
@@ -3634,7 +3723,7 @@ internal fun SkeinSessionRow(
             },
         ) {
             val rowInnerContent: @Composable RowScope.() -> Unit = {
-                val isRecededTitle = !session.archived && !selected && !isNeedsApproval && !isError && !isRunning && !session.unread && isSleeping
+                val isRecededTitle = !session.archived && !selected && !effectiveNeedsApproval && !isError && !effectiveWorking && !session.unread && isSleeping
                 val titleFontWeight = when {
                     isNestedChild -> if (selected) FontWeight.Medium else FontWeight.Normal
                     isRecededTitle -> FontWeight.Normal
@@ -3737,11 +3826,12 @@ internal fun SkeinSessionRow(
                             )
                         }
                         SessionStatusInline(
-                            isNeedsApproval = isNeedsApproval,
+                            isNeedsApproval = effectiveNeedsApproval,
                             isQuestionApproval = isQuestionApproval,
-                            pendingApprovalCount = pendingApprovalCount,
+                            pendingApprovalCount = effectivePendingApprovalCount,
                             isError = isError,
                             isRunning = isRunning,
+                            activeSubagentCount = visibleSubagentCount,
                             isSleeping = isSleeping,
                             showsDoneCheckCircle = showsDoneCheckCircle,
                         )
@@ -4480,6 +4570,7 @@ private fun SessionStatusInline(
     pendingApprovalCount: Int,
     isError: Boolean,
     isRunning: Boolean,
+    activeSubagentCount: Int = 0,
     isSleeping: Boolean = false,
     showsDoneCheckCircle: Boolean = false,
 ) {
@@ -4525,6 +4616,34 @@ private fun SessionStatusInline(
                 color = tokens.statusWorking,
                 modifier = Modifier.size(width = 16.dp, height = 10.dp),
             )
+        }
+
+        activeSubagentCount > 0 -> {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                BraidedThinkingIndicator(
+                    color = tokens.statusWorking,
+                    modifier = Modifier.size(width = 14.dp, height = 10.dp),
+                )
+                Text(
+                    text = if (activeSubagentCount == 1) {
+                        skeinString(SkeinStr.sidebar_subagent_running_one)
+                    } else {
+                        skeinString(SkeinStr.sidebar_subagent_running_many, activeSubagentCount)
+                    },
+                    color = tokens.statusWorking,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
         }
 
         showsDoneCheckCircle -> {

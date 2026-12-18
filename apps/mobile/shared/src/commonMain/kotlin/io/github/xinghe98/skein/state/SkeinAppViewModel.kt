@@ -33,6 +33,7 @@ import io.github.xinghe98.skein.platform.currentIsoTimestamp
 import io.github.xinghe98.skein.platform.currentTimezoneOffsetMinutes
 import io.github.xinghe98.skein.platform.preCacheOptimisticImageAttachments
 import io.github.xinghe98.skein.platform.randomUuidString
+import io.github.xinghe98.skein.protocol.ActiveSubagentItem
 import io.github.xinghe98.skein.protocol.AppUpdateCheckResult
 import io.github.xinghe98.skein.protocol.AppUpdateDownloadState
 import io.github.xinghe98.skein.protocol.AppUpdateRelease
@@ -65,6 +66,7 @@ import io.github.xinghe98.skein.protocol.OrderedDiffFile
 import io.github.xinghe98.skein.protocol.OutlineHeadingDto
 import io.github.xinghe98.skein.protocol.PairedClient
 import io.github.xinghe98.skein.protocol.PairingBundle
+import io.github.xinghe98.skein.protocol.ParentActiveSubagentRollup
 import io.github.xinghe98.skein.protocol.ParsedDiffFile
 import io.github.xinghe98.skein.protocol.PeerMessage
 import io.github.xinghe98.skein.protocol.PeerPolicy
@@ -101,11 +103,13 @@ import io.github.xinghe98.skein.protocol.WorkspaceBackupEntry
 import io.github.xinghe98.skein.protocol.WorkspaceReadFileResult
 import io.github.xinghe98.skein.protocol.WorkspaceTablePreview
 import io.github.xinghe98.skein.protocol.WorktreeInfo
+import io.github.xinghe98.skein.protocol.buildActiveSubagentsByParent
 import io.github.xinghe98.skein.protocol.compareAppSemverStrings
 import io.github.xinghe98.skein.protocol.isNewerAppUpdate
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
 import io.github.xinghe98.skein.protocol.mergeUsageQuotas
 import io.github.xinghe98.skein.protocol.normalizeSha256Hex
+import io.github.xinghe98.skein.protocol.rollupParentActiveSubagents
 import io.github.xinghe98.skein.security.TokenStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -172,17 +176,28 @@ internal fun matchesSessionFilter(
     session: Session,
     filter: SessionFilter,
     timeline: SessionTimeline? = null,
-): Boolean = when (filter) {
-    SessionFilter.ALL -> true
-    SessionFilter.NEEDS_APPROVAL ->
-        session.status == ProtocolConstants.SESSION_WAITING_APPROVAL ||
-            session.unreadApprovals > 0 ||
-            session.status == ProtocolConstants.SESSION_ERROR
-    SessionFilter.RUNNING -> isSessionEffectivelyRunning(session, timeline)
-    SessionFilter.IDLE ->
-        !isSessionEffectivelyRunning(session, timeline) &&
-            (session.status == ProtocolConstants.SESSION_IDLE ||
-                session.status == ProtocolConstants.SESSION_STOPPED)
+    activeSubagentRollup: ParentActiveSubagentRollup = ParentActiveSubagentRollup(),
+): Boolean {
+    val hasSubagentApproval = !session.archived && activeSubagentRollup.waitingApproval
+    val hasActiveSubagents = !session.archived && activeSubagentRollup.count > 0
+    val ownRunning = isSessionEffectivelyRunning(session, timeline)
+    val ownNeedsApproval = session.status == ProtocolConstants.SESSION_WAITING_APPROVAL ||
+        session.unreadApprovals > 0 ||
+        session.status == ProtocolConstants.SESSION_ERROR
+    val effectiveNeedsApproval = ownNeedsApproval || hasSubagentApproval
+    val effectiveRunning = !effectiveNeedsApproval &&
+        session.status != ProtocolConstants.SESSION_STOPPED &&
+        (ownRunning || hasActiveSubagents)
+    return when (filter) {
+        SessionFilter.ALL -> true
+        SessionFilter.NEEDS_APPROVAL -> effectiveNeedsApproval
+        SessionFilter.RUNNING -> effectiveRunning
+        SessionFilter.IDLE ->
+            !effectiveRunning &&
+                !hasSubagentApproval &&
+                (session.status == ProtocolConstants.SESSION_IDLE ||
+                    session.status == ProtocolConstants.SESSION_STOPPED)
+    }
 }
 
 private const val MAX_AUTO_TITLE_CJK_RUNES = 24
@@ -829,27 +844,60 @@ data class SkeinUiState(
     val visibleSessions: List<Session>
         get() = sessions.filterNot { it.ephemeral || (!showArchivedSessions && it.archived) }
 
+    fun activeSubagentsByParent(): Map<String, List<ActiveSubagentItem>> =
+        buildActiveSubagentsByParent(sessions, timelines, approvals, peerPresences)
+
     val filteredSessions: List<Session>
-        get() = visibleSessions.filter { s -> matchesSessionFilter(s, sessionFilter, timelines[s.id]) }
+        get() {
+            val activeSubs = activeSubagentsByParent()
+            return visibleSessions.filter { s ->
+                matchesSessionFilter(
+                    session = s,
+                    filter = sessionFilter,
+                    timeline = timelines[s.id],
+                    activeSubagentRollup = rollupParentActiveSubagents(activeSubs, s.id),
+                )
+            }
+        }
 
     val needsYouSessions: List<Session>
-        get() = visibleSessions.filter { s ->
-            s.status == ProtocolConstants.SESSION_WAITING_APPROVAL ||
-                s.unreadApprovals > 0 ||
-                s.status == ProtocolConstants.SESSION_ERROR
+        get() {
+            val activeSubs = activeSubagentsByParent()
+            return visibleSessions.filter { s ->
+                val rollup = rollupParentActiveSubagents(activeSubs, s.id)
+                s.status == ProtocolConstants.SESSION_WAITING_APPROVAL ||
+                    s.unreadApprovals > 0 ||
+                    s.status == ProtocolConstants.SESSION_ERROR ||
+                    (!s.archived && rollup.waitingApproval)
+            }
         }
 
     val workingSessions: List<Session>
-        get() = visibleSessions.filter { s ->
-            isSessionEffectivelyRunning(s, timelines[s.id]) && s.unreadApprovals == 0
+        get() {
+            val activeSubs = activeSubagentsByParent()
+            return visibleSessions.filter { s ->
+                val rollup = rollupParentActiveSubagents(activeSubs, s.id)
+                val ownNeedsApproval = s.status == ProtocolConstants.SESSION_WAITING_APPROVAL ||
+                    s.unreadApprovals > 0 ||
+                    s.status == ProtocolConstants.SESSION_ERROR
+                !ownNeedsApproval &&
+                    !rollup.waitingApproval &&
+                    s.status != ProtocolConstants.SESSION_STOPPED &&
+                    (isSessionEffectivelyRunning(s, timelines[s.id]) || (!s.archived && rollup.count > 0))
+            }
         }
 
     val settledSessions: List<Session>
-        get() = visibleSessions.filter { s ->
-            !isSessionEffectivelyRunning(s, timelines[s.id]) &&
-                s.status != ProtocolConstants.SESSION_WAITING_APPROVAL &&
-                s.status != ProtocolConstants.SESSION_ERROR &&
-                s.unreadApprovals == 0
+        get() {
+            val activeSubs = activeSubagentsByParent()
+            return visibleSessions.filter { s ->
+                val rollup = rollupParentActiveSubagents(activeSubs, s.id)
+                !isSessionEffectivelyRunning(s, timelines[s.id]) &&
+                    s.status != ProtocolConstants.SESSION_WAITING_APPROVAL &&
+                    s.status != ProtocolConstants.SESSION_ERROR &&
+                    s.unreadApprovals == 0 &&
+                    rollup.count == 0
+            }
         }
 
     fun findSession(sessionId: String): Session? =
@@ -930,6 +978,7 @@ data class SkeinUiState(
             sessions = sessions.associateBy { it.id },
             timelines = timelines,
             approvals = approvals.groupBy { it.sessionId },
+            peerPresences = peerPresences,
         )
 
     fun artifactsForWorkspace(hostId: String, projectId: String, worktreeId: String): WorkspaceArtifactsResult? =
@@ -1762,14 +1811,31 @@ class SkeinAppViewModel(
     }
 
     fun closeDetail() {
-        val prevRoute = _uiState.value.detailRoute
+        val currentState = _uiState.value
+        val prevRoute = currentState.detailRoute
         val restoredSettingsCategory = if (prevRoute is DetailRoute.QrPairing) {
             returnSettingsCategoryAfterPairing
         } else {
             null
         }
         returnSettingsCategoryAfterPairing = null
+        val ephemeralParentRoute = if (prevRoute is DetailRoute.ThreadTimeline) {
+            val closedSession = currentState.sessions.firstOrNull { it.id == prevRoute.sessionId }
+            val parentId = closedSession?.parentSessionId?.trim().orEmpty()
+            if (closedSession != null &&
+                closedSession.ephemeral &&
+                parentId.isNotEmpty() &&
+                currentState.sessions.any { it.id == parentId }
+            ) {
+                DetailRoute.ThreadTimeline(parentId)
+            } else {
+                null
+            }
+        } else {
+            null
+        }
         val nextRoute = restoredSettingsCategory?.let { DetailRoute.SettingsCategoryDetail(it) }
+            ?: ephemeralParentRoute
         updateArchivingActiveDraft { cur, archivedNewDrafts ->
             cur.copy(
                 detailRoute = nextRoute,

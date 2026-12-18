@@ -455,16 +455,18 @@ func groupSessionsByProject(
 }
 
 func groupSessionsForAttention(snap StateSnapshot, sessions []protocol.Session) []SidebarGroup {
+	activeSubsByParent := BuildActiveSubagentsByParent(snap)
 	var pinned, needsYou, working, settled []protocol.Session
 	for _, sess := range sessions {
 		if sess.Pinned && !sess.Archived {
 			pinned = append(pinned, sess)
 			continue
 		}
-		hasAppr := len(snap.Approvals[sess.ID]) > 0 || sess.UnreadApprovals > 0
+		subRollup := RollupParentActiveSubagents(activeSubsByParent, sess.ID)
+		hasAppr := len(snap.Approvals[sess.ID]) > 0 || sess.UnreadApprovals > 0 || subRollup.WaitingApproval
 		effStatus := sess.Status
 		if effStatus != protocol.SessionWaitingApproval && effStatus != protocol.SessionError &&
-			IsSessionEffectivelyRunning(sess, snap.Timelines[sess.ID]) {
+			(IsSessionEffectivelyRunning(sess, snap.Timelines[sess.ID]) || subRollup.Count > 0) {
 			effStatus = protocol.SessionRunning
 		}
 		switch SessionStatusBucket(effStatus, hasAppr) {
@@ -494,16 +496,18 @@ func groupSessionsForAttention(snap StateSnapshot, sessions []protocol.Session) 
 }
 
 func groupSessionsByStatus(snap StateSnapshot, sessions []protocol.Session) []SidebarGroup {
+	activeSubsByParent := BuildActiveSubagentsByParent(snap)
 	buckets := map[string][]protocol.Session{
 		"needs_you": nil,
 		"working":   nil,
 		"settled":   nil,
 	}
 	for _, sess := range sessions {
-		hasAppr := len(snap.Approvals[sess.ID]) > 0 || sess.UnreadApprovals > 0
+		subRollup := RollupParentActiveSubagents(activeSubsByParent, sess.ID)
+		hasAppr := len(snap.Approvals[sess.ID]) > 0 || sess.UnreadApprovals > 0 || subRollup.WaitingApproval
 		effStatus := sess.Status
 		if effStatus != protocol.SessionWaitingApproval && effStatus != protocol.SessionError &&
-			IsSessionEffectivelyRunning(sess, snap.Timelines[sess.ID]) {
+			(IsSessionEffectivelyRunning(sess, snap.Timelines[sess.ID]) || subRollup.Count > 0) {
 			effStatus = protocol.SessionRunning
 		}
 		b := SessionStatusBucket(effStatus, hasAppr)

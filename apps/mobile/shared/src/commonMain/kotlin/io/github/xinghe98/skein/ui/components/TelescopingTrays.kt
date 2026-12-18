@@ -3,6 +3,7 @@ package io.github.xinghe98.skein.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -34,10 +35,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -63,6 +66,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.xinghe98.skein.i18n.SkeinErrorLocalizer
+import io.github.xinghe98.skein.protocol.ActiveSubagentItem
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.PlanStep
 import io.github.xinghe98.skein.protocol.ProtocolConstants
@@ -70,6 +74,8 @@ import io.github.xinghe98.skein.protocol.QuestionAnswer
 import io.github.xinghe98.skein.protocol.QuestionPrompt
 import io.github.xinghe98.skein.protocol.QueuedTurn
 import io.github.xinghe98.skein.protocol.SessionErrorPayload
+import io.github.xinghe98.skein.protocol.canonicalHarnessKind
+import io.github.xinghe98.skein.ui.theme.ActivityCategoryLoader
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
@@ -190,10 +196,16 @@ fun TelescopingTraysStack(
     imageCacheScopeKey: String = "",
     recentArtifactPaths: List<String> = emptyList(),
     onPreviewArtifactPath: ((String) -> Unit)? = null,
+    sessionId: String = "",
+    activeSubagents: List<ActiveSubagentItem> = emptyList(),
+    onInspectSubagent: (String) -> Unit = {},
+    onLocateSubagent: (ActiveSubagentItem) -> Unit = {},
 ) {
     val reducedMotion = rememberReducedMotion()
     var lastPlanSteps by remember { mutableStateOf(planSteps) }
     if (planSteps.isNotEmpty()) lastPlanSteps = planSteps
+    var lastActiveSubagents by remember(sessionId) { mutableStateOf(activeSubagents) }
+    if (activeSubagents.isNotEmpty()) lastActiveSubagents = activeSubagents
     var lastQueuedTurns by remember { mutableStateOf(queuedTurns) }
     if (queuedTurns.isNotEmpty()) lastQueuedTurns = queuedTurns
     var lastErrorSnapshot by remember { mutableStateOf(lastError) }
@@ -227,6 +239,29 @@ fun TelescopingTraysStack(
                         .width(step2W)
                         .padding(bottom = SpaceTight),
                 )
+            }
+
+            AnimatedVisibility(
+                visible = activeSubagents.isNotEmpty(),
+                enter = SkeinMotion.expandEnter(reducedMotion),
+                exit = SkeinMotion.collapseExit(reducedMotion),
+            ) {
+                val displayedSubagents = if (activeSubagents.isNotEmpty()) {
+                    activeSubagents
+                } else {
+                    lastActiveSubagents
+                }
+                if (displayedSubagents.isNotEmpty()) {
+                    ActiveSubagentsTelescopingTray(
+                        sessionId = sessionId,
+                        items = displayedSubagents,
+                        onInspectSubagent = onInspectSubagent,
+                        onLocateSubagent = onLocateSubagent,
+                        modifier = Modifier
+                            .width(step1W)
+                            .padding(bottom = SpaceTight),
+                    )
+                }
             }
 
             AnimatedVisibility(
@@ -449,6 +484,314 @@ private fun PlanTelescopingTray(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveSubagentsTelescopingTray(
+    sessionId: String,
+    items: List<ActiveSubagentItem>,
+    onInspectSubagent: (String) -> Unit,
+    onLocateSubagent: (ActiveSubagentItem) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (items.isEmpty()) return
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
+    var expanded by rememberSaveable(sessionId) { mutableStateOf(false) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "active-subagents-tray-chevron",
+    )
+
+    val waitingCount = items.count { it.waitingApproval }
+    val hasWaitingApproval = waitingCount > 0
+    val first = items.first()
+    val firstTitle = first.title.trim().ifEmpty {
+        first.childSessionId.ifBlank { first.id }
+    }
+    val distinctHarnesses = remember(items) {
+        items.mapNotNull { canonicalHarnessKind(it.harness).takeIf { h -> h.isNotEmpty() } }
+            .distinct()
+            .take(3)
+    }
+    val summaryHeader = when {
+        hasWaitingApproval && items.size == 1 ->
+            skeinString(SkeinStr.subagent_tray_approval_single, firstTitle)
+        hasWaitingApproval ->
+            skeinString(SkeinStr.subagent_tray_approval_many, items.size, waitingCount)
+        items.size == 1 ->
+            skeinString(SkeinStr.subagent_tray_running_single, firstTitle)
+        else ->
+            skeinString(SkeinStr.subagent_tray_running_many, items.size, firstTitle)
+    }
+    val borderColor = if (hasWaitingApproval) {
+        tokens.statusApproval.copy(alpha = 0.65f)
+    } else {
+        colors.borderSubtle.copy(alpha = 0.65f)
+    }
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(22.dp),
+        color = SkeinTheme.composerBg,
+        border = BorderStroke(1.dp, borderColor),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clickable(role = Role.Button) { expanded = !expanded }
+                    .padding(start = 14.dp, end = 8.dp, top = Space1, bottom = Space1),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+            ) {
+                if (hasWaitingApproval) {
+                    Icon(
+                        imageVector = Icons.Outlined.WarningAmber,
+                        contentDescription = null,
+                        tint = tokens.statusApproval,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else {
+                    ActivityCategoryLoader(
+                        category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+                        color = tokens.statusWorking,
+                        mutedColor = colors.textMuted,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+
+                if (distinctHarnesses.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        distinctHarnesses.forEach { harness ->
+                            CompositionLocalProvider(LocalContentColor provides colors.text) {
+                                BrandLogo(
+                                    brand = resolveHarnessBrand(harness),
+                                    size = 14.dp,
+                                    contentDescription = harnessShortName(harness),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = summaryHeader,
+                    color = if (hasWaitingApproval) tokens.statusApproval else colors.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+
+                if (items.size == 1 && first.waitingApproval && first.childSessionId.isNotBlank()) {
+                    SkeinCompactSurface(
+                        onClick = { onInspectSubagent(first.childSessionId) },
+                        shape = CircleShape,
+                        color = lerp(SkeinTheme.chipBg, tokens.statusApproval, 0.18f),
+                        contentColor = tokens.statusApproval,
+                        pressedScale = 0.95f,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 28.dp)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = skeinString(SkeinStr.subagent_tray_action_review),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+
+                Icon(
+                    imageVector = Icons.Outlined.ExpandMore,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier
+                        .padding(end = Space1)
+                        .size(18.dp)
+                        .rotate(chevronRotation),
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = SkeinMotion.expandEnter(reducedMotion),
+                exit = SkeinMotion.collapseExit(reducedMotion),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp)
+                            .height(0.5.dp)
+                            .background(colors.borderSubtle.copy(alpha = 0.65f)),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 188.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = Space1),
+                    ) {
+                        items.forEach { item ->
+                            val itemTitle = item.title.trim().ifEmpty {
+                                item.childSessionId.ifBlank { item.id }
+                            }
+                            val statusTint = if (item.waitingApproval) {
+                                tokens.statusApproval
+                            } else {
+                                tokens.statusWorking
+                            }
+                            val modelMeta = listOf(item.model.trim(), item.reasoningEffort.trim())
+                                .filter { it.isNotEmpty() }
+                                .joinToString(" · ")
+                            val subtitle = listOf(modelMeta, item.activityDetail.trim())
+                                .filter { it.isNotEmpty() }
+                                .joinToString(" · ")
+                            val hasChildSession = item.childSessionId.isNotBlank()
+                            val rowAction: () -> Unit = if (hasChildSession) {
+                                { onInspectSubagent(item.childSessionId) }
+                            } else {
+                                { onLocateSubagent(item) }
+                            }
+                            val actionLabel = when {
+                                item.waitingApproval && hasChildSession ->
+                                    skeinString(SkeinStr.subagent_tray_action_review)
+                                hasChildSession ->
+                                    skeinString(SkeinStr.subagent_tray_action_inspect)
+                                else ->
+                                    skeinString(SkeinStr.subagent_tray_action_locate)
+                            }
+                            val actionBg = when {
+                                item.waitingApproval && hasChildSession ->
+                                    lerp(SkeinTheme.chipBg, tokens.statusApproval, 0.18f)
+                                else -> SkeinTheme.chipBg
+                            }
+                            val actionFg = when {
+                                item.waitingApproval && hasChildSession -> tokens.statusApproval
+                                hasChildSession -> colors.accent
+                                else -> colors.text
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clickable(role = Role.Button, onClick = rowAction)
+                                    .padding(horizontal = Space3, vertical = SpaceTight),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(Space2),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(statusTint),
+                                    )
+                                    val harness = canonicalHarnessKind(item.harness)
+                                    if (harness.isNotEmpty()) {
+                                        CompositionLocalProvider(LocalContentColor provides colors.text) {
+                                            BrandLogo(
+                                                brand = resolveHarnessBrand(harness),
+                                                size = 16.dp,
+                                                contentDescription = harnessShortName(harness),
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(Space1),
+                                    ) {
+                                        Text(
+                                            text = itemTitle,
+                                            color = colors.text,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        val cleanRole = item.role.trim()
+                                        if (cleanRole.isNotEmpty()) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = SkeinTheme.chipBg,
+                                            ) {
+                                                Text(
+                                                    text = cleanRole,
+                                                    color = colors.textMuted,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (subtitle.isNotEmpty()) {
+                                        Text(
+                                            text = subtitle,
+                                            color = colors.textMuted,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+
+                                SkeinCompactSurface(
+                                    onClick = rowAction,
+                                    shape = CircleShape,
+                                    color = actionBg,
+                                    contentColor = actionFg,
+                                    pressedScale = 0.95f,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 28.dp)
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = actionLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

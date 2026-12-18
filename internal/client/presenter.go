@@ -887,6 +887,8 @@ func BuildAttentionBuckets(snap StateSnapshot) AttentionBuckets {
 	}
 	sortSessionsByUpdatedDesc(sessions)
 
+	activeSubsByParent := BuildActiveSubagentsByParent(snap)
+
 	var (
 		needsApprovalEntries []AttentionEntry
 		needsErrorEntries    []AttentionEntry
@@ -902,6 +904,7 @@ func BuildAttentionBuckets(snap StateSnapshot) AttentionBuckets {
 			continue
 		}
 		isError := sess.Status == protocol.SessionError
+		subRollup := RollupParentActiveSubagents(activeSubsByParent, sess.ID)
 
 		additions, deletions := resolveSessionDiffCounts(snap, sess)
 		entry := AttentionEntry{
@@ -938,7 +941,7 @@ func BuildAttentionBuckets(snap StateSnapshot) AttentionBuckets {
 			}
 			needsErrorEntries = append(needsErrorEntries, entry)
 
-		case IsSessionEffectivelyRunning(sess, snap.Timelines[sess.ID]):
+		case IsSessionEffectivelyRunning(sess, snap.Timelines[sess.ID]) || subRollup.Count > 0:
 			workingEntries = append(workingEntries, entry)
 
 		default:
@@ -1306,6 +1309,7 @@ func ComputeLiveActivityState(snap StateSnapshot) LiveActivitySnapshot {
 		idleSessions         []protocol.Session
 		totalApprovals       int
 	)
+	activeSubsByParent := BuildActiveSubagentsByParent(snap)
 
 	for _, sess := range sessions {
 		approvals := sortedSessionApprovals(snap.Approvals[sess.ID])
@@ -1335,7 +1339,7 @@ func ComputeLiveActivityState(snap StateSnapshot) LiveActivitySnapshot {
 		switch {
 		case sess.Status == protocol.SessionError:
 			errorSessions = append(errorSessions, sess)
-		case IsSessionEffectivelyRunning(sess, snap.Timelines[sess.ID]):
+		case IsSessionEffectivelyRunning(sess, snap.Timelines[sess.ID]) || RollupParentActiveSubagents(activeSubsByParent, sess.ID).Count > 0:
 			runningSessions = append(runningSessions, sess)
 		default:
 			idleSessions = append(idleSessions, sess)

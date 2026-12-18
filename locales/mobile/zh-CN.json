@@ -1115,5 +1115,14 @@
   "sidebar_draft_section": "草稿",
   "sidebar_draft_attachments_count": "[%1$d 个附件]",
   "sidebar_draft_image": "[图片]",
-  "sidebar_draft_attachment": "[附件]"
+  "sidebar_draft_attachment": "[附件]",
+  "subagent_tray_running_single": "协作者运行中 · %1$s",
+  "subagent_tray_running_many": "%1$d 位协作者运行中 · %2$s",
+  "subagent_tray_approval_single": "协作者等待审批 · %1$s",
+  "subagent_tray_approval_many": "%1$d 位协作者运行中 · %2$d 项待审批",
+  "subagent_tray_action_inspect": "查看",
+  "subagent_tray_action_review": "去审批",
+  "subagent_tray_action_locate": "定位",
+  "sidebar_subagent_running_one": "1 位协作者",
+  "sidebar_subagent_running_many": "%1$d 位协作者"
 }

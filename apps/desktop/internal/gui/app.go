@@ -228,8 +228,12 @@ type App struct {
 	archivedQuery          *ui.Signal[string]
 	archivedSearchHandle   ui.Element
 	archivedFocusPending   bool
-	archivedThreads        []*threadItem
-	viewingArchivedThread  *threadItem
+	archivedThreads         []*threadItem
+	viewingArchivedThread   *threadItem
+	activeSubagentsByParent map[string][]client.ActiveSubagentItem
+	ephemeralThreads        map[string]*threadItem
+	viewingEphemeralThread  *threadItem
+	subagentTrayExpanded    bool
 	archivedLoading        bool
 	archivedRev            *ui.Signal[uint64]
 	archivedFetchSeq       atomic.Uint64
@@ -843,6 +847,8 @@ func New(opts Options) *App {
 		toolsExpanded:              make(map[string]bool),
 		activityItemExpanded:       make(map[string]bool),
 		peerCardExpanded:           make(map[string]bool),
+		activeSubagentsByParent:    make(map[string][]client.ActiveSubagentItem),
+		ephemeralThreads:           make(map[string]*threadItem),
 		hookSeenSessions:           make(map[string]bool),
 		hookSessionRunning:         make(map[string]bool),
 		hookSessionError:           make(map[string]bool),
@@ -1654,14 +1660,16 @@ func (app *App) selectActiveThread(th *threadItem) {
 	}
 	wasDraftProjectMode := app.draftProjectMode
 	wasViewingArchived := app.viewingArchivedThread != nil
+	wasViewingEphemeral := app.viewingEphemeralThread != nil
 	prevActiveID := app.activeThreadID
-	switching := th.ID != app.activeThreadID || wasDraftProjectMode
+	switching := th.ID != app.activeThreadID || wasDraftProjectMode || wasViewingEphemeral
 	if switching {
 		app.saveCurrentComposerDraft()
 	}
 	prevHasDraft := prevActiveID != "" && app.hasSessionDraft(prevActiveID)
 	nextHadDraft := app.hasSessionDraft(th.ID)
 	app.draftProjectMode = false
+	app.viewingEphemeralThread = nil
 	if th.Archived {
 		app.viewingArchivedThread = th
 	} else {
@@ -1704,6 +1712,7 @@ func (app *App) selectActiveThread(th *threadItem) {
 	app.focusedCodeMsgIdx = -1
 	app.focusedCodeIdx = -1
 	if switching {
+		app.subagentTrayExpanded = false
 		app.timelineVisualMsgIdx = -1
 		app.timelineVisualCtrl = nil
 		app.resetTimelineViewportForSwitch(false)
@@ -1754,9 +1763,11 @@ func (app *App) selectActiveThread(th *threadItem) {
 		app.focusStandardComposerIfReady()
 	}
 	app.notifyThreadSwitch(wasDraftProjectMode || prevHasDraft || nextHadDraft)
-	if wasViewingArchived != (app.viewingArchivedThread != nil) {
+	if wasViewingArchived != (app.viewingArchivedThread != nil) || wasViewingEphemeral != (app.viewingEphemeralThread != nil) {
 		app.notifyShell()
-		app.notifyArchived()
+		if wasViewingArchived != (app.viewingArchivedThread != nil) {
+			app.notifyArchived()
+		}
 	}
 	app.notifyOverlay()
 }
@@ -2421,6 +2432,9 @@ func (app *App) activeThread() *threadItem {
 	if app.viewingArchivedThread != nil {
 		return app.viewingArchivedThread
 	}
+	if app.viewingEphemeralThread != nil {
+		return app.viewingEphemeralThread
+	}
 	if len(app.flatThreads) == 0 {
 		return nil
 	}
@@ -2453,6 +2467,9 @@ func (app *App) threadByID(threadID string) *threadItem {
 	if app.viewingArchivedThread != nil && app.viewingArchivedThread.ID == threadID {
 		return app.viewingArchivedThread
 	}
+	if app.viewingEphemeralThread != nil && app.viewingEphemeralThread.ID == threadID {
+		return app.viewingEphemeralThread
+	}
 	for _, th := range app.flatThreads {
 		if th != nil && th.ID == threadID {
 			return th
@@ -2466,6 +2483,11 @@ func (app *App) threadByID(threadID string) *threadItem {
 			if th != nil && th.ID == threadID {
 				return th
 			}
+		}
+	}
+	if app.ephemeralThreads != nil {
+		if eph, ok := app.ephemeralThreads[threadID]; ok && eph != nil {
+			return eph
 		}
 	}
 	return nil
@@ -2633,12 +2655,13 @@ func (app *App) rebuildFlatThreads() {
 	case client.SidebarGroupAttention:
 		var pinned, needsYou, working, ready []*threadItem
 		for _, th := range matched {
+			rollup := app.parentSubagentRollup(th)
 			switch {
 			case th.Pinned:
 				pinned = append(pinned, th)
-			case th.NeedsAttention():
+			case th.NeedsAttention() || rollup.WaitingApproval:
 				needsYou = append(needsYou, th)
-			case app.isThreadRunning(th):
+			case app.isThreadRunning(th) || rollup.Count > 0:
 				working = append(working, th)
 			default:
 				ready = append(ready, th)
@@ -3281,7 +3304,7 @@ func (app *App) toggleActiveToolsFold() {
 func (app *App) jumpNextNeedsYou() {
 	var attentionThreads []*threadItem
 	for _, th := range app.flatThreads {
-		if th.NeedsAttention() {
+		if app.threadNeedsAttention(th) {
 			attentionThreads = append(attentionThreads, th)
 		}
 	}
@@ -4925,6 +4948,9 @@ func (app *App) archiveThread(th *threadItem, archived bool) {
 		if app.viewingArchivedThread != nil && app.viewingArchivedThread.ID == sessionID {
 			app.viewingArchivedThread = nil
 		}
+		if app.viewingEphemeralThread != nil && app.viewingEphemeralThread.ID == sessionID {
+			app.viewingEphemeralThread = nil
+		}
 		for _, pg := range app.projects {
 			if pg == nil {
 				continue
@@ -5142,6 +5168,12 @@ func (app *App) deleteThread(th *threadItem) {
 	wasActive := app.activeThreadID == sessionID
 	if app.viewingArchivedThread != nil && app.viewingArchivedThread.ID == sessionID {
 		app.viewingArchivedThread = nil
+	}
+	if app.viewingEphemeralThread != nil && app.viewingEphemeralThread.ID == sessionID {
+		app.viewingEphemeralThread = nil
+	}
+	if app.ephemeralThreads != nil {
+		delete(app.ephemeralThreads, sessionID)
 	}
 
 	for _, pg := range app.projects {
@@ -6379,6 +6411,7 @@ func (app *App) renderWorkspaceArea(_ ThemeSpec) {
 			app.renderTabline(app.currentTheme())
 			app.renderDiagnosticBanner(app.currentTheme())
 			app.renderArchivedSessionBanner(app.currentTheme())
+			app.renderEphemeralChildBanner(app.currentTheme())
 			ui.Box().Style(style.Grow(1), style.Width(style.Fill)).Children(func() {
 				app.renderCenterColumn(app.currentTheme())
 			})

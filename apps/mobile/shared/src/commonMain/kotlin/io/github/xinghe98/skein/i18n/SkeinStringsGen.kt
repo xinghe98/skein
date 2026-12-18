@@ -794,6 +794,8 @@ enum class SkeinStringKey(val id: String) {
     SIDEBAR_STATUS_DOT_COMPLETED_UNREAD("sidebar_status_dot_completed_unread"),
     SIDEBAR_STATUS_DOT_NEEDS_INPUT("sidebar_status_dot_needs_input"),
     SIDEBAR_STATUS_DOT_WORKING("sidebar_status_dot_working"),
+    SIDEBAR_SUBAGENT_RUNNING_MANY("sidebar_subagent_running_many"),
+    SIDEBAR_SUBAGENT_RUNNING_ONE("sidebar_subagent_running_one"),
     SIDEBAR_SUBTITLE_APPROVAL("sidebar_subtitle_approval"),
     SIDEBAR_SUBTITLE_ERROR("sidebar_subtitle_error"),
     SIDEBAR_SUBTITLE_READY("sidebar_subtitle_ready"),
@@ -809,6 +811,13 @@ enum class SkeinStringKey(val id: String) {
     STATUS_RUNNING("status_running"),
     STATUS_STOPPED("status_stopped"),
     STATUS_WAITING_APPROVAL("status_waiting_approval"),
+    SUBAGENT_TRAY_ACTION_INSPECT("subagent_tray_action_inspect"),
+    SUBAGENT_TRAY_ACTION_LOCATE("subagent_tray_action_locate"),
+    SUBAGENT_TRAY_ACTION_REVIEW("subagent_tray_action_review"),
+    SUBAGENT_TRAY_APPROVAL_MANY("subagent_tray_approval_many"),
+    SUBAGENT_TRAY_APPROVAL_SINGLE("subagent_tray_approval_single"),
+    SUBAGENT_TRAY_RUNNING_MANY("subagent_tray_running_many"),
+    SUBAGENT_TRAY_RUNNING_SINGLE("subagent_tray_running_single"),
     SYNC_PROGRESS_LABEL("sync_progress_label"),
     TABLE_ACTION_COPIED_EXCEL("table_action_copied_excel"),
     TABLE_ACTION_COPY_EXCEL("table_action_copy_excel"),
@@ -1923,6 +1932,8 @@ object SkeinStr {
     const val sidebar_status_dot_completed_unread: String = "sidebar_status_dot_completed_unread"
     const val sidebar_status_dot_needs_input: String = "sidebar_status_dot_needs_input"
     const val sidebar_status_dot_working: String = "sidebar_status_dot_working"
+    const val sidebar_subagent_running_many: String = "sidebar_subagent_running_many"
+    const val sidebar_subagent_running_one: String = "sidebar_subagent_running_one"
     const val sidebar_subtitle_approval: String = "sidebar_subtitle_approval"
     const val sidebar_subtitle_error: String = "sidebar_subtitle_error"
     const val sidebar_subtitle_ready: String = "sidebar_subtitle_ready"
@@ -1938,6 +1949,13 @@ object SkeinStr {
     const val status_running: String = "status_running"
     const val status_stopped: String = "status_stopped"
     const val status_waiting_approval: String = "status_waiting_approval"
+    const val subagent_tray_action_inspect: String = "subagent_tray_action_inspect"
+    const val subagent_tray_action_locate: String = "subagent_tray_action_locate"
+    const val subagent_tray_action_review: String = "subagent_tray_action_review"
+    const val subagent_tray_approval_many: String = "subagent_tray_approval_many"
+    const val subagent_tray_approval_single: String = "subagent_tray_approval_single"
+    const val subagent_tray_running_many: String = "subagent_tray_running_many"
+    const val subagent_tray_running_single: String = "subagent_tray_running_single"
     const val sync_progress_label: String = "sync_progress_label"
     const val table_action_copied_excel: String = "table_action_copied_excel"
     const val table_action_copy_excel: String = "table_action_copy_excel"
@@ -2340,7 +2358,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1117) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1126) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -3131,6 +3149,8 @@ object SkeinStringCatalog {
         put("sidebar_status_dot_completed_unread", "Completed (unread)")
         put("sidebar_status_dot_needs_input", "Needs input")
         put("sidebar_status_dot_working", "Working")
+        put("sidebar_subagent_running_many", "%1\$d colleagues")
+        put("sidebar_subagent_running_one", "1 colleague")
         put("sidebar_subtitle_approval", "Approval: %1\$s")
         put("sidebar_subtitle_error", "Error: %1\$s")
         put("sidebar_subtitle_ready", "%1\$s · %2\$s")
@@ -3146,6 +3166,13 @@ object SkeinStringCatalog {
         put("status_running", "Running")
         put("status_stopped", "Stopped")
         put("status_waiting_approval", "Needs Approval")
+        put("subagent_tray_action_inspect", "Inspect")
+        put("subagent_tray_action_locate", "Locate")
+        put("subagent_tray_action_review", "Review")
+        put("subagent_tray_approval_many", "%1\$d colleagues active · %2\$d need approval")
+        put("subagent_tray_approval_single", "Colleague needs approval · %1\$s")
+        put("subagent_tray_running_many", "%1\$d colleagues running · %2\$s")
+        put("subagent_tray_running_single", "Colleague running · %1\$s")
         put("sync_progress_label", "Syncing %1\$d / %2\$d")
         put("table_action_copied_excel", "Copied TSV")
         put("table_action_copy_excel", "Copy Excel")
@@ -3460,7 +3487,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1117) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1126) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -4251,6 +4278,8 @@ object SkeinStringCatalog {
         put("sidebar_status_dot_completed_unread", "完成未读")
         put("sidebar_status_dot_needs_input", "待输入")
         put("sidebar_status_dot_working", "工作中")
+        put("sidebar_subagent_running_many", "%1\$d 位协作者")
+        put("sidebar_subagent_running_one", "1 位协作者")
         put("sidebar_subtitle_approval", "等待审批: %1\$s")
         put("sidebar_subtitle_error", "错误: %1\$s")
         put("sidebar_subtitle_ready", "%1\$s · %2\$s")
@@ -4266,6 +4295,13 @@ object SkeinStringCatalog {
         put("status_running", "运行中")
         put("status_stopped", "已停止")
         put("status_waiting_approval", "待审批")
+        put("subagent_tray_action_inspect", "查看")
+        put("subagent_tray_action_locate", "定位")
+        put("subagent_tray_action_review", "去审批")
+        put("subagent_tray_approval_many", "%1\$d 位协作者运行中 · %2\$d 项待审批")
+        put("subagent_tray_approval_single", "协作者等待审批 · %1\$s")
+        put("subagent_tray_running_many", "%1\$d 位协作者运行中 · %2\$s")
+        put("subagent_tray_running_single", "协作者运行中 · %1\$s")
         put("sync_progress_label", "正在同步 %1\$d / %2\$d")
         put("table_action_copied_excel", "已复制 TSV")
         put("table_action_copy_excel", "复制 Excel")

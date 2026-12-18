@@ -491,6 +491,8 @@ func (app *App) openDraftProjectMode(projIdx int) {
 	}
 	app.draftProjectMode = true
 	app.viewingArchivedThread = nil
+	app.viewingEphemeralThread = nil
+	app.subagentTrayExpanded = false
 	app.activeThreadID = ""
 	app.syncActiveThreadIDSig()
 	if !alreadySameDraft {

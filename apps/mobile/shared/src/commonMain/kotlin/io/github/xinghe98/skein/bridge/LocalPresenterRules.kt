@@ -23,8 +23,10 @@ import io.github.xinghe98.skein.protocol.ToolCallState
 import io.github.xinghe98.skein.protocol.TurnMetricsFallback
 import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.protocol.WorktreeInfo
+import io.github.xinghe98.skein.protocol.buildActiveSubagentsByParent
 import io.github.xinghe98.skein.protocol.effectiveLastTurnHarness
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
+import io.github.xinghe98.skein.protocol.rollupParentActiveSubagents
 import kotlin.math.max
 import kotlin.math.min
 
@@ -525,6 +527,7 @@ object LocalPresenterRules {
                     .thenBy { it.id },
             )
 
+        val activeSubsByParent = buildActiveSubagentsByParent(snap)
         val needsYou = mutableListOf<AttentionEntryDto>()
         val working = mutableListOf<AttentionEntryDto>()
         val ready = mutableListOf<AttentionEntryDto>()
@@ -538,6 +541,7 @@ object LocalPresenterRules {
             val hasError = sess.status == ProtocolConstants.SESSION_ERROR || tl?.lastError != null
             val needsApproval = sess.status == ProtocolConstants.SESSION_WAITING_APPROVAL || unreadApprovals > 0
             if (sess.ephemeral && !needsApproval) continue
+            val subRollup = rollupParentActiveSubagents(activeSubsByParent, sess.id)
 
             val wsRoot = resolveWorkspaceRoot(sess, projectMap, worktreeMap)
             val topApproval = approvals.firstOrNull()
@@ -577,7 +581,7 @@ object LocalPresenterRules {
                         }.orEmpty(),
                     )
                 }
-                isSessionEffectivelyRunning(sess, tl) -> {
+                isSessionEffectivelyRunning(sess, tl) || subRollup.count > 0 -> {
                     working += baseEntry
                 }
                 else -> {
@@ -694,6 +698,7 @@ object LocalPresenterRules {
                     .thenBy { it.id },
             )
 
+        val activeSubsByParent = buildActiveSubagentsByParent(snap)
         val waitingApprovalSessions = mutableListOf<Session>()
         val waitingInputSessions = mutableListOf<Session>()
         val waitingPhaseBySessionId = HashMap<String, String>()
@@ -731,7 +736,8 @@ object LocalPresenterRules {
             }
             when {
                 sess.status == ProtocolConstants.SESSION_ERROR -> errorSessions += sess
-                isSessionEffectivelyRunning(sess, snap.timelines[sess.id]) -> runningSessions += sess
+                isSessionEffectivelyRunning(sess, snap.timelines[sess.id]) ||
+                    rollupParentActiveSubagents(activeSubsByParent, sess.id).count > 0 -> runningSessions += sess
                 else -> idleSessions += sess
             }
         }

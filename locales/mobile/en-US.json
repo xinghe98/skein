@@ -1115,5 +1115,14 @@
   "sidebar_draft_section": "Drafts",
   "sidebar_draft_attachments_count": "[%1$d attachments]",
   "sidebar_draft_image": "[Image]",
-  "sidebar_draft_attachment": "[Attachment]"
+  "sidebar_draft_attachment": "[Attachment]",
+  "subagent_tray_running_single": "Colleague running · %1$s",
+  "subagent_tray_running_many": "%1$d colleagues running · %2$s",
+  "subagent_tray_approval_single": "Colleague needs approval · %1$s",
+  "subagent_tray_approval_many": "%1$d colleagues active · %2$d need approval",
+  "subagent_tray_action_inspect": "Inspect",
+  "subagent_tray_action_review": "Review",
+  "subagent_tray_action_locate": "Locate",
+  "sidebar_subagent_running_one": "1 colleague",
+  "sidebar_subagent_running_many": "%1$d colleagues"
 }

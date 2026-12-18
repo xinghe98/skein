@@ -1,0 +1,552 @@
+package io.github.xinghe98.skein.protocol
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+/**
+ * Deduplicated, actively running or approval-waiting child subagent / colleague
+ * spawned from a parent session. Unifies live daemon child sessions (including
+ * ephemeral cross-harness spawns via `peer.spawn`) with in-harness subagent
+ * WorkLog / ToolCall entries so mobile UIs can keep a calm, pinned visibility
+ * tray above the composer and roll up parent working status in the Sessions list
+ * without conflating parent turn execution with child work.
+ *
+ * Pure KMP 1:1 mirror of Go Layer 1 `internal/client/active_subagents.go`.
+ */
+@Serializable
+data class ActiveSubagentItem(
+    val id: String = "",
+    @SerialName("child_session_id") val childSessionId: String = "",
+    @SerialName("host_id") val hostId: String = "",
+    val title: String = "",
+    val harness: String = "",
+    val model: String = "",
+    @SerialName("reasoning_effort") val reasoningEffort: String = "",
+    val role: String = "",
+    val ephemeral: Boolean = false,
+    @SerialName("waiting_approval") val waitingApproval: Boolean = false,
+    @SerialName("pending_approval_count") val pendingApprovalCount: Int = 0,
+    @SerialName("activity_detail") val activityDetail: String = "",
+    @SerialName("started_at_ms") val startedAtMs: Long = 0L,
+    @SerialName("updated_at_ms") val updatedAtMs: Long = 0L,
+    @SerialName("source_item_id") val sourceItemId: String = "",
+)
+
+/**
+ * Compact status rollup summarizing active subagent state for one parent session.
+ * Mirrors Go Layer 1 `client.ParentActiveSubagentRollup`.
+ */
+data class ParentActiveSubagentRollup(
+    val count: Int = 0,
+    val waitingApproval: Boolean = false,
+    val approvalCount: Int = 0,
+)
+
+/**
+ * Scans [sessions], [timelines], [approvals], and [peerPresences] once and returns
+ * every parent session's deduplicated active subagent list (cross-harness child
+ * sessions + active in-harness subagent timeline entries), deterministically ordered
+ * with approval-waiting items first.
+ */
+fun buildActiveSubagentsByParent(
+    sessions: List<Session>,
+    timelines: Map<String, SessionTimeline>,
+    approvals: List<ApprovalRequest>,
+    peerPresences: Map<String, PeerPresence>,
+): Map<String, List<ActiveSubagentItem>> {
+    val allSessions = LinkedHashMap<String, Session>(sessions.size)
+    val childrenByParent = HashMap<String, MutableList<Session>>()
+    val parentIds = LinkedHashSet<String>(sessions.size)
+
+    for (raw in sessions) {
+        val sid = raw.id.trim()
+        if (sid.isEmpty()) continue
+        val sess = if (sid == raw.id) raw else raw.copy(id = sid)
+        allSessions[sid] = sess
+    }
+
+    for (sess in allSessions.values) {
+        if (!sess.archived) {
+            parentIds.add(sess.id)
+        }
+        val pid = sess.parentSessionId.trim()
+        if (pid.isNotEmpty() && pid != sess.id) {
+            childrenByParent.getOrPut(pid) { mutableListOf() }.add(sess)
+            parentIds.add(pid)
+        }
+    }
+
+    val approvalsBySession = groupApprovalsBySessionId(approvals)
+    val out = LinkedHashMap<String, List<ActiveSubagentItem>>()
+    for (pid in parentIds) {
+        val parentSess = allSessions[pid]
+        if (parentSess != null && parentSess.archived) {
+            continue
+        }
+        val items = resolveActiveSubagentsWithIndex(
+            allSessions = allSessions,
+            timelines = timelines,
+            approvalsBySession = approvalsBySession,
+            peerPresences = peerPresences,
+            children = childrenByParent[pid].orEmpty(),
+            parentId = pid,
+        )
+        if (items.isNotEmpty()) {
+            out[pid] = items
+        }
+    }
+    return out
+}
+
+/**
+ * Convenience [StateSnapshot] overload mirroring Go `client.BuildActiveSubagentsByParent`.
+ */
+fun buildActiveSubagentsByParent(snap: StateSnapshot): Map<String, List<ActiveSubagentItem>> {
+    val allSessions = LinkedHashMap<String, Session>(snap.sessions.size)
+    val childrenByParent = HashMap<String, MutableList<Session>>()
+    val parentIds = LinkedHashSet<String>(snap.sessions.size)
+
+    for ((mapKey, raw) in snap.sessions) {
+        val sid = raw.id.trim().ifEmpty { mapKey.trim() }
+        if (sid.isEmpty()) continue
+        val sess = if (sid == raw.id) raw else raw.copy(id = sid)
+        allSessions[sid] = sess
+    }
+
+    for (sess in allSessions.values) {
+        if (!sess.archived) {
+            parentIds.add(sess.id)
+        }
+        val pid = sess.parentSessionId.trim()
+        if (pid.isNotEmpty() && pid != sess.id) {
+            childrenByParent.getOrPut(pid) { mutableListOf() }.add(sess)
+            parentIds.add(pid)
+        }
+    }
+
+    val approvalsBySession = normalizeApprovalMap(snap.approvals)
+    val out = LinkedHashMap<String, List<ActiveSubagentItem>>()
+    for (pid in parentIds) {
+        val parentSess = allSessions[pid]
+        if (parentSess != null && parentSess.archived) {
+            continue
+        }
+        val items = resolveActiveSubagentsWithIndex(
+            allSessions = allSessions,
+            timelines = snap.timelines,
+            approvalsBySession = approvalsBySession,
+            peerPresences = snap.peerPresences,
+            children = childrenByParent[pid].orEmpty(),
+            parentId = pid,
+        )
+        if (items.isNotEmpty()) {
+            out[pid] = items
+        }
+    }
+    return out
+}
+
+/**
+ * Returns the deduplicated list of currently active (running or approval-waiting)
+ * subagents belonging to [parentId].
+ */
+fun resolveActiveSubagentsForParent(
+    parentId: String,
+    sessions: List<Session>,
+    timelines: Map<String, SessionTimeline>,
+    approvals: List<ApprovalRequest>,
+    peerPresences: Map<String, PeerPresence>,
+): List<ActiveSubagentItem> {
+    val pid = parentId.trim()
+    if (pid.isEmpty()) return emptyList()
+
+    val allSessions = LinkedHashMap<String, Session>(sessions.size)
+    for (raw in sessions) {
+        val sid = raw.id.trim()
+        if (sid.isEmpty()) continue
+        allSessions[sid] = if (sid == raw.id) raw else raw.copy(id = sid)
+    }
+    val parentSess = allSessions[pid]
+    if (parentSess != null && parentSess.archived) {
+        return emptyList()
+    }
+    val children = allSessions.values.filter { sess ->
+        sess.parentSessionId.trim() == pid && sess.id != pid
+    }
+    return resolveActiveSubagentsWithIndex(
+        allSessions = allSessions,
+        timelines = timelines,
+        approvalsBySession = groupApprovalsBySessionId(approvals),
+        peerPresences = peerPresences,
+        children = children,
+        parentId = pid,
+    )
+}
+
+/**
+ * Convenience [StateSnapshot] overload mirroring Go `client.ResolveActiveSubagentsForParent`.
+ */
+fun resolveActiveSubagentsForParent(
+    snap: StateSnapshot,
+    parentId: String,
+): List<ActiveSubagentItem> {
+    val pid = parentId.trim()
+    if (pid.isEmpty()) return emptyList()
+
+    val allSessions = LinkedHashMap<String, Session>(snap.sessions.size)
+    for ((mapKey, raw) in snap.sessions) {
+        val sid = raw.id.trim().ifEmpty { mapKey.trim() }
+        if (sid.isEmpty()) continue
+        allSessions[sid] = if (sid == raw.id) raw else raw.copy(id = sid)
+    }
+    val parentSess = allSessions[pid]
+    if (parentSess != null && parentSess.archived) {
+        return emptyList()
+    }
+    val children = allSessions.values.filter { sess ->
+        sess.parentSessionId.trim() == pid && sess.id != pid
+    }
+    return resolveActiveSubagentsWithIndex(
+        allSessions = allSessions,
+        timelines = snap.timelines,
+        approvalsBySession = normalizeApprovalMap(snap.approvals),
+        peerPresences = snap.peerPresences,
+        children = children,
+        parentId = pid,
+    )
+}
+
+/**
+ * Computes a compact status rollup for [parentId] from a precomputed
+ * [buildActiveSubagentsByParent] map.
+ */
+fun rollupParentActiveSubagents(
+    activeByParent: Map<String, List<ActiveSubagentItem>>,
+    parentId: String,
+): ParentActiveSubagentRollup {
+    val items = activeByParent[parentId.trim()].orEmpty()
+    if (items.isEmpty()) return ParentActiveSubagentRollup()
+    var waitingApproval = false
+    var approvalCount = 0
+    for (it in items) {
+        if (it.waitingApproval) {
+            waitingApproval = true
+            approvalCount += if (it.pendingApprovalCount > 0) it.pendingApprovalCount else 1
+        }
+    }
+    return ParentActiveSubagentRollup(
+        count = items.size,
+        waitingApproval = waitingApproval,
+        approvalCount = approvalCount,
+    )
+}
+
+private fun resolveActiveSubagentsWithIndex(
+    allSessions: Map<String, Session>,
+    timelines: Map<String, SessionTimeline>,
+    approvalsBySession: Map<String, List<ApprovalRequest>>,
+    peerPresences: Map<String, PeerPresence>,
+    children: List<Session>,
+    parentId: String,
+): List<ActiveSubagentItem> {
+    val parentTL = timelines[parentId]
+    // Pre-index parent subagent ActivityItems by childSessionId so live child sessions
+    // can inherit rich title/model/role/source-item metadata without duplicating rows.
+    val parentSubagentItems = ArrayList<ActivityItem>()
+    val parentByChildId = HashMap<String, ActivityItem>()
+    if (parentTL != null && (parentTL.activitySummary != null || parentTL.toolCalls.isNotEmpty() || parentTL.workLog.isNotEmpty())) {
+        val summary = if (parentTL.toolCalls.isNotEmpty() || parentTL.workLog.isNotEmpty()) {
+            ActivitySummaryFallback.summarize(parentTL.toolCalls, parentTL.workLog)
+        } else {
+            parentTL.resolvedActivitySummary()
+        }
+        for (item in summary.items) {
+            if (item.category != ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT) continue
+            parentSubagentItems.add(item)
+            val cid = item.collab?.childSessionId?.trim().orEmpty()
+            if (cid.isNotEmpty()) {
+                val prev = parentByChildId[cid]
+                if (prev == null || (item.active && !prev.active) || item.seq > prev.seq) {
+                    parentByChildId[cid] = item
+                }
+            }
+        }
+    }
+
+    val byKey = LinkedHashMap<String, ActiveSubagentItem>()
+    val settledChildIds = HashSet<String>()
+
+    // 1. Authoritative live child sessions.
+    for (child in children) {
+        if (child.archived) {
+            settledChildIds.add(child.id)
+            continue
+        }
+        val childApprovals = approvalsBySession[child.id].orEmpty()
+        var apprCount = maxOf(child.unreadApprovals, childApprovals.size)
+        val waitingApproval = child.status.trim().equals(ProtocolConstants.SESSION_WAITING_APPROVAL, ignoreCase = true) ||
+            apprCount > 0
+        if (waitingApproval && apprCount == 0) {
+            apprCount = 1
+        }
+        val running = !waitingApproval && isSessionEffectivelyRunning(child, timelines[child.id])
+        if (!waitingApproval && !running) {
+            settledChildIds.add(child.id)
+            continue
+        }
+
+        val linked = parentByChildId[child.id]
+        val title = resolveActiveChildTitle(child, linked)
+        val harness = effectiveLastTurnHarness(child).ifBlank {
+            linked?.collab?.harness?.trim().orEmpty()
+        }
+        val model = child.model.trim().ifBlank {
+            firstNonEmptyStr(linked?.collab?.modelDisplay, linked?.collab?.modelRaw)
+        }
+        val effort = child.reasoningEffort.trim().ifBlank {
+            linked?.collab?.effort?.trim().orEmpty()
+        }
+        val role = child.role.trim().ifBlank {
+            linked?.collab?.role?.trim().orEmpty()
+        }
+        val detail = resolveActiveChildDetail(
+            timelines = timelines,
+            approvalsBySession = approvalsBySession,
+            peerPresences = peerPresences,
+            child = child,
+            linked = linked,
+        )
+        val startedAtMs = ActivitySummaryFallback.parseNonZeroEpochMillis(child.createdAt) ?: 0L
+        val updatedAtMs = ActivitySummaryFallback.parseNonZeroEpochMillis(child.updatedAt) ?: startedAtMs
+        val sourceItemId = linked?.id.orEmpty()
+
+        val key = "sess:${child.id}"
+        byKey[key] = ActiveSubagentItem(
+            id = key,
+            childSessionId = child.id,
+            hostId = child.hostId.trim(),
+            title = title,
+            harness = harness,
+            model = model,
+            reasoningEffort = effort,
+            role = role,
+            ephemeral = child.ephemeral,
+            waitingApproval = waitingApproval,
+            pendingApprovalCount = apprCount,
+            activityDetail = detail,
+            startedAtMs = startedAtMs,
+            updatedAtMs = updatedAtMs,
+            sourceItemId = sourceItemId,
+        )
+    }
+
+    // 2. Active parent timeline subagent entries (handles pure in-harness subagents with no
+    // daemon child session, plus bootstrapping cross-harness spawns before session.created arrives).
+    for (item in parentSubagentItems) {
+        if (!isTimelineSubagentItemActive(item)) continue
+        val cid = item.collab?.childSessionId?.trim().orEmpty()
+        if (cid.isNotEmpty()) {
+            if ("sess:$cid" in byKey) continue
+            // If we have an authoritative session record for cid and it has settled, trust
+            // the session state so stale/lagging WorkLog entries never produce ghost badges.
+            if (cid in settledChildIds) continue
+            val sess = allSessions[cid]
+            if (sess != null) {
+                if (sess.archived) continue
+                val childApprovals = approvalsBySession[cid].orEmpty()
+                var apprCount = maxOf(sess.unreadApprovals, childApprovals.size)
+                val waitingApproval = sess.status.trim().equals(ProtocolConstants.SESSION_WAITING_APPROVAL, ignoreCase = true) ||
+                    apprCount > 0
+                val running = !waitingApproval && isSessionEffectivelyRunning(sess, timelines[cid])
+                if (!waitingApproval && !running) continue
+                if (waitingApproval && apprCount == 0) {
+                    apprCount = 1
+                }
+                val startedAtMs = ActivitySummaryFallback.parseNonZeroEpochMillis(sess.createdAt) ?: 0L
+                val updatedAtMs = ActivitySummaryFallback.parseNonZeroEpochMillis(sess.updatedAt) ?: startedAtMs
+                val key = "sess:$cid"
+                byKey[key] = ActiveSubagentItem(
+                    id = key,
+                    childSessionId = cid,
+                    hostId = sess.hostId.trim(),
+                    title = resolveActiveChildTitle(sess, item),
+                    harness = effectiveLastTurnHarness(sess).ifBlank {
+                        item.collab?.harness?.trim().orEmpty()
+                    },
+                    model = firstNonEmptyStr(sess.model, item.collab?.modelDisplay, item.collab?.modelRaw),
+                    reasoningEffort = firstNonEmptyStr(sess.reasoningEffort, item.collab?.effort),
+                    role = firstNonEmptyStr(sess.role, item.collab?.role),
+                    ephemeral = sess.ephemeral,
+                    waitingApproval = waitingApproval,
+                    pendingApprovalCount = apprCount,
+                    activityDetail = resolveActiveChildDetail(
+                        timelines = timelines,
+                        approvalsBySession = approvalsBySession,
+                        peerPresences = peerPresences,
+                        child = sess,
+                        linked = item,
+                    ),
+                    startedAtMs = startedAtMs,
+                    updatedAtMs = updatedAtMs,
+                    sourceItemId = item.id,
+                )
+                continue
+            }
+            // Child session not yet projected (bootstrapping): include by sess key.
+            val key = "sess:$cid"
+            byKey[key] = buildActiveSubagentFromActivityItem(key, cid, item)
+            continue
+        }
+
+        // Pure in-harness subagent without a separate daemon child session.
+        val cleanItemId = item.id.trim()
+        if (cleanItemId.isEmpty()) continue
+        val key = "item:$cleanItemId"
+        if (key !in byKey) {
+            byKey[key] = buildActiveSubagentFromActivityItem(key, "", item)
+        }
+    }
+
+    if (byKey.isEmpty()) return emptyList()
+    return byKey.values.sortedWith(
+        compareByDescending<ActiveSubagentItem> { it.waitingApproval }
+            .thenByDescending { it.updatedAtMs }
+            .thenByDescending { it.startedAtMs }
+            .thenBy { it.id },
+    )
+}
+
+private fun isTimelineSubagentItemActive(item: ActivityItem): Boolean {
+    if (item.category != ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT) return false
+    val collab = item.collab
+    if (collab != null) {
+        when (collab.phase.trim().lowercase()) {
+            ProtocolConstants.COLLAB_PHASE_REPORTED,
+            ProtocolConstants.COLLAB_PHASE_FAILED,
+            ProtocolConstants.COLLAB_PHASE_PENDING,
+            -> return false
+            ProtocolConstants.COLLAB_PHASE_WORKING -> return true
+        }
+    }
+    return item.active && ActivitySummaryFallback.normalizeStatus(item.status) == "running"
+}
+
+private fun buildActiveSubagentFromActivityItem(
+    key: String,
+    childSessionId: String,
+    item: ActivityItem,
+): ActiveSubagentItem {
+    val collab = item.collab
+    val title = if (collab != null) {
+        firstNonEmptyStr(collab.displayName, item.title, collab.role)
+    } else {
+        item.title.trim()
+    }.ifEmpty { childSessionId }
+    val detailRaw = if (collab != null) {
+        firstNonEmptyStr(collab.summary, item.summary)
+    } else {
+        item.summary.trim()
+    }
+    return ActiveSubagentItem(
+        id = key,
+        childSessionId = childSessionId,
+        sourceItemId = item.id,
+        title = title,
+        harness = collab?.harness?.trim().orEmpty(),
+        model = if (collab != null) firstNonEmptyStr(collab.modelDisplay, collab.modelRaw) else "",
+        reasoningEffort = collab?.effort?.trim().orEmpty(),
+        role = collab?.role?.trim().orEmpty(),
+        ephemeral = collab?.ephemeral == true,
+        activityDetail = normalizeComposerDraftText(detailRaw, 72),
+    )
+}
+
+private fun resolveActiveChildTitle(
+    child: Session,
+    linked: ActivityItem?,
+): String {
+    val childTitle = child.title.trim()
+    if (childTitle.isNotEmpty()) return childTitle
+    if (linked != null) {
+        val dn = linked.collab?.displayName?.trim().orEmpty()
+        if (dn.isNotEmpty()) return dn
+        val lt = linked.title.trim()
+        if (lt.isNotEmpty()) return lt
+    }
+    val role = child.role.trim()
+    if (role.isNotEmpty()) return role
+    return child.id
+}
+
+private fun resolveActiveChildDetail(
+    timelines: Map<String, SessionTimeline>,
+    approvalsBySession: Map<String, List<ApprovalRequest>>,
+    peerPresences: Map<String, PeerPresence>,
+    child: Session,
+    linked: ActivityItem?,
+): String {
+    val childTL = timelines[child.id]
+    if (childTL != null) {
+        val live = TimelineLiveStatusFallback.resolveFromSnapshot(
+            session = child,
+            timeline = childTL,
+            activeToolFallback = "",
+            hasPendingApproval = approvalsBySession[child.id].orEmpty().isNotEmpty(),
+            isQuestionApproval = false,
+            isStartingSession = false,
+        )
+        val liveDetail = live.detail.trim()
+        if (liveDetail.isNotEmpty()) {
+            return normalizeComposerDraftText(liveDetail, 72)
+        }
+    }
+    val presence = peerPresences[child.id]
+    if (presence != null) {
+        val intent = presence.currentIntent.trim()
+        if (intent.isNotEmpty()) return normalizeComposerDraftText(intent, 72)
+        val tool = presence.activeTool.trim()
+        if (tool.isNotEmpty()) return normalizeComposerDraftText(tool, 72)
+    }
+    val collab = linked?.collab
+    if (collab != null) {
+        val lastUpdate = collab.updates.lastOrNull()?.text?.trim().orEmpty()
+        if (lastUpdate.isNotEmpty()) return normalizeComposerDraftText(lastUpdate, 72)
+        val sum = collab.summary.trim()
+        if (sum.isNotEmpty() && !sum.equals(child.title.trim(), ignoreCase = true)) {
+            return normalizeComposerDraftText(sum, 72)
+        }
+    }
+    return ""
+}
+
+private fun groupApprovalsBySessionId(approvals: List<ApprovalRequest>): Map<String, List<ApprovalRequest>> {
+    if (approvals.isEmpty()) return emptyMap()
+    val out = HashMap<String, MutableList<ApprovalRequest>>(approvals.size)
+    for (req in approvals) {
+        val sid = req.sessionId.trim()
+        if (sid.isEmpty()) continue
+        out.getOrPut(sid) { mutableListOf() }.add(req)
+    }
+    return out
+}
+
+private fun normalizeApprovalMap(
+    approvals: Map<String, List<ApprovalRequest>>,
+): Map<String, List<ApprovalRequest>> {
+    if (approvals.isEmpty()) return emptyMap()
+    val out = HashMap<String, MutableList<ApprovalRequest>>(approvals.size)
+    for ((k, list) in approvals) {
+        val key = k.trim()
+        if (key.isEmpty() || list.isEmpty()) continue
+        out.getOrPut(key) { mutableListOf() }.addAll(list)
+    }
+    return out
+}
+
+private fun firstNonEmptyStr(vararg vals: String?): String {
+    for (v in vals) {
+        val t = v?.trim().orEmpty()
+        if (t.isNotEmpty()) return t
+    }
+    return ""
+}

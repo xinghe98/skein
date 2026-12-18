@@ -509,11 +509,12 @@ func (app *App) effectiveThreadStatusBucket(th *threadItem) string {
 	if th == nil {
 		return "settled"
 	}
+	rollup := app.parentSubagentRollup(th)
 	st := th.Status
-	if st != protocol.SessionWaitingApproval && st != protocol.SessionError && app.isThreadRunning(th) {
+	if st != protocol.SessionWaitingApproval && st != protocol.SessionError && (app.isThreadRunning(th) || rollup.Count > 0) {
 		st = protocol.SessionRunning
 	}
-	return client.SessionStatusBucket(st, th.PendingApproval != nil)
+	return client.SessionStatusBucket(st, th.PendingApproval != nil || rollup.WaitingApproval)
 }
 
 func (app *App) buildStatusGroups(threads []*threadItem, sortOrder client.SidebarSortOrder) []sidebarThreadGroup {

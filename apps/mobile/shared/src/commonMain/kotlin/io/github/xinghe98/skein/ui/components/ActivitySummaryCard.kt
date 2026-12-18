@@ -357,6 +357,7 @@ fun ActivitySummaryCard(
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
     onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
     imageCacheScopeKey: String = "",
+    onOpenChildSession: ((String) -> Unit)? = null,
 ) {
     if (!summary.hasActivity) return
 
@@ -527,6 +528,7 @@ fun ActivitySummaryCard(
                                     onLinkClick = onLinkClick,
                                     onLoadWorkspaceImage = onLoadWorkspaceImage,
                                     imageCacheScopeKey = imageCacheScopeKey,
+                                    onOpenChildSession = onOpenChildSession,
                                 )
                             } else {
                                 ActivityDetailRow(
@@ -561,6 +563,7 @@ fun ActivitySummaryCard(
                 onLinkClick = onLinkClick,
                 onLoadWorkspaceImage = onLoadWorkspaceImage,
                 imageCacheScopeKey = imageCacheScopeKey,
+                onOpenChildSession = onOpenChildSession,
             )
         }
 
