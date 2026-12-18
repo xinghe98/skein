@@ -56,6 +56,13 @@ func TestLocalizeRPCErrorHarnessUpgradeCodes(t *testing.T) {
 			wantEn: en.ErrHarnessUpgradeFailed("OMP"),
 			wantZh: zh.ErrHarnessUpgradeFailed("OMP"),
 		},
+		{
+			name:   "ErrMethodNotFound",
+			code:   protocol.ErrMethodNotFound,
+			args:   nil,
+			wantEn: en.ErrMethodNotFound(),
+			wantZh: zh.ErrMethodNotFound(),
+		},
 	}
 
 	for _, tc := range cases {

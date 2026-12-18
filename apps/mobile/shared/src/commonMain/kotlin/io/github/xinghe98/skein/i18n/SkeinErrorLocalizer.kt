@@ -192,6 +192,8 @@ object SkeinErrorLocalizer {
                 UiMessageSpec.StringKeySpec(SkeinStr.err_harness_upgrade_unsupported)
             ProtocolConstants.ERR_HARNESS_UPGRADE_FAILED ->
                 UiMessageSpec.StringKeySpec(SkeinStr.err_harness_upgrade_failed)
+            ProtocolConstants.ERR_METHOD_NOT_FOUND ->
+                UiMessageSpec.StringKeySpec(SkeinStr.err_method_not_found)
             else -> {
                 if (isQuotaExhaustedMessage(fallbackMessage)) {
                     UiMessageSpec.StringKeySpec(SkeinStr.err_quota_exhausted)
@@ -215,6 +217,8 @@ object SkeinErrorLocalizer {
         val matchedCode = KNOWN_CODES.firstOrNull { msg.contains(it) }
         return if (matchedCode != null) {
             fromErrorCode(matchedCode, fallbackMessage = msg)
+        } else if (msg.contains("-32601") || msg.contains("unknown RPC method", ignoreCase = true)) {
+            UiMessageSpec.StringKeySpec(SkeinStr.err_method_not_found)
         } else if (isQuotaExhaustedMessage(msg)) {
             UiMessageSpec.StringKeySpec(SkeinStr.err_quota_exhausted)
         } else {
@@ -254,5 +258,6 @@ object SkeinErrorLocalizer {
         ProtocolConstants.ERR_HARNESS_UPGRADE_BUSY_SESSIONS,
         ProtocolConstants.ERR_HARNESS_UPGRADE_UNSUPPORTED,
         ProtocolConstants.ERR_HARNESS_UPGRADE_FAILED,
+        ProtocolConstants.ERR_METHOD_NOT_FOUND,
     )
 }

@@ -222,6 +222,8 @@ func localizeRPCErrorWith(m locales.Messages, err error) string {
 			return m.ErrHarnessUpgradeUnsupported(localizedHarnessArgLabel(rpcErr.Args))
 		case protocol.ErrHarnessUpgradeFailed:
 			return m.ErrHarnessUpgradeFailed(localizedHarnessArgLabel(rpcErr.Args))
+		case protocol.ErrMethodNotFound:
+			return m.ErrMethodNotFound()
 		}
 		if protocol.IsQuotaExhaustedRPCError(rpcErr) {
 			return m.ErrQuotaExhausted()

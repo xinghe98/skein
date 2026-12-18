@@ -28,8 +28,8 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Upgrade
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -122,9 +122,12 @@ internal fun formatHarnessVersionLine(
     }
 }
 
+private val HARNESS_SEMVER_EXTRACT_RE = Regex("""\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?""")
+
 private fun normalizeVersionBadge(raw: String): String {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return ""
+    HARNESS_SEMVER_EXTRACT_RE.find(trimmed)?.value?.let { return it }
     return trimmed.removePrefix("v").removePrefix("V").trim()
 }
 
@@ -356,7 +359,7 @@ internal fun LazyListScope.harnessesCategoryItems(
                         },
                         enabled = hasUpgradableHarness && !anyUpgrading,
                         loading = anyUpgrading,
-                        icon = Icons.Outlined.SystemUpdate,
+                        icon = Icons.Outlined.Upgrade,
                         onClick = { actions.onUpgradeHarness(effectiveHostId, "", false) },
                     )
                 }
@@ -668,7 +671,7 @@ private fun HarnessCardRow(
                                 label = skeinString(SkeinStr.settings_harnesses_upgrade_btn),
                                 containerColor = if (hasUpdate) tokens.primaryBtnBg else tokens.secondaryBtnBg,
                                 contentColor = if (hasUpdate) tokens.primaryBtnText else colors.text,
-                                icon = Icons.Outlined.SystemUpdate,
+                                icon = Icons.Outlined.Upgrade,
                                 onClick = onUpgrade,
                             )
                         }

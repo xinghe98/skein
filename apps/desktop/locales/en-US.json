@@ -3377,5 +3377,6 @@
     "placeholders": {
       "harness": { "type": "String" }
     }
-  }
+  },
+  "errMethodNotFound": "The connected host is running an older skeind version that does not support this feature. Please update and restart skeind on the host."
 }

@@ -232,6 +232,7 @@ enum class SkeinStringKey(val id: String) {
     ERR_HARNESS_UPGRADE_FAILED("err_harness_upgrade_failed"),
     ERR_HARNESS_UPGRADE_IN_PROGRESS("err_harness_upgrade_in_progress"),
     ERR_HARNESS_UPGRADE_UNSUPPORTED("err_harness_upgrade_unsupported"),
+    ERR_METHOD_NOT_FOUND("err_method_not_found"),
     ERR_PAIRING_EXPIRED("err_pairing_expired"),
     ERR_PAIRING_INVALID_CODE("err_pairing_invalid_code"),
     ERR_PEER_DISABLED("err_peer_disabled"),
@@ -1415,6 +1416,7 @@ object SkeinStr {
     const val err_harness_upgrade_failed: String = "err_harness_upgrade_failed"
     const val err_harness_upgrade_in_progress: String = "err_harness_upgrade_in_progress"
     const val err_harness_upgrade_unsupported: String = "err_harness_upgrade_unsupported"
+    const val err_method_not_found: String = "err_method_not_found"
     const val err_pairing_expired: String = "err_pairing_expired"
     const val err_pairing_invalid_code: String = "err_pairing_invalid_code"
     const val err_peer_disabled: String = "err_peer_disabled"
@@ -2448,7 +2450,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1171) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1172) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2677,6 +2679,7 @@ object SkeinStringCatalog {
         put("err_harness_upgrade_failed", "Harness upgrade failed. Inspect the output log for details.")
         put("err_harness_upgrade_in_progress", "An upgrade is already running for this harness.")
         put("err_harness_upgrade_unsupported", "Automated upgrade is not supported for this harness on this host.")
+        put("err_method_not_found", "The connected host is running an older skeind version that does not support this feature. Please update and restart skeind on the host.")
         put("err_pairing_expired", "Pairing code has expired. Generate a new code and retry.")
         put("err_pairing_invalid_code", "Invalid pairing code (%1\$s attempts remaining).")
         put("err_peer_disabled", "Peer collaboration is disabled by the current policy.")
@@ -3622,7 +3625,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1171) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1172) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -3851,6 +3854,7 @@ object SkeinStringCatalog {
         put("err_harness_upgrade_failed", "引擎升级失败，请查看输出日志了解详情。")
         put("err_harness_upgrade_in_progress", "该引擎的升级任务正在进行中。")
         put("err_harness_upgrade_unsupported", "当前主机暂不支持该引擎的自动升级。")
+        put("err_method_not_found", "当前主机运行的 skeind 版本较旧，暂不支持此功能，请先升级并重启主机端的 skeind。")
         put("err_pairing_expired", "配对码已过期，请重新生成配对码后再试。")
         put("err_pairing_invalid_code", "配对码无效（剩余尝试次数：%1\$s）。")
         put("err_peer_disabled", "当前策略已关闭多会话协同。")

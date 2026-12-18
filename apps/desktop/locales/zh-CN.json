@@ -1449,5 +1449,6 @@
   "errHarnessUpgradeInProgress": "引擎 {harness} 正在升级中，请等待当前升级完成。",
   "errHarnessUpgradeBusySessions": "引擎 {harness} 当前有 {count} 个活跃会话，确认后可继续强制升级。",
   "errHarnessUpgradeUnsupported": "当前主机暂不支持自动升级引擎 {harness}。",
-  "errHarnessUpgradeFailed": "升级引擎 {harness} 失败，请展开升级日志查看详情。"
+  "errHarnessUpgradeFailed": "升级引擎 {harness} 失败，请展开升级日志查看详情。",
+  "errMethodNotFound": "当前主机运行的 skeind 版本较旧，暂不支持此功能，请先升级并重启主机端的 skeind。"
 }

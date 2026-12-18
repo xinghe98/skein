@@ -1130,6 +1130,7 @@
   "err_harness_upgrade_busy_sessions": "该引擎仍有活跃会话正在运行，请确认是否强制升级。",
   "err_harness_upgrade_unsupported": "当前主机暂不支持该引擎的自动升级。",
   "err_harness_upgrade_failed": "引擎升级失败，请查看输出日志了解详情。",
+  "err_method_not_found": "当前主机运行的 skeind 版本较旧，暂不支持此功能，请先升级并重启主机端的 skeind。",
   "session_error_quota_title": "模型额度已耗尽",
   "session_error_switch_model_btn": "切换模型 / 引擎",
   "session_error_dismiss_btn": "关闭",

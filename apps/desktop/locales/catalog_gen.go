@@ -15927,3 +15927,13 @@ func ErrHarnessUpgradeFailed(harness string) string {
 func (msgs Messages) ErrHarnessUpgradeFailed(harness string) string {
 	return Catalog.Format(msgs.locale, "errHarnessUpgradeFailed", map[string]any{"harness": harness})
 }
+
+// ErrMethodNotFound says "The connected host is running an older skeind version that does not support this feature. Please update and restart s…"
+// in the language the app shows.
+func ErrMethodNotFound() string { return In(i18n.Locale()).ErrMethodNotFound() }
+
+// ErrMethodNotFound says "The connected host is running an older skeind version that does not support this feature. Please update and restart s…"
+// in the language of msgs.
+func (msgs Messages) ErrMethodNotFound() string {
+	return Catalog.Format(msgs.locale, "errMethodNotFound", nil)
+}

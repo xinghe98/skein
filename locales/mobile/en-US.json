@@ -1130,6 +1130,7 @@
   "err_harness_upgrade_busy_sessions": "Active sessions are running on this harness. Confirm to force upgrade.",
   "err_harness_upgrade_unsupported": "Automated upgrade is not supported for this harness on this host.",
   "err_harness_upgrade_failed": "Harness upgrade failed. Inspect the output log for details.",
+  "err_method_not_found": "The connected host is running an older skeind version that does not support this feature. Please update and restart skeind on the host.",
   "session_error_quota_title": "Model quota exhausted",
   "session_error_switch_model_btn": "Switch Model / Harness",
   "session_error_dismiss_btn": "Dismiss",

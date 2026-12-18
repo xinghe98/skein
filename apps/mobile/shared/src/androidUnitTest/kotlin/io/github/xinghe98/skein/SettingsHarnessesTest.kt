@@ -380,6 +380,7 @@ class SettingsHarnessesTest {
             ProtocolConstants.ERR_HARNESS_UPGRADE_BUSY_SESSIONS,
             ProtocolConstants.ERR_HARNESS_UPGRADE_UNSUPPORTED,
             ProtocolConstants.ERR_HARNESS_UPGRADE_FAILED,
+            ProtocolConstants.ERR_METHOD_NOT_FOUND,
         )
         codes.forEach { code ->
             val en = SkeinErrorLocalizer.fromRpcError(RPCError(errorCode = code)).resolve("en-US")
@@ -419,6 +420,8 @@ class SettingsHarnessesTest {
         assertEquals("v0.24.0 → v0.25.0", formatHarnessVersionLine("0.24.0", "0.25.0", hasUpdate = true))
         assertEquals("v0.24.0", formatHarnessVersionLine("v0.24.0", "0.24.0", hasUpdate = true))
         assertEquals("v0.24.0", formatHarnessVersionLine("0.24.0", "0.25.0", hasUpdate = false))
+        assertEquals("v19.1.1", formatHarnessVersionLine("omp/19.1.1", "", hasUpdate = false))
+        assertEquals("v0.172.0", formatHarnessVersionLine("codex-cli 0.172.0", "", hasUpdate = false))
         assertEquals("", formatHarnessVersionLine("", "", hasUpdate = false))
 
         assertEquals("OpenCode", harnessDisplayName(ProtocolConstants.HARNESS_OPENCODE, null))
