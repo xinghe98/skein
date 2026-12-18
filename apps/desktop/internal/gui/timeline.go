@@ -5400,7 +5400,7 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 				app.renderComposerAttachButtonAndMenu()
 
 				type leadingStatusKey struct {
-					mode         int // 0=none, 1=starting, 2=auto-steer, 3=enter-hint
+					mode         int // 0=none, 1=starting, 2=auto-steer, 3=enter-hint, 4=ctrl-c-clear
 					startHarness protocol.HarnessKind
 					creatingWT   bool
 					wtBranch     string
@@ -5438,6 +5438,9 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 							reduceMotion: c != nil && c.Preferences().ReduceMotion,
 							themeRev:     tRev,
 						}
+					}
+					if ctrl != nil && ctrl.isDoubleCtrlCArmed(app.clockNow()) {
+						return leadingStatusKey{mode: 4, themeRev: tRev}
 					}
 					if running && th != nil && !th.Capabilities.CanSteer && hasDraft {
 						return leadingStatusKey{mode: 2, themeRev: tRev}
@@ -5488,6 +5491,19 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 					case 3:
 						ui.Text(m.ComposerEnterHintSend()).
 							Style(style.FontSize(11), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.TextColor(style.Palette.TextMuted))
+					case 4:
+						spec := app.currentTheme()
+						ui.Text(m.ComposerCtrlCClearHint()).
+							Key("composer-ctrl-c-hint").
+							Role(ui.RoleStatus).
+							Style(
+								style.FontSize(11),
+								style.FontWeight(GeneratedMetrics().Typography.VFWeightSemibold),
+								style.SingleLine(true),
+								style.Ellipsis("…"),
+								style.MinWidth(0),
+								style.TextColor(spec.Tokens.StatusApproval),
+							)
 					}
 				})
 

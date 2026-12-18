@@ -3,6 +3,7 @@ package gui
 import (
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -10,6 +11,16 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/xinghe98/skein/internal/vim"
 )
+
+const composerDoubleCtrlCWindow = 1000 * time.Millisecond
+
+func isComposerCtrlCKeyEvent(ev editor.InputEvent) bool {
+	if ev.Kind != editor.InputKeyDown || ev.Key != ui.KeyC {
+		return false
+	}
+	shift, ctrlMod, altMod, cmdMod := splitPlatformMods(ev.Mods)
+	return ctrlMod && !shift && !altMod && !cmdMod
+}
 
 func isPrimaryPasteKeyEvent(key ui.Key, mods ui.Modifiers) bool {
 	if key != ui.KeyV {
@@ -72,6 +83,11 @@ type vimEditorController struct {
 	mentionLastBuf   *editor.Buffer
 	mentionLastVer   uint64
 	mentionLastTheme uint64
+
+	// Double Ctrl+C to clear input box state.
+	ctrlCArmedAt     time.Time
+	ctrlCTimerMu     sync.Mutex
+	ctrlCExpireTimer *time.Timer
 }
 
 func newVimEditorController(app *App, initial string, readOnly bool) *vimEditorController {
@@ -129,6 +145,110 @@ func (ctrl *vimEditorController) resetLocalPending() {
 	ctrl.pendingG = false
 	ctrl.pendingTextObj = false
 	ctrl.hasCount = false
+}
+
+func (ctrl *vimEditorController) isDoubleCtrlCArmed(now time.Time) bool {
+	if ctrl == nil || ctrl.ctrlCArmedAt.IsZero() {
+		return false
+	}
+	if now.IsZero() {
+		if ctrl.app != nil {
+			now = ctrl.app.clockNow()
+		} else {
+			now = time.Now()
+		}
+	}
+	return now.Sub(ctrl.ctrlCArmedAt) <= composerDoubleCtrlCWindow
+}
+
+func (ctrl *vimEditorController) stopDoubleCtrlCTimer() {
+	if ctrl == nil {
+		return
+	}
+	ctrl.ctrlCTimerMu.Lock()
+	if ctrl.ctrlCExpireTimer != nil {
+		ctrl.ctrlCExpireTimer.Stop()
+		ctrl.ctrlCExpireTimer = nil
+	}
+	ctrl.ctrlCTimerMu.Unlock()
+}
+
+func (ctrl *vimEditorController) disarmDoubleCtrlC() {
+	if ctrl == nil {
+		return
+	}
+	ctrl.stopDoubleCtrlCTimer()
+	if ctrl.ctrlCArmedAt.IsZero() {
+		return
+	}
+	ctrl.ctrlCArmedAt = time.Time{}
+	if ctrl.app != nil {
+		ctrl.app.notifyComposer()
+	}
+}
+
+func (ctrl *vimEditorController) armDoubleCtrlC(now time.Time) {
+	if ctrl == nil {
+		return
+	}
+	if now.IsZero() {
+		if ctrl.app != nil {
+			now = ctrl.app.clockNow()
+		} else {
+			now = time.Now()
+		}
+	}
+	ctrl.ctrlCArmedAt = now
+	ctrl.stopDoubleCtrlCTimer()
+	if ctrl.app != nil && !ctrl.app.headless && ctrl.app.window() != nil {
+		app := ctrl.app
+		ctrl.ctrlCTimerMu.Lock()
+		ctrl.ctrlCExpireTimer = time.AfterFunc(composerDoubleCtrlCWindow+20*time.Millisecond, func() {
+			ctrl.ctrlCTimerMu.Lock()
+			ctrl.ctrlCExpireTimer = nil
+			ctrl.ctrlCTimerMu.Unlock()
+			app.postUI(func() {
+				if !ctrl.isDoubleCtrlCArmed(app.clockNow()) && !ctrl.ctrlCArmedAt.IsZero() {
+					ctrl.ctrlCArmedAt = time.Time{}
+					app.notifyComposer()
+				}
+			})
+		})
+		ctrl.ctrlCTimerMu.Unlock()
+	}
+	if ctrl.app != nil {
+		ctrl.app.notifyComposer()
+	}
+}
+
+func (ctrl *vimEditorController) handleComposerCtrlC(now time.Time, ev editor.InputEvent) bool {
+	if ctrl == nil || ctrl.app == nil {
+		return false
+	}
+	app := ctrl.app
+	ctrl.syncFromEditorInInsert()
+	if sel := ui.Untrack(ctrl.state.Selection); sel.Anchor != sel.Head {
+		ctrl.disarmDoubleCtrlC()
+		return false
+	}
+	if ev.Repeat {
+		return true
+	}
+	hasContent := ctrl.buf.Text() != "" || app.composerDraft != "" || len(app.composerAttachments) > 0
+	if !hasContent {
+		ctrl.disarmDoubleCtrlC()
+		return true
+	}
+	if now.IsZero() {
+		now = app.clockNow()
+	}
+	if !ctrl.ctrlCArmedAt.IsZero() && now.Sub(ctrl.ctrlCArmedAt) <= composerDoubleCtrlCWindow {
+		ctrl.disarmDoubleCtrlC()
+		app.clearComposerInput()
+		return true
+	}
+	ctrl.armDoubleCtrlC(now)
+	return true
 }
 
 func (ctrl *vimEditorController) hasBufferPending() bool {
@@ -245,6 +365,7 @@ func (ctrl *vimEditorController) syncFromEditorInInsert() {
 		if ctrl.app != nil {
 			ctrl.app.composerDraft = ctrl.buf.Text()
 			ctrl.lastSyncedDraft = ctrl.app.composerDraft
+			ctrl.app.syncCurrentComposerDraftInMemory()
 		}
 	} else if ui.Untrack(ctrl.state.Selection).Anchor == cur && cur != oldCur {
 		ctrl.buf.SetSelection(cur, cur)
@@ -284,6 +405,9 @@ func (ctrl *vimEditorController) insertLiteral(lit string) {
 		ctrl.app.vim.SetTokenPrefix(ctrl.buf.TokenPrefixAtCursor())
 	}
 	ctrl.syncVimToEditorState()
+	if ctrl.app != nil {
+		ctrl.app.syncCurrentComposerDraftInMemory()
+	}
 }
 
 func (ctrl *vimEditorController) syncBeforeComposerBuild(spec ThemeSpec, placeholder, label string) {
@@ -963,6 +1087,7 @@ func (ctrl *vimEditorController) onComposerInput(now time.Time, ev editor.InputE
 
 	switch ev.Kind {
 	case editor.InputPointerDown:
+		ctrl.disarmDoubleCtrlC()
 		if ev.Button == 0 {
 			targetID := "composer"
 			if th := app.activeThread(); th != nil {
@@ -1029,11 +1154,12 @@ func (ctrl *vimEditorController) onComposerInput(now time.Time, ev editor.InputE
 	return ctrl.onComposerModalInput(now, ev)
 }
 
-func (ctrl *vimEditorController) onComposerStandardInput(_ time.Time, ev editor.InputEvent) bool {
+func (ctrl *vimEditorController) onComposerStandardInput(now time.Time, ev editor.InputEvent) bool {
 	app := ctrl.app
 
 	switch ev.Kind {
 	case editor.InputPointerDown:
+		ctrl.disarmDoubleCtrlC()
 		if ev.Button == 0 {
 			app.closeComposerNonModalPopovers()
 			if app.timelineSearchOpen {
@@ -1062,6 +1188,12 @@ func (ctrl *vimEditorController) onComposerStandardInput(_ time.Time, ev editor.
 		return false
 
 	case editor.InputKeyDown:
+		if isComposerCtrlCKeyEvent(ev) {
+			return ctrl.handleComposerCtrlC(now, ev)
+		}
+		if uiKeyName(ev.Key) != "" {
+			ctrl.disarmDoubleCtrlC()
+		}
 		if ev.Key != ui.KeyTab && (app.vim.Context() != vim.CtxComposer || app.vim.Mode() != vim.ModeInsert) {
 			app.vim.SetContext(vim.CtxComposer)
 			app.vim.SetMode(vim.ModeInsert)
@@ -1129,6 +1261,7 @@ func (ctrl *vimEditorController) onComposerStandardInput(_ time.Time, ev editor.
 		return false
 
 	case editor.InputText:
+		ctrl.disarmDoubleCtrlC()
 		if app.vim.Context() != vim.CtxComposer || app.vim.Mode() != vim.ModeInsert {
 			app.vim.SetContext(vim.CtxComposer)
 			app.vim.SetMode(vim.ModeInsert)
@@ -1160,10 +1293,12 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.
 
 	case editor.InputKeyDown:
 		if app.handleComposerAutocompleteKey(editorToUIInput(ev)) {
+			ctrl.disarmDoubleCtrlC()
 			return true
 		}
 		// Let plain unbound Space arrive via InputText so OS keyboard spacing stays natural.
 		if ev.Key == ui.KeySpace && ev.Mods == 0 {
+			ctrl.disarmDoubleCtrlC()
 			if !app.vim.HasActiveBinding("<Space>") && app.vim.PendingSeq() == "" {
 				app.recordKeyDownScan(now, editorToUIInput(ev))
 				return false
@@ -1173,6 +1308,9 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.
 
 		evKey, ok := app.buildVimKeyEventFromKeyDown(now, editorToUIInput(ev))
 		if !ok {
+			if uiKeyName(ev.Key) != "" {
+				ctrl.disarmDoubleCtrlC()
+			}
 			return false
 		}
 
@@ -1183,6 +1321,7 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.
 		}
 
 		if handled {
+			ctrl.disarmDoubleCtrlC()
 			if app.vim.PendingSeq() != "" {
 				app.scheduleTimeoutWakeup(now)
 				return true
@@ -1211,6 +1350,13 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.
 			}
 		}
 
+		if isComposerCtrlCKeyEvent(ev) {
+			return ctrl.handleComposerCtrlC(now, ev)
+		}
+		if uiKeyName(ev.Key) != "" {
+			ctrl.disarmDoubleCtrlC()
+		}
+
 		if isPrimaryPasteKeyEvent(ev.Key, ev.Mods) {
 			if app.tryDirectPasteAttachmentsIntoComposer() {
 				return true
@@ -1229,6 +1375,7 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.
 					app.vim.SetTokenPrefix(ctrl.buf.TokenPrefixAtCursor())
 					app.syncComposerAutocompleteState()
 					ctrl.syncVimToEditorState()
+					app.syncCurrentComposerDraftInMemory()
 				}
 				return true
 			case ui.KeyU:
@@ -1238,6 +1385,7 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.
 					app.vim.SetTokenPrefix(ctrl.buf.TokenPrefixAtCursor())
 					app.syncComposerAutocompleteState()
 					ctrl.syncVimToEditorState()
+					app.syncCurrentComposerDraftInMemory()
 				}
 				return true
 			}
@@ -1245,6 +1393,7 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.
 		return false
 
 	case editor.InputText:
+		ctrl.disarmDoubleCtrlC()
 		if ev.Text == "" {
 			return false
 		}
@@ -1324,6 +1473,7 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.
 func (ctrl *vimEditorController) onComposerModalInput(now time.Time, ev editor.InputEvent) bool {
 	app := ctrl.app
 	app.vim.SetContext(vim.CtxComposer)
+	ctrl.disarmDoubleCtrlC()
 
 	switch ev.Kind {
 	case editor.InputCommand:
@@ -1344,6 +1494,7 @@ func (ctrl *vimEditorController) onComposerModalInput(now time.Time, ev editor.I
 				app.composerDraft = ctrl.buf.Text()
 				ctrl.lastSyncedDraft = app.composerDraft
 				ctrl.syncVimToEditorState()
+				app.syncCurrentComposerDraftInMemory()
 			}
 			return true
 		case "redo":
@@ -1351,6 +1502,7 @@ func (ctrl *vimEditorController) onComposerModalInput(now time.Time, ev editor.I
 				app.composerDraft = ctrl.buf.Text()
 				ctrl.lastSyncedDraft = app.composerDraft
 				ctrl.syncVimToEditorState()
+				app.syncCurrentComposerDraftInMemory()
 			}
 			return true
 		default:
@@ -1528,6 +1680,7 @@ func (ctrl *vimEditorController) applyBufferKeyInComposer(chord string) {
 	app.composerDraft = ctrl.buf.Text()
 	ctrl.lastSyncedDraft = app.composerDraft
 	ctrl.syncVimToEditorState()
+	app.syncCurrentComposerDraftInMemory()
 
 	switch {
 	case res.EnterInsert:
@@ -1570,6 +1723,7 @@ func (ctrl *vimEditorController) afterComposerSubmit(wasInsert bool) {
 	if app == nil {
 		return
 	}
+	ctrl.disarmDoubleCtrlC()
 	if !app.vimEnabled {
 		app.vim.SetContext(vim.CtxComposer)
 		app.vim.SetMode(vim.ModeInsert)

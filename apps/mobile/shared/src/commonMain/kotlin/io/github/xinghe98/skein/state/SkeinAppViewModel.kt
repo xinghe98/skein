@@ -40,7 +40,14 @@ import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.AttentionBucketsDto
 import io.github.xinghe98.skein.protocol.BranchRef
 import io.github.xinghe98.skein.protocol.BrowseProjectDirsResult
+import io.github.xinghe98.skein.protocol.ComposerDraft
 import io.github.xinghe98.skein.protocol.ContextAttachment
+import io.github.xinghe98.skein.protocol.PersistedComposerDrafts
+import io.github.xinghe98.skein.protocol.PersistedNewSessionDraft
+import io.github.xinghe98.skein.protocol.decodeComposerDrafts
+import io.github.xinghe98.skein.protocol.draftProjectStorageKey
+import io.github.xinghe98.skein.protocol.encodeComposerDrafts
+import io.github.xinghe98.skein.protocol.hasComposerDraftContent
 import io.github.xinghe98.skein.protocol.ContextHandoffPacket
 import io.github.xinghe98.skein.protocol.DiffFileStat
 import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
@@ -643,6 +650,8 @@ data class SkeinUiState(
     val activePairInvite: PairingBundle? = null,
     val pairInviteRemainingSec: Long = 0L,
     val draftSession: DraftSessionState? = null,
+    val sessionDrafts: Map<String, ComposerDraft> = emptyMap(),
+    val newSessionDrafts: Map<String, DraftSessionState> = emptyMap(),
     val pendingAnnotationsBySession: Map<String, List<InlineAnnotation>> = emptyMap(),
     val nonPlanAccessModeBySession: Map<String, String> = emptyMap(),
     val activePty: ActivePtyState? = null,
@@ -966,6 +975,8 @@ interface AppPreferences {
     fun setLiveUpdatesEnabled(enabled: Boolean) = Unit
     fun getNotificationPrefs(): MobileNotificationPrefs = MobileNotificationPrefs()
     fun setNotificationPrefs(prefs: MobileNotificationPrefs) = Unit
+    fun getComposerDraftsJson(): String = ""
+    fun setComposerDraftsJson(raw: String) = Unit
     fun getOrCreateDeviceId(): String = "skein-mobile-default"
 }
 
@@ -985,6 +996,7 @@ class InMemoryAppPreferences(
     private var soundPrefs: NotificationSoundPrefs = NotificationSoundPrefs(),
     private var liveUpdatesEnabled: Boolean = true,
     private var notificationPrefs: MobileNotificationPrefs = MobileNotificationPrefs(),
+    private var composerDraftsJson: String = "",
     private var deviceId: String = "",
 ) : AppPreferences {
     override fun getThemeId(): SkeinThemeId = theme
@@ -1064,6 +1076,11 @@ class InMemoryAppPreferences(
         this.notificationPrefs = prefs
     }
 
+    override fun getComposerDraftsJson(): String = composerDraftsJson
+    override fun setComposerDraftsJson(raw: String) {
+        this.composerDraftsJson = raw
+    }
+
     override fun getOrCreateDeviceId(): String {
         if (deviceId.isBlank()) {
             deviceId = "skein-dev-${randomUuidString()}"
@@ -1105,6 +1122,9 @@ class SkeinAppViewModel(
     private val initialGroupMode: SessionGroupMode =
         SidebarGroupingFallback.normalizeGroupMode(preferences.getSessionGroupMode())
 
+    private val initialPersistedDrafts: PersistedComposerDrafts =
+        decodeComposerDrafts(preferences.getComposerDraftsJson())
+
     private val _uiState = MutableStateFlow(
         SkeinUiState(
             theme = preferences.getThemeId(),
@@ -1123,6 +1143,10 @@ class SkeinAppViewModel(
             liveUpdatesEnabled = preferences.isLiveUpdatesEnabled(),
             notificationPrefs = preferences.getNotificationPrefs(),
             pushTokens = pushTokenSource.tokens.value,
+            sessionDrafts = initialPersistedDrafts.sessionDrafts,
+            newSessionDrafts = initialPersistedDrafts.newSessionDrafts.mapValues { (_, persisted) ->
+                persisted.toDraftSessionState()
+            },
         ),
     )
     val uiState: StateFlow<SkeinUiState> = _uiState.asStateFlow()
@@ -1212,12 +1236,87 @@ class SkeinAppViewModel(
         }
     }
 
+    private fun PersistedNewSessionDraft.toDraftSessionState(): DraftSessionState =
+        DraftSessionState(
+            hostId = hostId,
+            projectId = projectId,
+            worktreeId = worktreeId,
+            branch = branch,
+            baseBranch = baseBranch,
+            createWorktree = createWorktree,
+            harness = harness.ifBlank { ProtocolConstants.HARNESS_CODEX },
+            model = model,
+            reasoningEffort = reasoningEffort,
+            accessMode = accessMode.ifBlank { ProtocolConstants.ACCESS_FULL_AUTO },
+            nonPlanAccessMode = nonPlanAccessMode.ifBlank { ProtocolConstants.ACCESS_FULL_AUTO },
+            prompt = prompt,
+            attachments = attachments,
+            isSubmitting = false,
+            submissionId = 0L,
+        )
+
+    private fun DraftSessionState.toPersistedNewSessionDraft(updatedAtMs: Long): PersistedNewSessionDraft =
+        PersistedNewSessionDraft(
+            hostId = hostId,
+            projectId = projectId,
+            worktreeId = worktreeId,
+            branch = branch,
+            baseBranch = baseBranch,
+            createWorktree = createWorktree,
+            harness = harness,
+            model = model,
+            reasoningEffort = reasoningEffort,
+            accessMode = accessMode,
+            nonPlanAccessMode = nonPlanAccessMode,
+            prompt = prompt,
+            attachments = attachments,
+            updatedAtMs = updatedAtMs,
+        )
+
+    private fun archiveActiveDraftSession(state: SkeinUiState): Map<String, DraftSessionState> {
+        val draft = state.draftSession ?: return state.newSessionDrafts
+        if (draft.isSubmitting) return state.newSessionDrafts
+        val key = draftProjectStorageKey(draft.projectId)
+        return if (hasComposerDraftContent(draft.prompt, draft.attachments)) {
+            state.newSessionDrafts + (key to draft.copy(isSubmitting = false, submissionId = 0L))
+        } else {
+            state.newSessionDrafts - key
+        }
+    }
+
+    private fun persistComposerDrafts(state: SkeinUiState = _uiState.value) {
+        val now = nowMsProvider()
+        val payload = PersistedComposerDrafts(
+            sessionDrafts = state.sessionDrafts,
+            newSessionDrafts = state.newSessionDrafts.mapValues { (_, draft) ->
+                draft.toPersistedNewSessionDraft(now)
+            },
+        )
+        preferences.setComposerDraftsJson(encodeComposerDrafts(payload))
+    }
+
+    private inline fun updateArchivingActiveDraft(
+        crossinline transform: (cur: SkeinUiState, archivedNewDrafts: Map<String, DraftSessionState>) -> SkeinUiState,
+    ) {
+        var changed = false
+        _uiState.update { cur ->
+            val archived = archiveActiveDraftSession(cur)
+            val next = transform(cur, archived)
+            changed = next.newSessionDrafts != cur.newSessionDrafts || next.sessionDrafts != cur.sessionDrafts
+            next
+        }
+        if (changed) {
+            persistComposerDrafts(_uiState.value)
+        }
+    }
+
     fun selectTab(tab: MainTab) {
         returnSettingsCategoryAfterPairing = null
-        _uiState.update {
-            it.copy(
+        updateArchivingActiveDraft { cur, archivedNewDrafts ->
+            cur.copy(
                 currentTab = tab,
                 detailRoute = null,
+                newSessionDrafts = archivedNewDrafts,
                 draftSession = null,
                 usageQuotasDrawerOpen = false,
             )
@@ -1232,8 +1331,9 @@ class SkeinAppViewModel(
 
     fun openThread(sessionId: String) {
         returnSettingsCategoryAfterPairing = null
-        _uiState.update {
-            it.copy(
+        updateArchivingActiveDraft { cur, archivedNewDrafts ->
+            cur.copy(
+                newSessionDrafts = archivedNewDrafts,
                 draftSession = null,
                 detailRoute = DetailRoute.ThreadTimeline(sessionId),
                 usageQuotasDrawerOpen = false,
@@ -1262,8 +1362,9 @@ class SkeinAppViewModel(
     fun openPairing() {
         val currentSettingsCat = (_uiState.value.detailRoute as? DetailRoute.SettingsCategoryDetail)?.category
         returnSettingsCategoryAfterPairing = currentSettingsCat
-        _uiState.update {
-            it.copy(
+        updateArchivingActiveDraft { cur, archivedNewDrafts ->
+            cur.copy(
+                newSessionDrafts = archivedNewDrafts,
                 draftSession = null,
                 detailRoute = DetailRoute.QrPairing,
                 usageQuotasDrawerOpen = false,
@@ -1287,8 +1388,9 @@ class SkeinAppViewModel(
 
     fun openApprovals() {
         returnSettingsCategoryAfterPairing = null
-        _uiState.update {
-            it.copy(
+        updateArchivingActiveDraft { cur, archivedNewDrafts ->
+            cur.copy(
+                newSessionDrafts = archivedNewDrafts,
                 draftSession = null,
                 detailRoute = DetailRoute.Approvals,
                 usageQuotasDrawerOpen = false,
@@ -1300,8 +1402,9 @@ class SkeinAppViewModel(
 
     fun openArchivedSessions() {
         returnSettingsCategoryAfterPairing = null
-        _uiState.update {
-            it.copy(
+        updateArchivingActiveDraft { cur, archivedNewDrafts ->
+            cur.copy(
+                newSessionDrafts = archivedNewDrafts,
                 draftSession = null,
                 detailRoute = DetailRoute.ArchivedSessions,
                 usageQuotasDrawerOpen = false,
@@ -1313,10 +1416,11 @@ class SkeinAppViewModel(
 
     fun openSettingsCategory(category: SettingsCategory) {
         returnSettingsCategoryAfterPairing = null
-        _uiState.update {
-            it.copy(
+        updateArchivingActiveDraft { cur, archivedNewDrafts ->
+            cur.copy(
                 currentTab = MainTab.SETTINGS,
                 lastSettingsCategory = category,
+                newSessionDrafts = archivedNewDrafts,
                 draftSession = null,
                 detailRoute = DetailRoute.SettingsCategoryDetail(category),
                 usageQuotasDrawerOpen = false,
@@ -1666,7 +1770,13 @@ class SkeinAppViewModel(
         }
         returnSettingsCategoryAfterPairing = null
         val nextRoute = restoredSettingsCategory?.let { DetailRoute.SettingsCategoryDetail(it) }
-        _uiState.update { it.copy(detailRoute = nextRoute, draftSession = null) }
+        updateArchivingActiveDraft { cur, archivedNewDrafts ->
+            cur.copy(
+                detailRoute = nextRoute,
+                newSessionDrafts = archivedNewDrafts,
+                draftSession = null,
+            )
+        }
         if (isUsageScreenVisible()) {
             val elapsed = nowMsProvider() - lastUsageRefreshAtMs
             if (prevRoute is DetailRoute.ThreadTimeline ||
@@ -1712,9 +1822,10 @@ class SkeinAppViewModel(
                 val sid = segments.getOrNull(1)?.let(::percentDecode)?.trim().orEmpty()
                 if (sid.isNotEmpty()) {
                     val hostId = queryParams["host"]?.trim().orEmpty()
-                    _uiState.update {
-                        it.copy(
+                    updateArchivingActiveDraft { cur, archivedNewDrafts ->
+                        cur.copy(
                             currentTab = MainTab.SESSIONS,
+                            newSessionDrafts = archivedNewDrafts,
                             draftSession = null,
                             detailRoute = DetailRoute.ThreadTimeline(sid),
                             usageQuotasDrawerOpen = false,
@@ -1787,13 +1898,14 @@ class SkeinAppViewModel(
         if (_uiState.value.demoMode == enabled) return
         preferences.setDemoMode(enabled)
         cancelAllToastJobs()
-        _uiState.update {
+        updateArchivingActiveDraft { it, archivedNewDrafts ->
             it.copy(
                 demoMode = enabled,
                 securityAlert = null,
                 bannerMessage = null,
                 toasts = emptyList(),
                 detailRoute = it.detailRoute as? DetailRoute.SettingsCategoryDetail,
+                newSessionDrafts = archivedNewDrafts,
                 draftSession = null,
                 archivedSessions = emptyList(),
                 archivedSessionsLoading = false,
@@ -4164,37 +4276,177 @@ class SkeinAppViewModel(
             ?: ProtocolConstants.ACCESS_FULL_AUTO
 
         returnSettingsCategoryAfterPairing = null
-        _uiState.update {
-            it.copy(
+        val targetKey = draftProjectStorageKey(resolvedProjectId)
+        val freshDraft = DraftSessionState(
+            hostId = resolvedHostId,
+            projectId = resolvedProjectId,
+            worktreeId = resolvedWt?.id.orEmpty(),
+            branch = resolvedWt?.branch ?: resolvedProject?.defaultBranch.orEmpty(),
+            baseBranch = resolvedProject?.defaultBranch.orEmpty().ifBlank { "main" },
+            createWorktree = false,
+            harness = matchingHarness?.kind ?: defaultHarness,
+            model = defaultModel?.id.orEmpty(),
+            reasoningEffort = defaultModel?.reasoningEffort.orEmpty(),
+            accessMode = state.defaultAccessMode.ifBlank { ProtocolConstants.ACCESS_FULL_AUTO },
+            nonPlanAccessMode = baseAccess,
+        )
+        var activatedDraft = freshDraft
+        updateArchivingActiveDraft { cur, archivedNewDrafts ->
+            val saved = archivedNewDrafts[targetKey]
+                ?.takeIf { hasComposerDraftContent(it.prompt, it.attachments) }
+            val nextDraft = if (saved != null) {
+                saved.copy(
+                    hostId = saved.hostId.ifBlank { resolvedHostId },
+                    projectId = saved.projectId.ifBlank { resolvedProjectId },
+                    worktreeId = if (worktreeId.isNotBlank() && resolvedWt != null) resolvedWt.id else saved.worktreeId,
+                    branch = if (worktreeId.isNotBlank() && resolvedWt != null) {
+                        resolvedWt.branch.ifBlank { saved.branch }
+                    } else {
+                        saved.branch
+                    },
+                    createWorktree = if (worktreeId.isNotBlank() && resolvedWt != null) false else saved.createWorktree,
+                    isSubmitting = false,
+                    submissionId = 0L,
+                )
+            } else {
+                freshDraft
+            }
+            activatedDraft = nextDraft
+            cur.copy(
                 currentTab = MainTab.SESSIONS,
                 newSessionProjectPickerOpen = false,
                 detailRoute = null,
                 usageQuotasDrawerOpen = false,
-                draftSession = DraftSessionState(
-                    hostId = resolvedHostId,
-                    projectId = resolvedProjectId,
-                    worktreeId = resolvedWt?.id.orEmpty(),
-                    branch = resolvedWt?.branch ?: resolvedProject?.defaultBranch.orEmpty(),
-                    baseBranch = resolvedProject?.defaultBranch.orEmpty().ifBlank { "main" },
-                    createWorktree = false,
-                    harness = matchingHarness?.kind ?: defaultHarness,
-                    model = defaultModel?.id.orEmpty(),
-                    reasoningEffort = defaultModel?.reasoningEffort.orEmpty(),
-                    accessMode = state.defaultAccessMode.ifBlank { ProtocolConstants.ACCESS_FULL_AUTO },
-                    nonPlanAccessMode = baseAccess,
-                ),
+                newSessionDrafts = archivedNewDrafts,
+                draftSession = nextDraft,
             )
         }
         syncUsageAutoRefreshTicker()
-        if (resolvedHostId.isNotBlank() && resolvedProjectId.isNotBlank()) {
+        val refreshHostId = activatedDraft.hostId.ifBlank { resolvedHostId }
+        val refreshProjectId = activatedDraft.projectId.ifBlank { resolvedProjectId }
+        if (refreshHostId.isNotBlank() && refreshProjectId.isNotBlank()) {
             if (resolvedProject?.isGit != false) {
-                refreshBranches(resolvedHostId, resolvedProjectId)
+                refreshBranches(refreshHostId, refreshProjectId)
             }
-            refreshWorktrees(resolvedHostId, resolvedProjectId)
+            refreshWorktrees(refreshHostId, refreshProjectId)
+        }
+    }
+
+    fun resumeNewSessionDraft(projectKey: String) {
+        val key = projectKey.trim()
+        if (key.isEmpty()) return
+        returnSettingsCategoryAfterPairing = null
+        var resumedDraft: DraftSessionState? = null
+        var draftsChanged = false
+        _uiState.update { cur ->
+            val archived = archiveActiveDraftSession(cur)
+            val saved = archived[key] ?: return@update cur
+            val nextDraft = saved.copy(isSubmitting = false, submissionId = 0L)
+            resumedDraft = nextDraft
+            draftsChanged = archived != cur.newSessionDrafts
+            cur.copy(
+                currentTab = MainTab.SESSIONS,
+                newSessionProjectPickerOpen = false,
+                detailRoute = null,
+                usageQuotasDrawerOpen = false,
+                newSessionDrafts = archived,
+                draftSession = nextDraft,
+            )
+        }
+        if (draftsChanged) {
+            persistComposerDrafts(_uiState.value)
+        }
+        val resumed = resumedDraft ?: return
+        syncUsageAutoRefreshTicker()
+        val resolvedProject = _uiState.value.projects.firstOrNull { it.id == resumed.projectId }
+        val hostId = resumed.hostId.ifBlank { resolvedProject?.hostId.orEmpty() }
+        if (hostId.isNotBlank() && resumed.projectId.isNotBlank()) {
+            if (resolvedProject?.isGit != false) {
+                refreshBranches(hostId, resumed.projectId)
+            }
+            refreshWorktrees(hostId, resumed.projectId)
+        }
+    }
+
+    fun discardNewSessionDraft(projectKey: String) {
+        val key = projectKey.trim()
+        if (key.isEmpty()) return
+        var draftsChanged = false
+        _uiState.update { cur ->
+            val nextNewDrafts = cur.newSessionDrafts - key
+            val nextActive = if (cur.draftSession != null && draftProjectStorageKey(cur.draftSession.projectId) == key) {
+                null
+            } else {
+                cur.draftSession
+            }
+            draftsChanged = nextNewDrafts != cur.newSessionDrafts
+            cur.copy(
+                newSessionDrafts = nextNewDrafts,
+                draftSession = nextActive,
+            )
+        }
+        if (draftsChanged) {
+            persistComposerDrafts(_uiState.value)
+        }
+        syncUsageAutoRefreshTicker()
+    }
+
+    fun updateSessionDraft(
+        sessionId: String,
+        text: String,
+        attachments: List<ContextAttachment> = emptyList(),
+    ) {
+        val sid = sessionId.trim()
+        if (sid.isEmpty()) return
+        var draftsChanged = false
+        _uiState.update { cur ->
+            val nextDrafts = if (hasComposerDraftContent(text, attachments)) {
+                val existing = cur.sessionDrafts[sid]
+                if (existing != null && existing.text == text && existing.attachments == attachments) {
+                    draftsChanged = false
+                    return@update cur
+                }
+                cur.sessionDrafts + (
+                    sid to ComposerDraft(
+                        text = text,
+                        attachments = attachments,
+                        updatedAtMs = nowMsProvider(),
+                    )
+                    )
+            } else {
+                if (sid !in cur.sessionDrafts) {
+                    draftsChanged = false
+                    return@update cur
+                }
+                cur.sessionDrafts - sid
+            }
+            draftsChanged = nextDrafts != cur.sessionDrafts
+            cur.copy(sessionDrafts = nextDrafts)
+        }
+        if (draftsChanged) {
+            persistComposerDrafts(_uiState.value)
+        }
+    }
+
+    fun discardSessionDraft(sessionId: String) {
+        val sid = sessionId.trim()
+        if (sid.isEmpty()) return
+        var draftsChanged = false
+        _uiState.update { cur ->
+            if (sid !in cur.sessionDrafts) {
+                draftsChanged = false
+                return@update cur
+            }
+            draftsChanged = true
+            cur.copy(sessionDrafts = cur.sessionDrafts - sid)
+        }
+        if (draftsChanged) {
+            persistComposerDrafts(_uiState.value)
         }
     }
 
     fun updateDraftSession(transform: (DraftSessionState) -> DraftSessionState) {
+        var draftsChanged = false
         _uiState.update { cur ->
             val currentDraft = cur.draftSession ?: return@update cur
             val updated = transform(currentDraft)
@@ -4203,11 +4455,28 @@ class SkeinAppViewModel(
             } else {
                 updated.nonPlanAccessMode
             }
-            cur.copy(draftSession = updated.copy(nonPlanAccessMode = trackedBase))
+            val nextDraft = updated.copy(nonPlanAccessMode = trackedBase)
+            val prevKey = draftProjectStorageKey(currentDraft.projectId)
+            val nextKey = draftProjectStorageKey(nextDraft.projectId)
+            var nextNewDrafts = if (prevKey != nextKey) cur.newSessionDrafts - prevKey else cur.newSessionDrafts
+            nextNewDrafts = if (hasComposerDraftContent(nextDraft.prompt, nextDraft.attachments)) {
+                nextNewDrafts + (nextKey to nextDraft.copy(isSubmitting = false, submissionId = 0L))
+            } else {
+                nextNewDrafts - nextKey
+            }
+            draftsChanged = nextNewDrafts != cur.newSessionDrafts
+            cur.copy(
+                draftSession = nextDraft,
+                newSessionDrafts = nextNewDrafts,
+            )
+        }
+        if (draftsChanged) {
+            persistComposerDrafts(_uiState.value)
         }
     }
 
     fun toggleDraftPlanMode() {
+        var draftsChanged = false
         _uiState.update { cur ->
             val draft = cur.draftSession ?: return@update cur
             val nextDraft = if (draft.accessMode == ProtocolConstants.ACCESS_PLAN) {
@@ -4221,12 +4490,30 @@ class SkeinAppViewModel(
                     accessMode = ProtocolConstants.ACCESS_PLAN,
                 )
             }
-            cur.copy(draftSession = nextDraft)
+            val key = draftProjectStorageKey(nextDraft.projectId)
+            val nextNewDrafts = if (hasComposerDraftContent(nextDraft.prompt, nextDraft.attachments)) {
+                cur.newSessionDrafts + (key to nextDraft.copy(isSubmitting = false, submissionId = 0L))
+            } else {
+                cur.newSessionDrafts
+            }
+            draftsChanged = nextNewDrafts != cur.newSessionDrafts
+            cur.copy(
+                draftSession = nextDraft,
+                newSessionDrafts = nextNewDrafts,
+            )
+        }
+        if (draftsChanged) {
+            persistComposerDrafts(_uiState.value)
         }
     }
 
     fun cancelDraftSession() {
-        _uiState.update { it.copy(draftSession = null) }
+        updateArchivingActiveDraft { cur, archivedNewDrafts ->
+            cur.copy(
+                newSessionDrafts = archivedNewDrafts,
+                draftSession = null,
+            )
+        }
         syncUsageAutoRefreshTicker()
     }
 
@@ -4264,8 +4551,22 @@ class SkeinAppViewModel(
                 attachments = attachments,
             )
         }
+        val draftKey = draftProjectStorageKey(draftSnapshot.projectId)
         cancelAllToastJobs()
-        _uiState.update { it.copy(draftSession = draftSnapshot, bannerMessage = null, toasts = emptyList()) }
+        var removedOnSubmit = false
+        _uiState.update { cur ->
+            val nextNewDrafts = cur.newSessionDrafts - draftKey
+            removedOnSubmit = nextNewDrafts != cur.newSessionDrafts
+            cur.copy(
+                draftSession = draftSnapshot,
+                newSessionDrafts = nextNewDrafts,
+                bannerMessage = null,
+                toasts = emptyList(),
+            )
+        }
+        if (removedOnSubmit) {
+            persistComposerDrafts(_uiState.value)
+        }
 
         vmScope.launch {
             val createRes = client.createSessionAdvanced(
@@ -4285,19 +4586,18 @@ class SkeinAppViewModel(
             if (activeClient !== client) return@launch
             if (createRes.isFailure) {
                 val err = createRes.exceptionOrNull()!!
+                val restoredDraft = draftSnapshot.copy(isSubmitting = false, submissionId = 0L)
                 updateStateWithToast(
                     title = SkeinErrorLocalizer.fromThrowable(err),
                     tone = SkeinToastTone.DANGER,
                 ) { cur ->
                     val stillOnThisDraft = cur.isAwaitingDraftSubmission(submissionId)
                     cur.copy(
-                        draftSession = if (stillOnThisDraft) {
-                            draftSnapshot.copy(isSubmitting = false, submissionId = 0L)
-                        } else {
-                            cur.draftSession
-                        },
+                        draftSession = if (stillOnThisDraft) restoredDraft else cur.draftSession,
+                        newSessionDrafts = cur.newSessionDrafts + (draftKey to restoredDraft),
                     )
                 }
+                persistComposerDrafts(_uiState.value)
                 return@launch
             }
             val created = createRes.getOrThrow()
@@ -4328,22 +4628,22 @@ class SkeinAppViewModel(
                     client.archiveSession(created.hostId.ifBlank { draftSnapshot.hostId }, created.id, true)
                 }
                 if (activeClient !== client) return@launch
+                val restoredDraft = draftSnapshot.copy(isSubmitting = false, submissionId = 0L)
                 updateStateWithToast(
                     title = SkeinErrorLocalizer.fromThrowable(err),
                     tone = SkeinToastTone.DANGER,
                 ) { cur ->
                     val stillOnThisDraft = cur.isAwaitingDraftSubmission(submissionId)
                     cur.copy(
-                        draftSession = if (stillOnThisDraft) {
-                            draftSnapshot.copy(isSubmitting = false, submissionId = 0L)
-                        } else {
-                            cur.draftSession
-                        },
+                        draftSession = if (stillOnThisDraft) restoredDraft else cur.draftSession,
+                        newSessionDrafts = cur.newSessionDrafts + (draftKey to restoredDraft),
                     )
                 }
+                persistComposerDrafts(_uiState.value)
                 return@launch
             }
 
+            var removedAfterSuccess = false
             _uiState.update { cur ->
                 val nextNonPlan = if (draftSnapshot.accessMode == ProtocolConstants.ACCESS_PLAN) {
                     cur.nonPlanAccessModeBySession + (created.id to draftSnapshot.nonPlanAccessMode)
@@ -4351,11 +4651,17 @@ class SkeinAppViewModel(
                     cur.nonPlanAccessModeBySession + (created.id to draftSnapshot.accessMode)
                 }
                 val stillOnThisDraft = cur.isAwaitingDraftSubmission(submissionId)
+                val nextNewDrafts = cur.newSessionDrafts - draftKey
+                removedAfterSuccess = nextNewDrafts != cur.newSessionDrafts
                 cur.copy(
                     draftSession = if (stillOnThisDraft) null else cur.draftSession,
+                    newSessionDrafts = nextNewDrafts,
                     detailRoute = if (stillOnThisDraft) DetailRoute.ThreadTimeline(created.id) else cur.detailRoute,
                     nonPlanAccessModeBySession = nextNonPlan,
                 )
+            }
+            if (removedAfterSuccess) {
+                persistComposerDrafts(_uiState.value)
             }
             refreshSessionCommands(created.id)
             if (created.worktreeId.isNotBlank()) {
@@ -4719,16 +5025,23 @@ class SkeinAppViewModel(
         val session = _uiState.value.findSession(sessionId) ?: return
         val client = activeClient ?: return
         clearPendingReactivation(sessionId)
+        var draftRemoved = false
         _uiState.update { cur ->
             val nextRoute = if ((cur.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId == sessionId) {
                 null
             } else {
                 cur.detailRoute
             }
+            val nextSessionDrafts = cur.sessionDrafts - sessionId
+            draftRemoved = nextSessionDrafts != cur.sessionDrafts
             cur.copy(
                 detailRoute = nextRoute,
                 archivedSessions = cur.archivedSessions.filterNot { it.id == sessionId },
+                sessionDrafts = nextSessionDrafts,
             )
+        }
+        if (draftRemoved) {
+            persistComposerDrafts(_uiState.value)
         }
         syncUsageAutoRefreshTicker()
         vmScope.launch {
@@ -5364,6 +5677,7 @@ class SkeinAppViewModel(
         val client = activeClient ?: return
         val hostId = session.hostId.ifBlank { state.hosts.firstOrNull()?.host?.id.orEmpty() }
         if (hostId.isBlank()) return
+        discardSessionDraft(sessionId)
         if (attachments.isNotEmpty()) {
             preCacheOptimisticImageAttachments(
                 hostId = hostId,
@@ -5422,6 +5736,7 @@ class SkeinAppViewModel(
         val client = activeClient ?: return
         val hostId = session.hostId.ifBlank { state.hosts.firstOrNull()?.host?.id.orEmpty() }
         if (hostId.isBlank()) return
+        discardSessionDraft(sessionId)
         if (attachments.isNotEmpty()) {
             preCacheOptimisticImageAttachments(
                 hostId = hostId,
@@ -6086,9 +6401,10 @@ class SkeinAppViewModel(
         vmScope.launch {
             client?.disconnectHost(alert.hostId)
         }
-        _uiState.update {
-            it.copy(
+        updateArchivingActiveDraft { cur, archivedNewDrafts ->
+            cur.copy(
                 securityAlert = null,
+                newSessionDrafts = archivedNewDrafts,
                 draftSession = null,
                 detailRoute = DetailRoute.QrPairing,
                 usageQuotasDrawerOpen = false,

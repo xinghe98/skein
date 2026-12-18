@@ -541,7 +541,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 				return sidebarStageKey{
 					emptyProjects:     len(app.projects) == 0,
 					emptyHostProjects: emptyHostProj,
-					emptySearch:       hasQuery && len(app.flatThreads) == 0,
+					emptySearch:       hasQuery && len(app.flatThreads) == 0 && len(app.visibleProjectNewDraftIDs()) == 0,
 					viewMode:          client.NormalizeSidebarGroupMode(app.sidebarView),
 					hostFilter:        effHostFilter,
 					multiHost:         len(entries) >= 2,
@@ -631,7 +631,8 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 								ui.For(func() []string {
 									app.sidebarRev.Get()
 									app.shellRev.Get()
-									hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
+									rawQuery := ensureString(&app.sidebarQuery).Get()
+									hasQuery := strings.TrimSpace(rawQuery) != ""
 									entries := app.sidebarHostScopeEntries()
 									ids := make([]string, 0, len(entries))
 									for _, entry := range entries {
@@ -647,7 +648,8 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 														break
 													}
 												}
-												if hasMatch {
+												if hasMatch || app.projectNewDraftMatchesQuery(pg.ID, rawQuery) {
+													hasMatch = true
 													break
 												}
 											}
@@ -667,7 +669,8 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 								ui.For(func() []string {
 									app.sidebarRev.Get()
 									app.shellRev.Get()
-									hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
+									rawQuery := ensureString(&app.sidebarQuery).Get()
+									hasQuery := strings.TrimSpace(rawQuery) != ""
 									ids := make([]string, 0, len(app.projects))
 									seen := make(map[string]bool, len(app.projects))
 									for _, pg := range app.projects {
@@ -682,7 +685,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 													break
 												}
 											}
-											if !hasMatch {
+											if !hasMatch && !app.projectNewDraftMatchesQuery(pg.ID, rawQuery) {
 												continue
 											}
 										}
@@ -699,11 +702,12 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 
 						case client.SidebarGroupStatus, client.SidebarGroupHarness:
 							mode := stage.viewMode
+							app.renderSidebarDraftsSection()
 							ui.Show(func() bool {
 								app.sidebarRev.Get()
 								app.shellRev.Get()
 								ensureString(&app.sidebarQuery).Get()
-								return len(app.collectSidebarMatchedThreads()) == 0
+								return len(app.collectSidebarMatchedThreads()) == 0 && len(app.visibleProjectNewDraftIDs()) == 0
 							}, func() {
 								renderEmptyThreadsCue()
 							}, func() {
@@ -725,11 +729,12 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 							})
 
 						case client.SidebarGroupAttention:
+							app.renderSidebarDraftsSection()
 							ui.Show(func() bool {
 								app.sidebarRev.Get()
 								app.shellRev.Get()
 								ensureString(&app.sidebarQuery).Get()
-								return len(app.flatThreads) == 0
+								return len(app.flatThreads) == 0 && len(app.visibleProjectNewDraftIDs()) == 0
 							}, func() {
 								renderEmptyThreadsCue()
 							}, func() {
@@ -762,11 +767,12 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 							})
 
 						case client.SidebarGroupRecent:
+							app.renderSidebarDraftsSection()
 							ui.Show(func() bool {
 								app.sidebarRev.Get()
 								app.shellRev.Get()
 								ensureString(&app.sidebarQuery).Get()
-								return len(app.flatThreads) == 0
+								return len(app.flatThreads) == 0 && len(app.visibleProjectNewDraftIDs()) == 0
 							}, func() {
 								renderEmptyThreadsCue()
 							}, func() {
@@ -2700,6 +2706,7 @@ type threadRowContentKey struct {
 	harness            protocol.HarnessKind
 	lastTurnHarness    protocol.HarnessKind
 	usedHarnessesKey   string
+	draftPreview       string
 	parentSessionID    string
 	parentLabel        string
 	overlapCount       int
@@ -2806,6 +2813,7 @@ func (app *App) renderThreadRowByID(
 		ui.DynamicOn(func() threadRowContentKey {
 			app.sidebarRev.Get()
 			app.shellRev.Get()
+			activeID := ensureString(&app.activeThreadIDSig).Get()
 			themeRev := app.themeRev.Get()
 			app.settingsRev.Get()
 			var treeMeta client.SidebarTreeRowMeta
@@ -2817,6 +2825,8 @@ func (app *App) renderThreadRowByID(
 			if th == nil {
 				return threadRowContentKey{}
 			}
+			isActive := activeID != "" && activeID == th.ID
+			draftPreview := app.threadDraftSnippet(th.ID, isActive)
 			var slot int
 			if shortcutSlots != nil {
 				slot = shortcutSlots.Get()[threadID]
@@ -2861,6 +2871,7 @@ func (app *App) renderThreadRowByID(
 				harness:            th.Harness,
 				lastTurnHarness:    th.effectiveLastTurnHarness(),
 				usedHarnessesKey:   th.displayHarnessesKey(),
+				draftPreview:       draftPreview,
 				parentSessionID:    th.ParentSessionID,
 				parentLabel:        parentLabel,
 				overlapCount:       th.OverlapCount,
@@ -3091,12 +3102,37 @@ func (app *App) renderThreadRowByID(
 						})
 					}
 
-					// Branch/Worktree line (indented cleanly under title text to match single icon, stacked icons, or mascot+harness overlap):
-					// [child lineage pill] + worktree icon + branch + overlap + diff stats.
+					// Draft preview & Branch/Worktree lines (indented cleanly under title text to match single icon, stacked icons, or mascot+harness overlap):
 					branchPadLeft := float32(0)
 					if leadW > 0 {
 						branchPadLeft = leadW + Space1
 					}
+					if k.draftPreview != "" {
+						ui.Row().
+							Key("thread-draft-"+th.ID).
+							Style(s.Width(s.Fill), s.Padding(0, 0, 0, branchPadLeft), s.Gap(Space1), s.Align(s.Center)).
+							Children(func() {
+								ui.Text(m.SidebarDraftPrefix()).
+									Style(
+										s.FontSize(sidebarMetaFontSize),
+										s.FontWeight(GeneratedMetrics().Typography.VFWeightSemibold),
+										s.SingleLine(true),
+										s.NoShrink(true),
+										s.TextColor(spec.Tokens.StatusFailed),
+									)
+								ui.Text(k.draftPreview).
+									Style(
+										s.FontSize(sidebarMetaFontSize),
+										s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
+										s.SingleLine(true),
+										s.Ellipsis("…"),
+										s.MinWidth(0),
+										s.Grow(1),
+										s.TextColor(s.Palette.TextMuted),
+									)
+							})
+					}
+					// [child lineage pill] + worktree icon + branch + overlap + diff stats.
 					ui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, branchPadLeft), s.Gap(Space1), s.Align(s.Center)).Children(func() {
 						app.renderSidebarChildLineageBadge(spec, th, k.depth)
 						branch := th.SourceBranch()
@@ -3493,6 +3529,7 @@ type settledRowContentKey struct {
 	harness            protocol.HarnessKind
 	lastTurnHarness    protocol.HarnessKind
 	usedHarnessesKey   string
+	draftPreview       string
 	parentSessionID    string
 	parentLabel        string
 	depth              int
@@ -3583,6 +3620,7 @@ func (app *App) renderSettledCompactRowByID(
 		ui.DynamicOn(func() settledRowContentKey {
 			app.sidebarRev.Get()
 			app.shellRev.Get()
+			activeID := ensureString(&app.activeThreadIDSig).Get()
 			themeRev := app.themeRev.Get()
 			app.settingsRev.Get()
 			var treeMeta client.SidebarTreeRowMeta
@@ -3594,6 +3632,8 @@ func (app *App) renderSettledCompactRowByID(
 			if th == nil {
 				return settledRowContentKey{}
 			}
+			isActive := activeID != "" && activeID == th.ID
+			draftPreview := app.threadDraftSnippet(th.ID, isActive)
 			var slot int
 			if shortcutSlots != nil {
 				slot = shortcutSlots.Get()[threadID]
@@ -3621,6 +3661,7 @@ func (app *App) renderSettledCompactRowByID(
 				harness:            th.Harness,
 				lastTurnHarness:    th.effectiveLastTurnHarness(),
 				usedHarnessesKey:   th.displayHarnessesKey(),
+				draftPreview:       draftPreview,
 				parentSessionID:    th.ParentSessionID,
 				parentLabel:        parentLabel,
 				depth:              treeMeta.Depth,
@@ -3689,7 +3730,19 @@ func (app *App) renderSettledCompactRowByID(
 				}
 				app.renderSidebarLastTurnHarnessLogo(spec, th, "settled-last-harness", 13, isSettledSelFn, settledUnreadBadge)
 				app.renderSidebarChildLineageBadge(spec, th, k.depth)
-				ui.Text(th.Title).
+				if k.draftPreview != "" {
+					ui.Text(m.SidebarDraftPrefix()).
+						Key("settled-draft-prefix-"+th.ID).
+						Tooltip(m.SidebarDraftPrefix()+" "+k.draftPreview).
+						Style(
+							s.FontSize(sidebarSettledTitleFontSize),
+							s.FontWeight(GeneratedMetrics().Typography.VFWeightSemibold),
+							s.SingleLine(true),
+							s.NoShrink(true),
+							s.TextColor(spec.Tokens.StatusFailed),
+						)
+				}
+				settledTitle := ui.Text(th.Title).
 					Style(
 						s.FontSize(sidebarSettledTitleFontSize),
 						s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
@@ -3707,6 +3760,9 @@ func (app *App) renderSettledCompactRowByID(
 							)
 						}),
 					)
+				if k.draftPreview != "" {
+					settledTitle.Tooltip(th.Title + " — " + m.SidebarDraftPrefix() + " " + k.draftPreview)
+				}
 
 				if th.Pinned {
 					ui.Icon(iconPin).
@@ -3822,6 +3878,17 @@ func (app *App) attachThreadContextMenuByID(row ui.Element, threadID string) {
 			})
 		if ic := menuIconFor(iconArchive); ic != nil {
 			archiveItem.Icon(ic)
+		}
+
+		if app.hasSessionDraft(target.ID) {
+			discardItem := menu.Item(m.SidebarDraftDiscard()).
+				ID("ctx-session-discard-draft").
+				OnClick(func() {
+					app.discardSessionDraft(target.ID)
+				})
+			if ic := menuIconFor(iconTrash2); ic != nil {
+				discardItem.Icon(ic)
+			}
 		}
 
 		menu.Separator()
@@ -4071,12 +4138,21 @@ func (app *App) renderProjectGroupByID(projID string, shortcutSlots *ui.Memo[map
 					ui.Show(func() bool {
 						app.sidebarRev.Get()
 						app.shellRev.Get()
+						return app.projectNewDraftMatchesQuery(projID, ensureString(&app.sidebarQuery).Get())
+					}, func() {
+						app.renderProjectNewDraftRow(projID, true, true, func() bool {
+							return len(visibleProjectThreads()) == 0
+						})
+					})
+					ui.Show(func() bool {
+						app.sidebarRev.Get()
+						app.shellRev.Get()
 						hasQuery := strings.TrimSpace(ensureString(&app.sidebarQuery).Get()) != ""
 						if hasQuery {
 							return false
 						}
 						_, pg := resolveProj()
-						return pg != nil && len(app.unpinnedThreadsForProject(pg)) == 0
+						return pg != nil && len(app.unpinnedThreadsForProject(pg)) == 0 && !app.hasProjectNewDraft(pg.ID)
 					}, func() {
 						ui.Row().Key("proj-empty-"+projID).
 							Style(s.Width(s.Fill), s.Padding(SpaceTight, Space2, SpaceTight, sidebarTreeConnectorW), s.Gap(SpaceTight), s.Align(s.Center)).
@@ -4109,6 +4185,323 @@ func (app *App) renderProjectGroupByID(projID string, shortcutSlots *ui.Memo[map
 						})
 					})
 				})
+		})
+	})
+}
+
+func (app *App) renderSidebarDraftsSection() {
+	ui.Show(func() bool {
+		app.sidebarRev.Get()
+		app.shellRev.Get()
+		ensureString(&app.sidebarQuery).Get()
+		return len(app.visibleProjectNewDraftIDs()) > 0
+	}, func() {
+		ui.Column().Key("sidebar-drafts-section").
+			Style(s.Width(s.Fill), s.Gap(Space1)).
+			Children(func() {
+				ui.Row().Key("sidebar-drafts-header").
+					Style(s.Width(s.Fill), s.Padding(SpaceHair, Space2), s.Gap(Space1), s.Align(s.Center)).
+					Children(func() {
+						ui.Text(func() string {
+							app.shellRev.Get()
+							return app.msgs().SidebarDraftSection()
+						}).Style(
+							s.FontSize(11),
+							s.FontWeight(GeneratedMetrics().Typography.VFWeightSemibold),
+							s.SingleLine(true),
+							s.TextColor(s.Palette.TextMuted),
+						)
+						ui.Text(func() string {
+							app.sidebarRev.Get()
+							app.shellRev.Get()
+							ensureString(&app.sidebarQuery).Get()
+							return fmt.Sprintf("%d", len(app.visibleProjectNewDraftIDs()))
+						}).Key("sidebar-drafts-count").
+							Style(s.FontSize(11), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+					})
+				ui.For(func() []string {
+					app.sidebarRev.Get()
+					app.shellRev.Get()
+					ensureString(&app.sidebarQuery).Get()
+					return app.visibleProjectNewDraftIDs()
+				}, func(id string) string {
+					return id
+				}, func(projID string) {
+					app.renderProjectNewDraftRow(projID, false, false, nil)
+				})
+			})
+	})
+}
+
+type projectNewDraftRowKey struct {
+	exists          bool
+	projectName     string
+	iconHash        string
+	harness         protocol.HarnessKind
+	branch          string
+	isMainWT        bool
+	draftPreview    string
+	isActiveDraft   bool
+	omitProjectLine bool
+	hasTreeLine     bool
+	isLastBranch    bool
+	themeRev        uint64
+	locale          string
+}
+
+func (app *App) renderProjectNewDraftRow(
+	projID string,
+	omitProjectLine bool,
+	hasTreeLine bool,
+	isLastBranchFn func() bool,
+) {
+	isActiveDraftFn := func() bool {
+		activeID := ensureString(&app.activeThreadIDSig).Get()
+		app.sidebarRev.Get()
+		app.shellRev.Get()
+		return app.draftProjectMode && activeID == "" && app.currentDraftProjectID() == projID
+	}
+
+	rowLayoutAttrs := []s.Attr{
+		s.Width(s.Fill),
+		s.Radius(RadiusLG),
+		s.Cursor(s.CursorPointer),
+		transitionCardInteractive().attr(),
+		s.Gap(0),
+		s.Align(s.Stretch),
+	}
+	if hasTreeLine {
+		rowLayoutAttrs = append(rowLayoutAttrs, s.Padding(0, Space2, 0, 0))
+	} else {
+		rowLayoutAttrs = append(rowLayoutAttrs, s.Padding(0, Space2, 0, Space2))
+	}
+	rowLayoutAttrs = append(rowLayoutAttrs,
+		s.Dynamic(func() s.Attr {
+			app.themeRev.Get()
+			app.shellRev.Get()
+			spec := app.currentTheme()
+			rowHover, rowSelected := app.effectiveSidebarRowStateBg(spec)
+			rowPressed := app.effectiveSidebarRowPressedBg(spec)
+			if isActiveDraftFn() {
+				return s.Of(
+					s.Background(rowSelected),
+					s.Pressed(s.Scale(0.985)),
+				)
+			}
+			return s.Of(
+				s.Background(spec.Transparent),
+				s.Hover(s.Background(rowHover)),
+				s.Pressed(s.Background(rowPressed), s.Scale(0.985)),
+			)
+		}),
+	)
+
+	row := ui.Row().Key("proj-draft-"+projID).
+		Group().
+		Role(ui.RoleButton).
+		Label(func() string {
+			app.sidebarRev.Get()
+			app.shellRev.Get()
+			return app.msgs().SidebarNewThread()
+		}).
+		KeepFocus().
+		TabStop(false).
+		Style(rowLayoutAttrs...)
+
+	row.OnClick(func() {
+		if app.vimEnabled {
+			app.returnToNormalFocus(vim.CtxSidebar)
+		} else {
+			app.prepareStandardModeThreadClick()
+		}
+		for pi, pg := range app.projects {
+			if pg != nil && pg.ID == projID {
+				app.openDraftProjectMode(pi)
+				break
+			}
+		}
+	})
+	row.ContextMenu(func(menu *ui.Menu) {
+		m := app.msgs()
+		discardItem := menu.Item(m.SidebarDraftDiscard()).
+			ID("ctx-project-draft-discard").
+			Danger().
+			OnClick(func() {
+				app.discardProjectNewDraft(projID)
+			})
+		if ic := menuIconFor(iconTrash2); ic != nil {
+			discardItem.Icon(ic)
+		}
+	})
+
+	row.Children(func() {
+		ui.DynamicOn(func() projectNewDraftRowKey {
+			app.sidebarRev.Get()
+			app.shellRev.Get()
+			activeID := ensureString(&app.activeThreadIDSig).Get()
+			themeRev := app.themeRev.Get()
+			app.settingsRev.Get()
+			pg := app.projectByID(projID)
+			if pg == nil || !app.hasProjectNewDraft(projID) {
+				return projectNewDraftRowKey{}
+			}
+			entry := app.projectNewDrafts[projID]
+			isActive := app.draftProjectMode && activeID == "" && app.currentDraftProjectID() == projID
+			harness := entry.Harness
+			if !isStructuredHarness(harness) {
+				harness = app.resolveNewThreadHarness(pg.HostID)
+			}
+			branch := strings.TrimSpace(entry.WorktreeBranch)
+			if branch == "" {
+				branch = strings.TrimSpace(pg.DefaultBranch)
+			}
+			if branch == "" {
+				branch = "main"
+			}
+			isMainWT := !entry.CreateWorktree && strings.TrimSpace(entry.WorktreeID) == ""
+			isLast := true
+			if isLastBranchFn != nil {
+				ensureString(&app.sidebarQuery).Get()
+				isLast = isLastBranchFn()
+			}
+			return projectNewDraftRowKey{
+				exists:          true,
+				projectName:     pg.Name,
+				iconHash:        pg.IconHash,
+				harness:         harness,
+				branch:          branch,
+				isMainWT:        isMainWT,
+				draftPreview:    app.projectNewDraftSnippet(projID, isActive),
+				isActiveDraft:   isActive,
+				omitProjectLine: omitProjectLine,
+				hasTreeLine:     hasTreeLine,
+				isLastBranch:    isLast,
+				themeRev:        themeRev,
+				locale:          app.effectiveLocale(),
+			}
+		}, func(k projectNewDraftRowKey) {
+			if !k.exists {
+				return
+			}
+			pg := app.projectByID(projID)
+			if pg == nil {
+				return
+			}
+			spec := app.currentTheme()
+			m := app.msgs()
+			iconSize := float32(15)
+			branchPadLeft := iconSize + Space1
+
+			if k.hasTreeLine {
+				lineCol := spec.Tokens.HairlineBorder
+				isLast := k.isLastBranch
+				ui.Box().Key("proj-draft-tree-"+projID).
+					AccessHidden(true).
+					Style(s.Width(sidebarTreeConnectorW), s.Height(s.Fill), s.NoShrink(true)).
+					Draw(func(p *ui.Painter, r ui.Rect) {
+						drawSidebarTreeConnector(p, r, lineCol, isLast)
+					})
+			}
+
+			ui.Row().Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				s.Align(s.Center),
+				s.Gap(Space1),
+				s.Padding(SpaceTight, 0),
+			).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					if !k.omitProjectLine {
+						ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+							renderProjectBadge(spec, pg.ID, pg.Name, pg.IconHash, pg.IconPNGBase64, 16, 16, 9, 1, 4)
+							ui.Text(pg.Name).Style(
+								s.FontSize(sidebarMetaFontSize),
+								s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
+								s.SingleLine(true),
+								s.MinWidth(0),
+								s.TextColor(s.Palette.TextMuted),
+								s.Grow(1),
+							)
+						})
+					}
+					// Title row: harness logo + "New thread"
+					ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+						_, shortName := harnessMarkAndShortName(k.harness)
+						renderBrandLogo(protocol.ResolveHarnessBrand(k.harness), iconSize).
+							Key("proj-draft-harness-"+projID).
+							Label(shortName).
+							Style(
+								s.NoShrink(true),
+								s.Dynamic(func() s.Attr {
+									app.themeRev.Get()
+									if isActiveDraftFn() {
+										return s.TextColor(s.Palette.Text)
+									}
+									return s.Of(
+										s.TextColor(s.Palette.TextMuted),
+										s.GroupHover(s.TextColor(s.Palette.Text)),
+									)
+								}),
+							)
+						ui.Text(m.SidebarNewThread()).Style(
+							s.FontSize(sidebarTitleFontSize),
+							s.FontWeight(sidebarTitleFontWeight(false)),
+							s.SingleLine(true),
+							s.MinWidth(0),
+							s.Grow(1),
+							s.Dynamic(func() s.Attr {
+								if isActiveDraftFn() {
+									return s.TextColor(s.Palette.Text)
+								}
+								return s.Of(
+									s.TextColor(s.Palette.Text.Alpha(0.88)),
+									s.GroupHover(s.TextColor(s.Palette.Text)),
+								)
+							}),
+						)
+					})
+					// Draft preview line (when not currently active in draftProjectMode)
+					if k.draftPreview != "" {
+						ui.Row().
+							Key("proj-draft-preview-"+projID).
+							Style(s.Width(s.Fill), s.Padding(0, 0, 0, branchPadLeft), s.Gap(Space1), s.Align(s.Center)).
+							Children(func() {
+								ui.Text(m.SidebarDraftPrefix()).
+									Style(
+										s.FontSize(sidebarMetaFontSize),
+										s.FontWeight(GeneratedMetrics().Typography.VFWeightSemibold),
+										s.SingleLine(true),
+										s.NoShrink(true),
+										s.TextColor(spec.Tokens.StatusFailed),
+									)
+								ui.Text(k.draftPreview).
+									Style(
+										s.FontSize(sidebarMetaFontSize),
+										s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
+										s.SingleLine(true),
+										s.Ellipsis("…"),
+										s.MinWidth(0),
+										s.Grow(1),
+										s.TextColor(s.Palette.TextMuted),
+									)
+							})
+					}
+					// Branch line
+					ui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, branchPadLeft), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+						ui.Icon(worktreeIcon(k.isMainWT)).Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+						ui.Text(k.branch).
+							Style(
+								s.FontSize(sidebarMetaFontSize),
+								s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
+								s.SingleLine(true),
+								s.MinWidth(0),
+								s.TextColor(s.Palette.TextMuted),
+								s.Grow(1),
+							).
+							TruncateMiddle()
+					})
+				})
+			})
 		})
 	})
 }

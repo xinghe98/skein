@@ -204,6 +204,7 @@ import io.github.xinghe98.skein.protocol.TurnMetrics
 import io.github.xinghe98.skein.protocol.TurnMetricsFallback
 import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.protocol.WorktreeInfo
+import io.github.xinghe98.skein.protocol.hasComposerDraftContent
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
 import io.github.xinghe98.skein.state.DraftSessionState
 import io.github.xinghe98.skein.state.SkeinThemeId
@@ -2618,11 +2619,17 @@ fun ThreadWorkspaceScreen(
     var activeModal by remember { mutableStateOf(ActiveSessionModal.NONE) }
 
     // Composer text + selection, attachments & autocomplete dismissal
+    val composerContextKey = session?.id ?: "draft:${draft?.projectId.orEmpty()}"
+    val savedSessionDraft = if (session != null) uiState.sessionDrafts[session.id] else null
     var composerValue by rememberSaveable(
-        session?.id ?: "draft",
+        composerContextKey,
         stateSaver = TextFieldValue.Saver,
     ) {
-        val initialPrompt = draft?.prompt.orEmpty()
+        val initialPrompt = if (session != null) {
+            savedSessionDraft?.text.orEmpty()
+        } else {
+            draft?.prompt.orEmpty()
+        }
         mutableStateOf(
             TextFieldValue(
                 text = initialPrompt,
@@ -2630,15 +2637,63 @@ fun ThreadWorkspaceScreen(
             ),
         )
     }
-    val composerAttachments = remember(session?.id ?: "draft") {
+    val composerAttachments = remember(composerContextKey) {
         mutableStateListOf<ContextAttachment>().apply {
-            if (isDraftMode && draft != null) addAll(draft.attachments)
+            if (session != null) {
+                savedSessionDraft?.attachments?.let { addAll(it) }
+            } else if (isDraftMode && draft != null) {
+                addAll(draft.attachments)
+            }
         }
     }
-    var attachmentError by remember(session?.id ?: "draft") { mutableStateOf<String?>(null) }
-    var dismissedAutocompleteText by remember { mutableStateOf<String?>(null) }
+    var attachmentError by remember(composerContextKey) { mutableStateOf<String?>(null) }
+    var dismissedAutocompleteText by remember(composerContextKey) { mutableStateOf<String?>(null) }
     val clipboard = rememberPlatformClipboard()
     val currentLocale = LocalSkeinLocale.current
+
+    fun syncComposerDraft(
+        nextText: String = composerValue.text,
+        nextAttachments: List<ContextAttachment> = composerAttachments.toList(),
+    ) {
+        if (session != null) {
+            actions.onUpdateSessionDraft(session.id, nextText, nextAttachments)
+        } else if (isDraftMode) {
+            actions.onUpdateDraftSession { d ->
+                d.copy(prompt = nextText, attachments = nextAttachments)
+            }
+        }
+    }
+
+    var prevHadSavedSessionDraft by remember(composerContextKey) { mutableStateOf(savedSessionDraft != null) }
+    LaunchedEffect(composerContextKey, savedSessionDraft != null) {
+        val currentlyHasSaved = savedSessionDraft != null
+        if (session != null && prevHadSavedSessionDraft && !currentlyHasSaved) {
+            if (composerValue.text.isNotEmpty() || composerAttachments.isNotEmpty()) {
+                composerValue = TextFieldValue("")
+                composerAttachments.clear()
+                attachmentError = null
+            }
+        }
+        prevHadSavedSessionDraft = currentlyHasSaved
+    }
+
+    var wasSubmittingDraft by remember(composerContextKey) { mutableStateOf(false) }
+    LaunchedEffect(composerContextKey, isDraftMode, draft?.isSubmitting, draft?.prompt, draft?.attachments) {
+        val currentlySubmitting = isDraftMode && draft?.isSubmitting == true
+        if (wasSubmittingDraft && !currentlySubmitting && draft != null) {
+            if (composerValue.text.isEmpty() && composerAttachments.isEmpty() &&
+                hasComposerDraftContent(draft.prompt, draft.attachments)
+            ) {
+                composerValue = TextFieldValue(
+                    text = draft.prompt,
+                    selection = TextRange(draft.prompt.length),
+                )
+                composerAttachments.clear()
+                composerAttachments.addAll(draft.attachments)
+            }
+        }
+        wasSubmittingDraft = currentlySubmitting
+    }
 
     fun appendPickedAttachments(pickedList: List<ContextAttachment>) {
         if (pickedList.isEmpty()) return
@@ -2649,9 +2704,7 @@ fun ThreadWorkspaceScreen(
         composerAttachments.clear()
         composerAttachments.addAll(merged)
         attachmentError = null
-        if (isDraftMode) {
-            actions.onUpdateDraftSession { d -> d.copy(attachments = composerAttachments.toList()) }
-        }
+        syncComposerDraft(nextAttachments = composerAttachments.toList())
     }
 
     val attachmentPicker = rememberPlatformAttachmentPicker(
@@ -3570,6 +3623,7 @@ fun ThreadWorkspaceScreen(
                                         }
                                         composerValue = nextValue
                                         dismissedAutocompleteText = null
+                                        syncComposerDraft(nextText = nextValue.text, nextAttachments = composerAttachments.toList())
                                     },
                                     onSelectCommand = { cmd ->
                                         val nextValue = replaceAutocompleteTokenValue(
@@ -3579,6 +3633,7 @@ fun ThreadWorkspaceScreen(
                                         ) ?: return@ComposerAutocompleteTray
                                         composerValue = nextValue
                                         dismissedAutocompleteText = null
+                                        syncComposerDraft(nextText = nextValue.text)
                                     },
                                     onDismiss = { dismissedAutocompleteText = composerValue.text },
                                     projectSessions = projectSessions,
@@ -3606,6 +3661,7 @@ fun ThreadWorkspaceScreen(
                                         }
                                         composerValue = nextValue
                                         dismissedAutocompleteText = null
+                                        syncComposerDraft(nextText = nextValue.text, nextAttachments = composerAttachments.toList())
                                     },
                                     roles = resolvedHostState?.roles.orEmpty(),
                                     onSelectRole = { selectedRole ->
@@ -3618,6 +3674,7 @@ fun ThreadWorkspaceScreen(
                                             ) ?: return@ComposerAutocompleteTray
                                             composerValue = nextValue
                                             dismissedAutocompleteText = null
+                                            syncComposerDraft(nextText = nextValue.text)
                                         }
                                     },
                                 )
@@ -3685,12 +3742,19 @@ fun ThreadWorkspaceScreen(
                                     effort = session.reasoningEffort,
                                     contextUsage = sessionContextUsage,
                                     onValueChange = { next ->
-                                        if (next.text != composerValue.text) {
+                                        val textChanged = next.text != composerValue.text
+                                        if (textChanged) {
                                             dismissedAutocompleteText = null
                                         }
                                         composerValue = next
+                                        if (textChanged) {
+                                            syncComposerDraft(nextText = next.text)
+                                        }
                                     },
-                                    onRemoveAttachment = { att -> composerAttachments.remove(att) },
+                                    onRemoveAttachment = { att ->
+                                        composerAttachments.remove(att)
+                                        syncComposerDraft(nextAttachments = composerAttachments.toList())
+                                    },
                                     onDismissAttachmentError = { attachmentError = null },
                                     onPasteAttachments = ::appendPickedAttachments,
                                     onAttachmentError = { message -> attachmentError = message },
@@ -3998,15 +4062,14 @@ fun ThreadWorkspaceScreen(
                     }
                     composerValue = insertAtMentionTokenValue(composerValue)
                     dismissedAutocompleteText = null
-                    if (isDraftMode) {
-                        actions.onUpdateDraftSession { d -> d.copy(prompt = composerValue.text) }
-                    }
+                    syncComposerDraft(nextText = composerValue.text)
                 },
                 onInsertSlashCommand = {
                     if (session != null) {
                         actions.onRefreshSessionCommands(session.id)
                         composerValue = insertSlashCommandTokenValue(composerValue)
                         dismissedAutocompleteText = null
+                        syncComposerDraft(nextText = composerValue.text)
                     }
                 },
                 onDismiss = { activeSheet = ActiveComposerSheet.NONE },
@@ -4351,6 +4414,7 @@ fun ThreadWorkspaceScreen(
                             endLine = targetEnd,
                         ),
                     )
+                    syncComposerDraft(nextAttachments = composerAttachments.toList())
                 }
             },
             onDismiss = { inspectedFileLink = null },

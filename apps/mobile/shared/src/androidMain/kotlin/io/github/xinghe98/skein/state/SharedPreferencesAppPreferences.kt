@@ -186,6 +186,19 @@ class SharedPreferencesAppPreferences internal constructor(
         }
     }
 
+    override fun getComposerDraftsJson(): String =
+        readString(KEY_COMPOSER_DRAFTS_JSON, "").orEmpty()
+
+    override fun setComposerDraftsJson(raw: String) {
+        editSafely {
+            if (raw.isBlank()) {
+                remove(KEY_COMPOSER_DRAFTS_JSON)
+            } else {
+                putString(KEY_COMPOSER_DRAFTS_JSON, raw)
+            }
+        }
+    }
+
     override fun getOrCreateDeviceId(): String {
         val persisted = readString(KEY_PUSH_DEVICE_ID, null)?.trim()
         if (!persisted.isNullOrEmpty()) {
@@ -237,5 +250,6 @@ class SharedPreferencesAppPreferences internal constructor(
         private const val KEY_NOTIF_VIBRATE = "notif_vibrate"
         private const val KEY_NOTIF_REMOTE_PUSH_ENABLED = "notif_remote_push_enabled"
         private const val KEY_PUSH_DEVICE_ID = "push_device_id"
+        private const val KEY_COMPOSER_DRAFTS_JSON = "composer_drafts_json"
     }
 }

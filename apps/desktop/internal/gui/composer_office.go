@@ -348,12 +348,14 @@ func (app *App) addComposerAttachment(att protocol.ContextAttachment, info compo
 		if strings.TrimSpace(existing.Path) == key {
 			app.composerAttachments[i] = att
 			app.composerAttachmentMeta[key] = info
+			app.syncCurrentComposerDraftInMemory()
 			app.notifyComposer()
 			return
 		}
 	}
 	app.composerAttachments = append(app.composerAttachments, att)
 	app.composerAttachmentMeta[key] = info
+	app.syncCurrentComposerDraftInMemory()
 	app.notifyComposer()
 }
 
@@ -373,6 +375,7 @@ func (app *App) removeComposerAttachment(pathKey string) {
 	if app.composerAttachmentMeta != nil {
 		delete(app.composerAttachmentMeta, pathKey)
 	}
+	app.syncCurrentComposerDraftInMemory()
 	app.notifyComposer()
 }
 

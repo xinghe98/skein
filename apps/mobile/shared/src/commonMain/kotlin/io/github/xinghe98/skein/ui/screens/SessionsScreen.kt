@@ -126,6 +126,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
+import io.github.xinghe98.skein.i18n.LocalSkeinLocale
 import io.github.xinghe98.skein.i18n.SkeinErrorLocalizer
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.resolve
@@ -133,6 +134,7 @@ import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.IsoTimeParser
 import io.github.xinghe98.skein.platform.currentEpochMillis
 import io.github.xinghe98.skein.protocol.ApprovalRequest
+import io.github.xinghe98.skein.protocol.ComposerDraft
 import io.github.xinghe98.skein.protocol.HostState
 import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
@@ -148,10 +150,14 @@ import io.github.xinghe98.skein.protocol.SidebarTreeNode
 import io.github.xinghe98.skein.protocol.SidebarTreeRowMeta
 import io.github.xinghe98.skein.protocol.buildSidebarTreeRows
 import io.github.xinghe98.skein.protocol.canonicalHarnessKind
+import io.github.xinghe98.skein.protocol.draftProjectStorageKey
 import io.github.xinghe98.skein.protocol.effectiveLastTurnHarness
+import io.github.xinghe98.skein.protocol.formatComposerDraftSnippet
+import io.github.xinghe98.skein.protocol.hasComposerDraftContent
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
 import io.github.xinghe98.skein.protocol.resolveSessionCardStatusDot
 import io.github.xinghe98.skein.protocol.sessionDisplayHarnesses
+import io.github.xinghe98.skein.state.DraftSessionState
 import io.github.xinghe98.skein.state.MainTab
 import io.github.xinghe98.skein.state.SessionFilter
 import io.github.xinghe98.skein.state.SkeinThemeId
@@ -406,6 +412,24 @@ fun SessionsScreen(
         return rawHostId.trim().ifEmpty { "host-local" } == effectiveHostFilter
     }
     val effectiveGroupMode = SidebarGroupingFallback.normalizeGroupMode(uiState.groupMode)
+    val visibleNewSessionDrafts = remember(
+        uiState.newSessionDrafts,
+        uiState.sessionFilter,
+        projectMap,
+        effectiveHostFilter,
+    ) {
+        if (uiState.sessionFilter != SessionFilter.ALL) {
+            emptyList()
+        } else {
+            uiState.newSessionDrafts.entries
+                .filter { (_, draft) ->
+                    hasComposerDraftContent(draft.prompt, draft.attachments) &&
+                        matchesHostScope(draft.hostId.ifBlank { projectMap[draft.projectId]?.hostId.orEmpty() })
+                }
+                .sortedBy { it.key }
+        }
+    }
+    val activeDraftProjectKey = uiState.draftSession?.let { draftProjectStorageKey(it.projectId) }
 
     LaunchedEffect(
         uiState.sessionFilter,
@@ -688,7 +712,7 @@ fun SessionsScreen(
                         SidebarGroupingFallback.sessionStatusBucket(effStatus, hasAppr) == ProtocolConstants.SIDEBAR_STATUS_SETTLED
                     }
 
-                    if (uiState.projects.isEmpty() && uiState.sessions.isEmpty() && !uiState.projectModalDismissedEmpty) {
+                    if (uiState.projects.isEmpty() && uiState.sessions.isEmpty() && visibleNewSessionDrafts.isEmpty() && !uiState.projectModalDismissedEmpty) {
                         item(key = "empty-onboarding") {
                             Box(modifier = Modifier.padding(horizontal = horizontalPad, vertical = Space2)) {
                                 EmptyProjectOnboardingCard(
@@ -699,6 +723,21 @@ fun SessionsScreen(
                             }
                         }
                     } else {
+                        if (visibleNewSessionDrafts.isNotEmpty()) {
+                            skeinNewSessionDraftSectionItems(
+                                keyPrefix = "att-draft",
+                                drafts = visibleNewSessionDrafts,
+                                activeDraftProjectKey = activeDraftProjectKey,
+                                selectedSessionId = selectedSessionId,
+                                actions = actions,
+                                projectMap = projectMap,
+                                hostNames = hostNames,
+                                horizontalPad = horizontalPad,
+                                containerBg = containerBg,
+                                onBeforeOpenMenu = { openSwipeSessionId = null },
+                            )
+                        }
+
                         // Bucket 0: Pinned (collapsible)
                         if (pinnedList.isNotEmpty()) {
                             item(key = "header-pinned") {
@@ -889,7 +928,7 @@ fun SessionsScreen(
                             }
                         }
 
-                        if (pinnedList.isEmpty() && needsYouList.isEmpty() && workingList.isEmpty() && readyList.isEmpty()) {
+                        if (visibleNewSessionDrafts.isEmpty() && pinnedList.isEmpty() && needsYouList.isEmpty() && workingList.isEmpty() && readyList.isEmpty()) {
                             item(key = "all-clear") {
                                 SkeinEmptyState(
                                     icon = Icons.Outlined.Forum,
@@ -999,13 +1038,21 @@ fun SessionsScreen(
                     } else {
                         emptyList()
                     }
+                    val renderedProjectDraftKeys = projectDisplayGroups.mapNotNull { (group, _) ->
+                        if (group.kind != ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED && group.projectId in projectMap) {
+                            draftProjectStorageKey(group.projectId)
+                        } else {
+                            null
+                        }
+                    }.toHashSet()
+                    val orphanProjectDrafts = visibleNewSessionDrafts.filterNot { it.key in renderedProjectDraftKeys }
                     val isProjectsViewEmpty = if (isPartitionedAllHosts) {
-                        pinnedGroup == null && visibleHostPartitions.isEmpty()
+                        pinnedGroup == null && visibleHostPartitions.isEmpty() && orphanProjectDrafts.isEmpty()
                     } else {
-                        projectDisplayGroups.isEmpty()
+                        projectDisplayGroups.isEmpty() && orphanProjectDrafts.isEmpty()
                     }
 
-                    if (uiState.projects.isEmpty() && uiState.sessions.isEmpty() && !uiState.projectModalDismissedEmpty && !isMultiHost) {
+                    if (uiState.projects.isEmpty() && uiState.sessions.isEmpty() && visibleNewSessionDrafts.isEmpty() && !uiState.projectModalDismissedEmpty && !isMultiHost) {
                         item(key = "projects-empty") {
                             Box(modifier = Modifier.padding(horizontal = horizontalPad, vertical = Space2)) {
                                 EmptyProjectOnboardingCard(
@@ -1065,6 +1112,20 @@ fun SessionsScreen(
                             )
                         }
                     } else if (isPartitionedAllHosts) {
+                        if (orphanProjectDrafts.isNotEmpty()) {
+                            skeinNewSessionDraftSectionItems(
+                                keyPrefix = "proj-part-draft",
+                                drafts = orphanProjectDrafts,
+                                activeDraftProjectKey = activeDraftProjectKey,
+                                selectedSessionId = selectedSessionId,
+                                actions = actions,
+                                projectMap = projectMap,
+                                hostNames = hostNames,
+                                horizontalPad = horizontalPad,
+                                containerBg = containerBg,
+                                onBeforeOpenMenu = { openSwipeSessionId = null },
+                            )
+                        }
                         // All Hosts + PROJECTS mode: Pinned first, then collapsible Host Partition Headers
                         if (pinnedGroup != null) {
                             skeinProjectGroupItems(
@@ -1173,6 +1234,20 @@ fun SessionsScreen(
                             }
                         }
                     } else {
+                        if (orphanProjectDrafts.isNotEmpty()) {
+                            skeinNewSessionDraftSectionItems(
+                                keyPrefix = "proj-orphan-draft",
+                                drafts = orphanProjectDrafts,
+                                activeDraftProjectKey = activeDraftProjectKey,
+                                selectedSessionId = selectedSessionId,
+                                actions = actions,
+                                projectMap = projectMap,
+                                hostNames = hostNames,
+                                horizontalPad = horizontalPad,
+                                containerBg = containerBg,
+                                onBeforeOpenMenu = { openSwipeSessionId = null },
+                            )
+                        }
                         skeinProjectGroupItems(
                             groups = projectDisplayGroups,
                             keyNamespace = "pj",
@@ -1207,7 +1282,7 @@ fun SessionsScreen(
                         if (sessionsInGroup.isNotEmpty()) group to sessionsInGroup else null
                     }.distinctBy { it.first.key }
 
-                    if (uiState.projects.isEmpty() && uiState.sessions.isEmpty() && !uiState.projectModalDismissedEmpty) {
+                    if (uiState.projects.isEmpty() && uiState.sessions.isEmpty() && visibleNewSessionDrafts.isEmpty() && !uiState.projectModalDismissedEmpty) {
                         item(key = "grouped-empty-onboarding") {
                             Box(modifier = Modifier.padding(horizontal = horizontalPad, vertical = Space2)) {
                                 EmptyProjectOnboardingCard(
@@ -1217,7 +1292,7 @@ fun SessionsScreen(
                                 )
                             }
                         }
-                    } else if (displayGroups.isEmpty()) {
+                    } else if (displayGroups.isEmpty() && visibleNewSessionDrafts.isEmpty()) {
                         item(key = "all-clear-grouped") {
                             SkeinEmptyState(
                                 icon = Icons.Outlined.Forum,
@@ -1227,6 +1302,20 @@ fun SessionsScreen(
                             )
                         }
                     } else {
+                        if (visibleNewSessionDrafts.isNotEmpty()) {
+                            skeinNewSessionDraftSectionItems(
+                                keyPrefix = "grp-draft",
+                                drafts = visibleNewSessionDrafts,
+                                activeDraftProjectKey = activeDraftProjectKey,
+                                selectedSessionId = selectedSessionId,
+                                actions = actions,
+                                projectMap = projectMap,
+                                hostNames = hostNames,
+                                horizontalPad = horizontalPad,
+                                containerBg = containerBg,
+                                onBeforeOpenMenu = { openSwipeSessionId = null },
+                            )
+                        }
                         displayGroups.forEachIndexed { groupIdx, (group, groupSessions) ->
                             val groupKey = group.key.ifBlank { "idx-$groupIdx" }
                             val isCollapsed = group.key in uiState.collapsedGroupKeys
@@ -1331,7 +1420,7 @@ fun SessionsScreen(
 
                 SessionGroupMode.RECENT -> {
                     val recentSessions = rawGroups.flatMap { resolveGroupSessions(it) }.distinctBy { it.id }
-                    if (uiState.projects.isEmpty() && uiState.sessions.isEmpty() && !uiState.projectModalDismissedEmpty) {
+                    if (uiState.projects.isEmpty() && uiState.sessions.isEmpty() && visibleNewSessionDrafts.isEmpty() && !uiState.projectModalDismissedEmpty) {
                         item(key = "recent-empty-onboarding") {
                             Box(modifier = Modifier.padding(horizontal = horizontalPad, vertical = Space2)) {
                                 EmptyProjectOnboardingCard(
@@ -1341,7 +1430,7 @@ fun SessionsScreen(
                                 )
                             }
                         }
-                    } else if (recentSessions.isEmpty()) {
+                    } else if (recentSessions.isEmpty() && visibleNewSessionDrafts.isEmpty()) {
                         item(key = "all-clear-recent") {
                             SkeinEmptyState(
                                 icon = Icons.Outlined.Forum,
@@ -1351,33 +1440,49 @@ fun SessionsScreen(
                             )
                         }
                     } else {
-                        item(key = "recent-spacer") {
-                            Spacer(Modifier.height(6.dp))
+                        if (visibleNewSessionDrafts.isNotEmpty()) {
+                            skeinNewSessionDraftSectionItems(
+                                keyPrefix = "recent-draft",
+                                drafts = visibleNewSessionDrafts,
+                                activeDraftProjectKey = activeDraftProjectKey,
+                                selectedSessionId = selectedSessionId,
+                                actions = actions,
+                                projectMap = projectMap,
+                                hostNames = hostNames,
+                                horizontalPad = horizontalPad,
+                                containerBg = containerBg,
+                                onBeforeOpenMenu = { openSwipeSessionId = null },
+                            )
                         }
-                        skeinSessionBucketItems(
-                            keyPrefix = "recent",
-                            sessions = recentSessions,
-                            uiState = uiState,
-                            actions = actions,
-                            projectMap = projectMap,
-                            hostNames = hostNames,
-                            approvalsBySession = approvalsBySession,
-                            selectedSessionId = selectedSessionId,
-                            compactPane = compactPane,
-                            horizontalPad = horizontalPad,
-                            showProjectBadge = true,
-                            enableSwipeArchive = true,
-                            openSwipeSessionId = openSwipeSessionId,
-                            onOpenSwipeSessionChange = { openSwipeSessionId = it },
-                            onRequestRename = {
-                                openSwipeSessionId = null
-                                renamingSession = it
-                            },
-                            onRequestDelete = {
-                                openSwipeSessionId = null
-                                deleteConfirmState.request(it)
-                            },
-                        )
+                        if (recentSessions.isNotEmpty()) {
+                            item(key = "recent-spacer") {
+                                Spacer(Modifier.height(6.dp))
+                            }
+                            skeinSessionBucketItems(
+                                keyPrefix = "recent",
+                                sessions = recentSessions,
+                                uiState = uiState,
+                                actions = actions,
+                                projectMap = projectMap,
+                                hostNames = hostNames,
+                                approvalsBySession = approvalsBySession,
+                                selectedSessionId = selectedSessionId,
+                                compactPane = compactPane,
+                                horizontalPad = horizontalPad,
+                                showProjectBadge = true,
+                                enableSwipeArchive = true,
+                                openSwipeSessionId = openSwipeSessionId,
+                                onOpenSwipeSessionChange = { openSwipeSessionId = it },
+                                onRequestRename = {
+                                    openSwipeSessionId = null
+                                    renamingSession = it
+                                },
+                                onRequestDelete = {
+                                    openSwipeSessionId = null
+                                    deleteConfirmState.request(it)
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -1526,6 +1631,68 @@ fun SessionsScreen(
     }
 }
 
+private fun LazyListScope.skeinNewSessionDraftSectionItems(
+    keyPrefix: String,
+    drafts: List<Map.Entry<String, DraftSessionState>>,
+    activeDraftProjectKey: String?,
+    selectedSessionId: String?,
+    actions: SkeinUiActions,
+    projectMap: Map<String, Project>,
+    hostNames: Map<String, String>,
+    horizontalPad: Dp,
+    containerBg: Color,
+    onBeforeOpenMenu: () -> Unit,
+) {
+    if (drafts.isEmpty()) return
+    item(key = "$keyPrefix-header") {
+        SkeinSectionHeader(
+            title = skeinString(SkeinStr.sidebar_draft_section),
+            count = drafts.size,
+            accentColor = SkeinTheme.tokens.statusFailed,
+            modifier = Modifier.animateItem(),
+        )
+    }
+    itemsIndexed(drafts, key = { idx, entry -> "$keyPrefix:${entry.key.ifBlank { "idx-$idx" }}" }) { index, (projectKey, draft) ->
+        val project = projectMap[draft.projectId]
+        val projectName = project?.name.orEmpty()
+            .ifBlank { hostNames[draft.hostId] ?: draft.hostId }
+        val shape = skeinSegmentShape(index, drafts.size, outer = 12.dp, inner = 0.dp)
+        val showDivider = index < drafts.lastIndex
+        val isSelectedDraft = selectedSessionId == null && activeDraftProjectKey == projectKey
+        Box(
+            modifier = Modifier
+                .animateItem()
+                .padding(horizontal = horizontalPad)
+                .skeinInsetGroupBorder(
+                    index = index,
+                    count = drafts.size,
+                    outerRadius = 12.dp,
+                    borderColor = SkeinTheme.tokens.hairlineBorder,
+                ),
+        ) {
+            SkeinNewSessionDraftRow(
+                draft = draft,
+                projectName = projectName,
+                projectIconPngBase64 = project?.iconPngBase64.orEmpty(),
+                projectIconHash = project?.iconHash.orEmpty(),
+                shape = shape,
+                showBottomDivider = showDivider,
+                selected = isSelectedDraft,
+                showProjectBadge = true,
+                containerColor = SkeinTheme.cardBg,
+                selectedContainerColor = SkeinTheme.tokens.insetSidebarSelectedBg,
+                surfaceBackdropColor = if (containerBg.alpha > 0f) containerBg else SkeinTheme.colors.surfaceInset,
+                onClick = {
+                    onBeforeOpenMenu()
+                    actions.onResumeNewSessionDraft(projectKey)
+                },
+                onBeforeOpenMenu = onBeforeOpenMenu,
+                onDiscard = { actions.onDiscardNewSessionDraft(projectKey) },
+            )
+        }
+    }
+}
+
 private fun LazyListScope.skeinProjectGroupItems(
     groups: List<Pair<SidebarGroup, List<Session>>>,
     keyNamespace: String,
@@ -1549,6 +1716,13 @@ private fun LazyListScope.skeinProjectGroupItems(
         val isCollapsed = group.key in uiState.collapsedGroupKeys
         val isPinnedGroup = group.kind == ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED
         val registeredProject = if (isPinnedGroup) null else projectMap[group.projectId]
+        val projectDraftKey = registeredProject?.let { draftProjectStorageKey(it.id) }
+        val projectDraft = if (registeredProject != null && projectDraftKey != null && uiState.sessionFilter == SessionFilter.ALL) {
+            uiState.newSessionDrafts[projectDraftKey]?.takeIf { hasComposerDraftContent(it.prompt, it.attachments) }
+        } else {
+            null
+        }
+        val activeDraftKey = uiState.draftSession?.let { draftProjectStorageKey(it.projectId) }
 
         if (isPinnedGroup) {
             item(key = "proj-pinned-hdr:$namespacedKey") {
@@ -1575,7 +1749,7 @@ private fun LazyListScope.skeinProjectGroupItems(
             item(key = "proj-hdr:$namespacedKey") {
                 ProjectSectionHeader(
                     project = registeredProject,
-                    sessionCount = groupSessions.size,
+                    sessionCount = groupSessions.size + if (projectDraft != null) 1 else 0,
                     collapsed = isCollapsed,
                     horizontalPad = horizontalPad,
                     onToggle = { actions.onToggleGroupCollapsed(group.key) },
@@ -1622,7 +1796,63 @@ private fun LazyListScope.skeinProjectGroupItems(
         }
 
         if (!isCollapsed) {
-            if (groupSessions.isEmpty() && registeredProject != null) {
+            if (registeredProject != null && projectDraftKey != null && projectDraft != null) {
+                item(key = "proj-draft:$namespacedKey:$projectDraftKey") {
+                    val isSelectedDraft = selectedSessionId == null && activeDraftKey == projectDraftKey
+                    Row(
+                        modifier = Modifier
+                            .animateItem()
+                            .fillMaxWidth()
+                            .padding(horizontal = horizontalPad)
+                            .height(IntrinsicSize.Min),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SkeinTreeConnector(
+                            isLast = groupSessions.isEmpty(),
+                            elbowOffsetY = 18.dp,
+                            modifier = Modifier
+                                .width(24.dp)
+                                .fillMaxHeight(),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(vertical = 1.dp),
+                        ) {
+                            SkeinNewSessionDraftRow(
+                                draft = projectDraft,
+                                projectName = registeredProject.name,
+                                projectIconPngBase64 = registeredProject.iconPngBase64,
+                                projectIconHash = registeredProject.iconHash,
+                                shape = RoundedCornerShape(8.dp),
+                                showBottomDivider = false,
+                                selected = isSelectedDraft,
+                                showProjectBadge = false,
+                                containerColor = Color.Transparent,
+                                selectedContainerColor = if (compactPane) {
+                                    SkeinTheme.tokens.sidebarSelectedBg
+                                } else {
+                                    SkeinTheme.tokens.insetSidebarSelectedBg
+                                },
+                                surfaceBackdropColor = if (containerBg.alpha > 0f) containerBg else SkeinTheme.colors.surfaceInset,
+                                onClick = {
+                                    if (openSwipeSessionId != null) {
+                                        onOpenSwipeSessionChange(null)
+                                    }
+                                    actions.onResumeNewSessionDraft(projectDraftKey)
+                                },
+                                onBeforeOpenMenu = {
+                                    if (openSwipeSessionId != null) {
+                                        onOpenSwipeSessionChange(null)
+                                    }
+                                },
+                                onDiscard = { actions.onDiscardNewSessionDraft(projectDraftKey) },
+                            )
+                        }
+                    }
+                }
+            }
+            if (groupSessions.isEmpty() && projectDraft == null && registeredProject != null) {
                 item(key = "proj-empty:$namespacedKey") {
                     val colors = SkeinTheme.colors
                     val tokens = SkeinTheme.tokens
@@ -1872,6 +2102,12 @@ private fun LazyListScope.skeinSessionBucketItems(
                     onToggleUnread = { actions.onSetSessionUnread(session.id, !session.unread) },
                     onToggleMute = { actions.onSetSessionMuted(session.id, !session.muted) },
                     onDelete = { onRequestDelete(session) },
+                    savedDraft = uiState.sessionDrafts[session.id],
+                    onDiscardDraft = if (session.id in uiState.sessionDrafts) {
+                        { actions.onDiscardSessionDraft(session.id) }
+                    } else {
+                        null
+                    },
                 )
             }
         }
@@ -3304,6 +3540,8 @@ internal fun SkeinSessionRow(
     onToggleUnread: () -> Unit = {},
     onToggleMute: () -> Unit = {},
     onDelete: () -> Unit = {},
+    savedDraft: ComposerDraft? = null,
+    onDiscardDraft: (() -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -3339,6 +3577,18 @@ internal fun SkeinSessionRow(
     val deletions = digest?.deletions ?: session.deletions
     val displayProjectName = projectName.ifBlank { skeinString(SkeinStr.sidebar_no_project) }
     val displayBranch = branch.ifBlank { "main" }
+    val currentLocale = LocalSkeinLocale.current
+    val draftSnippet = if (!selected && savedDraft != null) {
+        formatComposerDraftSnippet(
+            text = savedDraft.text,
+            attachments = savedDraft.attachments,
+            imageLabel = skeinString(currentLocale, SkeinStr.sidebar_draft_image),
+            attachmentLabel = skeinString(currentLocale, SkeinStr.sidebar_draft_attachment),
+            attachmentsCountLabel = { count -> skeinString(currentLocale, SkeinStr.sidebar_draft_attachments_count, count) },
+        )
+    } else {
+        ""
+    }
 
     Box {
         SkeinSegmentedRow(
@@ -3495,6 +3745,40 @@ internal fun SkeinSessionRow(
                             isSleeping = isSleeping,
                             showsDoneCheckCircle = showsDoneCheckCircle,
                         )
+                    }
+
+                    // Draft preview line (WeChat-style): shown only when unsent draft exists & row not currently active
+                    if (draftSnippet.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = if (leadingSlotWidth > 0.dp) leadingSlotWidth + 6.dp else 0.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = skeinString(SkeinStr.sidebar_draft_prefix),
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 12.sp,
+                                    lineHeight = 15.sp,
+                                ),
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.statusFailed,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                            Text(
+                                text = draftSnippet,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 12.sp,
+                                    lineHeight = 15.sp,
+                                ),
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
 
                     // Line 2: subtle quiet branch/worktree line cleanly indented under the title to match leading slot width
@@ -3759,6 +4043,28 @@ internal fun SkeinSessionRow(
                     onToggleArchive()
                 },
             )
+            if (savedDraft != null && onDiscardDraft != null) {
+                DropdownMenuItem(
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = null,
+                            tint = tokens.statusFailed,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = skeinString(SkeinStr.sidebar_draft_discard),
+                            color = tokens.statusFailed,
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onDiscardDraft()
+                    },
+                )
+            }
             HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
             DropdownMenuItem(
                 leadingIcon = {
@@ -3778,6 +4084,212 @@ internal fun SkeinSessionRow(
                 onClick = {
                     menuExpanded = false
                     onDelete()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+internal fun SkeinNewSessionDraftRow(
+    draft: DraftSessionState,
+    projectName: String,
+    projectIconPngBase64: String = "",
+    projectIconHash: String = "",
+    shape: Shape,
+    showBottomDivider: Boolean,
+    selected: Boolean,
+    showProjectBadge: Boolean,
+    containerColor: Color = SkeinTheme.cardBg,
+    selectedContainerColor: Color = SkeinTheme.tokens.insetSidebarSelectedBg,
+    surfaceBackdropColor: Color = SkeinTheme.paneCanvas,
+    onClick: () -> Unit,
+    onBeforeOpenMenu: () -> Unit = {},
+    onDiscard: () -> Unit,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val haptics = LocalHapticFeedback.current
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    val displayProjectName = projectName.ifBlank { skeinString(SkeinStr.sidebar_no_project) }
+    val displayBranch = draft.branch.ifBlank { draft.baseBranch.ifBlank { "main" } }
+    val displayHarnesses = listOf(canonicalHarnessKind(draft.harness).ifEmpty { ProtocolConstants.HARNESS_CODEX })
+    val leadingSlotWidth = sessionHarnessStackWidth(displayHarnesses.size, compact = false)
+    val rawRowSurfaceColor = if (selected) selectedContainerColor else containerColor
+    val badgeRingColor = when {
+        rawRowSurfaceColor.alpha > 0f -> rawRowSurfaceColor
+        surfaceBackdropColor.alpha > 0f -> surfaceBackdropColor
+        else -> colors.surfaceInset
+    }
+    val currentLocale = LocalSkeinLocale.current
+    val draftSnippet = if (!selected) {
+        formatComposerDraftSnippet(
+            text = draft.prompt,
+            attachments = draft.attachments,
+            imageLabel = skeinString(currentLocale, SkeinStr.sidebar_draft_image),
+            attachmentLabel = skeinString(currentLocale, SkeinStr.sidebar_draft_attachment),
+            attachmentsCountLabel = { count -> skeinString(currentLocale, SkeinStr.sidebar_draft_attachments_count, count) },
+        )
+    } else {
+        ""
+    }
+
+    Box {
+        SkeinSegmentedRow(
+            shape = shape,
+            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            selected = selected,
+            containerColor = containerColor,
+            selectedContainerColor = selectedContainerColor,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+            showBottomDivider = showBottomDivider,
+            dividerStartIndent = 10.dp,
+            onClick = onClick,
+            onLongClick = {
+                onBeforeOpenMenu()
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                menuExpanded = true
+            },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 34.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+            ) {
+                // Line 1: Harness icon + New Thread title
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    SessionHarnessIconStack(
+                        harnesses = displayHarnesses,
+                        selected = selected,
+                        compact = false,
+                        badgeRingColor = badgeRingColor,
+                    )
+                    Text(
+                        text = skeinString(SkeinStr.sidebar_new_thread),
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontSize = 14.sp,
+                            lineHeight = 19.sp,
+                        ),
+                        fontWeight = FontWeight.Medium,
+                        color = colors.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                // Draft preview line (WeChat-style)
+                if (draftSnippet.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = if (leadingSlotWidth > 0.dp) leadingSlotWidth + 6.dp else 0.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = skeinString(SkeinStr.sidebar_draft_prefix),
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 12.sp,
+                                lineHeight = 15.sp,
+                            ),
+                            fontWeight = FontWeight.SemiBold,
+                            color = tokens.statusFailed,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Text(
+                            text = draftSnippet,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 12.sp,
+                                lineHeight = 15.sp,
+                            ),
+                            color = colors.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                // Line 2: optional project badge + branch
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = if (leadingSlotWidth > 0.dp) leadingSlotWidth + 6.dp else 0.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (showProjectBadge) {
+                        SkeinProjectTile(
+                            name = displayProjectName,
+                            size = 12.dp,
+                            iconPngBase64 = projectIconPngBase64,
+                            iconHash = projectIconHash,
+                        )
+                        Text(
+                            text = "$displayProjectName ·",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.sp,
+                            ),
+                            color = colors.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Outlined.AccountTree,
+                        contentDescription = null,
+                        tint = colors.textMuted.copy(alpha = 0.78f),
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Text(
+                        text = displayBranch,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 12.sp,
+                            lineHeight = 15.sp,
+                        ),
+                        fontWeight = FontWeight.Normal,
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+            containerColor = tokens.popoverBg,
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            DropdownMenuItem(
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = null,
+                        tint = tokens.statusFailed,
+                        modifier = Modifier.size(17.dp),
+                    )
+                },
+                text = {
+                    Text(
+                        text = skeinString(SkeinStr.sidebar_draft_discard),
+                        color = tokens.statusFailed,
+                    )
+                },
+                onClick = {
+                    menuExpanded = false
+                    onDiscard()
                 },
             )
         }

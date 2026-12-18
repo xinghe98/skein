@@ -156,6 +156,17 @@ class IosAppPreferences(
         defaults.setBool(prefs.remotePushEnabled, forKey = KEY_NOTIF_REMOTE_PUSH)
     }
 
+    override fun getComposerDraftsJson(): String =
+        defaults.stringForKey(KEY_COMPOSER_DRAFTS_JSON).orEmpty()
+
+    override fun setComposerDraftsJson(raw: String) {
+        if (raw.isBlank()) {
+            defaults.removeObjectForKey(KEY_COMPOSER_DRAFTS_JSON)
+        } else {
+            defaults.setObject(raw, forKey = KEY_COMPOSER_DRAFTS_JSON)
+        }
+    }
+
     override fun getOrCreateDeviceId(): String = deviceIdLock.withLock {
         val existing = defaults.stringForKey(KEY_PUSH_DEVICE_ID)?.trim().orEmpty()
         if (existing.isNotEmpty()) {
@@ -193,5 +204,6 @@ class IosAppPreferences(
         private const val KEY_NOTIF_VIBRATE = "skein.notif.vibrate"
         private const val KEY_NOTIF_REMOTE_PUSH = "skein.notif.remote_push_enabled"
         private const val KEY_PUSH_DEVICE_ID = "skein.push.device_id"
+        private const val KEY_COMPOSER_DRAFTS_JSON = "skein.composer.drafts_json"
     }
 }

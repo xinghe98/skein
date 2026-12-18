@@ -751,6 +751,12 @@ enum class SkeinStringKey(val id: String) {
     SIDEBAR_BUCKET_SETTLED("sidebar_bucket_settled"),
     SIDEBAR_BUCKET_WORKING("sidebar_bucket_working"),
     SIDEBAR_CHILD_BADGE("sidebar_child_badge"),
+    SIDEBAR_DRAFT_ATTACHMENT("sidebar_draft_attachment"),
+    SIDEBAR_DRAFT_ATTACHMENTS_COUNT("sidebar_draft_attachments_count"),
+    SIDEBAR_DRAFT_DISCARD("sidebar_draft_discard"),
+    SIDEBAR_DRAFT_IMAGE("sidebar_draft_image"),
+    SIDEBAR_DRAFT_PREFIX("sidebar_draft_prefix"),
+    SIDEBAR_DRAFT_SECTION("sidebar_draft_section"),
     SIDEBAR_GROUP_BY_LABEL("sidebar_group_by_label"),
     SIDEBAR_GROUP_MENU_LABEL("sidebar_group_menu_label"),
     SIDEBAR_HARNESS_STACK_CD("sidebar_harness_stack_cd"),
@@ -1874,6 +1880,12 @@ object SkeinStr {
     const val sidebar_bucket_settled: String = "sidebar_bucket_settled"
     const val sidebar_bucket_working: String = "sidebar_bucket_working"
     const val sidebar_child_badge: String = "sidebar_child_badge"
+    const val sidebar_draft_attachment: String = "sidebar_draft_attachment"
+    const val sidebar_draft_attachments_count: String = "sidebar_draft_attachments_count"
+    const val sidebar_draft_discard: String = "sidebar_draft_discard"
+    const val sidebar_draft_image: String = "sidebar_draft_image"
+    const val sidebar_draft_prefix: String = "sidebar_draft_prefix"
+    const val sidebar_draft_section: String = "sidebar_draft_section"
     const val sidebar_group_by_label: String = "sidebar_group_by_label"
     const val sidebar_group_menu_label: String = "sidebar_group_menu_label"
     const val sidebar_harness_stack_cd: String = "sidebar_harness_stack_cd"
@@ -2328,7 +2340,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1111) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1117) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -3076,6 +3088,12 @@ object SkeinStringCatalog {
         put("sidebar_bucket_settled", "Settled (%1\$d)")
         put("sidebar_bucket_working", "Working (%1\$d)")
         put("sidebar_child_badge", "Child")
+        put("sidebar_draft_attachment", "[Attachment]")
+        put("sidebar_draft_attachments_count", "[%1\$d attachments]")
+        put("sidebar_draft_discard", "Discard draft")
+        put("sidebar_draft_image", "[Image]")
+        put("sidebar_draft_prefix", "[Draft]")
+        put("sidebar_draft_section", "Drafts")
         put("sidebar_group_by_label", "Group by")
         put("sidebar_group_menu_label", "Group & sort sessions")
         put("sidebar_harness_stack_cd", "Main: %1\$s · Also used: %2\$s")
@@ -3442,7 +3460,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1111) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1117) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -4190,6 +4208,12 @@ object SkeinStringCatalog {
         put("sidebar_bucket_settled", "已就绪 (%1\$d)")
         put("sidebar_bucket_working", "运行中 (%1\$d)")
         put("sidebar_child_badge", "子会话")
+        put("sidebar_draft_attachment", "[附件]")
+        put("sidebar_draft_attachments_count", "[%1\$d 个附件]")
+        put("sidebar_draft_discard", "丢弃草稿")
+        put("sidebar_draft_image", "[图片]")
+        put("sidebar_draft_prefix", "[草稿]")
+        put("sidebar_draft_section", "草稿")
         put("sidebar_group_by_label", "分组方式")
         put("sidebar_group_menu_label", "会话分组与排序")
         put("sidebar_harness_stack_cd", "主会话：%1\$s · 其他：%2\$s")

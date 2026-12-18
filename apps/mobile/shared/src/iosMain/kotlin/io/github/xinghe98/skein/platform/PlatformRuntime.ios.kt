@@ -149,7 +149,7 @@ actual fun platformIoDispatcher(): CoroutineDispatcher = Dispatchers.Default
 
 actual object PlatformBuildInfo {
     actual val versionCode: Long = 1L
-    actual val versionName: String = "0.1.5"
+    actual val versionName: String = "0.1.6"
     actual val targetPlatform: String = ProtocolConstants.UPDATE_TARGET_IOS
     actual val hasNativeGoCore: Boolean
         get() = IosRuntimeBridgeHolder.delegate?.isLinked == true

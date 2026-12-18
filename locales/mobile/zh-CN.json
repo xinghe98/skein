@@ -1109,5 +1109,11 @@
   "usage_quota_drawer_cd": "查看订阅剩余额度",
   "usage_quota_filter_active": "当前筛选：%1$s",
   "usage_quota_show_all": "查看全部",
-  "usage_quota_empty": "当前主机未检测到支持额度查询的已安装引擎。"
+  "usage_quota_empty": "当前主机未检测到支持额度查询的已安装引擎。",
+  "sidebar_draft_prefix": "[草稿]",
+  "sidebar_draft_discard": "丢弃草稿",
+  "sidebar_draft_section": "草稿",
+  "sidebar_draft_attachments_count": "[%1$d 个附件]",
+  "sidebar_draft_image": "[图片]",
+  "sidebar_draft_attachment": "[附件]"
 }

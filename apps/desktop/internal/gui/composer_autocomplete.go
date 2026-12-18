@@ -1051,6 +1051,7 @@ func (app *App) acceptComposerAutocomplete(idx int) bool {
 	}
 	ctrl.syncVimToEditorState()
 	ctrl.state.Refresh()
+	app.syncCurrentComposerDraftInMemory()
 
 	app.composerACKind = composerACNone
 	app.composerACQuery = ""

@@ -1109,5 +1109,11 @@
   "usage_quota_drawer_cd": "Open subscription quotas",
   "usage_quota_filter_active": "Filtered: %1$s",
   "usage_quota_show_all": "Show all",
-  "usage_quota_empty": "No supported local harnesses detected on this host."
+  "usage_quota_empty": "No supported local harnesses detected on this host.",
+  "sidebar_draft_prefix": "[Draft]",
+  "sidebar_draft_discard": "Discard draft",
+  "sidebar_draft_section": "Drafts",
+  "sidebar_draft_attachments_count": "[%1$d attachments]",
+  "sidebar_draft_image": "[Image]",
+  "sidebar_draft_attachment": "[Attachment]"
 }

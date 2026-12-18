@@ -33,6 +33,7 @@
       "internal/client/turn_metrics.go",
       "internal/client/live_status.go",
       "internal/client/context_usage.go",
+      "internal/client/draft.go",
       "pkg/protocol/usage.go",
       "pkg/protocol/pricing.go",
       "pkg/protocol/pricing_catalog.go",
@@ -769,6 +770,36 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/QuickPickerModal.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/review/ArtifactsPane.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/MascotParityTest.kt"
+      ]
+    },
+    {
+      "id": "composer_drafts_and_preview",
+      "summary": "Per-session and per-project unsent composer drafts (text + attachments) preserved across back navigation, session switching, and restarts, rendered with WeChat-style '[Draft]' / '[草稿]' semantic StatusFailed prefix and single-line preview snippet in sidebar/session rows and dedicated new-session draft rows across all grouping modes with discard actions; Desktop additionally supports double Ctrl+C within 1s in composer input (Standard & Vim Insert) to clear input while preserving native Copy when text is selected",
+      "shared_go": [
+        "internal/client/draft.go",
+        "internal/client/draft_test.go"
+      ],
+      "desktop": [
+        "apps/desktop/internal/gui/composer_drafts.go",
+        "apps/desktop/internal/gui/composer_drafts_test.go",
+        "apps/desktop/internal/gui/app.go",
+        "apps/desktop/internal/gui/sidebar.go",
+        "apps/desktop/internal/gui/timeline.go",
+        "apps/desktop/internal/gui/vim_editor_bridge.go",
+        "apps/desktop/locales/en-US.json",
+        "apps/desktop/locales/zh-CN.json"
+      ],
+      "mobile": [
+        "locales/mobile/en-US.json",
+        "locales/mobile/zh-CN.json",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/ComposerDraftFallback.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinAppViewModel.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinUiActions.kt",
+        "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/state/SharedPreferencesAppPreferences.kt",
+        "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/state/IosAppPreferences.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionsScreen.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ComposerDraftParityTest.kt"
       ]
     }
   ],

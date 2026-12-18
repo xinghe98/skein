@@ -623,8 +623,10 @@ type App struct {
 	mdTableCache               *markdownTableBlockCache
 	mdMetaCache                *markdownMetaCache
 	activeMarkdownViews        map[int]*markdown.ViewElement
-	composerDraft              string
-	composerACKind             composerACKind
+	composerDraft                string
+	sessionDrafts                map[string]composerDraftEntry
+	projectNewDrafts             map[string]projectNewDraftEntry
+	composerACKind               composerACKind
 	composerACQuery            string
 	composerACStartByte        int
 	composerACEndByte          int
@@ -835,6 +837,8 @@ func New(opts Options) *App {
 		composerACCommandsLoaded:   make(map[string]bool),
 		composerPickedFiles:        make(map[string]bool),
 		composerPickedSessions:     make(map[string]pickedSessionMention),
+		sessionDrafts:              make(map[string]composerDraftEntry),
+		projectNewDrafts:           make(map[string]projectNewDraftEntry),
 		thoughtExpanded:            make(map[string]bool),
 		toolsExpanded:              make(map[string]bool),
 		activityItemExpanded:       make(map[string]bool),
@@ -987,6 +991,10 @@ func New(opts Options) *App {
 	// Always run ReloadConfigs on boot so embedded ported plugins (plugins/flash,
 	// plugins/which-key) and Layer-3 app defaults load cleanly even in headless mode.
 	app.ReloadConfigs()
+	app.loadPersistedComposerDrafts()
+	if !app.headless {
+		app.loadComposerDraftForCurrentContext()
+	}
 	app.syncMarkdownThemes()
 
 	if app.pool != nil {
@@ -1149,6 +1157,12 @@ func (app *App) Close() {
 	app.stopUsageAutoRefreshTicker()
 	app.stopPairCopyTimer()
 	app.stopAllToastTimers()
+	if app.composerCtrl != nil {
+		app.composerCtrl.stopDoubleCtrlCTimer()
+	}
+	if !app.headless {
+		app.saveCurrentComposerDraft()
+	}
 	if app.pluginMgr != nil {
 		app.pluginMgr.Close()
 		app.pluginMgr = nil
@@ -1640,13 +1654,19 @@ func (app *App) selectActiveThread(th *threadItem) {
 	}
 	wasDraftProjectMode := app.draftProjectMode
 	wasViewingArchived := app.viewingArchivedThread != nil
+	prevActiveID := app.activeThreadID
+	switching := th.ID != app.activeThreadID || wasDraftProjectMode
+	if switching {
+		app.saveCurrentComposerDraft()
+	}
+	prevHasDraft := prevActiveID != "" && app.hasSessionDraft(prevActiveID)
+	nextHadDraft := app.hasSessionDraft(th.ID)
 	app.draftProjectMode = false
 	if th.Archived {
 		app.viewingArchivedThread = th
 	} else {
 		app.viewingArchivedThread = nil
 	}
-	switching := th.ID != app.activeThreadID
 	if app.sessionCreateInFlight && th.ID != app.draftPendingSessionID && th.ID != app.awaitingNewThreadID {
 		app.sessionCreateUserNavigatedAway = true
 	}
@@ -1720,10 +1740,7 @@ func (app *App) selectActiveThread(th *threadItem) {
 		app.modelPickerQuery.Set("")
 		app.modelPickerSearchWasFocused = false
 		app.harnessSwitcherErr = ""
-		app.resetComposerAutocompleteForContextSwitch()
-		clear(app.composerPickedFiles)
-		clear(app.composerPickedSessions)
-		app.clearComposerAttachments()
+		app.loadComposerDraftForCurrentContext()
 		app.resetOfficePanelForSwitch()
 		if pg := app.projectByID(th.ProjectID); pg != nil {
 			app.applyDefaultRightTabForProject(pg)
@@ -1736,7 +1753,7 @@ func (app *App) selectActiveThread(th *threadItem) {
 	if switching {
 		app.focusStandardComposerIfReady()
 	}
-	app.notifyThreadSwitch(wasDraftProjectMode)
+	app.notifyThreadSwitch(wasDraftProjectMode || prevHasDraft || nextHadDraft)
 	if wasViewingArchived != (app.viewingArchivedThread != nil) {
 		app.notifyShell()
 		app.notifyArchived()
@@ -2483,6 +2500,10 @@ func (app *App) selectProject(projIdx int) {
 	}
 	projIdx = max(0, min(projIdx, len(app.projects)-1))
 	pg := app.projects[projIdx]
+	if len(pg.Threads) == 0 {
+		app.openDraftProjectMode(projIdx)
+		return
+	}
 	if app.sessionCreateInFlight {
 		app.sessionCreateUserNavigatedAway = true
 	}
@@ -2490,78 +2511,22 @@ func (app *App) selectProject(projIdx int) {
 		app.awaitingNewThreadID = ""
 		app.awaitingNewThreadUntil = time.Time{}
 	}
-	app.selectedProjIdx = projIdx
-	app.selectedProjectID = pg.ID
 	if app.collapsedProjects != nil {
 		app.collapsedProjects[pg.ID] = false
 	}
 	app.sidebarGroupMenuOpen.Set(false)
 	app.resetNewThreadProjectPickerForDismiss()
-	if len(pg.Threads) > 0 {
-		app.draftProjectMode = false
-		app.rebuildFlatThreads()
-		sorted := app.sortedThreadsForProject(pg)
-		if len(sorted) > 0 {
-			app.selectActiveThread(sorted[0])
-		} else {
-			app.selectActiveThread(pg.Threads[0])
-		}
+	app.rebuildFlatThreads()
+	sorted := app.sortedThreadsForProject(pg)
+	var target *threadItem
+	if len(sorted) > 0 {
+		target = sorted[0]
 	} else {
-		app.draftProjectMode = true
-		app.viewingArchivedThread = nil
-		app.activeThreadID = ""
-		app.setFocusedMsgIdx(-1)
-		app.syncFocusToViewport = false
-		app.timelineVisualMsgIdx = -1
-		app.timelineVisualCtrl = nil
-		app.resetTimelineViewportForSwitch(false)
-		app.timelineSearchOpen = false
-		app.timelineSearchFocusPending = false
-		app.timelineSearchWasFocused = false
-		app.timelineSearchConfirmed = ""
-		app.timelineSearchMatchIdx = 0
-		ensureString(&app.timelineSearchQuery).Set("")
-		app.commitPopoverOpen.Set(false)
-		app.accessPopoverOpen.Set(false)
-		app.sidebarGroupMenuOpen.Set(false)
-		app.resetNewThreadProjectPickerForDismiss()
-		app.wherePopoverOpen.Set(false)
-		app.whereSubmenu = ""
-		app.resetWhereCreateState()
-		app.whereBranchQuery.Set("")
-		app.whereProjectQuery = ""
-		app.whereProjectQuerySig.Set("")
-		app.whereSearchWasFocused = false
-		app.whereSearchFocusPending = false
-		app.resetWhereKeyboardState()
-		app.worktreeSwitcherErr = ""
-		app.modelPickerOpen.Set(false)
-		app.modelPickerQuery.Set("")
-		app.draftWorktreeID = ""
-		app.draftWorktreeBranch = ""
-		app.draftCreateWorktree = false
-		app.resetComposerAutocompleteForContextSwitch()
-		clear(app.composerPickedFiles)
-		clear(app.composerPickedSessions)
-		app.clearComposerAttachments()
-		app.resetOfficePanelForSwitch()
-		app.applyDefaultRightTabForProject(pg)
-		app.invalidatePendingDiffParse()
-		app.diffFiles = nil
-		app.diffFilesRev++
-		app.parsedPatches = nil
-		app.diffPatchParsed = true
-		app.planSteps = nil
-		app.lastSyncedThreadID = ""
-		app.lastSyncedPatch = ""
-		if app.diffState != nil {
-			app.diffState.SetPatch(editor.FilePatch{})
-			app.diffState.Refresh()
-		}
-		app.focusStandardComposerIfReady()
-		app.notifyWorkspace()
-		app.notifyOverlay()
+		target = pg.Threads[0]
 	}
+	app.selectActiveThread(target)
+	app.selectedProjIdx = projIdx
+	app.selectedProjectID = pg.ID
 }
 
 func (app *App) effectiveDraftAccessMode() protocol.AccessMode {
@@ -5191,6 +5156,10 @@ func (app *App) deleteThread(th *threadItem) {
 		}
 	}
 	delete(app.syncedSessionRevs, sessionID)
+	if _, hadDraft := app.sessionDrafts[sessionID]; hadDraft {
+		delete(app.sessionDrafts, sessionID)
+		app.persistComposerDrafts()
+	}
 	if app.removeArchivedThreadLocal(sessionID) {
 		app.archivedFetchSeq.Add(1)
 		app.notifyArchived()
@@ -5198,6 +5167,11 @@ func (app *App) deleteThread(th *threadItem) {
 	}
 	app.rebuildFlatThreads()
 	if wasActive {
+		app.activeThreadID = ""
+		app.composerDraft = ""
+		clear(app.composerPickedFiles)
+		clear(app.composerPickedSessions)
+		app.clearComposerAttachments()
 		if len(app.flatThreads) > 0 {
 			nextIdx := app.activeIdx
 			if nextIdx >= len(app.flatThreads) {
@@ -5208,9 +5182,10 @@ func (app *App) deleteThread(th *threadItem) {
 			}
 			app.selectActiveThread(app.flatThreads[nextIdx])
 		} else {
-			app.activeThreadID = ""
 			app.activeIdx = 0
 			app.draftProjectMode = true
+			app.syncActiveThreadIDSig()
+			app.loadComposerDraftForCurrentContext()
 		}
 	}
 	app.notifySidebar()
@@ -5388,6 +5363,10 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 		if app.sessionCreateInFlight {
 			return
 		}
+	}
+
+	if strings.TrimSpace(initialPrompt) == "" && len(initialAttachments) == 0 {
+		app.saveCurrentComposerDraft()
 	}
 
 	app.selectedProjIdx = projIdx
@@ -5703,11 +5682,16 @@ func (app *App) submitPrompt() {
 			return
 		}
 		atts := app.mergeComposerAttachments(nil, text)
+		app.clearActiveComposerDraft()
+		if app.composerCtrl != nil {
+			app.composerCtrl.disarmDoubleCtrlC()
+		}
 		clear(app.composerPickedFiles)
 		clear(app.composerPickedSessions)
 		app.clearComposerAttachments()
 		app.composerDraft = ""
 		app.syncComposerFromDraft()
+		app.notifySidebar()
 		projIdx := app.activeProjectIndex()
 		app.createNewThreadWithOptionsAndAttachments(projIdx, "", app.effectiveComposerHarness(), app.effectiveDraftAccessMode(), text, atts)
 		app.scrollTimelineToLatestOnSend()
@@ -5725,6 +5709,10 @@ func (app *App) submitPrompt() {
 		return
 	}
 	atts := app.mergeComposerAttachments(th, text)
+	app.clearActiveComposerDraft()
+	if app.composerCtrl != nil {
+		app.composerCtrl.disarmDoubleCtrlC()
+	}
 	clear(app.composerPickedFiles)
 	clear(app.composerPickedSessions)
 	app.clearComposerAttachments()
@@ -5771,6 +5759,10 @@ func (app *App) queuePrompt() {
 		text = app.msgs().ComposerDefaultAttachPrompt()
 	}
 	atts := app.mergeComposerAttachments(th, text)
+	app.clearActiveComposerDraft()
+	if app.composerCtrl != nil {
+		app.composerCtrl.disarmDoubleCtrlC()
+	}
 	clear(app.composerPickedFiles)
 	clear(app.composerPickedSessions)
 	app.clearComposerAttachments()

@@ -27,6 +27,7 @@ func (app *App) rebindComposerControllerForRemount() *vimEditorController {
 	if !app.composerHandle.Valid() {
 		return old
 	}
+	old.stopDoubleCtrlCTimer()
 	text := app.composerDraft
 	if old.state.Buffer != nil {
 		text = old.state.Buffer.String()
@@ -147,6 +148,7 @@ func (app *App) enterComposerInsert(entryKind string) {
 	}
 
 	ctrl := app.ensureComposerController()
+	ctrl.disarmDoubleCtrlC()
 	ctrl.syncExternalDraft()
 	ctrl.resetLocalPending()
 
@@ -184,6 +186,7 @@ func (app *App) enterComposerNormal() {
 		return
 	}
 	ctrl := app.ensureComposerController()
+	ctrl.disarmDoubleCtrlC()
 	ctrl.syncFromEditorInInsert()
 	ctrl.buf.ExitInsert()
 	ctrl.resetLocalPending()
@@ -237,6 +240,7 @@ func (app *App) focusComposerNormal() {
 	}
 
 	ctrl := app.ensureComposerController()
+	ctrl.disarmDoubleCtrlC()
 	ctrl.syncExternalDraft()
 	ctrl.buf.CancelVisual()
 	ctrl.resetLocalPending()
@@ -269,6 +273,7 @@ func (app *App) insertComposerNewline() {
 	app.composerDraft = ctrl.buf.Text()
 	ctrl.lastSyncedDraft = app.composerDraft
 	ctrl.syncVimToEditorState()
+	app.syncCurrentComposerDraftInMemory()
 	ctrl.state.Refresh()
 	if app.vim.Mode() == vim.ModeInsert {
 		app.vim.SetTokenPrefix(ctrl.buf.TokenPrefixAtCursor())

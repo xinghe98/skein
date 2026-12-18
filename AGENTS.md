@@ -34,7 +34,7 @@
 5. **版本单调递增（每次 push 前全仓版本号 +0.0.1）**：每次 `git push` 之前，必须先把本项目的所有对外版本号按语义化补丁位统一 +0.0.1（如 `0.1.0` → `0.1.1`；带后缀的保留后缀，如 `0.1.0-wave2` → `0.1.1-wave2`），同一次交付内所有版本号必须完全一致，严禁只改一端或漏改；递增后再提交、再 push、再打包，严禁先 push 后补版本号。
    - **必须同步递增的版本真源**（逐项核对，缺一不可）：
      - 后端 / CLI：`cmd/skeind/main.go`（`daemonVersion`）、`internal/daemon/daemon.go`（`cfg.DaemonVersion` 为空时的兜底字面量）、`internal/client/pool.go`（`defaultClientVersion`）、`internal/peercli/client.go`（`peerClientVersion`）。
-     - 桌面端：`apps/desktop/mygo.json`（`version`）、`apps/desktop/internal/gui/settings.go`（`desktopAppVersion`）。
+     - 桌面端：`apps/desktop/mygo.json`（`version`）、`apps/desktop/internal/gui/settings.go`（`desktopAppVersion`）、`scripts/publish-desktop-update.ps1`（文件名兜底值）。
      - 移动端：`apps/mobile/androidApp/build.gradle.kts` 与 `apps/mobile/shared/build.gradle.kts`（`versionName` 兜底值）、`apps/mobile/iosApp/project.yml`（`MARKETING_VERSION`）、`apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/platform/PlatformRuntime.ios.kt`（`versionName`）、`scripts/publish-mobile-update.ps1`（`-VersionName` 默认值与文件名兜底值）。
      - Android `versionCode` 由 `publish-mobile-update.ps1` 依据历史 manifest 单调自增，严禁手工修改。
    - **不参与递增**：单元测试与测试夹具（`*_test.go`、`androidUnitTest/**`、`protocol/fixtures/**` 等）中的示例版本、`DemoPreviewBridgeClient.kt` 演示数据、`docs/**` 协议样例、`plugins/*/plugin.toml` 插件版本与任何第三方依赖版本，一律保持原值。

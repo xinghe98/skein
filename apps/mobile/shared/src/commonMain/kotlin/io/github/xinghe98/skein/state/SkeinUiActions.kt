@@ -105,6 +105,10 @@ data class SkeinUiActions(
     val onToggleDraftPlanMode: () -> Unit = {},
     val onCancelDraftSession: () -> Unit = {},
     val onSubmitDraftSession: (promptOverride: String?, attachmentsOverride: List<ContextAttachment>?) -> Unit = { _, _ -> },
+    val onUpdateSessionDraft: (sessionId: String, text: String, attachments: List<ContextAttachment>) -> Unit = { _, _, _ -> },
+    val onDiscardSessionDraft: (sessionId: String) -> Unit = {},
+    val onResumeNewSessionDraft: (projectKey: String) -> Unit = {},
+    val onDiscardNewSessionDraft: (projectKey: String) -> Unit = {},
 
     // Session Management
     val onRenameSession: (sessionId: String, title: String) -> Unit = { _, _ -> },
@@ -332,6 +336,10 @@ fun SkeinAppViewModel.toUiActions(): SkeinUiActions =
         onToggleDraftPlanMode = ::toggleDraftPlanMode,
         onCancelDraftSession = ::cancelDraftSession,
         onSubmitDraftSession = ::submitDraftSession,
+        onUpdateSessionDraft = ::updateSessionDraft,
+        onDiscardSessionDraft = ::discardSessionDraft,
+        onResumeNewSessionDraft = ::resumeNewSessionDraft,
+        onDiscardNewSessionDraft = ::discardNewSessionDraft,
         onRenameSession = ::renameSession,
         onArchiveSession = ::archiveSession,
         onSleepSession = ::sleepSession,

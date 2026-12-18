@@ -470,6 +470,7 @@ func (app *App) drainPendingAsyncStateCore() bool {
 			if draftRestoreText != "" && strings.TrimSpace(app.composerDraft) == "" {
 				app.composerDraft = draftRestoreText
 				app.syncComposerFromDraft()
+				app.syncCurrentComposerDraftInMemory()
 			}
 			if len(draftRestoreFiles) > 0 {
 				if app.composerPickedFiles == nil {
@@ -2189,6 +2190,36 @@ func (app *App) syncFromPool() {
 
 	if len(prevThreadsByID) > 0 {
 		sidebarChanged = true
+		draftRemoved := false
+		for id, prevTh := range prevThreadsByID {
+			if prevTh == nil {
+				continue
+			}
+			if _, ok := app.sessionDrafts[id]; !ok {
+				continue
+			}
+			hs, ok := hostMap[prevTh.HostID]
+			if !ok || hs.Phase != client.PhaseLive {
+				continue
+			}
+			if app.viewingArchivedThread != nil && app.viewingArchivedThread.ID == id {
+				continue
+			}
+			isArchived := false
+			for _, arch := range app.archivedThreads {
+				if arch != nil && arch.ID == id {
+					isArchived = true
+					break
+				}
+			}
+			if !isArchived {
+				delete(app.sessionDrafts, id)
+				draftRemoved = true
+			}
+		}
+		if draftRemoved {
+			app.persistComposerDrafts()
+		}
 	}
 
 	sort.Slice(groups, func(i, j int) bool {
@@ -2226,7 +2257,7 @@ func (app *App) syncFromPool() {
 				if pg.ID == app.selectedProjectID {
 					app.selectedProjIdx = i
 					matchedProj = true
-					if app.draftProjectMode && len(pg.Threads) > 0 && app.awaitingNewThreadID == "" && !app.sessionCreateInFlight {
+					if app.draftProjectMode && len(pg.Threads) > 0 && app.awaitingNewThreadID == "" && !app.sessionCreateInFlight && !app.hasProjectNewDraft(pg.ID) {
 						app.draftProjectMode = false
 					}
 					break
@@ -2263,6 +2294,9 @@ func (app *App) syncFromPool() {
 		}
 		if foundAwaiting {
 			switchedAwaiting = app.awaitingNewThreadID != prevActiveID
+			if switchedAwaiting {
+				app.saveCurrentComposerDraft()
+			}
 			prevActiveID = app.awaitingNewThreadID
 			app.draftProjectMode = false
 			app.viewingArchivedThread = nil
@@ -2336,6 +2370,7 @@ func (app *App) syncFromPool() {
 		app.applyDefaultRightTabForProject(pg)
 	}
 	if switchedAwaiting {
+		app.loadComposerDraftForCurrentContext()
 		app.focusStandardComposerIfReady()
 	}
 

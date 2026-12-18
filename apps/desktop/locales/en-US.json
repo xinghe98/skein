@@ -3239,5 +3239,9 @@
       "projects": { "type": "int" },
       "threads": { "type": "int" }
     }
-  }
+  },
+  "sidebarDraftPrefix": "[Draft]",
+  "sidebarDraftDiscard": "Discard draft",
+  "sidebarDraftSection": "Drafts",
+  "composerCtrlCClearHint": "Press Ctrl+C again to clear"
 }

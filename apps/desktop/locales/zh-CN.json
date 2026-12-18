@@ -1385,5 +1385,9 @@
   "sidebarHostOfflineNamed": "未连接 · {host}",
   "sidebarHostDetailsManage": "管理主机与配对",
   "sidebarHostToggleDetails": "已连接主机详情与筛选",
-  "sidebarHostCountsSummary": "{projects} 个项目 · {threads} 个会话"
+  "sidebarHostCountsSummary": "{projects} 个项目 · {threads} 个会话",
+  "sidebarDraftPrefix": "[草稿]",
+  "sidebarDraftDiscard": "丢弃草稿",
+  "sidebarDraftSection": "草稿",
+  "composerCtrlCClearHint": "再按一次 Ctrl+C 清空输入"
 }

@@ -15237,3 +15237,43 @@ func SidebarHostCountsSummary(projects int, threads int) string {
 func (msgs Messages) SidebarHostCountsSummary(projects int, threads int) string {
 	return Catalog.Format(msgs.locale, "sidebarHostCountsSummary", map[string]any{"projects": projects, "threads": threads})
 }
+
+// SidebarDraftPrefix says "[Draft]"
+// in the language the app shows.
+func SidebarDraftPrefix() string { return In(i18n.Locale()).SidebarDraftPrefix() }
+
+// SidebarDraftPrefix says "[Draft]"
+// in the language of msgs.
+func (msgs Messages) SidebarDraftPrefix() string {
+	return Catalog.Format(msgs.locale, "sidebarDraftPrefix", nil)
+}
+
+// SidebarDraftDiscard says "Discard draft"
+// in the language the app shows.
+func SidebarDraftDiscard() string { return In(i18n.Locale()).SidebarDraftDiscard() }
+
+// SidebarDraftDiscard says "Discard draft"
+// in the language of msgs.
+func (msgs Messages) SidebarDraftDiscard() string {
+	return Catalog.Format(msgs.locale, "sidebarDraftDiscard", nil)
+}
+
+// SidebarDraftSection says "Drafts"
+// in the language the app shows.
+func SidebarDraftSection() string { return In(i18n.Locale()).SidebarDraftSection() }
+
+// SidebarDraftSection says "Drafts"
+// in the language of msgs.
+func (msgs Messages) SidebarDraftSection() string {
+	return Catalog.Format(msgs.locale, "sidebarDraftSection", nil)
+}
+
+// ComposerCtrlCClearHint says "Press Ctrl+C again to clear"
+// in the language the app shows.
+func ComposerCtrlCClearHint() string { return In(i18n.Locale()).ComposerCtrlCClearHint() }
+
+// ComposerCtrlCClearHint says "Press Ctrl+C again to clear"
+// in the language of msgs.
+func (msgs Messages) ComposerCtrlCClearHint() string {
+	return Catalog.Format(msgs.locale, "composerCtrlCClearHint", nil)
+}
