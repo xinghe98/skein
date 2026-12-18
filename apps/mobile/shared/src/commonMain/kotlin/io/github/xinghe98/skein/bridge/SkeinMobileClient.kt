@@ -15,6 +15,7 @@ import io.github.xinghe98.skein.protocol.ContextHandoffPacket
 import io.github.xinghe98.skein.protocol.DiffFileStat
 import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
 import io.github.xinghe98.skein.protocol.HarnessInfo
+import io.github.xinghe98.skein.protocol.HarnessUpgradeResult
 import io.github.xinghe98.skein.protocol.HostInfo
 import io.github.xinghe98.skein.protocol.InlineAnnotation
 import io.github.xinghe98.skein.protocol.ListWorktreeFilesResult
@@ -868,6 +869,33 @@ interface SkeinMobileClient {
         roles: Map<String, ModelRoleConfig>,
     ): Result<List<ResolvedModelRole>> =
         Result.failure(UnsupportedOperationException("setRoles is not implemented"))
+
+    // Harness Upgrade & Update Check APIs (pkg/mobile/harness_upgrade_bridge.go)
+    suspend fun getHarnessUpgradeStatus(
+        hostId: String,
+        harness: String = "",
+    ): Result<HarnessUpgradeResult> =
+        Result.failure(UnsupportedOperationException("getHarnessUpgradeStatus is not implemented"))
+
+    suspend fun checkHarnessUpdates(
+        hostId: String,
+        harness: String = "",
+        force: Boolean = false,
+    ): Result<HarnessUpgradeResult> =
+        Result.failure(UnsupportedOperationException("checkHarnessUpdates is not implemented"))
+
+    suspend fun upgradeHarness(
+        hostId: String,
+        harness: String = "",
+        force: Boolean = false,
+    ): Result<HarnessUpgradeResult> =
+        Result.failure(UnsupportedOperationException("upgradeHarness is not implemented"))
+
+    suspend fun cancelHarnessUpgrade(
+        hostId: String,
+        harness: String = "",
+    ): Result<HarnessUpgradeResult> =
+        Result.failure(UnsupportedOperationException("cancelHarnessUpgrade is not implemented"))
 
     fun setLocale(localeTag: String)
     fun parsePairingPreview(rawJson: String): Result<PairingBundle>

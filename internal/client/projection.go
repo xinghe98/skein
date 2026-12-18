@@ -43,8 +43,9 @@ type HostState struct {
 	SyncLocalSeq  uint64                       `json:"sync_local_seq"`
 	SyncTargetSeq uint64                       `json:"sync_target_seq"`
 	LastError     *protocol.RPCError           `json:"last_error,omitempty"`
-	Harnesses     []protocol.HarnessInfo       `json:"harnesses,omitempty"`
-	Roles         []protocol.ResolvedModelRole `json:"roles,omitempty"`
+	Harnesses       []protocol.HarnessInfo         `json:"harnesses,omitempty"`
+	HarnessUpgrades []protocol.HarnessUpgradeState `json:"harness_upgrades,omitempty"`
+	Roles           []protocol.ResolvedModelRole   `json:"roles,omitempty"`
 	HostedUpdates []protocol.AppUpdateRelease  `json:"hosted_updates,omitempty"`
 	UpdatesDir    string                       `json:"updates_dir,omitempty"`
 	UsageQuotas   *protocol.UsageQuotasResult  `json:"usage_quotas,omitempty"`
@@ -3590,6 +3591,7 @@ func cloneHostState(hs HostState) HostState {
 	cp.Host.AddressCandidates = slices.Clone(hs.Host.AddressCandidates)
 	cp.LastError = cloneRPCError(hs.LastError)
 	cp.Harnesses = cloneHarnesses(hs.Harnesses)
+	cp.HarnessUpgrades = cloneHarnessUpgradeStates(hs.HarnessUpgrades)
 	cp.Roles = cloneResolvedModelRoles(hs.Roles)
 	cp.HostedUpdates = cloneAppUpdateReleases(hs.HostedUpdates)
 	cp.UsageQuotas = protocol.CloneUsageQuotasResult(hs.UsageQuotas)

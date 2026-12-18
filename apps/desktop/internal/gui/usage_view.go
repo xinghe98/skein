@@ -67,7 +67,7 @@ func (app *App) usageActiveFilterLabel() string {
 	}
 	var parts []string
 	if app.usageHarnessFilter != "" {
-		parts = append(parts, quotaHarnessDisplayName(app.usageHarnessFilter))
+		parts = append(parts, app.quotaHarnessLabel(app.usageHarnessFilter))
 	}
 	if hid := strings.TrimSpace(app.usageHostFilter); hid != "" {
 		hostName := hid
@@ -990,69 +990,75 @@ func (app *App) renderSettingsUsagePage(spec ThemeSpec) {
 					app.setUsageRange(protocol.UsageRange(next))
 				})
 
-				// Harness filter pills with brand logos
+				// Harness filter pills with brand logos (dynamically merged from hosts, usage data & canonical registry)
 				ui.Row().Key("usage-harness-filters").
 					Role(ui.RoleRadioGroup).
 					Style(s.Align(s.Center), s.Gap(SpaceTight), s.Wrap(true)).
 					Children(func() {
-						harnessOpts := []struct {
-							kind  protocol.HarnessKind
-							key   string
-							label string
-						}{
-							{kind: "", key: "all", label: m.UsageFilterAllHarnesses()},
-							{kind: protocol.HarnessCodex, key: string(protocol.HarnessCodex), label: "Codex"},
-							{kind: protocol.HarnessOMP, key: string(protocol.HarnessOMP), label: "OMP"},
-							{kind: protocol.HarnessOpenCode, key: string(protocol.HarnessOpenCode), label: "OpenCode"},
-							{kind: protocol.HarnessAntigravity, key: string(protocol.HarnessAntigravity), label: "Antigravity"},
-							{kind: protocol.HarnessDroid, key: string(protocol.HarnessDroid), label: "Droid"},
-						}
-						for _, opt := range harnessOpts {
-							opt := opt
-							isActive := func() bool {
-								app.usageRev.Get()
-								return app.usageHarnessFilter == opt.kind
+						ui.DynamicOn(func() string {
+							app.usageRev.Get()
+							app.shellRev.Get()
+							app.settingsRev.Get()
+							opts := app.usageHarnessFilterOptions()
+							var b strings.Builder
+							for _, o := range opts {
+								b.WriteString(o.key)
+								b.WriteByte(':')
+								b.WriteString(o.label)
+								b.WriteByte(':')
+								b.WriteString(string(o.brand))
+								b.WriteByte('|')
 							}
-							pill := ui.Row().Key("usage-filter-harness-"+opt.key).
-								Role(ui.RoleRadio).
-								Checked(isActive).
-								Label(opt.label).
-								Focusable().
-								Style(
-									s.Align(s.Center),
-									s.Gap(Space1),
-									s.Padding(Space1, SpaceSnug),
-									s.Radius(RadiusPill),
-									s.BorderWidth(1),
-									s.Cursor(s.CursorPointer),
-									s.Background(s.Palette.Surface),
-									s.BorderColor(func() s.Color {
-										app.themeRev.Get()
-										return app.currentTheme().Tokens.HairlineBorder
-									}),
-									s.Hover(s.Background(s.Palette.SurfaceHover)),
-									s.Pressed(s.Background(s.Palette.SurfacePressed)),
-									s.Checked(
-										s.Background(s.Palette.SurfaceHover),
-										s.BorderColor(s.Palette.Accent),
-									),
-									transitionInteractiveColors().attr(),
-								)
-							pill.OnClick(func() {
-								app.setUsageHarnessFilter(opt.kind)
-							})
-							pill.Children(func() {
-								if opt.kind != "" {
-									renderBrandLogo(protocol.ResolveHarnessBrand(opt.kind), 13)
+							return b.String()
+						}, func(_ string) {
+							harnessOpts := app.usageHarnessFilterOptions()
+							for _, opt := range harnessOpts {
+								opt := opt
+								isActive := func() bool {
+									app.usageRev.Get()
+									return app.usageHarnessFilter == opt.kind
 								}
-								ui.Text(opt.label).Style(
-									s.FontSize(12),
-									s.SingleLine(true),
-									s.TextColor(s.Palette.TextMuted),
-									s.When(isActive, s.TextColor(s.Palette.Text), s.FontWeight(600)),
-								)
-							})
-						}
+								pill := ui.Row().Key("usage-filter-harness-"+opt.key).
+									Role(ui.RoleRadio).
+									Checked(isActive).
+									Label(opt.label).
+									Focusable().
+									Style(
+										s.Align(s.Center),
+										s.Gap(Space1),
+										s.Padding(Space1, SpaceSnug),
+										s.Radius(RadiusPill),
+										s.BorderWidth(1),
+										s.Cursor(s.CursorPointer),
+										s.Background(s.Palette.Surface),
+										s.BorderColor(func() s.Color {
+											app.themeRev.Get()
+											return app.currentTheme().Tokens.HairlineBorder
+										}),
+										s.Hover(s.Background(s.Palette.SurfaceHover)),
+										s.Pressed(s.Background(s.Palette.SurfacePressed)),
+										s.Checked(
+											s.Background(s.Palette.SurfaceHover),
+											s.BorderColor(s.Palette.Accent),
+										),
+										transitionInteractiveColors().attr(),
+									)
+								pill.OnClick(func() {
+									app.setUsageHarnessFilter(opt.kind)
+								})
+								pill.Children(func() {
+									if opt.kind != "" {
+										renderHarnessBrandBadge(opt.brand, opt.label, opt.kind, 13)
+									}
+									ui.Text(opt.label).Style(
+										s.FontSize(12),
+										s.SingleLine(true),
+										s.TextColor(s.Palette.TextMuted),
+										s.When(isActive, s.TextColor(s.Palette.Text), s.FontWeight(600)),
+									)
+								})
+							}
+						})
 					})
 			})
 
@@ -1781,7 +1787,7 @@ func (app *App) renderUsageQuotasDrawer(_ ThemeSpec) {
 						if len(unsupported) > 0 {
 							names := make([]string, 0, len(unsupported))
 							for _, hk := range unsupported {
-								names = append(names, quotaHarnessDisplayName(hk))
+								names = append(names, app.quotaHarnessLabel(hk))
 							}
 							sep := ", "
 							if strings.HasPrefix(strings.ToLower(app.effectiveLocale()), "zh") {
@@ -1840,7 +1846,7 @@ func (app *App) renderUsageQuotaLedgerEntry(
 			// Engine Header Row
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(Space2)).Children(func() {
 				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(SpaceTight)).Children(func() {
-					renderBrandLogo(brand, 16)
+					renderHarnessBrandBadge(brand, displayName, entry.Harness, 16)
 					ui.Text(displayName).Style(
 						s.FontSize(13),
 						s.FontWeight(600),
@@ -2082,7 +2088,7 @@ func (app *App) renderUsageQuotaRailRow(
 		).
 		Children(func() {
 			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(SpaceTight)).Children(func() {
-				renderBrandLogo(brand, 14).Style(s.Opacity(0.75))
+				renderHarnessBrandBadge(brand, displayName, entry.Harness, 14).Style(s.Opacity(0.75))
 				ui.Text(displayName).Style(
 					s.FontSize(12),
 					s.FontWeight(500),
@@ -2254,7 +2260,7 @@ func (app *App) renderUsageQuotaNoticeCard(
 		).
 		Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(SpaceTight)).Children(func() {
-				renderBrandLogo(brand, 16)
+				renderHarnessBrandBadge(brand, displayName, entry.Harness, 16)
 				ui.Text(displayName).Style(
 					s.FontSize(13),
 					s.FontWeight(600),
@@ -2687,8 +2693,113 @@ func formatQuotaRelativeAge(fetchedAt, now time.Time, m locales.Messages) string
 	return m.UsageQuotasAgeDays(int(d / (24 * time.Hour)))
 }
 
+type usageHarnessFilterOption struct {
+	kind  protocol.HarnessKind
+	key   string
+	label string
+	brand protocol.BrandID
+	order int
+}
+
+// usageHarnessFilterOptions dynamically assembles the Usage view's harness filter
+// tabs from canonical protocol descriptors, live host-reported harnesses, and
+// any harnesses present in the current usage summary or quota entries.
+func (app *App) usageHarnessFilterOptions() []usageHarnessFilterOption {
+	m := app.msgs()
+	byKind := make(map[protocol.HarnessKind]usageHarnessFilterOption)
+
+	addKind := func(raw protocol.HarnessKind, label string, brand protocol.BrandID, order int) {
+		kind := protocol.NormalizeHarnessKind(string(raw))
+		if kind == "" || kind == protocol.HarnessPTY {
+			return
+		}
+		cur, exists := byKind[kind]
+		if !exists {
+			cur = usageHarnessFilterOption{
+				kind:  kind,
+				key:   string(kind),
+				label: protocol.HarnessShortLabel(kind),
+				brand: protocol.ResolveHarnessBrand(kind),
+				order: protocol.HarnessOrder(kind),
+			}
+		}
+		if s := strings.TrimSpace(label); s != "" {
+			cur.label = s
+		}
+		if cur.label == "" {
+			cur.label = string(kind)
+		}
+		if brand != "" {
+			cur.brand = brand
+		}
+		if order > 0 {
+			cur.order = order
+		}
+		byKind[kind] = cur
+	}
+
+	for _, desc := range protocol.StructuredHarnessDescriptors() {
+		addKind(desc.Kind, desc.ShortLabel, desc.Brand, desc.Order)
+	}
+	for _, hs := range app.hosts {
+		for _, hi := range hs.Harnesses {
+			if !isStructuredHarnessInfo(hi) {
+				continue
+			}
+			addKind(hi.Kind, harnessInfoShortLabel(hi), harnessInfoBrand(hi), hi.Order)
+		}
+	}
+	for _, hs := range app.hostMap {
+		for _, hi := range hs.Harnesses {
+			if !isStructuredHarnessInfo(hi) {
+				continue
+			}
+			addKind(hi.Kind, harnessInfoShortLabel(hi), harnessInfoBrand(hi), hi.Order)
+		}
+	}
+	if app.usageSummary != nil {
+		for _, item := range app.usageSummary.ByHarness {
+			addKind(item.Harness, "", item.Brand, 0)
+		}
+		for _, item := range app.usageSummary.ByModel {
+			addKind(item.Harness, "", "", 0)
+		}
+		for _, item := range app.usageSummary.RecentSessions {
+			addKind(item.Harness, "", "", 0)
+		}
+	}
+	if app.usageQuotas != nil {
+		for _, entry := range app.usageQuotas.Entries {
+			addKind(entry.Harness, "", entry.Brand, 0)
+		}
+	}
+	if app.usageHarnessFilter != "" {
+		addKind(app.usageHarnessFilter, "", "", 0)
+	}
+
+	items := make([]usageHarnessFilterOption, 0, len(byKind))
+	for _, item := range byKind {
+		items = append(items, item)
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].order != items[j].order {
+			return items[i].order < items[j].order
+		}
+		return items[i].kind < items[j].kind
+	})
+
+	out := make([]usageHarnessFilterOption, 0, len(items)+1)
+	out = append(out, usageHarnessFilterOption{
+		kind:  "",
+		key:   "all",
+		label: m.UsageFilterAllHarnesses(),
+	})
+	out = append(out, items...)
+	return out
+}
+
 func quotaAuthLoginCommand(kind protocol.HarnessKind) string {
-	switch kind {
+	switch protocol.NormalizeHarnessKind(string(kind)) {
 	case protocol.HarnessCodex:
 		return "codex login"
 	case protocol.HarnessAntigravity:
@@ -2703,24 +2814,20 @@ func quotaAuthLoginCommand(kind protocol.HarnessKind) string {
 }
 
 func quotaHarnessDisplayName(kind protocol.HarnessKind) string {
-	switch kind {
-	case protocol.HarnessCodex:
-		return "Codex"
-	case protocol.HarnessAntigravity:
-		return "Antigravity"
-	case protocol.HarnessOMP:
-		return "OMP"
-	case protocol.HarnessDroid:
-		return "Droid"
-	case protocol.HarnessOpenCode:
-		return "OpenCode"
-	default:
-		_, short := harnessMarkAndShortName(kind)
-		if short != "" {
-			return short
-		}
-		return string(kind)
+	if s := protocol.HarnessShortLabel(kind); s != "" {
+		return s
 	}
+	if s := protocol.HarnessQuotaDisplayName(kind); s != "" {
+		return s
+	}
+	return strings.TrimSpace(string(kind))
+}
+
+func (app *App) quotaHarnessLabel(kind protocol.HarnessKind) string {
+	if s := app.harnessShortLabel(app.usageHostFilter, kind); s != "" {
+		return s
+	}
+	return quotaHarnessDisplayName(kind)
 }
 
 func (app *App) renderUsageHeroKPIRow(spec ThemeSpec, m locales.Messages, summary *protocol.UsageSummaryResult) {
@@ -3014,7 +3121,7 @@ func (app *App) renderUsageByModelSection(spec ThemeSpec, m locales.Messages, mo
 									s.TextColor(s.Palette.Text),
 								).TruncateMiddle().Tooltip(name)
 								if item.Harness != "" {
-									_, shortName := harnessMarkAndShortName(item.Harness)
+									shortName := app.harnessShortLabel(app.usageHostFilter, item.Harness)
 									ui.Text(shortName).Style(
 										s.FontSize(10),
 										s.FontWeight(500),
@@ -3068,9 +3175,9 @@ func (app *App) renderUsageByHarnessSection(spec ThemeSpec, m locales.Messages, 
 				}
 				brand := item.Brand
 				if brand == "" {
-					brand = protocol.ResolveHarnessBrand(item.Harness)
+					brand = app.harnessBrand(app.usageHostFilter, item.Harness)
 				}
-				_, shortName := harnessMarkAndShortName(item.Harness)
+				shortName := app.harnessShortLabel(app.usageHostFilter, item.Harness)
 				barCol := spec.Tokens.IdentityPalette[i%len(spec.Tokens.IdentityPalette)]
 				detail := m.UsageTurnsSessionsDetail(int(item.Turns), int(item.Sessions))
 				costSrc := ""
@@ -3086,7 +3193,7 @@ func (app *App) renderUsageByHarnessSection(spec ThemeSpec, m locales.Messages, 
 						s.Align(s.Center),
 					).
 					Children(func() {
-						renderBrandLogo(brand, 16)
+						renderHarnessBrandBadge(brand, shortName, item.Harness, 16)
 
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(Space1)).Children(func() {
 							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(Space2)).Children(func() {

@@ -3289,5 +3289,93 @@
   "errQuotaExhausted": "Model usage quota exhausted. Switch to another model or harness to continue.",
   "sessionErrorQuotaTitle": "Model quota exhausted",
   "sessionErrorSwitchModelBtn": "Switch Model / Harness",
-  "sessionErrorDismissBtn": "Dismiss"
+  "sessionErrorDismissBtn": "Dismiss",
+  "settingsPageHarnesses": "Harnesses",
+  "settingsPageHarnessesDesc": "Inspect installed agent harnesses, check for updates, and run in-place upgrades on each host.",
+  "settingsAboutHarnessesManageBtn": "Manage",
+  "actionDescHarnessesOpen": "Open Harnesses management & upgrades",
+  "actionDescHarnessCheckUpdates": "Check for harness updates on active host",
+  "actionDescHarnessUpgradeAll": "Upgrade all upgradable harnesses on active host",
+  "settingsHarnessesCheckAllBtn": "Check Updates",
+  "settingsHarnessesCheckingBtn": "Checking…",
+  "settingsHarnessesUpgradeAllBtn": "Upgrade All",
+  "settingsHarnessesUpgradeAllCountBtn": "Upgrade All ({count})",
+  "@settingsHarnessesUpgradeAllCountBtn": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "settingsHarnessesSecInstalled": "Agent Harnesses",
+  "settingsHarnessesSecInstalledHint": "Version status, resolved binaries, and automated upgrade commands for each structured harness.",
+  "settingsHarnessesOfflineHint": "Connect to a host daemon to check for updates and upgrade harnesses.",
+  "settingsHarnessesBusySingleTitle": "{harness} has {count, plural, one {# active session} other {# active sessions}}",
+  "@settingsHarnessesBusySingleTitle": {
+    "placeholders": {
+      "harness": { "type": "String" },
+      "count": { "type": "int" }
+    }
+  },
+  "settingsHarnessesBusyConfirmDesc": "Upgrading while sessions are active may interrupt running turns. Confirm to proceed anyway.",
+  "settingsHarnessesUpgradeAnywayBtn": "Upgrade Anyway",
+  "settingsHarnessesDismissBtn": "Dismiss",
+  "settingsHarnessStatusNotInstalled": "Not installed",
+  "settingsHarnessStatusInstalled": "Installed",
+  "settingsHarnessStatusChecking": "Checking…",
+  "settingsHarnessStatusUpgrading": "Upgrading…",
+  "settingsHarnessStatusUpdateAvailable": "Update available",
+  "settingsHarnessStatusUpgraded": "Upgraded",
+  "settingsHarnessStatusUpToDate": "Up to date",
+  "settingsHarnessStatusCancelled": "Cancelled",
+  "settingsHarnessStatusFailed": "Failed",
+  "settingsHarnessStatusExternal": "External",
+  "settingsHarnessVersionUnknown": "Version unknown",
+  "settingsHarnessModelsCount": "{count, plural, one {# model} other {# models}}",
+  "@settingsHarnessModelsCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "settingsHarnessCatalogLoading": "Loading models…",
+  "settingsHarnessCatalogAuthRequired": "Sign-in required",
+  "settingsHarnessCatalogError": "Catalog error",
+  "settingsHarnessActiveSessions": "{count, plural, one {# active session} other {# active sessions}}",
+  "@settingsHarnessActiveSessions": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "settingsHarnessBinaryLabel": "Binary",
+  "settingsHarnessCommandLabel": "Upgrade",
+  "settingsHarnessCheckBtn": "Check",
+  "settingsHarnessUpgradeBtn": "Upgrade",
+  "settingsHarnessCancelBtn": "Cancel",
+  "settingsHarnessLogShowBtn": "Log",
+  "settingsHarnessLogHideBtn": "Hide Log",
+  "settingsHarnessLogTitle": "Upgrade Output",
+  "settingsHarnessCopyLogBtn": "Copy Log",
+  "errHarnessUpgradeInProgress": "An upgrade is already in progress for {harness}.",
+  "@errHarnessUpgradeInProgress": {
+    "placeholders": {
+      "harness": { "type": "String" }
+    }
+  },
+  "errHarnessUpgradeBusySessions": "{harness} has {count, plural, one {# active session} other {# active sessions}}. Confirm to upgrade anyway.",
+  "@errHarnessUpgradeBusySessions": {
+    "placeholders": {
+      "harness": { "type": "String" },
+      "count": { "type": "int" }
+    }
+  },
+  "errHarnessUpgradeUnsupported": "Automated upgrade is not supported for {harness} on this host.",
+  "@errHarnessUpgradeUnsupported": {
+    "placeholders": {
+      "harness": { "type": "String" }
+    }
+  },
+  "errHarnessUpgradeFailed": "Failed to upgrade {harness}. Check the upgrade log for details.",
+  "@errHarnessUpgradeFailed": {
+    "placeholders": {
+      "harness": { "type": "String" }
+    }
+  }
 }

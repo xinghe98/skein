@@ -228,6 +228,10 @@ enum class SkeinStringKey(val id: String) {
     ERR_CERT_FINGERPRINT_MISMATCH("err_cert_fingerprint_mismatch"),
     ERR_GENERIC("err_generic"),
     ERR_HARNESS_UNAVAILABLE("err_harness_unavailable"),
+    ERR_HARNESS_UPGRADE_BUSY_SESSIONS("err_harness_upgrade_busy_sessions"),
+    ERR_HARNESS_UPGRADE_FAILED("err_harness_upgrade_failed"),
+    ERR_HARNESS_UPGRADE_IN_PROGRESS("err_harness_upgrade_in_progress"),
+    ERR_HARNESS_UPGRADE_UNSUPPORTED("err_harness_upgrade_unsupported"),
     ERR_PAIRING_EXPIRED("err_pairing_expired"),
     ERR_PAIRING_INVALID_CODE("err_pairing_invalid_code"),
     ERR_PEER_DISABLED("err_peer_disabled"),
@@ -575,6 +579,7 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_APPROVAL_POLICY_BOUNDARY("settings_approval_policy_boundary"),
     SETTINGS_APPROVAL_POLICY_DESC("settings_approval_policy_desc"),
     SETTINGS_APPROVAL_POLICY_LABEL("settings_approval_policy_label"),
+    SETTINGS_CATEGORY_HARNESSES("settings_category_harnesses"),
     SETTINGS_CATEGORY_HOSTS("settings_category_hosts"),
     SETTINGS_CATEGORY_MODEL_ROLES("settings_category_model_roles"),
     SETTINGS_CATEGORY_NOTIFICATIONS("settings_category_notifications"),
@@ -591,6 +596,42 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_DIFF_ORDER_DESC("settings_diff_order_desc"),
     SETTINGS_DIFF_ORDER_LABEL("settings_diff_order_label"),
     SETTINGS_GENERAL_DEFAULTS_SECTION("settings_general_defaults_section"),
+    SETTINGS_HARNESSES_ACTIONS_SECTION("settings_harnesses_actions_section"),
+    SETTINGS_HARNESSES_ACTIVE_SESSIONS("settings_harnesses_active_sessions"),
+    SETTINGS_HARNESSES_BUSY_BODY_ALL("settings_harnesses_busy_body_all"),
+    SETTINGS_HARNESSES_BUSY_BODY_SINGLE("settings_harnesses_busy_body_single"),
+    SETTINGS_HARNESSES_BUSY_TITLE("settings_harnesses_busy_title"),
+    SETTINGS_HARNESSES_CANCEL_BTN("settings_harnesses_cancel_btn"),
+    SETTINGS_HARNESSES_CHECK_BTN("settings_harnesses_check_btn"),
+    SETTINGS_HARNESSES_CHECK_UPDATES("settings_harnesses_check_updates"),
+    SETTINGS_HARNESSES_CHECKING("settings_harnesses_checking"),
+    SETTINGS_HARNESSES_COPY_LOG("settings_harnesses_copy_log"),
+    SETTINGS_HARNESSES_DISMISS("settings_harnesses_dismiss"),
+    SETTINGS_HARNESSES_HOST_SECTION("settings_harnesses_host_section"),
+    SETTINGS_HARNESSES_LIST_SECTION("settings_harnesses_list_section"),
+    SETTINGS_HARNESSES_LOG_COPIED("settings_harnesses_log_copied"),
+    SETTINGS_HARNESSES_LOG_HIDE("settings_harnesses_log_hide"),
+    SETTINGS_HARNESSES_LOG_SHOW("settings_harnesses_log_show"),
+    SETTINGS_HARNESSES_METHOD_EXTERNAL_HINT("settings_harnesses_method_external_hint"),
+    SETTINGS_HARNESSES_MODELS_COUNT("settings_harnesses_models_count"),
+    SETTINGS_HARNESSES_NO_LIVE_HOST("settings_harnesses_no_live_host"),
+    SETTINGS_HARNESSES_REFRESH("settings_harnesses_refresh"),
+    SETTINGS_HARNESSES_STATUS_CANCELLED("settings_harnesses_status_cancelled"),
+    SETTINGS_HARNESSES_STATUS_CHECKING("settings_harnesses_status_checking"),
+    SETTINGS_HARNESSES_STATUS_EXTERNAL("settings_harnesses_status_external"),
+    SETTINGS_HARNESSES_STATUS_FAILED("settings_harnesses_status_failed"),
+    SETTINGS_HARNESSES_STATUS_INSTALLED("settings_harnesses_status_installed"),
+    SETTINGS_HARNESSES_STATUS_SUCCEEDED("settings_harnesses_status_succeeded"),
+    SETTINGS_HARNESSES_STATUS_UNAVAILABLE("settings_harnesses_status_unavailable"),
+    SETTINGS_HARNESSES_STATUS_UP_TO_DATE("settings_harnesses_status_up_to_date"),
+    SETTINGS_HARNESSES_STATUS_UPDATE_AVAILABLE("settings_harnesses_status_update_available"),
+    SETTINGS_HARNESSES_STATUS_UPGRADING("settings_harnesses_status_upgrading"),
+    SETTINGS_HARNESSES_SUMMARY_INSTALLED("settings_harnesses_summary_installed"),
+    SETTINGS_HARNESSES_UPGRADE_ALL("settings_harnesses_upgrade_all"),
+    SETTINGS_HARNESSES_UPGRADE_ANYWAY("settings_harnesses_upgrade_anyway"),
+    SETTINGS_HARNESSES_UPGRADE_BTN("settings_harnesses_upgrade_btn"),
+    SETTINGS_HARNESSES_UPGRADING("settings_harnesses_upgrading"),
+    SETTINGS_HARNESSES_VERSION_UNKNOWN("settings_harnesses_version_unknown"),
     SETTINGS_INSET_CARDS_DESC("settings_inset_cards_desc"),
     SETTINGS_INSET_CARDS_LABEL("settings_inset_cards_label"),
     SETTINGS_LANGUAGE_AUTO("settings_language_auto"),
@@ -1370,6 +1411,10 @@ object SkeinStr {
     const val err_cert_fingerprint_mismatch: String = "err_cert_fingerprint_mismatch"
     const val err_generic: String = "err_generic"
     const val err_harness_unavailable: String = "err_harness_unavailable"
+    const val err_harness_upgrade_busy_sessions: String = "err_harness_upgrade_busy_sessions"
+    const val err_harness_upgrade_failed: String = "err_harness_upgrade_failed"
+    const val err_harness_upgrade_in_progress: String = "err_harness_upgrade_in_progress"
+    const val err_harness_upgrade_unsupported: String = "err_harness_upgrade_unsupported"
     const val err_pairing_expired: String = "err_pairing_expired"
     const val err_pairing_invalid_code: String = "err_pairing_invalid_code"
     const val err_peer_disabled: String = "err_peer_disabled"
@@ -1717,6 +1762,7 @@ object SkeinStr {
     const val settings_approval_policy_boundary: String = "settings_approval_policy_boundary"
     const val settings_approval_policy_desc: String = "settings_approval_policy_desc"
     const val settings_approval_policy_label: String = "settings_approval_policy_label"
+    const val settings_category_harnesses: String = "settings_category_harnesses"
     const val settings_category_hosts: String = "settings_category_hosts"
     const val settings_category_model_roles: String = "settings_category_model_roles"
     const val settings_category_notifications: String = "settings_category_notifications"
@@ -1733,6 +1779,42 @@ object SkeinStr {
     const val settings_diff_order_desc: String = "settings_diff_order_desc"
     const val settings_diff_order_label: String = "settings_diff_order_label"
     const val settings_general_defaults_section: String = "settings_general_defaults_section"
+    const val settings_harnesses_actions_section: String = "settings_harnesses_actions_section"
+    const val settings_harnesses_active_sessions: String = "settings_harnesses_active_sessions"
+    const val settings_harnesses_busy_body_all: String = "settings_harnesses_busy_body_all"
+    const val settings_harnesses_busy_body_single: String = "settings_harnesses_busy_body_single"
+    const val settings_harnesses_busy_title: String = "settings_harnesses_busy_title"
+    const val settings_harnesses_cancel_btn: String = "settings_harnesses_cancel_btn"
+    const val settings_harnesses_check_btn: String = "settings_harnesses_check_btn"
+    const val settings_harnesses_check_updates: String = "settings_harnesses_check_updates"
+    const val settings_harnesses_checking: String = "settings_harnesses_checking"
+    const val settings_harnesses_copy_log: String = "settings_harnesses_copy_log"
+    const val settings_harnesses_dismiss: String = "settings_harnesses_dismiss"
+    const val settings_harnesses_host_section: String = "settings_harnesses_host_section"
+    const val settings_harnesses_list_section: String = "settings_harnesses_list_section"
+    const val settings_harnesses_log_copied: String = "settings_harnesses_log_copied"
+    const val settings_harnesses_log_hide: String = "settings_harnesses_log_hide"
+    const val settings_harnesses_log_show: String = "settings_harnesses_log_show"
+    const val settings_harnesses_method_external_hint: String = "settings_harnesses_method_external_hint"
+    const val settings_harnesses_models_count: String = "settings_harnesses_models_count"
+    const val settings_harnesses_no_live_host: String = "settings_harnesses_no_live_host"
+    const val settings_harnesses_refresh: String = "settings_harnesses_refresh"
+    const val settings_harnesses_status_cancelled: String = "settings_harnesses_status_cancelled"
+    const val settings_harnesses_status_checking: String = "settings_harnesses_status_checking"
+    const val settings_harnesses_status_external: String = "settings_harnesses_status_external"
+    const val settings_harnesses_status_failed: String = "settings_harnesses_status_failed"
+    const val settings_harnesses_status_installed: String = "settings_harnesses_status_installed"
+    const val settings_harnesses_status_succeeded: String = "settings_harnesses_status_succeeded"
+    const val settings_harnesses_status_unavailable: String = "settings_harnesses_status_unavailable"
+    const val settings_harnesses_status_up_to_date: String = "settings_harnesses_status_up_to_date"
+    const val settings_harnesses_status_update_available: String = "settings_harnesses_status_update_available"
+    const val settings_harnesses_status_upgrading: String = "settings_harnesses_status_upgrading"
+    const val settings_harnesses_summary_installed: String = "settings_harnesses_summary_installed"
+    const val settings_harnesses_upgrade_all: String = "settings_harnesses_upgrade_all"
+    const val settings_harnesses_upgrade_anyway: String = "settings_harnesses_upgrade_anyway"
+    const val settings_harnesses_upgrade_btn: String = "settings_harnesses_upgrade_btn"
+    const val settings_harnesses_upgrading: String = "settings_harnesses_upgrading"
+    const val settings_harnesses_version_unknown: String = "settings_harnesses_version_unknown"
     const val settings_inset_cards_desc: String = "settings_inset_cards_desc"
     const val settings_inset_cards_label: String = "settings_inset_cards_label"
     const val settings_language_auto: String = "settings_language_auto"
@@ -2366,7 +2448,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1130) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1171) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2591,6 +2673,10 @@ object SkeinStringCatalog {
         put("err_cert_fingerprint_mismatch", "Host %1\$s TLS fingerprint mismatch (expected %2\$s, got %3\$s).")
         put("err_generic", "Error (%1\$s): %2\$s")
         put("err_harness_unavailable", "Harness %1\$s is unavailable on this host.")
+        put("err_harness_upgrade_busy_sessions", "Active sessions are running on this harness. Confirm to force upgrade.")
+        put("err_harness_upgrade_failed", "Harness upgrade failed. Inspect the output log for details.")
+        put("err_harness_upgrade_in_progress", "An upgrade is already running for this harness.")
+        put("err_harness_upgrade_unsupported", "Automated upgrade is not supported for this harness on this host.")
         put("err_pairing_expired", "Pairing code has expired. Generate a new code and retry.")
         put("err_pairing_invalid_code", "Invalid pairing code (%1\$s attempts remaining).")
         put("err_peer_disabled", "Peer collaboration is disabled by the current policy.")
@@ -2938,6 +3024,7 @@ object SkeinStringCatalog {
         put("settings_approval_policy_boundary", "By Boundary")
         put("settings_approval_policy_desc", "Boundary mode auto-approves workspace edits in Auto-Edit sessions while escalating network, secrets, and external paths.")
         put("settings_approval_policy_label", "Approval Policy")
+        put("settings_category_harnesses", "Harnesses")
         put("settings_category_hosts", "Hosts & Pairing")
         put("settings_category_model_roles", "Model Roles")
         put("settings_category_notifications", "Notifications")
@@ -2954,6 +3041,42 @@ object SkeinStringCatalog {
         put("settings_diff_order_desc", "Smart order surfaces core logic ahead of tests and generated files.")
         put("settings_diff_order_label", "Default Diff Ordering")
         put("settings_general_defaults_section", "Session Defaults")
+        put("settings_harnesses_actions_section", "Updates")
+        put("settings_harnesses_active_sessions", "%1\$d active")
+        put("settings_harnesses_busy_body_all", "Active sessions (%1\$d) are currently running on this host. Upgrading now may interrupt in-flight turns.")
+        put("settings_harnesses_busy_body_single", "%1\$s currently has %2\$d active session(s). Upgrading now may interrupt in-flight turns.")
+        put("settings_harnesses_busy_title", "Active sessions running")
+        put("settings_harnesses_cancel_btn", "Cancel")
+        put("settings_harnesses_check_btn", "Check")
+        put("settings_harnesses_check_updates", "Check Updates")
+        put("settings_harnesses_checking", "Checking…")
+        put("settings_harnesses_copy_log", "Copy Log")
+        put("settings_harnesses_dismiss", "Dismiss")
+        put("settings_harnesses_host_section", "Target Host")
+        put("settings_harnesses_list_section", "Installed Harnesses")
+        put("settings_harnesses_log_copied", "Copied")
+        put("settings_harnesses_log_hide", "Hide Log")
+        put("settings_harnesses_log_show", "Log")
+        put("settings_harnesses_method_external_hint", "Managed externally on the host.")
+        put("settings_harnesses_models_count", "%1\$d models")
+        put("settings_harnesses_no_live_host", "Connect a host to inspect harnesses and manage upgrades.")
+        put("settings_harnesses_refresh", "Refresh status")
+        put("settings_harnesses_status_cancelled", "Cancelled")
+        put("settings_harnesses_status_checking", "Checking…")
+        put("settings_harnesses_status_external", "External")
+        put("settings_harnesses_status_failed", "Failed")
+        put("settings_harnesses_status_installed", "Installed")
+        put("settings_harnesses_status_succeeded", "Upgraded")
+        put("settings_harnesses_status_unavailable", "Unavailable")
+        put("settings_harnesses_status_up_to_date", "Up to date")
+        put("settings_harnesses_status_update_available", "Update available")
+        put("settings_harnesses_status_upgrading", "Upgrading…")
+        put("settings_harnesses_summary_installed", "%1\$d/%2\$d")
+        put("settings_harnesses_upgrade_all", "Upgrade All")
+        put("settings_harnesses_upgrade_anyway", "Upgrade Anyway")
+        put("settings_harnesses_upgrade_btn", "Upgrade")
+        put("settings_harnesses_upgrading", "Upgrading…")
+        put("settings_harnesses_version_unknown", "Version unknown")
         put("settings_inset_cards_desc", "Frame primary surfaces as concentric inset cards.")
         put("settings_inset_cards_label", "Inset Card Shell")
         put("settings_language_auto", "Auto (System)")
@@ -3499,7 +3622,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1130) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1171) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -3724,6 +3847,10 @@ object SkeinStringCatalog {
         put("err_cert_fingerprint_mismatch", "主机 %1\$s TLS 指纹不匹配（期望 %2\$s，实际 %3\$s）。")
         put("err_generic", "错误 (%1\$s): %2\$s")
         put("err_harness_unavailable", "当前主机不可用 Harness：%1\$s。")
+        put("err_harness_upgrade_busy_sessions", "该引擎仍有活跃会话正在运行，请确认是否强制升级。")
+        put("err_harness_upgrade_failed", "引擎升级失败，请查看输出日志了解详情。")
+        put("err_harness_upgrade_in_progress", "该引擎的升级任务正在进行中。")
+        put("err_harness_upgrade_unsupported", "当前主机暂不支持该引擎的自动升级。")
         put("err_pairing_expired", "配对码已过期，请重新生成配对码后再试。")
         put("err_pairing_invalid_code", "配对码无效（剩余尝试次数：%1\$s）。")
         put("err_peer_disabled", "当前策略已关闭多会话协同。")
@@ -4071,6 +4198,7 @@ object SkeinStringCatalog {
         put("settings_approval_policy_boundary", "按边界")
         put("settings_approval_policy_desc", "边界模式在自动编辑会话中静默放行工作区内修改，对外网、敏感凭证与越界路径统一送入待审队列。")
         put("settings_approval_policy_label", "审批策略")
+        put("settings_category_harnesses", "Agent 引擎")
         put("settings_category_hosts", "主机与配对")
         put("settings_category_model_roles", "模型角色")
         put("settings_category_notifications", "通知")
@@ -4087,6 +4215,42 @@ object SkeinStringCatalog {
         put("settings_diff_order_desc", "智能排序将核心逻辑文件置顶，并弱化测试与生成文件。")
         put("settings_diff_order_label", "默认差异排序")
         put("settings_general_defaults_section", "会话默认配置")
+        put("settings_harnesses_actions_section", "更新管理")
+        put("settings_harnesses_active_sessions", "%1\$d 个活跃")
+        put("settings_harnesses_busy_body_all", "当前主机有 %1\$d 个活跃会话正在运行，立即升级可能会中断正在进行的任务。")
+        put("settings_harnesses_busy_body_single", "%1\$s 当前有 %2\$d 个活跃会话，立即升级可能会中断正在进行的任务。")
+        put("settings_harnesses_busy_title", "检测到活跃会话")
+        put("settings_harnesses_cancel_btn", "取消")
+        put("settings_harnesses_check_btn", "检查")
+        put("settings_harnesses_check_updates", "检查更新")
+        put("settings_harnesses_checking", "检查中…")
+        put("settings_harnesses_copy_log", "复制日志")
+        put("settings_harnesses_dismiss", "取消")
+        put("settings_harnesses_host_section", "目标主机")
+        put("settings_harnesses_list_section", "引擎列表")
+        put("settings_harnesses_log_copied", "已复制")
+        put("settings_harnesses_log_hide", "收起日志")
+        put("settings_harnesses_log_show", "日志")
+        put("settings_harnesses_method_external_hint", "由主机外部工具管理更新。")
+        put("settings_harnesses_models_count", "%1\$d 个模型")
+        put("settings_harnesses_no_live_host", "连接主机后可查看引擎状态并管理升级。")
+        put("settings_harnesses_refresh", "刷新状态")
+        put("settings_harnesses_status_cancelled", "已取消")
+        put("settings_harnesses_status_checking", "检查中…")
+        put("settings_harnesses_status_external", "外部管理")
+        put("settings_harnesses_status_failed", "失败")
+        put("settings_harnesses_status_installed", "已安装")
+        put("settings_harnesses_status_succeeded", "已升级")
+        put("settings_harnesses_status_unavailable", "未安装")
+        put("settings_harnesses_status_up_to_date", "已是最新")
+        put("settings_harnesses_status_update_available", "有可用更新")
+        put("settings_harnesses_status_upgrading", "升级中…")
+        put("settings_harnesses_summary_installed", "%1\$d/%2\$d")
+        put("settings_harnesses_upgrade_all", "全部升级")
+        put("settings_harnesses_upgrade_anyway", "仍然升级")
+        put("settings_harnesses_upgrade_btn", "升级")
+        put("settings_harnesses_upgrading", "升级中…")
+        put("settings_harnesses_version_unknown", "版本未知")
         put("settings_inset_cards_desc", "将主要工作区面板呈现为同心圆角内嵌卡片。")
         put("settings_inset_cards_label", "圆角内嵌卡片排布")
         put("settings_language_auto", "跟随系统 (Auto)")

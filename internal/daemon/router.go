@@ -1125,6 +1125,54 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		}
 		return s.orch.RefreshHarnessModels(ctx, params.Harness, params.Force)
 
+	case protocol.MethodHarnessUpgradeStatus:
+		var params protocol.HarnessUpgradeStatusParams
+		if err := decodeParams(rawParams, &params, false); err != nil {
+			return nil, err
+		}
+		if s.harnessUpgradeMgr == nil {
+			return protocol.HarnessUpgradeResult{
+				HostID:    s.hostID,
+				States:    []protocol.HarnessUpgradeState{},
+				UpdatedAt: time.Now().UTC(),
+			}, nil
+		}
+		return s.harnessUpgradeMgr.Status(ctx, params.Harness)
+
+	case protocol.MethodHarnessCheckUpdates:
+		var params protocol.HarnessCheckUpdatesParams
+		if err := decodeParams(rawParams, &params, false); err != nil {
+			return nil, err
+		}
+		if s.harnessUpgradeMgr == nil {
+			return nil, protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, "harness upgrade manager unavailable", nil)
+		}
+		return s.harnessUpgradeMgr.CheckUpdates(ctx, params.Harness, params.Force)
+
+	case protocol.MethodHarnessUpgrade:
+		var params protocol.HarnessUpgradeParams
+		if err := decodeParams(rawParams, &params, false); err != nil {
+			return nil, err
+		}
+		if s.harnessUpgradeMgr == nil {
+			return nil, protocol.NewRPCError(protocol.CodeInternalError, protocol.ErrInternal, "harness upgrade manager unavailable", nil)
+		}
+		return s.harnessUpgradeMgr.StartUpgrade(ctx, params.Harness, params.Force)
+
+	case protocol.MethodHarnessCancelUpgrade:
+		var params protocol.HarnessCancelUpgradeParams
+		if err := decodeParams(rawParams, &params, false); err != nil {
+			return nil, err
+		}
+		if s.harnessUpgradeMgr == nil {
+			return protocol.HarnessUpgradeResult{
+				HostID:    s.hostID,
+				States:    []protocol.HarnessUpgradeState{},
+				UpdatedAt: time.Now().UTC(),
+			}, nil
+		}
+		return s.harnessUpgradeMgr.CancelUpgrade(ctx, params.Harness)
+
 	case protocol.MethodRolesList:
 		if s.roleMgr == nil {
 			return protocol.RolesListResult{Roles: []protocol.ResolvedModelRole{}}, nil

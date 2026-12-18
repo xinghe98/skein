@@ -54,6 +54,8 @@ import io.github.xinghe98.skein.protocol.ContextHandoffPacket
 import io.github.xinghe98.skein.protocol.DiffFileStat
 import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
 import io.github.xinghe98.skein.protocol.FileOverlap
+import io.github.xinghe98.skein.protocol.HarnessUpgradeResult
+import io.github.xinghe98.skein.protocol.HarnessUpgradeState
 import io.github.xinghe98.skein.protocol.HostInfo
 import io.github.xinghe98.skein.protocol.HostState
 import io.github.xinghe98.skein.protocol.InlineAnnotation
@@ -146,6 +148,7 @@ enum class SettingsCategory(val slug: String) {
     NOTIFICATIONS("notifications"),
     GENERAL("general"),
     MODEL_ROLES("roles"),
+    HARNESSES("harnesses"),
     COLLABORATION("collaboration"),
     PROJECTS("projects"),
     HOSTS("hosts"),
@@ -607,6 +610,12 @@ data class AppUpdateUiState(
 
 private const val DEFAULT_PROJECT_BROWSE_LIMIT = 300
 
+data class HarnessUpgradeBusyPrompt(
+    val hostId: String,
+    val harness: String = "",
+    val activeSessions: Int = 1,
+)
+
 data class ProjectDirBrowserState(
     val visible: Boolean = false,
     val hostId: String = "",
@@ -701,6 +710,10 @@ data class SkeinUiState(
     val modelRolesLoadingHosts: Set<String> = emptySet(),
     val modelRolesSaving: Boolean = false,
     val modelRolesError: UiMessageSpec? = null,
+    val selectedHarnessesHostId: String = "",
+    val harnessesCheckBusy: Boolean = false,
+    val harnessUpgradeError: String? = null,
+    val harnessUpgradeBusyPrompt: HarnessUpgradeBusyPrompt? = null,
     val worktreeMoveInFlight: Boolean = false,
     val worktreeMoveCreating: Boolean = false,
     val worktreeMoveTargetBranch: String = "",
@@ -1488,6 +1501,14 @@ class SkeinAppViewModel(
                 (_uiState.value.demoMode || targetHost.isLive || targetHost.host.connected)
             ) {
                 refreshModelRoles(targetHost.host.id, refresh = false)
+            }
+        } else if (category == SettingsCategory.HARNESSES) {
+            val state = _uiState.value
+            val targetHost = state.resolveHostState(state.selectedHarnessesHostId)
+            if (targetHost != null &&
+                (state.demoMode || targetHost.isLive || targetHost.host.connected)
+            ) {
+                refreshHarnessUpgradeStatus(targetHost.host.id)
             }
         }
     }
@@ -5745,6 +5766,226 @@ class SkeinAppViewModel(
                 }
             }
         }
+    }
+
+    fun selectHarnessesHost(hostId: String) {
+        val trimmed = hostId.trim()
+        _uiState.update { cur ->
+            cur.copy(
+                selectedHarnessesHostId = trimmed,
+                harnessUpgradeError = null,
+                harnessUpgradeBusyPrompt = null,
+            )
+        }
+        val state = _uiState.value
+        val targetHost = state.resolveHostState(trimmed)
+        if (targetHost != null && (state.demoMode || targetHost.isLive || targetHost.host.connected)) {
+            refreshHarnessUpgradeStatus(targetHost.host.id)
+        }
+    }
+
+    fun dismissHarnessUpgradeBusyPrompt() {
+        _uiState.update { it.copy(harnessUpgradeBusyPrompt = null) }
+    }
+
+    fun clearHarnessUpgradeError() {
+        _uiState.update { it.copy(harnessUpgradeError = null) }
+    }
+
+    fun refreshHarnessUpgradeStatus(hostId: String = "") {
+        val client = activeClient ?: return
+        val state = _uiState.value
+        val requestedHostId = hostId.trim().ifEmpty { state.selectedHarnessesHostId }
+        val resolvedHost = state.resolveHostState(requestedHostId)
+        val targetHostId = resolvedHost?.host?.id ?: requestedHostId
+        if (targetHostId.isBlank()) return
+        if (!state.demoMode && resolvedHost != null && !resolvedHost.isLive && !resolvedHost.host.connected) {
+            return
+        }
+        vmScope.launch {
+            client.getHarnessUpgradeStatus(targetHostId, "").onSuccess { res ->
+                if (activeClient !== client) return@onSuccess
+                applyHarnessUpgradeResult(targetHostId, res)
+            }.onFailure { err ->
+                if (activeClient !== client) return@onFailure
+                val msg = SkeinErrorLocalizer.fromThrowable(err)
+                    .resolve(resolveEffectiveLocaleTag(_uiState.value.language.tag))
+                _uiState.update { it.copy(harnessUpgradeError = msg) }
+            }
+        }
+    }
+
+    fun checkHarnessUpdates(hostId: String = "", harness: String = "", force: Boolean = true) {
+        val client = activeClient ?: return
+        val state = _uiState.value
+        val requestedHostId = hostId.trim().ifEmpty { state.selectedHarnessesHostId }
+        val resolvedHost = state.resolveHostState(requestedHostId)
+        val targetHostId = resolvedHost?.host?.id ?: requestedHostId
+        if (targetHostId.isBlank()) return
+        if (!state.demoMode && resolvedHost != null && !resolvedHost.isLive && !resolvedHost.host.connected) {
+            val errMsg = SkeinErrorLocalizer.fromErrorCode(ProtocolConstants.ERR_RELAY_UNREACHABLE)
+                .resolve(resolveEffectiveLocaleTag(state.language.tag))
+            _uiState.update { it.copy(harnessUpgradeError = errMsg) }
+            return
+        }
+        _uiState.update { cur ->
+            cur.copy(
+                harnessesCheckBusy = true,
+                harnessUpgradeError = null,
+            )
+        }
+        val normalizedHarness = harness.trim().lowercase()
+        vmScope.launch {
+            try {
+                client.checkHarnessUpdates(targetHostId, normalizedHarness, force).onSuccess { res ->
+                    if (activeClient !== client) return@onSuccess
+                    applyHarnessUpgradeResult(targetHostId, res)
+                }.onFailure { err ->
+                    if (activeClient !== client) return@onFailure
+                    val msg = SkeinErrorLocalizer.fromThrowable(err)
+                        .resolve(resolveEffectiveLocaleTag(_uiState.value.language.tag))
+                    _uiState.update { it.copy(harnessUpgradeError = msg) }
+                }
+            } finally {
+                _uiState.update { cur ->
+                    if (cur.harnessesCheckBusy) cur.copy(harnessesCheckBusy = false) else cur
+                }
+            }
+        }
+    }
+
+    fun upgradeHarness(hostId: String = "", harness: String = "", force: Boolean = false) {
+        val client = activeClient ?: return
+        val state = _uiState.value
+        val requestedHostId = hostId.trim().ifEmpty { state.selectedHarnessesHostId }
+        val resolvedHost = state.resolveHostState(requestedHostId)
+        val targetHostId = resolvedHost?.host?.id ?: requestedHostId
+        if (targetHostId.isBlank()) return
+        if (!state.demoMode && resolvedHost != null && !resolvedHost.isLive && !resolvedHost.host.connected) {
+            val errMsg = SkeinErrorLocalizer.fromErrorCode(ProtocolConstants.ERR_RELAY_UNREACHABLE)
+                .resolve(resolveEffectiveLocaleTag(state.language.tag))
+            _uiState.update { it.copy(harnessUpgradeError = errMsg) }
+            return
+        }
+        val normalizedHarness = harness.trim().lowercase()
+        _uiState.update { cur ->
+            cur.copy(
+                harnessUpgradeError = null,
+                harnessUpgradeBusyPrompt = null,
+            )
+        }
+        vmScope.launch {
+            client.upgradeHarness(targetHostId, normalizedHarness, force).onSuccess { res ->
+                if (activeClient !== client) return@onSuccess
+                applyHarnessUpgradeResult(targetHostId, res)
+            }.onFailure { err ->
+                if (activeClient !== client) return@onFailure
+                val rawMsg = err.message.orEmpty()
+                if (rawMsg.contains(ProtocolConstants.ERR_HARNESS_UPGRADE_BUSY_SESSIONS)) {
+                    val activeCount = extractBusyActiveSessionsCount(
+                        rawMessage = rawMsg,
+                        hostState = _uiState.value.hosts.firstOrNull { it.host.id == targetHostId },
+                        harness = normalizedHarness,
+                    )
+                    _uiState.update { cur ->
+                        cur.copy(
+                            harnessUpgradeError = null,
+                            harnessUpgradeBusyPrompt = HarnessUpgradeBusyPrompt(
+                                hostId = targetHostId,
+                                harness = normalizedHarness,
+                                activeSessions = activeCount,
+                            ),
+                        )
+                    }
+                } else {
+                    val msg = SkeinErrorLocalizer.fromThrowable(err)
+                        .resolve(resolveEffectiveLocaleTag(_uiState.value.language.tag))
+                    _uiState.update { it.copy(harnessUpgradeError = msg) }
+                }
+            }
+        }
+    }
+
+    fun cancelHarnessUpgrade(hostId: String = "", harness: String = "") {
+        val client = activeClient ?: return
+        val state = _uiState.value
+        val requestedHostId = hostId.trim().ifEmpty { state.selectedHarnessesHostId }
+        val resolvedHost = state.resolveHostState(requestedHostId)
+        val targetHostId = resolvedHost?.host?.id ?: requestedHostId
+        if (targetHostId.isBlank()) return
+        val normalizedHarness = harness.trim().lowercase()
+        vmScope.launch {
+            client.cancelHarnessUpgrade(targetHostId, normalizedHarness).onSuccess { res ->
+                if (activeClient !== client) return@onSuccess
+                applyHarnessUpgradeResult(targetHostId, res)
+            }.onFailure { err ->
+                if (activeClient !== client) return@onFailure
+                val msg = SkeinErrorLocalizer.fromThrowable(err)
+                    .resolve(resolveEffectiveLocaleTag(_uiState.value.language.tag))
+                _uiState.update { it.copy(harnessUpgradeError = msg) }
+            }
+        }
+    }
+
+    private fun applyHarnessUpgradeResult(targetHostId: String, result: HarnessUpgradeResult) {
+        val effectiveHostId = result.hostId.trim().ifEmpty { targetHostId }
+        _uiState.update { cur ->
+            val nextHosts = cur.hosts.map { hs ->
+                if (hs.host.id == effectiveHostId) {
+                    hs.copy(
+                        harnessUpgrades = mergeHarnessUpgradeStates(
+                            existing = hs.harnessUpgrades,
+                            incoming = result.states,
+                        ),
+                    )
+                } else {
+                    hs
+                }
+            }
+            cur.copy(
+                hosts = nextHosts,
+                harnessUpgradeError = null,
+            )
+        }
+    }
+
+    private fun mergeHarnessUpgradeStates(
+        existing: List<HarnessUpgradeState>,
+        incoming: List<HarnessUpgradeState>,
+    ): List<HarnessUpgradeState> {
+        if (incoming.isEmpty()) return existing
+        val merged = LinkedHashMap<String, HarnessUpgradeState>()
+        existing.forEach { st ->
+            val key = st.kind.trim().lowercase()
+            if (key.isNotEmpty()) merged[key] = st
+        }
+        incoming.forEach { st ->
+            val key = st.kind.trim().lowercase()
+            if (key.isNotEmpty()) merged[key] = st
+        }
+        return merged.values.toList()
+    }
+
+    private fun extractBusyActiveSessionsCount(
+        rawMessage: String,
+        hostState: HostState?,
+        harness: String,
+    ): Int {
+        val fromMsg = Regex("""(\d+)\s+active\s+session""", RegexOption.IGNORE_CASE)
+            .find(rawMessage)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+        if (fromMsg != null && fromMsg > 0) return fromMsg
+        val states = hostState?.harnessUpgrades.orEmpty()
+        if (harness.isNotEmpty()) {
+            val fromState = states.firstOrNull { it.kind.equals(harness, ignoreCase = true) }?.activeSessions ?: 0
+            if (fromState > 0) return fromState
+        } else {
+            val sum = states.sumOf { it.activeSessions.coerceAtLeast(0) }
+            if (sum > 0) return sum
+        }
+        return 1
     }
 
     fun refreshHarnessModels(hostId: String, harness: String = "", force: Boolean = true) {

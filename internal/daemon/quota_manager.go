@@ -928,20 +928,7 @@ func effectiveQuotaManualFloor(fetcher adapter.QuotaFetcher) time.Duration {
 }
 
 func defaultHarnessDisplayName(kind protocol.HarnessKind) string {
-	switch kind {
-	case protocol.HarnessCodex:
-		return "Codex"
-	case protocol.HarnessAntigravity:
-		return "Antigravity"
-	case protocol.HarnessOMP:
-		return "OMP"
-	case protocol.HarnessDroid:
-		return "Factory Droid"
-	case protocol.HarnessOpenCode:
-		return "OpenCode"
-	default:
-		return string(kind)
-	}
+	return protocol.HarnessQuotaDisplayName(kind)
 }
 
 func makeSyntheticQuotaEntry(

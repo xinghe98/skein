@@ -57,6 +57,9 @@ const (
 	actionPeerJumpToThread    = "peer.jump_to_thread"
 	actionToggleDesktopNotify = "ui.toggle_desktop_notify"
 	actionAppCheckUpdates     = "app.check_updates"
+	actionHarnessesOpen       = "app.harnesses_open"
+	actionHarnessCheckUpdates = "harness.check_updates"
+	actionHarnessUpgradeAll   = "harness.upgrade_all"
 )
 
 // Options configures an App instance for either a real OS window or headless ui.Tester.
@@ -208,6 +211,7 @@ type App struct {
 	pendingUpdatesOutcome       *pendingAppUpdatesOutcome
 	pendingDesktopUpdateEvents  []pendingDesktopUpdateEvent
 	pendingRolesOutcome         *pendingRolesOutcome
+	pendingHarnessesOutcomes    []pendingHarnessesOutcome
 	desktopUpdate               desktopSelfUpdateState
 
 	pairedClients    []pairmodel.PairedClient
@@ -383,6 +387,18 @@ type App struct {
 	rolesEditorFallbackPick int
 	rolesEditorErr          string
 	offlineRoles            map[string][]protocol.ResolvedModelRole
+
+	// Harnesses Management & Upgrade settings page state
+	harnessesSelectedHostID string
+	harnessesLoading        bool
+	harnessesCheckingAll    bool
+	harnessesErr            string
+	harnessesReqSeq         uint64
+	harnessesStatusSeq      uint64
+	harnessesCheckAllSeq    uint64
+	harnessesBusyConfirm    *harnessesBusyConfirmState
+	harnessesLogExpanded    map[string]bool
+	harnessesPendingOps     map[string]string
 
 	// Local Usage Statistics & Subscription Quotas page state
 	usageSummary               *protocol.UsageSummaryResult
@@ -4451,6 +4467,23 @@ func (app *App) registerActions() {
 		return nil
 	})
 
+	reg.Register(actionHarnessesOpen, "Open Harnesses management & upgrades", func(map[string]string) error {
+		app.openSettings(settingsPageHarnesses)
+		return nil
+	})
+
+	reg.Register(actionHarnessCheckUpdates, "Check for harness updates on active host", func(map[string]string) error {
+		hid := app.ensureHarnessesSelectedHost()
+		app.checkHarnessUpdatesAsync(hid, "", true)
+		return nil
+	})
+
+	reg.Register(actionHarnessUpgradeAll, "Upgrade all upgradable harnesses on active host", func(map[string]string) error {
+		hid := app.ensureHarnessesSelectedHost()
+		app.upgradeHarnessAsync(hid, "", false)
+		return nil
+	})
+
 	reg.Register(actionOpenInEditor, "Open active file in configured $EDITOR", func(args map[string]string) error {
 		file := ""
 		line := 1
@@ -5491,7 +5524,7 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 	}
 
 	harness := customHarness
-	if !isStructuredHarness(harness) {
+	if !app.isKnownStructuredHarness(harness) {
 		harness = app.resolveNewThreadHarness(pg.HostID)
 	}
 	modelID := strings.TrimSpace(app.draftModel)

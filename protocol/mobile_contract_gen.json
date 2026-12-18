@@ -414,6 +414,29 @@
       "throws": false
     },
     {
+      "go_name": "CancelHarnessUpgradeJSON",
+      "kotlin_name": "cancelHarnessUpgradeJSON",
+      "source_file": "pkg/mobile/harness_upgrade_bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "harness",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
       "go_name": "CancelTurn",
       "kotlin_name": "cancelTurn",
       "source_file": "pkg/mobile/bridge.go",
@@ -464,6 +487,34 @@
           "name": "currentVersionName",
           "go_type": "string",
           "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "CheckHarnessUpdatesJSON",
+      "kotlin_name": "checkHarnessUpdatesJSON",
+      "source_file": "pkg/mobile/harness_upgrade_bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "harness",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "force",
+          "go_type": "bool",
+          "kotlin_type": "Boolean"
         }
       ],
       "go_returns": [
@@ -909,6 +960,29 @@
           "name": "hunkIndex",
           "go_type": "int",
           "kotlin_type": "Long"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
+      "go_name": "GetHarnessUpgradeStatusJSON",
+      "kotlin_name": "getHarnessUpgradeStatusJSON",
+      "source_file": "pkg/mobile/harness_upgrade_bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "harness",
+          "go_type": "string",
+          "kotlin_type": "String"
         }
       ],
       "go_returns": [
@@ -3312,6 +3386,34 @@
         "error"
       ],
       "kotlin_return": "Unit",
+      "throws": true
+    },
+    {
+      "go_name": "UpgradeHarnessJSON",
+      "kotlin_name": "upgradeHarnessJSON",
+      "source_file": "pkg/mobile/harness_upgrade_bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "harness",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "force",
+          "go_type": "bool",
+          "kotlin_type": "Boolean"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
       "throws": true
     },
     {

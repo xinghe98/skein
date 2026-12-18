@@ -37,6 +37,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import io.github.xinghe98.skein.protocol.HarnessInfo
+import io.github.xinghe98.skein.protocol.HarnessRegistry
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.ui.theme.RadiusMD
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
@@ -402,23 +404,27 @@ fun ProjectIdentityBadge(
 }
 
 fun harnessGlyph(harness: String): String =
-    when (harness.trim().lowercase()) {
+    when (HarnessRegistry.normalizeKind(harness)) {
         ProtocolConstants.HARNESS_CODEX -> "◈"
         ProtocolConstants.HARNESS_OMP -> "◆"
         ProtocolConstants.HARNESS_OPENCODE -> "◎"
-        ProtocolConstants.HARNESS_AGY, "antigravity" -> "✦"
-        ProtocolConstants.HARNESS_DROID, "factory" -> "❖"
+        ProtocolConstants.HARNESS_AGY -> "✦"
+        ProtocolConstants.HARNESS_DROID -> "❖"
         else -> "◇"
     }
 
-fun harnessShortName(harness: String): String =
-    when (harness.trim().lowercase()) {
-        ProtocolConstants.HARNESS_CODEX -> "Codex"
-        ProtocolConstants.HARNESS_OMP -> "OMP"
-        ProtocolConstants.HARNESS_OPENCODE -> "OpenCode"
-        ProtocolConstants.HARNESS_AGY, "antigravity" -> "Antigravity"
-        ProtocolConstants.HARNESS_DROID, "factory" -> "Droid"
-        else -> harness.trim().ifBlank { "Agent" }
+fun harnessShortName(harness: String, info: HarnessInfo? = null): String =
+    HarnessRegistry.shortLabel(harness, info).ifBlank { "Agent" }
+
+@Composable
+fun localizedHarnessShortLabel(kind: String, info: HarnessInfo? = null): String =
+    when (HarnessRegistry.normalizeKind(kind)) {
+        ProtocolConstants.HARNESS_CODEX -> skeinString(SkeinStr.harness_codex)
+        ProtocolConstants.HARNESS_OMP -> skeinString(SkeinStr.harness_omp)
+        ProtocolConstants.HARNESS_OPENCODE -> skeinString(SkeinStr.harness_opencode)
+        ProtocolConstants.HARNESS_AGY -> skeinString(SkeinStr.harness_agy)
+        ProtocolConstants.HARNESS_DROID -> skeinString(SkeinStr.harness_droid)
+        else -> HarnessRegistry.shortLabel(kind, info).ifBlank { "Agent" }
     }
 
 fun formatCountdownMmSs(remainingSeconds: Long): String {

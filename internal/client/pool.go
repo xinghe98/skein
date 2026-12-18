@@ -25,7 +25,7 @@ import (
 
 const (
 	defaultClientName         = "skein-client"
-	defaultClientVersion      = "0.1.8"
+	defaultClientVersion      = "0.1.9"
 	defaultWSSDialTimeout     = 4 * time.Second
 	defaultResumePingTimeout  = 2 * time.Second
 	defaultWSSCandidateStagger = 150 * time.Millisecond
@@ -2855,6 +2855,22 @@ func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, p
 		if e, ok := p.hosts[hostID]; ok && e.conn == conn {
 			e.state.Harnesses = cloneHarnesses(payload.Harnesses)
 			e.harnessesUpdatedOnConn = true
+			updated = true
+		}
+		p.mu.Unlock()
+		if updated {
+			p.notifySubscribers()
+		}
+
+	case protocol.NotifyHarnessUpgradeUpdated:
+		var payload protocol.HarnessUpgradeUpdatedPayload
+		if err := json.Unmarshal(params, &payload); err != nil {
+			return
+		}
+		updated := false
+		p.mu.Lock()
+		if e, ok := p.hosts[hostID]; ok && e.conn == conn {
+			e.state.HarnessUpgrades = mergeHarnessUpgradeStates(e.state.HarnessUpgrades, payload.States, true)
 			updated = true
 		}
 		p.mu.Unlock()

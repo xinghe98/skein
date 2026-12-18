@@ -85,6 +85,7 @@ import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.resolve
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.protocol.HarnessInfo
+import io.github.xinghe98.skein.protocol.HarnessRegistry
 import io.github.xinghe98.skein.protocol.HostState
 import io.github.xinghe98.skein.protocol.ModelInfo
 import io.github.xinghe98.skein.protocol.ModelRoleConfig
@@ -107,6 +108,7 @@ import io.github.xinghe98.skein.ui.components.SkeinSwitch
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.buildUniqueLazyKeys
 import io.github.xinghe98.skein.ui.components.harnessShortName
+import io.github.xinghe98.skein.ui.components.localizedHarnessShortLabel
 import io.github.xinghe98.skein.ui.components.localizedEffortLabel
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.resolveModelBrand
@@ -135,18 +137,8 @@ private sealed interface RoleModelPickerTarget {
     data class FallbackReplace(val index: Int) : RoleModelPickerTarget
 }
 
-internal fun buildStructuredRoleCatalog(harnesses: List<HarnessInfo>): List<HarnessInfo> {
-    val byKind = harnesses
-        .filter { ModelRoleRules.isStructuredHarness(it.kind) }
-        .associateBy { it.kind.trim().lowercase() }
-    return ModelRoleRules.structuredHarnessKinds.map { kind ->
-        byKind[kind] ?: HarnessInfo(
-            kind = kind,
-            displayName = harnessShortName(kind),
-            available = false,
-        )
-    }
-}
+internal fun buildStructuredRoleCatalog(harnesses: List<HarnessInfo>): List<HarnessInfo> =
+    HarnessRegistry.effectiveStructuredHarnesses(harnesses)
 
 internal fun findCatalogModel(
     harnesses: List<HarnessInfo>,
@@ -1691,8 +1683,8 @@ private fun RoleModelPickerPage(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Icon-only Brand SkeinSlidingPillBar across the 5 structured harnesses (never PTY)
-            val harnessLabels = catalog.map { localizedRoleHarnessTabName(it.kind) }
+            // Icon-only Brand SkeinSlidingPillBar across structured harnesses (never PTY)
+            val harnessLabels = catalog.map { localizedHarnessShortLabel(it.kind, it) }
             val inUseHarnessIdx = catalog.indexOfFirst { it.kind.equals(boundHarness, ignoreCase = true) }
             val currentHarnessIdx = catalog.indexOfFirst {
                 it.kind == (if (selectedTab == ROLE_PICKER_TAB_STARRED) lastHarnessTab else selectedTab)
@@ -1707,7 +1699,8 @@ private fun RoleModelPickerPage(
                     val isInUse = hi.kind.equals(boundHarness, ignoreCase = true)
                     val slot: @Composable () -> Unit = {
                         BrandLogo(
-                            brand = resolveHarnessBrand(hi.kind),
+                            harnessKind = hi.kind,
+                            harnessInfo = hi,
                             size = 15.dp,
                             alpha = if (isTabSelected || isInUse) 1f else 0.72f,
                         )
@@ -1928,7 +1921,7 @@ private fun RoleModelPickerPage(
                                         RoleCatalogStatusPlaceholder(
                                             message = skeinString(
                                                 SkeinStr.model_agent_unavailable,
-                                                localizedRoleHarnessTabName(viewingHarness.kind),
+                                                localizedHarnessShortLabel(viewingHarness.kind, viewingHarness),
                                             ),
                                             detail = viewingHarness.catalogError,
                                             accentColor = colors.textMuted,
@@ -2187,17 +2180,6 @@ private fun RoleCatalogStatusPlaceholder(
         }
     }
 }
-
-@Composable
-private fun localizedRoleHarnessTabName(kind: String): String =
-    when (kind.trim().lowercase()) {
-        ProtocolConstants.HARNESS_CODEX -> skeinString(SkeinStr.harness_codex)
-        ProtocolConstants.HARNESS_OMP -> skeinString(SkeinStr.harness_omp)
-        ProtocolConstants.HARNESS_OPENCODE -> skeinString(SkeinStr.harness_opencode)
-        ProtocolConstants.HARNESS_AGY -> skeinString(SkeinStr.harness_agy)
-        ProtocolConstants.HARNESS_DROID -> skeinString(SkeinStr.harness_droid)
-        else -> harnessShortName(kind)
-    }
 
 @Composable
 private fun localizedRoleAccessModeLabel(mode: String): String =

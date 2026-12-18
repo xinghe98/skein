@@ -962,18 +962,45 @@ class SkeinThemeWcagTest {
                 minRatio = 4.5,
             )
             assertTrue(
-                "${themeId.name} floating nav bar must stay translucent, got alpha ${nav.barSurface.alpha}",
-                nav.barSurface.alpha in 0.70f..0.90f,
+                "${themeId.name} floating nav bar frosted blur radius must be >= 16.dp, got ${nav.barBlurRadius}",
+                nav.barBlurRadius >= 16.dp,
             )
+            assertTrue(
+                "${themeId.name} floating nav bar frosted grain noiseFactor must stay subtle in [0.01, 0.12], got ${nav.barNoiseFactor}",
+                nav.barNoiseFactor in 0.01f..0.12f,
+            )
+            assertTrue(
+                "${themeId.name} floating nav bar frosted glass tint must stay translucent in [0.55, 0.78], got alpha ${nav.barSurface.alpha}",
+                nav.barSurface.alpha in 0.55f..0.78f,
+            )
+            assertTrue(
+                "${themeId.name} floating nav bar fallback surface must stay high-opacity in [0.88, 0.96], got alpha ${nav.barFallbackSurface.alpha}",
+                nav.barFallbackSurface.alpha in 0.88f..0.96f,
+            )
+            assertTrue("${themeId.name} frosted glass top specular rim must be visible", nav.barBorderTop.alpha > 0f)
+            assertTrue("${themeId.name} frosted glass bottom rim must be visible", nav.barBorderBottom.alpha > 0f)
+            assertTrue("${themeId.name} frosted glass inner top bevel highlight must be visible", nav.barInnerHighlightTop.alpha > 0f)
             assertEquals(3, nav.barWorstCaseSurfaces.size)
             nav.barWorstCaseSurfaces.forEachIndexed { idx, composite ->
                 assertContrastAtLeast(
-                    label = "${themeId.name} unfocused nav tab ink on translucent bar composite #$idx",
+                    label = "${themeId.name} unfocused nav tab ink on frosted glass composite #$idx",
                     fg = nav.unfocusedInk,
                     bg = composite,
                     minRatio = 4.5,
                 )
+                assertContrastAtLeast(
+                    label = "${themeId.name} focused nav tab ink on frosted active capsule composite #$idx",
+                    fg = nav.focusedInk,
+                    bg = blendOver(nav.activeCapsuleGlassBg, composite),
+                    minRatio = 7.0,
+                )
             }
+            assertContrastAtLeast(
+                label = "${themeId.name} unfocused nav tab ink on non-blur fallback composite",
+                fg = nav.unfocusedInk,
+                bg = blendOver(nav.barFallbackSurface, colors.background),
+                minRatio = 4.5,
+            )
             assertTrue(
                 "${themeId.name} focused contrast (${String.format("%.2f", focusedOnCapsule)}:1) must clearly exceed " +
                     "unfocused contrast (${String.format("%.2f", unfocusedOnBar)}:1) by >= 4.0",
@@ -991,6 +1018,7 @@ class SkeinThemeWcagTest {
             )
 
             listOf(
+                "barOpaqueSurface" to nav.barOpaqueSurface,
                 "activeCapsuleBg" to nav.activeCapsuleBg,
                 "focusedInk" to nav.focusedInk,
                 "unfocusedInk" to nav.unfocusedInk,

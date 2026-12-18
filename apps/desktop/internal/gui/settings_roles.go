@@ -324,7 +324,7 @@ func (app *App) roleUnavailableReasonTooltip(m locales.Messages, role protocol.R
 	if reason == "" {
 		return ""
 	}
-	_, harnessLabel := harnessMarkAndShortName(role.Target.Harness)
+	harnessLabel := app.harnessShortLabel(app.rolesSelectedHostID, role.Target.Harness)
 	if strings.TrimSpace(harnessLabel) == "" {
 		harnessLabel = strings.TrimSpace(string(role.Target.Harness))
 	}
@@ -399,11 +399,10 @@ func (app *App) roleCatalogEntriesForHost(hostID, query string) []modelCatalogEn
 	catalog := app.harnessCatalogForHost(hostID)
 	var availStart, availSub, unavailStart, unavailSub []modelCatalogEntry
 	for _, hi := range catalog {
-		if !protocol.IsStructuredHarness(hi.Kind) {
+		if !isStructuredHarnessInfo(hi) {
 			continue
 		}
-		_, shortName := harnessMarkAndShortName(hi.Kind)
-		hLabel := shortName
+		hLabel := harnessInfoShortLabel(hi)
 		if strings.TrimSpace(hLabel) == "" {
 			hLabel = strings.TrimSpace(hi.DisplayName)
 		}
@@ -446,12 +445,12 @@ func (app *App) roleCatalogEntriesForHost(hostID, query string) []modelCatalogEn
 }
 
 func (app *App) initialRolePickerTab(hostID string, currentHarness protocol.HarnessKind) string {
-	if currentHarness != "" && protocol.IsStructuredHarness(currentHarness) {
+	if currentHarness != "" && app.isKnownStructuredHarness(currentHarness) {
 		return string(currentHarness)
 	}
 	catalog := app.harnessCatalogForHost(hostID)
 	pref := app.effectiveComposerHarness()
-	if pref != "" && protocol.IsStructuredHarness(pref) {
+	if pref != "" && app.isKnownStructuredHarness(pref) {
 		for _, hi := range catalog {
 			if hi.Kind == pref && hi.Available {
 				return string(pref)
@@ -459,14 +458,17 @@ func (app *App) initialRolePickerTab(hostID string, currentHarness protocol.Harn
 		}
 	}
 	for _, hi := range catalog {
-		if protocol.IsStructuredHarness(hi.Kind) && hi.Available && len(hi.Models) > 0 {
+		if isStructuredHarnessInfo(hi) && hi.Available && len(hi.Models) > 0 {
 			return string(hi.Kind)
 		}
 	}
 	for _, hi := range catalog {
-		if protocol.IsStructuredHarness(hi.Kind) && hi.Available {
+		if isStructuredHarnessInfo(hi) && hi.Available {
 			return string(hi.Kind)
 		}
+	}
+	if len(catalog) > 0 {
+		return string(catalog[0].Kind)
 	}
 	return string(protocol.HarnessCodex)
 }
@@ -483,32 +485,34 @@ func (app *App) rolePickerFilteredEntries(
 		tabInfo = protocol.HarnessInfo{Available: true, CatalogStatus: "ready"}
 	} else {
 		targetKind := protocol.HarnessKind(activeTab)
-		_, shortName := harnessMarkAndShortName(targetKind)
-		tabLabel = shortName
+		tabLabel = app.harnessShortLabel(hostID, targetKind)
 		tabInfo = protocol.HarnessInfo{Kind: targetKind}
 		for _, hi := range catalog {
-			if !protocol.IsStructuredHarness(hi.Kind) {
+			if !isStructuredHarnessInfo(hi) {
 				continue
 			}
 			if hi.Kind == targetKind {
 				tabInfo = hi
 				tabAvailable = hi.Available
+				if lbl := harnessInfoShortLabel(hi); lbl != "" {
+					tabLabel = lbl
+				}
 				break
 			}
 		}
 	}
 
-	// Non-empty query searches across ALL 5 structured harnesses with word-start hits ranked first.
+	// Non-empty query searches across all structured harnesses with word-start hits ranked first.
 	if strings.TrimSpace(query) != "" {
 		return app.roleCatalogEntriesForHost(hostID, query), tabInfo, tabAvailable, tabLabel, true
 	}
 
 	if activeTab == "starred" {
 		for _, hi := range catalog {
-			if !protocol.IsStructuredHarness(hi.Kind) {
+			if !isStructuredHarnessInfo(hi) {
 				continue
 			}
-			_, shortName := harnessMarkAndShortName(hi.Kind)
+			shortName := harnessInfoShortLabel(hi)
 			for _, mod := range hi.Models {
 				if strings.TrimSpace(mod.ID) == "" || !app.isModelStarred(hi.Kind, mod.ID) {
 					continue
@@ -526,10 +530,10 @@ func (app *App) rolePickerFilteredEntries(
 
 	targetKind := protocol.HarnessKind(activeTab)
 	for _, hi := range catalog {
-		if !protocol.IsStructuredHarness(hi.Kind) || hi.Kind != targetKind {
+		if !isStructuredHarnessInfo(hi) || hi.Kind != targetKind {
 			continue
 		}
-		_, shortName := harnessMarkAndShortName(hi.Kind)
+		shortName := harnessInfoShortLabel(hi)
 		for _, mod := range hi.Models {
 			if strings.TrimSpace(mod.ID) == "" {
 				continue
@@ -555,7 +559,7 @@ func (app *App) resolveRoleModelDisplay(
 	modelID string,
 	fallbackPretty bool,
 ) (displayName string, mod protocol.ModelInfo, found bool, harnessLabel string) {
-	_, harnessLabel = harnessMarkAndShortName(harness)
+	harnessLabel = app.harnessShortLabel(hostID, harness)
 	trimmed := strings.TrimSpace(modelID)
 	for _, hi := range app.harnessCatalogForHost(hostID) {
 		if hi.Kind != harness {
@@ -1615,7 +1619,7 @@ func (app *App) renderRoleListRow(
 						})
 
 					if role.FallbackUsed {
-						_, effLabel := harnessMarkAndShortName(role.EffectiveTarget.Harness)
+						effLabel := app.harnessShortLabel(app.rolesSelectedHostID, role.EffectiveTarget.Harness)
 						ui.Text(m.SettingsRoleFallbackActive(effLabel)).
 							Key("role-status-fallback-"+role.Name).
 							Style(
@@ -2157,13 +2161,15 @@ func (app *App) renderRoleCatalogPickerPanel(
 			tabInfo = protocol.HarnessInfo{Available: true, CatalogStatus: "ready"}
 		} else {
 			targetKind := protocol.HarnessKind(activeTab)
-			_, shortName := harnessMarkAndShortName(targetKind)
-			tabLabel = shortName
+			tabLabel = app.harnessShortLabel(hostID, targetKind)
 			tabInfo = protocol.HarnessInfo{Kind: targetKind}
 			for _, hi := range catalog {
 				if hi.Kind == targetKind {
 					tabInfo = hi
 					tabAvailable = hi.Available
+					if lbl := harnessInfoShortLabel(hi); lbl != "" {
+						tabLabel = lbl
+					}
 					break
 				}
 			}
@@ -2288,51 +2294,90 @@ func (app *App) renderRoleCatalogPickerPanel(
 							)
 						})
 
-						// 5 structured harness tabs (never PTY)
-						for _, hk := range structuredHarnesses {
-							hk := hk
-							tabID := string(hk)
-							_, shortName := harnessMarkAndShortName(hk)
-							isActiveFn := func() bool {
-								activeTab, _, _, _, _, _ := readTabState()
-								return activeTab == tabID
+						// Dynamic structured harness tabs (never PTY)
+						ui.DynamicOn(func() string {
+							_, catalog, _, _, _, _ := readTabState()
+							var b strings.Builder
+							for _, hi := range catalog {
+								b.WriteString(string(hi.Kind))
+								b.WriteByte(':')
+								b.WriteString(harnessInfoShortLabel(hi))
+								b.WriteByte(':')
+								b.WriteString(string(harnessInfoBrand(hi)))
+								b.WriteByte('|')
 							}
-							isAvailableFn := func() bool {
-								_, catalog, _, _, _, _ := readTabState()
-								for _, hi := range catalog {
-									if hi.Kind == hk {
-										return hi.Available
-									}
+							return b.String()
+						}, func(_ string) {
+							catalog := app.harnessCatalogForHost(hostID)
+							for _, hi := range catalog {
+								hi := hi
+								hk := hi.Kind
+								tabID := string(hk)
+								shortName := harnessInfoShortLabel(hi)
+								brand := harnessInfoBrand(hi)
+								isActiveFn := func() bool {
+									activeTab, _, _, _, _, _ := readTabState()
+									return activeTab == tabID
 								}
-								return false
-							}
+								isAvailableFn := func() bool {
+									_, curCatalog, _, _, _, _ := readTabState()
+									for _, curHI := range curCatalog {
+										if curHI.Kind == hk {
+											return curHI.Available
+										}
+									}
+									return false
+								}
 
-							tab := ui.Column().Key("role-picker-tab-"+scopeKey+"-"+tabID).
-								Group().
-								Role(ui.RoleTab).
-								Label(shortName).
-								Tooltip(shortName).
-								Checked(isActiveFn).
-								Focusable().
-								Style(
-									s.NoShrink(true),
-									s.Align(s.Center),
-									s.Padding(Space1, Space2, 0, Space2),
-									s.Gap(Space1),
-									s.Cursor(s.CursorPointer),
-									transitionInteractiveColors().attr(),
-									s.Hover(s.Background(s.Palette.SurfaceHover), s.Radius(RadiusSM)),
-									s.Pressed(s.Background(s.Palette.SurfaceHover), s.Radius(RadiusSM)),
-								)
-							tab.OnClick(func() {
-								app.rolesEditorPickerTab = tabID
-								querySig.Set("")
-								app.notifySettings()
-							})
-							tab.Children(func() {
-								ui.Row().Style(s.Height(22), s.Align(s.Center), s.Gap(Space1)).Children(func() {
-									renderBrandLogo(protocol.ResolveHarnessBrand(hk), 15).
-										Style(
+								tab := ui.Column().Key("role-picker-tab-"+scopeKey+"-"+tabID).
+									Group().
+									Role(ui.RoleTab).
+									Label(shortName).
+									Tooltip(shortName).
+									Checked(isActiveFn).
+									Focusable().
+									Style(
+										s.NoShrink(true),
+										s.Align(s.Center),
+										s.Padding(Space1, Space2, 0, Space2),
+										s.Gap(Space1),
+										s.Cursor(s.CursorPointer),
+										transitionInteractiveColors().attr(),
+										s.Hover(s.Background(s.Palette.SurfaceHover), s.Radius(RadiusSM)),
+										s.Pressed(s.Background(s.Palette.SurfaceHover), s.Radius(RadiusSM)),
+									)
+								tab.OnClick(func() {
+									app.rolesEditorPickerTab = tabID
+									querySig.Set("")
+									app.notifySettings()
+								})
+								tab.Children(func() {
+									ui.Row().Style(s.Height(22), s.Align(s.Center), s.Gap(Space1)).Children(func() {
+										renderHarnessBrandBadge(brand, shortName, hk, 15).
+											Style(
+												s.TextColor(func() s.Color {
+													if isActiveFn() {
+														return s.Palette.Text
+													}
+													return s.Palette.TextMuted
+												}),
+												s.GroupHover(s.TextColor(s.Palette.Text)),
+												s.Opacity(func() float32 {
+													if !isAvailableFn() {
+														return 0.45
+													}
+													return 1
+												}),
+											)
+										ui.Text(shortName).Style(
+											s.FontSize(11.5),
+											s.SingleLine(true),
+											s.FontWeight(func() s.Weight {
+												if isActiveFn() {
+													return s.Medium
+												}
+												return s.Regular
+											}),
 											s.TextColor(func() s.Color {
 												if isActiveFn() {
 													return s.Palette.Text
@@ -2347,55 +2392,33 @@ func (app *App) renderRoleCatalogPickerPanel(
 												return 1
 											}),
 										)
-									ui.Text(shortName).Style(
-										s.FontSize(11.5),
-										s.SingleLine(true),
-										s.FontWeight(func() s.Weight {
+										if currentHarness != "" && hk == currentHarness {
+											ui.Box().Key("role-picker-tab-inuse-"+scopeKey+"-"+tabID).
+												Label(m.ModelPickerInUseDot()).
+												Style(
+													s.Width(4),
+													s.Height(4),
+													s.NoShrink(true),
+													s.Radius(RadiusPill),
+													s.Background(s.Palette.Accent),
+												)
+										}
+									})
+									ui.Box().Style(
+										s.AlignSelf(s.Stretch),
+										s.Height(2),
+										s.Radius(RadiusPill),
+										s.Background(func() s.Color {
+											app.themeRev.Get()
 											if isActiveFn() {
-												return s.Medium
+												return s.Palette.Accent
 											}
-											return s.Regular
-										}),
-										s.TextColor(func() s.Color {
-											if isActiveFn() {
-												return s.Palette.Text
-											}
-											return s.Palette.TextMuted
-										}),
-										s.GroupHover(s.TextColor(s.Palette.Text)),
-										s.Opacity(func() float32 {
-											if !isAvailableFn() {
-												return 0.45
-											}
-											return 1
+											return app.currentTheme().Transparent
 										}),
 									)
-									if currentHarness != "" && hk == currentHarness {
-										ui.Box().Key("role-picker-tab-inuse-"+scopeKey+"-"+tabID).
-											Label(m.ModelPickerInUseDot()).
-											Style(
-												s.Width(4),
-												s.Height(4),
-												s.NoShrink(true),
-												s.Radius(RadiusPill),
-												s.Background(s.Palette.Accent),
-											)
-									}
 								})
-								ui.Box().Style(
-									s.AlignSelf(s.Stretch),
-									s.Height(2),
-									s.Radius(RadiusPill),
-									s.Background(func() s.Color {
-										app.themeRev.Get()
-										if isActiveFn() {
-											return s.Palette.Accent
-										}
-										return app.currentTheme().Transparent
-									}),
-								)
-							})
-						}
+							}
+						})
 					})
 
 				ui.Box().Style(

@@ -116,6 +116,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
 import io.github.xinghe98.skein.platform.ProjectIconBitmapCache
 import io.github.xinghe98.skein.ui.theme.SkeinColors
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
@@ -1146,37 +1150,55 @@ enum class SkeinNavIconKind {
 }
 
 /**
- * Calibrated focused/unfocused chrome & ink tokens shared between the floating phone
- * bottom tab pill (`SkeinFloatingNavBar`) and expanded tablet `NavigationRail`.
+ * Calibrated frosted-glass chrome & focused/unfocused ink tokens shared between the floating
+ * phone bottom tab pill (`SkeinFloatingNavBar`) and expanded tablet `NavigationRail`.
  *
- * [barSurface] is translucent; [barWorstCaseSurfaces] are its composites over the large
- * screen/card fills that scroll underneath, used to keep unfocused ink legible.
+ * [barSurface] is the translucent frost wash layered over the real-time Gaussian backdrop blur
+ * ([barBlurRadius] + [barNoiseFactor]); [barFallbackSurface] is used automatically when real
+ * backdrop blur is unavailable (e.g., pre-API-31 Android or standalone previews).
+ * [barWorstCaseSurfaces] are [barSurface]'s composites over the large screen/card fills that
+ * scroll underneath, used to keep unfocused ink WCAG AA-legible.
  */
 @Immutable
 data class SkeinNavTabStyle(
     val barSurface: Color,
+    val barFallbackSurface: Color,
     val barOpaqueSurface: Color,
     val barWorstCaseSurfaces: List<Color>,
+    val barBlurRadius: Dp,
+    val barNoiseFactor: Float,
     val barBorder: Color,
+    val barBorderTop: Color,
+    val barBorderBottom: Color,
+    val barInnerHighlightTop: Color,
     val barSheen: Color,
+    val barSheenBottom: Color,
     val barHalo: Color,
     val activeCapsuleBg: Color,
+    val activeCapsuleGlassBg: Color,
     val activeCapsuleBorder: Color,
+    val activeCapsuleBorderTop: Color,
+    val activeCapsuleSheen: Color,
     val pressedUnfocusedBg: Color,
     val focusedInk: Color,
     val unfocusedInk: Color,
 )
 
 /**
- * Derives WCAG-compliant focused and unfocused navigation tab tokens from [SkeinColors].
+ * Derives WCAG-compliant frosted-glass chrome and focused/unfocused navigation tab tokens
+ * from [SkeinColors].
  *
- * - Focused tabs use high-contrast primary monochrome ink on a subtle Oklab tonal capsule.
+ * - Glass body uses real backdrop blur (`24.dp`) + micro-etched grain (`noiseFactor`) +
+ *   calibrated frost tint, framed by a directional specular rim and top inner bevel highlight.
+ * - Focused tabs use high-contrast primary monochrome ink on a sculpted frosted tonal capsule.
  * - Unfocused tabs use a calm, WCAG AA-legible muted neutral (never ghosted/disabled) so
- *   labels remain readable while leaving strong visual headroom for the active state.
+ *   labels remain crisp over blurred scrolling content while leaving strong visual headroom
+ *   for the active state.
  */
 fun skeinNavTabStyle(colors: SkeinColors): SkeinNavTabStyle {
-    val barOpaque = colors.headerBg.copy(alpha = 1f)
-    val barSurface = barOpaque.copy(alpha = if (colors.isDark) 0.80f else 0.84f)
+    val barOpaque = (if (colors.isDark) colors.surface else colors.headerBg).copy(alpha = 1f)
+    val barSurface = barOpaque.copy(alpha = if (colors.isDark) 0.62f else 0.68f)
+    val barFallbackSurface = barOpaque.copy(alpha = if (colors.isDark) 0.90f else 0.92f)
     val barWorstCaseSurfaces = listOf(
         colors.background,
         colors.surface,
@@ -1185,9 +1207,16 @@ fun skeinNavTabStyle(colors: SkeinColors): SkeinNavTabStyle {
     val activeCapsuleBg = mixOklab(
         barOpaque,
         colors.text,
-        if (colors.isDark) 0.115f else 0.065f,
+        if (colors.isDark) 0.12f else 0.068f,
     ).copy(alpha = 1f)
-    val activeCapsuleBorder = colors.text.copy(alpha = if (colors.isDark) 0.095f else 0.055f)
+    val activeCapsuleGlassBg = activeCapsuleBg.copy(alpha = if (colors.isDark) 0.76f else 0.84f)
+    val activeCapsuleBorderTop = colors.text.copy(alpha = if (colors.isDark) 0.18f else 0.075f)
+    val activeCapsuleBorder = colors.text.copy(alpha = if (colors.isDark) 0.075f else 0.045f)
+    val activeCapsuleSheen = if (colors.isDark) {
+        colors.text.copy(alpha = 0.055f)
+    } else {
+        colors.surface.copy(alpha = 0.45f)
+    }
     val pressedUnfocusedBg = colors.text.copy(alpha = if (colors.isDark) 0.055f else 0.035f)
     val rawUnfocused = mixOklab(
         barOpaque,
@@ -1204,17 +1233,35 @@ fun skeinNavTabStyle(colors: SkeinColors): SkeinNavTabStyle {
     val dropScrim = colors.tokens.dropScrim
     return SkeinNavTabStyle(
         barSurface = barSurface,
+        barFallbackSurface = barFallbackSurface,
         barOpaqueSurface = barOpaque,
         barWorstCaseSurfaces = barWorstCaseSurfaces,
-        barBorder = colors.text.copy(alpha = if (colors.isDark) 0.12f else 0.08f),
-        barSheen = if (colors.isDark) {
-            colors.text.copy(alpha = 0.05f)
+        barBlurRadius = 24.dp,
+        barNoiseFactor = if (colors.isDark) 0.055f else 0.032f,
+        barBorder = colors.text.copy(alpha = if (colors.isDark) 0.08f else 0.10f),
+        barBorderTop = colors.text.copy(alpha = if (colors.isDark) 0.24f else 0.09f),
+        barBorderBottom = colors.text.copy(alpha = if (colors.isDark) 0.13f else 0.16f),
+        barInnerHighlightTop = if (colors.isDark) {
+            colors.text.copy(alpha = 0.11f)
         } else {
-            colors.surface.copy(alpha = 0.40f)
+            colors.surface.copy(alpha = 0.88f)
         },
-        barHalo = dropScrim.copy(alpha = dropScrim.alpha * if (colors.isDark) 0.60f else 0.50f),
+        barSheen = if (colors.isDark) {
+            colors.text.copy(alpha = 0.075f)
+        } else {
+            colors.surface.copy(alpha = 0.52f)
+        },
+        barSheenBottom = if (colors.isDark) {
+            colors.text.copy(alpha = 0.025f)
+        } else {
+            colors.surface.copy(alpha = 0.18f)
+        },
+        barHalo = dropScrim.copy(alpha = dropScrim.alpha * if (colors.isDark) 0.78f else 0.62f),
         activeCapsuleBg = activeCapsuleBg,
+        activeCapsuleGlassBg = activeCapsuleGlassBg,
         activeCapsuleBorder = activeCapsuleBorder,
+        activeCapsuleBorderTop = activeCapsuleBorderTop,
+        activeCapsuleSheen = activeCapsuleSheen,
         pressedUnfocusedBg = pressedUnfocusedBg,
         focusedInk = colors.tokens.primaryBtnBg,
         unfocusedInk = unfocusedInk,
@@ -1598,21 +1645,32 @@ data class SkeinFloatingNavItem(
 )
 
 /**
- * Floating translucent bottom tab pill (inset from screen edges and the system navigation bar)
- * with an elastic two-edge spring capsule that stretches toward the target tab, a spring "pop"
- * on the newly focused glyph, dual-state Outlined -> Filled knockout glyphs, and WCAG-calibrated
- * focused/unfocused contrast that holds over the content scrolling underneath.
+ * Floating frosted-glass bottom tab pill (inset from screen edges and the system navigation bar)
+ * with real-time GPU backdrop blur + etched micro-grain (via [hazeState]), directional specular
+ * rim lighting, an inset top glass bevel, an elastic two-edge spring capsule that stretches toward
+ * the target tab, a spring "pop" on the newly focused glyph, dual-state Outlined -> Filled knockout
+ * glyphs, and WCAG-calibrated focused/unfocused contrast that holds over blurred scrolling content.
  */
 @Composable
 fun SkeinFloatingNavBar(
     items: List<SkeinFloatingNavItem>,
     modifier: Modifier = Modifier,
+    hazeState: HazeState? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     if (items.isEmpty()) return
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val navStyle = remember(colors) { skeinNavTabStyle(colors) }
+    val glassHazeStyle = remember(navStyle) {
+        HazeStyle(
+            backgroundColor = navStyle.barOpaqueSurface,
+            tint = HazeTint(color = navStyle.barSurface),
+            blurRadius = navStyle.barBlurRadius,
+            noiseFactor = navStyle.barNoiseFactor,
+            fallbackTint = HazeTint(color = navStyle.barFallbackSurface),
+        )
+    }
     val reducedMotion = rememberReducedMotion()
     val density = LocalDensity.current
 
@@ -1655,9 +1713,30 @@ fun SkeinFloatingNavBar(
                 .height(SkeinBottomNavBarHeight)
                 .skeinFloatingHalo(navStyle.barHalo)
                 .clip(barShape)
-                .background(navStyle.barSurface)
-                .background(Brush.verticalGradient(listOf(navStyle.barSheen, Color.Transparent)))
-                .border(0.5.dp, navStyle.barBorder, barShape)
+                .then(
+                    if (hazeState != null) {
+                        Modifier.hazeEffect(state = hazeState, style = glassHazeStyle)
+                    } else {
+                        Modifier.background(navStyle.barFallbackSurface)
+                    },
+                )
+                .background(
+                    Brush.verticalGradient(
+                        0f to navStyle.barSheen,
+                        0.45f to Color.Transparent,
+                        1f to navStyle.barSheenBottom,
+                    ),
+                )
+                .skeinGlassInnerHighlight(navStyle.barInnerHighlightTop)
+                .border(
+                    width = 0.75.dp,
+                    brush = Brush.verticalGradient(
+                        0f to navStyle.barBorderTop,
+                        0.5f to navStyle.barBorder,
+                        1f to navStyle.barBorderBottom,
+                    ),
+                    shape = barShape,
+                )
                 .padding(horizontal = 5.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1692,8 +1771,15 @@ fun SkeinFloatingNavBar(
                         .width(with(density) { capsuleWidthPx.toDp() })
                         .fillMaxHeight()
                         .clip(capsuleShape)
-                        .background(navStyle.activeCapsuleBg)
-                        .border(0.5.dp, navStyle.activeCapsuleBorder, capsuleShape),
+                        .background(navStyle.activeCapsuleGlassBg)
+                        .background(Brush.verticalGradient(listOf(navStyle.activeCapsuleSheen, Color.Transparent)))
+                        .border(
+                            width = 0.5.dp,
+                            brush = Brush.verticalGradient(
+                                listOf(navStyle.activeCapsuleBorderTop, navStyle.activeCapsuleBorder),
+                            ),
+                            shape = capsuleShape,
+                        ),
                 )
 
                 Row(
@@ -1837,8 +1923,35 @@ fun SkeinFloatingNavBar(
 }
 
 /**
- * Soft drop halo drawn only outside a fully rounded pill. Platform elevation shadows render
- * beneath the whole outline and would show through a translucent surface as a grey cast.
+ * Subtle inner top bevel highlight drawn just inside a frosted-glass pill so overhead light
+ * catches the curved upper glass lip without washing out the lower half.
+ */
+private fun Modifier.skeinGlassInnerHighlight(topColor: Color): Modifier = drawBehind {
+    if (topColor.alpha <= 0f || size.minDimension <= 0f) return@drawBehind
+    val strokePx = 1.dp.toPx()
+    val inset = strokePx * 1.15f
+    val innerW = (size.width - inset * 2f).coerceAtLeast(0f)
+    val innerH = (size.height - inset * 2f).coerceAtLeast(0f)
+    if (innerW <= 0f || innerH <= 0f) return@drawBehind
+    val corner = CornerRadius(innerH / 2f, innerH / 2f)
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            0f to topColor,
+            0.48f to Color.Transparent,
+            startY = inset,
+            endY = size.height,
+        ),
+        topLeft = Offset(inset, inset),
+        size = Size(innerW, innerH),
+        cornerRadius = corner,
+        style = Stroke(width = strokePx),
+    )
+}
+
+/**
+ * Dual-tier ambient + contact drop halo drawn strictly outside a fully rounded pill.
+ * Platform elevation shadows render beneath the whole outline and would muddy a frosted-glass
+ * surface; clipping the interior out with [ClipOp.Difference] keeps the blurred glass pure.
  */
 private fun Modifier.skeinFloatingHalo(color: Color): Modifier = drawBehind {
     if (color.alpha <= 0f || size.minDimension <= 0f) return@drawBehind
@@ -1846,17 +1959,31 @@ private fun Modifier.skeinFloatingHalo(color: Color): Modifier = drawBehind {
     val outline = Path().apply {
         addRoundRect(RoundRect(0f, 0f, size.width, size.height, CornerRadius(radius)))
     }
-    val layers = 6
-    val maxSpreadPx = 12.dp.toPx()
-    val maxDropPx = 4.dp.toPx()
-    val layerColor = color.copy(alpha = color.alpha / layers)
+    val ambientLayers = 7
+    val maxSpreadPx = 14.dp.toPx()
+    val maxDropPx = 5.dp.toPx()
+    val ambientColor = color.copy(alpha = (color.alpha * 0.72f) / ambientLayers)
+    val contactLayers = 3
+    val contactSpreadPx = 3.5.dp.toPx()
+    val contactDropPx = 1.75.dp.toPx()
+    val contactColor = color.copy(alpha = (color.alpha * 0.34f) / contactLayers)
     clipPath(outline, clipOp = ClipOp.Difference) {
-        for (i in 1..layers) {
-            val f = i / layers.toFloat()
+        for (i in 1..ambientLayers) {
+            val f = i / ambientLayers.toFloat()
             val spread = maxSpreadPx * f
             drawRoundRect(
-                color = layerColor,
+                color = ambientColor,
                 topLeft = Offset(-spread, -spread + maxDropPx * f),
+                size = Size(size.width + spread * 2f, size.height + spread * 2f),
+                cornerRadius = CornerRadius(radius + spread),
+            )
+        }
+        for (i in 1..contactLayers) {
+            val f = i / contactLayers.toFloat()
+            val spread = contactSpreadPx * f
+            drawRoundRect(
+                color = contactColor,
+                topLeft = Offset(-spread, -spread + contactDropPx * f),
                 size = Size(size.width + spread * 2f, size.height + spread * 2f),
                 cornerRadius = CornerRadius(radius + spread),
             )

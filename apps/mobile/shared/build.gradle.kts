@@ -24,7 +24,7 @@ val resolvedVersionCode: Long =
 
 val resolvedVersionName: String =
     resolveGradleOrEnv("skein.versionName", "SKEIN_ANDROID_VERSION_NAME")
-        ?: "0.1.8"
+        ?: "0.1.9"
 
 val escapedVersionName: String = resolvedVersionName
     .replace("\\", "\\\\")
@@ -64,6 +64,7 @@ kotlin {
             implementation("org.jetbrains.compose.material:material-icons-extended:1.7.3")
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
             implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+            implementation("dev.chrisbanes.haze:haze:1.7.1")
         }
 
         commonTest.dependencies {

@@ -15429,3 +15429,501 @@ func SessionErrorDismissBtn() string { return In(i18n.Locale()).SessionErrorDism
 func (msgs Messages) SessionErrorDismissBtn() string {
 	return Catalog.Format(msgs.locale, "sessionErrorDismissBtn", nil)
 }
+
+// SettingsPageHarnesses says "Harnesses"
+// in the language the app shows.
+func SettingsPageHarnesses() string { return In(i18n.Locale()).SettingsPageHarnesses() }
+
+// SettingsPageHarnesses says "Harnesses"
+// in the language of msgs.
+func (msgs Messages) SettingsPageHarnesses() string {
+	return Catalog.Format(msgs.locale, "settingsPageHarnesses", nil)
+}
+
+// SettingsPageHarnessesDesc says "Inspect installed agent harnesses, check for updates, and run in-place upgrades on each host."
+// in the language the app shows.
+func SettingsPageHarnessesDesc() string { return In(i18n.Locale()).SettingsPageHarnessesDesc() }
+
+// SettingsPageHarnessesDesc says "Inspect installed agent harnesses, check for updates, and run in-place upgrades on each host."
+// in the language of msgs.
+func (msgs Messages) SettingsPageHarnessesDesc() string {
+	return Catalog.Format(msgs.locale, "settingsPageHarnessesDesc", nil)
+}
+
+// SettingsAboutHarnessesManageBtn says "Manage"
+// in the language the app shows.
+func SettingsAboutHarnessesManageBtn() string {
+	return In(i18n.Locale()).SettingsAboutHarnessesManageBtn()
+}
+
+// SettingsAboutHarnessesManageBtn says "Manage"
+// in the language of msgs.
+func (msgs Messages) SettingsAboutHarnessesManageBtn() string {
+	return Catalog.Format(msgs.locale, "settingsAboutHarnessesManageBtn", nil)
+}
+
+// ActionDescHarnessesOpen says "Open Harnesses management & upgrades"
+// in the language the app shows.
+func ActionDescHarnessesOpen() string { return In(i18n.Locale()).ActionDescHarnessesOpen() }
+
+// ActionDescHarnessesOpen says "Open Harnesses management & upgrades"
+// in the language of msgs.
+func (msgs Messages) ActionDescHarnessesOpen() string {
+	return Catalog.Format(msgs.locale, "actionDescHarnessesOpen", nil)
+}
+
+// ActionDescHarnessCheckUpdates says "Check for harness updates on active host"
+// in the language the app shows.
+func ActionDescHarnessCheckUpdates() string { return In(i18n.Locale()).ActionDescHarnessCheckUpdates() }
+
+// ActionDescHarnessCheckUpdates says "Check for harness updates on active host"
+// in the language of msgs.
+func (msgs Messages) ActionDescHarnessCheckUpdates() string {
+	return Catalog.Format(msgs.locale, "actionDescHarnessCheckUpdates", nil)
+}
+
+// ActionDescHarnessUpgradeAll says "Upgrade all upgradable harnesses on active host"
+// in the language the app shows.
+func ActionDescHarnessUpgradeAll() string { return In(i18n.Locale()).ActionDescHarnessUpgradeAll() }
+
+// ActionDescHarnessUpgradeAll says "Upgrade all upgradable harnesses on active host"
+// in the language of msgs.
+func (msgs Messages) ActionDescHarnessUpgradeAll() string {
+	return Catalog.Format(msgs.locale, "actionDescHarnessUpgradeAll", nil)
+}
+
+// SettingsHarnessesCheckAllBtn says "Check Updates"
+// in the language the app shows.
+func SettingsHarnessesCheckAllBtn() string { return In(i18n.Locale()).SettingsHarnessesCheckAllBtn() }
+
+// SettingsHarnessesCheckAllBtn says "Check Updates"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessesCheckAllBtn() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessesCheckAllBtn", nil)
+}
+
+// SettingsHarnessesCheckingBtn says "Checking…"
+// in the language the app shows.
+func SettingsHarnessesCheckingBtn() string { return In(i18n.Locale()).SettingsHarnessesCheckingBtn() }
+
+// SettingsHarnessesCheckingBtn says "Checking…"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessesCheckingBtn() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessesCheckingBtn", nil)
+}
+
+// SettingsHarnessesUpgradeAllBtn says "Upgrade All"
+// in the language the app shows.
+func SettingsHarnessesUpgradeAllBtn() string {
+	return In(i18n.Locale()).SettingsHarnessesUpgradeAllBtn()
+}
+
+// SettingsHarnessesUpgradeAllBtn says "Upgrade All"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessesUpgradeAllBtn() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessesUpgradeAllBtn", nil)
+}
+
+// SettingsHarnessesUpgradeAllCountBtn says "Upgrade All ({count})"
+// in the language the app shows.
+func SettingsHarnessesUpgradeAllCountBtn(count int) string {
+	return In(i18n.Locale()).SettingsHarnessesUpgradeAllCountBtn(count)
+}
+
+// SettingsHarnessesUpgradeAllCountBtn says "Upgrade All ({count})"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessesUpgradeAllCountBtn(count int) string {
+	return Catalog.Format(msgs.locale, "settingsHarnessesUpgradeAllCountBtn", map[string]any{"count": count})
+}
+
+// SettingsHarnessesSecInstalled says "Agent Harnesses"
+// in the language the app shows.
+func SettingsHarnessesSecInstalled() string { return In(i18n.Locale()).SettingsHarnessesSecInstalled() }
+
+// SettingsHarnessesSecInstalled says "Agent Harnesses"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessesSecInstalled() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessesSecInstalled", nil)
+}
+
+// SettingsHarnessesSecInstalledHint says "Version status, resolved binaries, and automated upgrade commands for each structured harness."
+// in the language the app shows.
+func SettingsHarnessesSecInstalledHint() string {
+	return In(i18n.Locale()).SettingsHarnessesSecInstalledHint()
+}
+
+// SettingsHarnessesSecInstalledHint says "Version status, resolved binaries, and automated upgrade commands for each structured harness."
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessesSecInstalledHint() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessesSecInstalledHint", nil)
+}
+
+// SettingsHarnessesOfflineHint says "Connect to a host daemon to check for updates and upgrade harnesses."
+// in the language the app shows.
+func SettingsHarnessesOfflineHint() string { return In(i18n.Locale()).SettingsHarnessesOfflineHint() }
+
+// SettingsHarnessesOfflineHint says "Connect to a host daemon to check for updates and upgrade harnesses."
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessesOfflineHint() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessesOfflineHint", nil)
+}
+
+// SettingsHarnessesBusySingleTitle says "{harness} has {count, plural, one {# active session} other {# active sessions}}"
+// in the language the app shows.
+func SettingsHarnessesBusySingleTitle(harness string, count int) string {
+	return In(i18n.Locale()).SettingsHarnessesBusySingleTitle(harness, count)
+}
+
+// SettingsHarnessesBusySingleTitle says "{harness} has {count, plural, one {# active session} other {# active sessions}}"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessesBusySingleTitle(harness string, count int) string {
+	return Catalog.Format(msgs.locale, "settingsHarnessesBusySingleTitle", map[string]any{"harness": harness, "count": count})
+}
+
+// SettingsHarnessesBusyConfirmDesc says "Upgrading while sessions are active may interrupt running turns. Confirm to proceed anyway."
+// in the language the app shows.
+func SettingsHarnessesBusyConfirmDesc() string {
+	return In(i18n.Locale()).SettingsHarnessesBusyConfirmDesc()
+}
+
+// SettingsHarnessesBusyConfirmDesc says "Upgrading while sessions are active may interrupt running turns. Confirm to proceed anyway."
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessesBusyConfirmDesc() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessesBusyConfirmDesc", nil)
+}
+
+// SettingsHarnessesUpgradeAnywayBtn says "Upgrade Anyway"
+// in the language the app shows.
+func SettingsHarnessesUpgradeAnywayBtn() string {
+	return In(i18n.Locale()).SettingsHarnessesUpgradeAnywayBtn()
+}
+
+// SettingsHarnessesUpgradeAnywayBtn says "Upgrade Anyway"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessesUpgradeAnywayBtn() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessesUpgradeAnywayBtn", nil)
+}
+
+// SettingsHarnessesDismissBtn says "Dismiss"
+// in the language the app shows.
+func SettingsHarnessesDismissBtn() string { return In(i18n.Locale()).SettingsHarnessesDismissBtn() }
+
+// SettingsHarnessesDismissBtn says "Dismiss"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessesDismissBtn() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessesDismissBtn", nil)
+}
+
+// SettingsHarnessStatusNotInstalled says "Not installed"
+// in the language the app shows.
+func SettingsHarnessStatusNotInstalled() string {
+	return In(i18n.Locale()).SettingsHarnessStatusNotInstalled()
+}
+
+// SettingsHarnessStatusNotInstalled says "Not installed"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessStatusNotInstalled() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessStatusNotInstalled", nil)
+}
+
+// SettingsHarnessStatusInstalled says "Installed"
+// in the language the app shows.
+func SettingsHarnessStatusInstalled() string {
+	return In(i18n.Locale()).SettingsHarnessStatusInstalled()
+}
+
+// SettingsHarnessStatusInstalled says "Installed"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessStatusInstalled() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessStatusInstalled", nil)
+}
+
+// SettingsHarnessStatusChecking says "Checking…"
+// in the language the app shows.
+func SettingsHarnessStatusChecking() string { return In(i18n.Locale()).SettingsHarnessStatusChecking() }
+
+// SettingsHarnessStatusChecking says "Checking…"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessStatusChecking() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessStatusChecking", nil)
+}
+
+// SettingsHarnessStatusUpgrading says "Upgrading…"
+// in the language the app shows.
+func SettingsHarnessStatusUpgrading() string {
+	return In(i18n.Locale()).SettingsHarnessStatusUpgrading()
+}
+
+// SettingsHarnessStatusUpgrading says "Upgrading…"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessStatusUpgrading() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessStatusUpgrading", nil)
+}
+
+// SettingsHarnessStatusUpdateAvailable says "Update available"
+// in the language the app shows.
+func SettingsHarnessStatusUpdateAvailable() string {
+	return In(i18n.Locale()).SettingsHarnessStatusUpdateAvailable()
+}
+
+// SettingsHarnessStatusUpdateAvailable says "Update available"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessStatusUpdateAvailable() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessStatusUpdateAvailable", nil)
+}
+
+// SettingsHarnessStatusUpgraded says "Upgraded"
+// in the language the app shows.
+func SettingsHarnessStatusUpgraded() string { return In(i18n.Locale()).SettingsHarnessStatusUpgraded() }
+
+// SettingsHarnessStatusUpgraded says "Upgraded"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessStatusUpgraded() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessStatusUpgraded", nil)
+}
+
+// SettingsHarnessStatusUpToDate says "Up to date"
+// in the language the app shows.
+func SettingsHarnessStatusUpToDate() string { return In(i18n.Locale()).SettingsHarnessStatusUpToDate() }
+
+// SettingsHarnessStatusUpToDate says "Up to date"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessStatusUpToDate() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessStatusUpToDate", nil)
+}
+
+// SettingsHarnessStatusCancelled says "Cancelled"
+// in the language the app shows.
+func SettingsHarnessStatusCancelled() string {
+	return In(i18n.Locale()).SettingsHarnessStatusCancelled()
+}
+
+// SettingsHarnessStatusCancelled says "Cancelled"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessStatusCancelled() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessStatusCancelled", nil)
+}
+
+// SettingsHarnessStatusFailed says "Failed"
+// in the language the app shows.
+func SettingsHarnessStatusFailed() string { return In(i18n.Locale()).SettingsHarnessStatusFailed() }
+
+// SettingsHarnessStatusFailed says "Failed"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessStatusFailed() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessStatusFailed", nil)
+}
+
+// SettingsHarnessStatusExternal says "External"
+// in the language the app shows.
+func SettingsHarnessStatusExternal() string { return In(i18n.Locale()).SettingsHarnessStatusExternal() }
+
+// SettingsHarnessStatusExternal says "External"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessStatusExternal() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessStatusExternal", nil)
+}
+
+// SettingsHarnessVersionUnknown says "Version unknown"
+// in the language the app shows.
+func SettingsHarnessVersionUnknown() string { return In(i18n.Locale()).SettingsHarnessVersionUnknown() }
+
+// SettingsHarnessVersionUnknown says "Version unknown"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessVersionUnknown() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessVersionUnknown", nil)
+}
+
+// SettingsHarnessModelsCount says "{count, plural, one {# model} other {# models}}"
+// in the language the app shows.
+func SettingsHarnessModelsCount(count int) string {
+	return In(i18n.Locale()).SettingsHarnessModelsCount(count)
+}
+
+// SettingsHarnessModelsCount says "{count, plural, one {# model} other {# models}}"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessModelsCount(count int) string {
+	return Catalog.Format(msgs.locale, "settingsHarnessModelsCount", map[string]any{"count": count})
+}
+
+// SettingsHarnessCatalogLoading says "Loading models…"
+// in the language the app shows.
+func SettingsHarnessCatalogLoading() string { return In(i18n.Locale()).SettingsHarnessCatalogLoading() }
+
+// SettingsHarnessCatalogLoading says "Loading models…"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessCatalogLoading() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessCatalogLoading", nil)
+}
+
+// SettingsHarnessCatalogAuthRequired says "Sign-in required"
+// in the language the app shows.
+func SettingsHarnessCatalogAuthRequired() string {
+	return In(i18n.Locale()).SettingsHarnessCatalogAuthRequired()
+}
+
+// SettingsHarnessCatalogAuthRequired says "Sign-in required"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessCatalogAuthRequired() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessCatalogAuthRequired", nil)
+}
+
+// SettingsHarnessCatalogError says "Catalog error"
+// in the language the app shows.
+func SettingsHarnessCatalogError() string { return In(i18n.Locale()).SettingsHarnessCatalogError() }
+
+// SettingsHarnessCatalogError says "Catalog error"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessCatalogError() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessCatalogError", nil)
+}
+
+// SettingsHarnessActiveSessions says "{count, plural, one {# active session} other {# active sessions}}"
+// in the language the app shows.
+func SettingsHarnessActiveSessions(count int) string {
+	return In(i18n.Locale()).SettingsHarnessActiveSessions(count)
+}
+
+// SettingsHarnessActiveSessions says "{count, plural, one {# active session} other {# active sessions}}"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessActiveSessions(count int) string {
+	return Catalog.Format(msgs.locale, "settingsHarnessActiveSessions", map[string]any{"count": count})
+}
+
+// SettingsHarnessBinaryLabel says "Binary"
+// in the language the app shows.
+func SettingsHarnessBinaryLabel() string { return In(i18n.Locale()).SettingsHarnessBinaryLabel() }
+
+// SettingsHarnessBinaryLabel says "Binary"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessBinaryLabel() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessBinaryLabel", nil)
+}
+
+// SettingsHarnessCommandLabel says "Upgrade"
+// in the language the app shows.
+func SettingsHarnessCommandLabel() string { return In(i18n.Locale()).SettingsHarnessCommandLabel() }
+
+// SettingsHarnessCommandLabel says "Upgrade"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessCommandLabel() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessCommandLabel", nil)
+}
+
+// SettingsHarnessCheckBtn says "Check"
+// in the language the app shows.
+func SettingsHarnessCheckBtn() string { return In(i18n.Locale()).SettingsHarnessCheckBtn() }
+
+// SettingsHarnessCheckBtn says "Check"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessCheckBtn() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessCheckBtn", nil)
+}
+
+// SettingsHarnessUpgradeBtn says "Upgrade"
+// in the language the app shows.
+func SettingsHarnessUpgradeBtn() string { return In(i18n.Locale()).SettingsHarnessUpgradeBtn() }
+
+// SettingsHarnessUpgradeBtn says "Upgrade"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessUpgradeBtn() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessUpgradeBtn", nil)
+}
+
+// SettingsHarnessCancelBtn says "Cancel"
+// in the language the app shows.
+func SettingsHarnessCancelBtn() string { return In(i18n.Locale()).SettingsHarnessCancelBtn() }
+
+// SettingsHarnessCancelBtn says "Cancel"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessCancelBtn() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessCancelBtn", nil)
+}
+
+// SettingsHarnessLogShowBtn says "Log"
+// in the language the app shows.
+func SettingsHarnessLogShowBtn() string { return In(i18n.Locale()).SettingsHarnessLogShowBtn() }
+
+// SettingsHarnessLogShowBtn says "Log"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessLogShowBtn() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessLogShowBtn", nil)
+}
+
+// SettingsHarnessLogHideBtn says "Hide Log"
+// in the language the app shows.
+func SettingsHarnessLogHideBtn() string { return In(i18n.Locale()).SettingsHarnessLogHideBtn() }
+
+// SettingsHarnessLogHideBtn says "Hide Log"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessLogHideBtn() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessLogHideBtn", nil)
+}
+
+// SettingsHarnessLogTitle says "Upgrade Output"
+// in the language the app shows.
+func SettingsHarnessLogTitle() string { return In(i18n.Locale()).SettingsHarnessLogTitle() }
+
+// SettingsHarnessLogTitle says "Upgrade Output"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessLogTitle() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessLogTitle", nil)
+}
+
+// SettingsHarnessCopyLogBtn says "Copy Log"
+// in the language the app shows.
+func SettingsHarnessCopyLogBtn() string { return In(i18n.Locale()).SettingsHarnessCopyLogBtn() }
+
+// SettingsHarnessCopyLogBtn says "Copy Log"
+// in the language of msgs.
+func (msgs Messages) SettingsHarnessCopyLogBtn() string {
+	return Catalog.Format(msgs.locale, "settingsHarnessCopyLogBtn", nil)
+}
+
+// ErrHarnessUpgradeInProgress says "An upgrade is already in progress for {harness}."
+// in the language the app shows.
+func ErrHarnessUpgradeInProgress(harness string) string {
+	return In(i18n.Locale()).ErrHarnessUpgradeInProgress(harness)
+}
+
+// ErrHarnessUpgradeInProgress says "An upgrade is already in progress for {harness}."
+// in the language of msgs.
+func (msgs Messages) ErrHarnessUpgradeInProgress(harness string) string {
+	return Catalog.Format(msgs.locale, "errHarnessUpgradeInProgress", map[string]any{"harness": harness})
+}
+
+// ErrHarnessUpgradeBusySessions says "{harness} has {count, plural, one {# active session} other {# active sessions}}. Confirm to upgrade anyway."
+// in the language the app shows.
+func ErrHarnessUpgradeBusySessions(harness string, count int) string {
+	return In(i18n.Locale()).ErrHarnessUpgradeBusySessions(harness, count)
+}
+
+// ErrHarnessUpgradeBusySessions says "{harness} has {count, plural, one {# active session} other {# active sessions}}. Confirm to upgrade anyway."
+// in the language of msgs.
+func (msgs Messages) ErrHarnessUpgradeBusySessions(harness string, count int) string {
+	return Catalog.Format(msgs.locale, "errHarnessUpgradeBusySessions", map[string]any{"harness": harness, "count": count})
+}
+
+// ErrHarnessUpgradeUnsupported says "Automated upgrade is not supported for {harness} on this host."
+// in the language the app shows.
+func ErrHarnessUpgradeUnsupported(harness string) string {
+	return In(i18n.Locale()).ErrHarnessUpgradeUnsupported(harness)
+}
+
+// ErrHarnessUpgradeUnsupported says "Automated upgrade is not supported for {harness} on this host."
+// in the language of msgs.
+func (msgs Messages) ErrHarnessUpgradeUnsupported(harness string) string {
+	return Catalog.Format(msgs.locale, "errHarnessUpgradeUnsupported", map[string]any{"harness": harness})
+}
+
+// ErrHarnessUpgradeFailed says "Failed to upgrade {harness}. Check the upgrade log for details."
+// in the language the app shows.
+func ErrHarnessUpgradeFailed(harness string) string {
+	return In(i18n.Locale()).ErrHarnessUpgradeFailed(harness)
+}
+
+// ErrHarnessUpgradeFailed says "Failed to upgrade {harness}. Check the upgrade log for details."
+// in the language of msgs.
+func (msgs Messages) ErrHarnessUpgradeFailed(harness string) string {
+	return Catalog.Format(msgs.locale, "errHarnessUpgradeFailed", map[string]any{"harness": harness})
+}

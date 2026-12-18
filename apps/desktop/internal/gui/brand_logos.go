@@ -2,6 +2,8 @@ package gui
 
 import (
 	"embed"
+	"strings"
+	"unicode"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -101,4 +103,56 @@ func modelBrandLogoSVG(mod protocol.ModelInfo, harness protocol.HarnessKind) *ui
 // marks follow the element's inherited TextColor across dark and light themes.
 func renderBrandLogo(id protocol.BrandID, size float32) ui.Element {
 	return ui.Image(brandLogoSVG(id)).Fit(ui.Contain).Style(style.Width(size), style.Height(size)).Style(style.NoShrink(true))
+}
+
+// hasBrandLogoSVG reports whether id has a dedicated embedded vector brand SVG.
+func hasBrandLogoSVG(id protocol.BrandID) bool {
+	return id != "" && brandLogoByID[id] != nil
+}
+
+// harnessBrandMonogram returns a single uppercase glyph suitable as a clean
+// fallback badge when a harness has no dedicated embedded vector SVG logo.
+func harnessBrandMonogram(label string, kind protocol.HarnessKind) string {
+	for _, raw := range []string{label, protocol.HarnessShortLabel(kind), string(kind)} {
+		for _, r := range strings.TrimSpace(raw) {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				return strings.ToUpper(string(r))
+			}
+		}
+	}
+	return "?"
+}
+
+// renderHarnessBrandBadge renders the dedicated brand SVG for brand (or kind)
+// when available, and falls back to a clean letter monogram badge for newly
+// plugged-in harnesses that do not ship a dedicated embedded vector SVG.
+func renderHarnessBrandBadge(brand protocol.BrandID, label string, kind protocol.HarnessKind, size float32) ui.Element {
+	eff := brand
+	if eff == "" && kind != "" {
+		eff = protocol.ResolveHarnessBrand(kind)
+	}
+	if hasBrandLogoSVG(eff) {
+		return renderBrandLogo(eff, size)
+	}
+	fontSize := max(float32(9), size*0.64)
+	mono := harnessBrandMonogram(label, kind)
+	badge := ui.Box().
+		AccessHidden(true).
+		Style(
+			style.Width(size),
+			style.Height(size),
+			style.NoShrink(true),
+			style.Radius(RadiusSM),
+			style.Align(style.Center),
+			style.Justify(style.Center),
+		)
+	badge.Children(func() {
+		ui.Text(mono).Style(
+			style.FontSize(fontSize),
+			style.FontWeight(style.Bold),
+			style.SingleLine(true),
+			style.TextColor(style.Palette.Text),
+		)
+	})
+	return badge
 }

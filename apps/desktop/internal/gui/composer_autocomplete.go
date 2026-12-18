@@ -568,7 +568,7 @@ func (app *App) buildSessionACItems(th *threadItem, query string) ([]composerACI
 
 		var metaParts []string
 		if cand.Harness != "" {
-			_, harnessShort := harnessMarkAndShortName(cand.Harness)
+			harnessShort := app.harnessShortLabel(app.composerRoleHostID(th), cand.Harness)
 			if strings.TrimSpace(harnessShort) != "" {
 				metaParts = append(metaParts, harnessShort)
 			}
@@ -682,7 +682,7 @@ func (app *App) buildRoleACItems(th *threadItem, query string) ([]composerACItem
 	}
 	ranked := make([]rankedRole, 0, len(delegatable))
 	for i, r := range delegatable {
-		_, harnessShort := harnessMarkAndShortName(r.EffectiveTarget.Harness)
+		harnessShort := app.harnessShortLabel(hostID, r.EffectiveTarget.Harness)
 		score, ok := scoreRoleMatch(r, harnessShort, q)
 		if !ok {
 			continue

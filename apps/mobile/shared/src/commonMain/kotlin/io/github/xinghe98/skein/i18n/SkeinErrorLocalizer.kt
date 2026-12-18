@@ -184,6 +184,14 @@ object SkeinErrorLocalizer {
                 UiMessageSpec.StringKeySpec(SkeinStr.err_update_checksum_mismatch)
             ProtocolConstants.ERR_UPDATE_INVALID_MANIFEST ->
                 UiMessageSpec.StringKeySpec(SkeinStr.err_update_invalid_manifest)
+            ProtocolConstants.ERR_HARNESS_UPGRADE_IN_PROGRESS ->
+                UiMessageSpec.StringKeySpec(SkeinStr.err_harness_upgrade_in_progress)
+            ProtocolConstants.ERR_HARNESS_UPGRADE_BUSY_SESSIONS ->
+                UiMessageSpec.StringKeySpec(SkeinStr.err_harness_upgrade_busy_sessions)
+            ProtocolConstants.ERR_HARNESS_UPGRADE_UNSUPPORTED ->
+                UiMessageSpec.StringKeySpec(SkeinStr.err_harness_upgrade_unsupported)
+            ProtocolConstants.ERR_HARNESS_UPGRADE_FAILED ->
+                UiMessageSpec.StringKeySpec(SkeinStr.err_harness_upgrade_failed)
             else -> {
                 if (isQuotaExhaustedMessage(fallbackMessage)) {
                     UiMessageSpec.StringKeySpec(SkeinStr.err_quota_exhausted)
@@ -242,5 +250,9 @@ object SkeinErrorLocalizer {
         ProtocolConstants.ERR_UPDATE_NOT_AVAILABLE,
         ProtocolConstants.ERR_UPDATE_CHECKSUM_MISMATCH,
         ProtocolConstants.ERR_UPDATE_INVALID_MANIFEST,
+        ProtocolConstants.ERR_HARNESS_UPGRADE_IN_PROGRESS,
+        ProtocolConstants.ERR_HARNESS_UPGRADE_BUSY_SESSIONS,
+        ProtocolConstants.ERR_HARNESS_UPGRADE_UNSUPPORTED,
+        ProtocolConstants.ERR_HARNESS_UPGRADE_FAILED,
     )
 }

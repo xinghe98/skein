@@ -84,12 +84,8 @@ fun effectiveLastTurnHarness(session: Session): String {
  * Normalizes harness aliases (`"antigravity"` -> `"agy"`, `"factory"` -> `"droid"`) for
  * consistent cross-platform deduplication. Mirrors Go `client.CanonicalHarnessKind`.
  */
-fun canonicalHarnessKind(raw: String): String = when (val s = raw.trim().lowercase()) {
-    "" -> ""
-    "antigravity" -> ProtocolConstants.HARNESS_AGY
-    "factory" -> ProtocolConstants.HARNESS_DROID
-    else -> s
-}
+fun canonicalHarnessKind(raw: String): String =
+    HarnessRegistry.normalizeKind(raw)
 
 /**
  * Returns the ordered, deduplicated list of harnesses to render as left-stacked icons on
@@ -296,13 +292,8 @@ fun buildSidebarTreeRows(nodes: List<SidebarTreeNode>): List<SidebarTreeRowMeta>
  */
 object SidebarGroupingFallback {
 
-    private val canonicalHarnessOrder = listOf(
-        ProtocolConstants.HARNESS_CODEX,
-        ProtocolConstants.HARNESS_OMP,
-        ProtocolConstants.HARNESS_OPENCODE,
-        CANONICAL_HARNESS_ANTIGRAVITY,
-        ProtocolConstants.HARNESS_DROID,
-    )
+    private val canonicalHarnessOrder: List<String>
+        get() = HarnessRegistry.builtinStructuredKinds.map(::normalizeHarnessKey)
 
     fun effectiveLastTurnHarness(session: Session): String =
         io.github.xinghe98.skein.protocol.effectiveLastTurnHarness(session)
@@ -498,12 +489,8 @@ object SidebarGroupingFallback {
         SessionSortOrder.fromWireValue(raw)
 
     fun normalizeHarnessKey(raw: String): String {
-        val trimmed = raw.trim().lowercase()
-        return when (trimmed) {
-            ProtocolConstants.HARNESS_AGY, CANONICAL_HARNESS_ANTIGRAVITY -> CANONICAL_HARNESS_ANTIGRAVITY
-            ProtocolConstants.HARNESS_DROID, "factory" -> ProtocolConstants.HARNESS_DROID
-            else -> trimmed
-        }
+        val norm = HarnessRegistry.normalizeKind(raw)
+        return if (norm == ProtocolConstants.HARNESS_AGY) CANONICAL_HARNESS_ANTIGRAVITY else norm
     }
 
     /**
@@ -613,7 +600,7 @@ object SidebarGroupingFallback {
             }
             SessionGroupMode.HARNESS -> {
                 val (pinned, unpinned) = splitPinnedSessions(sessions)
-                prependPinnedGroup(pinned, groupSessionsByHarness(unpinned))
+                prependPinnedGroup(pinned, groupSessionsByHarness(snap, unpinned))
             }
             SessionGroupMode.RECENT -> {
                 val ids = orderSessionsWithChildren(sessions).map { it.id }.distinct()
@@ -856,22 +843,41 @@ object SidebarGroupingFallback {
         return out
     }
 
-    private fun groupSessionsByHarness(sessions: List<Session>): List<SidebarGroup> {
+    private fun groupSessionsByHarness(
+        snap: StateSnapshot,
+        sessions: List<Session>,
+    ): List<SidebarGroup> {
         val byHarness = LinkedHashMap<String, MutableList<Session>>()
         for (sess in sessions) {
             val h = normalizeHarnessKey(sess.harness)
             byHarness.getOrPut(h) { mutableListOf() }.add(sess)
         }
 
-        val seen = HashSet<String>(canonicalHarnessOrder.size)
+        val infoBySidebarKey = HashMap<String, HarnessInfo>()
+        for (hs in snap.hosts) {
+            for (hi in hs.harnesses) {
+                val key = normalizeHarnessKey(hi.kind)
+                if (key.isNotEmpty() && key !in infoBySidebarKey) {
+                    infoBySidebarKey[key] = hi
+                }
+            }
+        }
+
+        val canonical = canonicalHarnessOrder
+        val seen = HashSet<String>(canonical.size)
         val orderedKinds = ArrayList<String>(byHarness.size)
-        for (h in canonicalHarnessOrder) {
+        for (h in canonical) {
             if (!byHarness[h].isNullOrEmpty()) {
                 seen.add(h)
                 orderedKinds.add(h)
             }
         }
-        val extras = byHarness.keys.filter { it !in seen }.sorted()
+        val extras = byHarness.keys
+            .filter { it !in seen }
+            .sortedWith(
+                compareBy<String> { k -> HarnessRegistry.order(k, infoBySidebarKey[k]) }
+                    .thenBy { it },
+            )
         orderedKinds.addAll(extras)
 
         val out = ArrayList<SidebarGroup>(orderedKinds.size)

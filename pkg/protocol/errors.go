@@ -70,9 +70,13 @@ const (
 	ErrRoleNotFound            ErrorCode = "ERR_ROLE_NOT_FOUND"
 	ErrRoleUnavailable         ErrorCode = "ERR_ROLE_UNAVAILABLE"
 	ErrQuotaExhausted          ErrorCode = "ERR_QUOTA_EXHAUSTED"
-	ErrUpdateNotAvailable      ErrorCode = "ERR_UPDATE_NOT_AVAILABLE"
-	ErrUpdateChecksumMismatch  ErrorCode = "ERR_UPDATE_CHECKSUM_MISMATCH"
-	ErrUpdateInvalidManifest   ErrorCode = "ERR_UPDATE_INVALID_MANIFEST"
+	ErrUpdateNotAvailable         ErrorCode = "ERR_UPDATE_NOT_AVAILABLE"
+	ErrUpdateChecksumMismatch     ErrorCode = "ERR_UPDATE_CHECKSUM_MISMATCH"
+	ErrUpdateInvalidManifest      ErrorCode = "ERR_UPDATE_INVALID_MANIFEST"
+	ErrHarnessUpgradeInProgress   ErrorCode = "ERR_HARNESS_UPGRADE_IN_PROGRESS"
+	ErrHarnessUpgradeBusySessions ErrorCode = "ERR_HARNESS_UPGRADE_BUSY_SESSIONS"
+	ErrHarnessUpgradeUnsupported  ErrorCode = "ERR_HARNESS_UPGRADE_UNSUPPORTED"
+	ErrHarnessUpgradeFailed       ErrorCode = "ERR_HARNESS_UPGRADE_FAILED"
 )
 
 // RPCError carries both JSON-RPC 2.0 standard fields and structured i18n metadata.

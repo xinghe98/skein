@@ -116,6 +116,7 @@ import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.platform.IsoTimeParser
 import io.github.xinghe98.skein.protocol.BranchRef
 import io.github.xinghe98.skein.protocol.HarnessInfo
+import io.github.xinghe98.skein.protocol.HarnessRegistry
 import io.github.xinghe98.skein.protocol.ModelInfo
 import io.github.xinghe98.skein.protocol.ModelRoleRules
 import io.github.xinghe98.skein.protocol.PeerPresence
@@ -135,14 +136,6 @@ import io.github.xinghe98.skein.ui.theme.SpaceHair
 import io.github.xinghe98.skein.ui.theme.SpaceTight
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import io.github.xinghe98.skein.ui.theme.skeinPressScale
-
-private val STRUCTURED_HARNESSES = listOf(
-    ProtocolConstants.HARNESS_CODEX,
-    ProtocolConstants.HARNESS_OMP,
-    ProtocolConstants.HARNESS_OPENCODE,
-    ProtocolConstants.HARNESS_AGY,
-    ProtocolConstants.HARNESS_DROID,
-)
 
 private const val TAB_STARRED = "starred"
 private val WHERE_LIST_HEIGHT = 260.dp
@@ -1929,17 +1922,6 @@ internal fun resolveEffortSliderIndexForPointer(
     stopCount = stopCount,
 )
 
-@Composable
-private fun localizedHarnessTabName(kind: String): String =
-    when (kind.trim().lowercase()) {
-        ProtocolConstants.HARNESS_CODEX -> skeinString(SkeinStr.harness_codex)
-        ProtocolConstants.HARNESS_OMP -> skeinString(SkeinStr.harness_omp)
-        ProtocolConstants.HARNESS_OPENCODE -> skeinString(SkeinStr.harness_opencode)
-        ProtocolConstants.HARNESS_AGY -> skeinString(SkeinStr.harness_agy)
-        ProtocolConstants.HARNESS_DROID -> skeinString(SkeinStr.harness_droid)
-        else -> harnessShortName(kind)
-    }
-
 private data class ModelCatalogEntry(
     val harnessKind: String,
     val model: ModelInfo,
@@ -1978,18 +1960,13 @@ fun ModelEffortHarnessSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val catalog = remember(harnesses) {
-        val byKind = harnesses.associateBy { it.kind.lowercase() }
-        STRUCTURED_HARNESSES.map { kind ->
-            byKind[kind] ?: HarnessInfo(
-                kind = kind,
-                displayName = harnessShortName(kind),
-                available = false,
-            )
-        }
+        HarnessRegistry.effectiveStructuredHarnesses(harnesses)
     }
 
-    val normalizedHarness = currentHarness.trim().lowercase()
-        .takeIf { it in STRUCTURED_HARNESSES }
+    val normalizedCurrent = HarnessRegistry.normalizeKind(currentHarness)
+    val normalizedHarness = normalizedCurrent
+        .takeIf { kind -> catalog.any { it.kind == kind } }
+        ?: catalog.firstOrNull()?.kind
         ?: ProtocolConstants.HARNESS_CODEX
     val activeHarnessInfo = catalog.firstOrNull { it.kind == normalizedHarness } ?: catalog.first()
     val activeModel = remember(activeHarnessInfo, currentModelId) {
@@ -1999,7 +1976,7 @@ fun ModelEffortHarnessSheet(
             ?: activeHarnessInfo.models.firstOrNull()
             ?: ModelInfo(
                 id = currentModelId.ifBlank { normalizedHarness },
-                displayName = currentModelId.ifBlank { harnessShortName(normalizedHarness) },
+                displayName = currentModelId.ifBlank { harnessShortName(normalizedHarness, activeHarnessInfo) },
             )
     }
     val activeEfforts = activeModel.efforts
@@ -2091,9 +2068,9 @@ fun ModelEffortHarnessSheet(
         }
     }
 
-    val subtitleText = remember(normalizedHarness, hostName) {
+    val subtitleText = remember(normalizedHarness, activeHarnessInfo, hostName) {
         listOf(
-            harnessShortName(normalizedHarness),
+            harnessShortName(normalizedHarness, activeHarnessInfo),
             hostName.takeIf { it.isNotBlank() },
         ).filterNotNull().joinToString(" · ")
     }
@@ -2222,7 +2199,7 @@ fun ModelEffortHarnessSheet(
             )
 
             // Full Catalog with Icon-Only Brand SkeinSlidingPillBar Provider Switcher
-            val harnessLabels = catalog.map { localizedHarnessTabName(it.kind) }
+            val harnessLabels = catalog.map { localizedHarnessShortLabel(it.kind, it) }
             val inUseHarnessIdx = catalog.indexOfFirst { it.kind == normalizedHarness }
             val currentHarnessIdx = catalog.indexOfFirst {
                 it.kind == (if (selectedTab == TAB_STARRED) lastHarnessTab else selectedTab)
@@ -2243,7 +2220,8 @@ fun ModelEffortHarnessSheet(
                     val isInUse = hi.kind == normalizedHarness
                     {
                         BrandLogo(
-                            brand = resolveHarnessBrand(hi.kind),
+                            harnessKind = hi.kind,
+                            harnessInfo = hi,
                             size = 15.dp,
                             alpha = if (isTabSelected || isInUse) 1f else 0.72f,
                         )
@@ -2432,7 +2410,7 @@ fun ModelEffortHarnessSheet(
                                     CatalogStatusPlaceholder(
                                         message = skeinString(
                                             SkeinStr.model_agent_unavailable,
-                                            localizedHarnessTabName(viewingHarness.kind),
+                                            localizedHarnessShortLabel(viewingHarness.kind, viewingHarness),
                                         ),
                                         detail = viewingHarness.catalogError,
                                         accentColor = colors.textMuted,

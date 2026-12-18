@@ -73,6 +73,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.resolve
@@ -325,6 +327,7 @@ private fun CompactPhoneShell(
         null -> if (uiState.draftSession != null) CompactRoute.Thread(null) else CompactRoute.MainTabs
     }
     val inDetail = currentRoute !is CompactRoute.MainTabs
+    val navBackdropState = rememberHazeState(blurEnabled = true)
 
     Box(
         modifier = Modifier
@@ -334,7 +337,10 @@ private fun CompactPhoneShell(
         // Layer 1: Outer Navigation (MainTabs <-> Thread / QrPairing)
         AnimatedContent(
             targetState = currentRoute,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(state = navBackdropState)
+                .background(colors.background),
             transitionSpec = {
                 val from = initialState
                 val to = targetState
@@ -435,7 +441,7 @@ private fun CompactPhoneShell(
             }
         }
 
-        // Floating translucent bottom tab pill
+        // Floating frosted-glass bottom tab pill
         AnimatedVisibility(
             visible = !inDetail,
             modifier = Modifier
@@ -451,6 +457,7 @@ private fun CompactPhoneShell(
             ) + fadeOut(SkeinMotion.fastEffectsSpec(reducedMotion)),
         ) {
             SkeinFloatingNavBar(
+                hazeState = navBackdropState,
                 items = listOf(
                     SkeinFloatingNavItem(
                         label = skeinString(SkeinStr.nav_sessions),

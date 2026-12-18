@@ -223,7 +223,7 @@ func FilterUsageQuotaEntries(
 		if e.Status == protocol.QuotaStatusUnavailable {
 			continue
 		}
-		if (e.Harness == protocol.HarnessDroid || e.Harness == protocol.HarnessOpenCode) &&
+		if protocol.HarnessFoldsUnsupportedQuotas(e.Harness) &&
 			e.Status == protocol.QuotaStatusUnsupported &&
 			len(e.Windows) == 0 {
 			if !seenUnsupported[e.Harness] {
@@ -385,20 +385,7 @@ func mergeFilteredHostQuotas(
 }
 
 func quotaHarnessOrder(kind protocol.HarnessKind) int {
-	switch kind {
-	case protocol.HarnessCodex:
-		return 0
-	case protocol.HarnessAntigravity:
-		return 1
-	case protocol.HarnessOMP:
-		return 2
-	case protocol.HarnessDroid:
-		return 3
-	case protocol.HarnessOpenCode:
-		return 4
-	default:
-		return 5
-	}
+	return protocol.HarnessQuotaOrder(kind)
 }
 
 func sortUsageQuotaEntries(entries []protocol.UsageQuotaEntry) {

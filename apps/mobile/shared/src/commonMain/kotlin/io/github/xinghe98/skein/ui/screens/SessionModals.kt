@@ -71,6 +71,7 @@ import io.github.xinghe98.skein.platform.rememberPlatformClipboard
 import io.github.xinghe98.skein.protocol.ContextHandoffPacket
 import io.github.xinghe98.skein.protocol.FileOverlap
 import io.github.xinghe98.skein.protocol.HarnessInfo
+import io.github.xinghe98.skein.protocol.HarnessRegistry
 import io.github.xinghe98.skein.protocol.MemoryRecord
 import io.github.xinghe98.skein.protocol.PeerMessage
 import io.github.xinghe98.skein.protocol.PeerPresence
@@ -87,6 +88,7 @@ import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.buildUniqueLazyKeys
 import io.github.xinghe98.skein.ui.components.harnessShortName
+import io.github.xinghe98.skein.ui.components.localizedHarnessShortLabel
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.resolvePeerReplyContext
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
@@ -102,14 +104,6 @@ import io.github.xinghe98.skein.ui.theme.SpaceTight
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import io.github.xinghe98.skein.ui.theme.skeinPressScale
 import kotlinx.coroutines.delay
-
-private val HANDOFF_HARNESS_OPTIONS = listOf(
-    ProtocolConstants.HARNESS_CODEX,
-    ProtocolConstants.HARNESS_OMP,
-    ProtocolConstants.HARNESS_OPENCODE,
-    ProtocolConstants.HARNESS_AGY,
-    ProtocolConstants.HARNESS_DROID,
-)
 
 // -----------------------------------------------------------------------------
 // 1. Portable Context Handoff Preview Sheet
@@ -131,10 +125,15 @@ fun HandoffPreviewSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val clipboard = rememberPlatformClipboard()
 
-    val defaultTarget = remember(session.id, session.harness, harnesses) {
-        val current = session.harness.lowercase()
-        harnesses.firstOrNull { it.available && it.kind.lowercase() != current }?.kind
-            ?: HANDOFF_HARNESS_OPTIONS.firstOrNull { it != current }
+    val harnessOptions = remember(harnesses) {
+        HarnessRegistry.effectiveStructuredHarnesses(harnesses)
+    }
+
+    val defaultTarget = remember(session.id, session.harness, harnessOptions) {
+        val current = HarnessRegistry.normalizeKind(session.harness)
+        harnessOptions.firstOrNull { it.available && it.kind != current }?.kind
+            ?: harnessOptions.firstOrNull { it.kind != current }?.kind
+            ?: harnessOptions.firstOrNull()?.kind
             ?: ProtocolConstants.HARNESS_CODEX
     }
     var targetHarness by rememberSaveable(session.id) { mutableStateOf(defaultTarget) }
@@ -150,11 +149,12 @@ fun HandoffPreviewSheet(
         }
     }
 
-    val targetHarnessInfo = harnesses.firstOrNull { it.kind.equals(targetHarness, ignoreCase = true) }
+    val normalizedTarget = HarnessRegistry.normalizeKind(targetHarness)
+    val targetHarnessInfo = harnessOptions.firstOrNull { it.kind == normalizedTarget }
     val targetDefaultModel = targetHarnessInfo?.models?.firstOrNull { it.default }
         ?: targetHarnessInfo?.models?.firstOrNull()
-    val selectedHarnessIdx = HANDOFF_HARNESS_OPTIONS.indexOfFirst {
-        it.equals(targetHarness, ignoreCase = true)
+    val selectedHarnessIdx = harnessOptions.indexOfFirst {
+        it.kind == normalizedTarget
     }.coerceAtLeast(0)
 
     ModalBottomSheet(
@@ -208,13 +208,14 @@ fun HandoffPreviewSheet(
 
             // Gliding spring pill switcher for target harness with colored brand logos
             SkeinSlidingPillBar(
-                labels = HANDOFF_HARNESS_OPTIONS.map { harnessShortName(it) },
+                labels = harnessOptions.map { localizedHarnessShortLabel(it.kind, it) },
                 selectedIndex = selectedHarnessIdx,
-                onSelect = { idx -> targetHarness = HANDOFF_HARNESS_OPTIONS[idx] },
-                leadingIcons = HANDOFF_HARNESS_OPTIONS.map { kind ->
+                onSelect = { idx -> targetHarness = harnessOptions[idx].kind },
+                leadingIcons = harnessOptions.map { hi ->
                     {
                         BrandLogo(
-                            brand = resolveHarnessBrand(kind),
+                            harnessKind = hi.kind,
+                            harnessInfo = hi,
                             size = 15.dp,
                         )
                     }

@@ -21,6 +21,7 @@ import io.github.xinghe98.skein.protocol.ContextHandoffPacket
 import io.github.xinghe98.skein.protocol.DiffFileStat
 import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
 import io.github.xinghe98.skein.protocol.HarnessInfo
+import io.github.xinghe98.skein.protocol.HarnessUpgradeResult
 import io.github.xinghe98.skein.protocol.HostInfo
 import io.github.xinghe98.skein.protocol.InlineAnnotation
 import io.github.xinghe98.skein.protocol.ListWorktreeFilesResult
@@ -1841,6 +1842,60 @@ class GomobileBridgeClient(
                 val res = ProtocolJson.decodeFromString<RolesSetResult>(raw)
                 runCatching { refreshSnapshotInternal() }
                 res.roles
+            }
+        }
+
+    override suspend fun getHarnessUpgradeStatus(
+        hostId: String,
+        harness: String,
+    ): Result<HarnessUpgradeResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.getHarnessUpgradeStatusJSON(hostId, harness)
+                val res = ProtocolJson.decodeFromString<HarnessUpgradeResult>(raw)
+                runCatching { refreshSnapshotInternal() }
+                res
+            }
+        }
+
+    override suspend fun checkHarnessUpdates(
+        hostId: String,
+        harness: String,
+        force: Boolean,
+    ): Result<HarnessUpgradeResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.checkHarnessUpdatesJSON(hostId, harness, force)
+                val res = ProtocolJson.decodeFromString<HarnessUpgradeResult>(raw)
+                runCatching { refreshSnapshotInternal() }
+                res
+            }
+        }
+
+    override suspend fun upgradeHarness(
+        hostId: String,
+        harness: String,
+        force: Boolean,
+    ): Result<HarnessUpgradeResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.upgradeHarnessJSON(hostId, harness, force)
+                val res = ProtocolJson.decodeFromString<HarnessUpgradeResult>(raw)
+                runCatching { refreshSnapshotInternal() }
+                res
+            }
+        }
+
+    override suspend fun cancelHarnessUpgrade(
+        hostId: String,
+        harness: String,
+    ): Result<HarnessUpgradeResult> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val raw = bridge.cancelHarnessUpgradeJSON(hostId, harness)
+                val res = ProtocolJson.decodeFromString<HarnessUpgradeResult>(raw)
+                runCatching { refreshSnapshotInternal() }
+                res
             }
         }
 

@@ -208,10 +208,12 @@ type DaemonConfig struct {
 	UpdatesDir     string `toml:"updates_dir" json:"updates_dir,omitempty"`
 }
 
-// HarnessConfig holds per-harness binary path overrides.
-// Note: Antigravity arguments are locked by internal/adapter to `acp --stdio --disable-telemetry`.
+// HarnessConfig holds per-harness binary path and optional upgrade command overrides.
+// Note: Antigravity arguments are locked by internal/adapter to `acp --stdio --disable-telemetry`
+// (and `update` for explicit upgrades; `-p`/`--print` is unconditionally forbidden).
 type HarnessConfig struct {
-	Binary string `toml:"binary" json:"binary"`
+	Binary         string   `toml:"binary" json:"binary"`
+	UpgradeCommand []string `toml:"upgrade_command" json:"upgrade_command,omitempty"`
 }
 
 // DefaultConfig returns the baseline AppConfig used when ~/.skein/config.toml
@@ -308,38 +310,115 @@ func HarnessBinary(cfg AppConfig, kind string) string {
 	if b := lookup(key); b != "" {
 		return b
 	}
-	switch key {
-	case "agy":
-		return lookup("antigravity")
-	case "antigravity":
-		return lookup("agy")
-	case "droid":
-		return lookup("factory")
-	case "factory":
-		return lookup("droid")
+	canon := protocol.NormalizeHarnessKind(key)
+	if canon != "" && string(canon) != key {
+		if b := lookup(string(canon)); b != "" {
+			return b
+		}
+	}
+	for _, alias := range protocol.HarnessAliases(canon) {
+		if alias != key {
+			if b := lookup(alias); b != "" {
+				return b
+			}
+		}
 	}
 	return ""
+}
+
+// HarnessUpgradeCommand resolves an optional configured upgrade argv override for kind
+// from cfg.Harnesses, supporting all aliases registered in protocol.HarnessRegistry.
+func HarnessUpgradeCommand(cfg AppConfig, kind string) []string {
+	if len(cfg.Harnesses) == 0 {
+		return nil
+	}
+	key := strings.ToLower(strings.TrimSpace(kind))
+	if key == "" {
+		return nil
+	}
+	cleanCmd := func(raw []string) []string {
+		if len(raw) == 0 {
+			return nil
+		}
+		out := make([]string, 0, len(raw))
+		for _, tok := range raw {
+			if t := strings.TrimSpace(tok); t != "" {
+				out = append(out, t)
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	}
+	lookup := func(target string) []string {
+		if hc, ok := cfg.Harnesses[target]; ok {
+			if cmd := cleanCmd(hc.UpgradeCommand); len(cmd) > 0 {
+				return cmd
+			}
+		}
+		for k, hc := range cfg.Harnesses {
+			if strings.EqualFold(strings.TrimSpace(k), target) {
+				if cmd := cleanCmd(hc.UpgradeCommand); len(cmd) > 0 {
+					return cmd
+				}
+			}
+		}
+		return nil
+	}
+	if cmd := lookup(key); len(cmd) > 0 {
+		return cmd
+	}
+	canon := protocol.NormalizeHarnessKind(key)
+	if canon != "" && string(canon) != key {
+		if cmd := lookup(string(canon)); len(cmd) > 0 {
+			return cmd
+		}
+	}
+	for _, alias := range protocol.HarnessAliases(canon) {
+		if alias != key {
+			if cmd := lookup(alias); len(cmd) > 0 {
+				return cmd
+			}
+		}
+	}
+	return nil
 }
 
 func normalizeHarnesses(harnesses map[string]HarnessConfig) {
 	if len(harnesses) == 0 {
 		return
 	}
-	agyBin := HarnessBinary(AppConfig{Harnesses: harnesses}, "agy")
-	antiBin := HarnessBinary(AppConfig{Harnesses: harnesses}, "antigravity")
-	if agyBin != "" && strings.TrimSpace(harnesses["antigravity"].Binary) == "" {
-		harnesses["antigravity"] = HarnessConfig{Binary: agyBin}
+	syncAlias := func(a, b string) {
+		ca := harnesses[a]
+		cb := harnesses[b]
+		binA := HarnessBinary(AppConfig{Harnesses: harnesses}, a)
+		binB := HarnessBinary(AppConfig{Harnesses: harnesses}, b)
+		if binA != "" && strings.TrimSpace(cb.Binary) == "" {
+			cb.Binary = binA
+		}
+		if binB != "" && strings.TrimSpace(ca.Binary) == "" {
+			ca.Binary = binB
+		}
+		cmdA := HarnessUpgradeCommand(AppConfig{Harnesses: harnesses}, a)
+		cmdB := HarnessUpgradeCommand(AppConfig{Harnesses: harnesses}, b)
+		if len(cmdA) > 0 && len(cb.UpgradeCommand) == 0 {
+			cb.UpgradeCommand = cmdA
+		}
+		if len(cmdB) > 0 && len(ca.UpgradeCommand) == 0 {
+			ca.UpgradeCommand = cmdB
+		}
+		if ca.Binary != "" || len(ca.UpgradeCommand) > 0 {
+			harnesses[a] = ca
+		}
+		if cb.Binary != "" || len(cb.UpgradeCommand) > 0 {
+			harnesses[b] = cb
+		}
 	}
-	if antiBin != "" && strings.TrimSpace(harnesses["agy"].Binary) == "" {
-		harnesses["agy"] = HarnessConfig{Binary: antiBin}
-	}
-	droidBin := HarnessBinary(AppConfig{Harnesses: harnesses}, "droid")
-	factoryBin := HarnessBinary(AppConfig{Harnesses: harnesses}, "factory")
-	if droidBin != "" && strings.TrimSpace(harnesses["factory"].Binary) == "" {
-		harnesses["factory"] = HarnessConfig{Binary: droidBin}
-	}
-	if factoryBin != "" && strings.TrimSpace(harnesses["droid"].Binary) == "" {
-		harnesses["droid"] = HarnessConfig{Binary: factoryBin}
+	for _, desc := range protocol.StructuredHarnessDescriptors() {
+		for _, alias := range desc.Aliases {
+			syncAlias(string(desc.Kind), alias)
+		}
 	}
 }
 

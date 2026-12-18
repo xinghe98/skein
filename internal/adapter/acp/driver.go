@@ -108,6 +108,18 @@ var (
 	_ adapter.CommandDiscoverer = (*Driver)(nil)
 )
 
+func init() {
+	adapter.RegisterDriverFactory(protocol.HarnessOpenCode, func(opts adapter.DriverBuildOptions) adapter.Driver {
+		return NewOpenCodeDriver(opts.BinaryOverride)
+	})
+	adapter.RegisterDriverFactory(protocol.HarnessAntigravity, func(opts adapter.DriverBuildOptions) adapter.Driver {
+		return NewAntigravityDriver(opts.BinaryOverride)
+	})
+	adapter.RegisterDriverFactory(protocol.HarnessDroid, func(opts adapter.DriverBuildOptions) adapter.Driver {
+		return NewDroidDriver(opts.BinaryOverride)
+	})
+}
+
 // NewOpenCodeDriver constructs an ACP adapter.Driver for OpenCode (`opencode acp`).
 func NewOpenCodeDriver(binaryOverride string) adapter.Driver {
 	return &Driver{

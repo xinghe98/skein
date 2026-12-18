@@ -1,11 +1,20 @@
 package io.github.xinghe98.skein.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -21,10 +30,14 @@ import androidx.compose.ui.graphics.vector.PathNode
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import io.github.xinghe98.skein.protocol.ProtocolConstants
+import androidx.compose.ui.unit.sp
+import io.github.xinghe98.skein.protocol.HarnessInfo
+import io.github.xinghe98.skein.protocol.HarnessRegistry
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
+import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.min
@@ -48,20 +61,54 @@ enum class SkeinBrandId {
     MISTRAL,
     MINIMAX,
     OPENROUTER,
+    GENERIC,
 }
 
-private fun resolveHarnessBrandOrNull(harness: String): SkeinBrandId? =
-    when (harness.trim().lowercase()) {
-        ProtocolConstants.HARNESS_CODEX -> SkeinBrandId.CODEX
-        ProtocolConstants.HARNESS_OMP, "oh-my-pi", "ohmypi" -> SkeinBrandId.OMP
-        ProtocolConstants.HARNESS_OPENCODE -> SkeinBrandId.OPENCODE
-        ProtocolConstants.HARNESS_AGY, "antigravity" -> SkeinBrandId.ANTIGRAVITY
-        ProtocolConstants.HARNESS_DROID, "factory" -> SkeinBrandId.DROID
+/**
+ * Resolves a wire brand identifier (e.g. `"anthropic"`, `"codex"`, `"antigravity"`) to a known
+ * vector [SkeinBrandId], or `null` if no custom vector logo exists for it.
+ */
+fun resolveBrandById(brandId: String): SkeinBrandId? =
+    when (brandId.trim().lowercase()) {
+        "codex" -> SkeinBrandId.CODEX
+        "omp", "oh-my-pi", "ohmypi" -> SkeinBrandId.OMP
+        "opencode" -> SkeinBrandId.OPENCODE
+        "antigravity", "agy" -> SkeinBrandId.ANTIGRAVITY
+        "droid", "factory" -> SkeinBrandId.DROID
+        "openai" -> SkeinBrandId.OPENAI
+        "anthropic", "claude" -> SkeinBrandId.ANTHROPIC
+        "google", "gemini" -> SkeinBrandId.GOOGLE
+        "xai", "x-ai" -> SkeinBrandId.XAI
+        "deepseek" -> SkeinBrandId.DEEPSEEK
+        "zhipu", "glm", "zai" -> SkeinBrandId.ZHIPU
+        "qwen" -> SkeinBrandId.QWEN
+        "moonshot", "kimi" -> SkeinBrandId.MOONSHOT
+        "meta" -> SkeinBrandId.META
+        "mistral" -> SkeinBrandId.MISTRAL
+        "minimax" -> SkeinBrandId.MINIMAX
+        "openrouter" -> SkeinBrandId.OPENROUTER
         else -> null
     }
 
-fun resolveHarnessBrand(harness: String): SkeinBrandId =
-    resolveHarnessBrandOrNull(harness) ?: SkeinBrandId.OPENROUTER
+internal fun resolveHarnessBrandOrNull(
+    harness: String,
+    info: HarnessInfo? = null,
+): SkeinBrandId? {
+    val regBrand = HarnessRegistry.brandId(harness, info)
+    if (regBrand.isNotEmpty()) {
+        resolveBrandById(regBrand)?.let { return it }
+    }
+    val norm = HarnessRegistry.normalizeKind(harness)
+    if (norm.isNotEmpty()) {
+        resolveBrandById(norm)?.let { return it }
+    }
+    return null
+}
+
+fun resolveHarnessBrand(
+    harness: String,
+    info: HarnessInfo? = null,
+): SkeinBrandId = resolveHarnessBrandOrNull(harness, info) ?: SkeinBrandId.OPENROUTER
 
 /**
  * Infers the upstream model-provider brand matching `pkg/protocol/brand.go` (`ResolveModelBrand`):
@@ -798,6 +845,99 @@ fun BrandLogo(
                 drawCircle(color = col, radius = nodeR, center = Offset(w * 0.78f, h * 0.28f))
                 drawCircle(color = col, radius = nodeR, center = Offset(w * 0.78f, h * 0.72f))
             }
+
+            SkeinBrandId.GENERIC -> {
+                val col = monochromeTint.copy(alpha = effectiveAlpha)
+                val diamond = Path().apply {
+                    moveTo(cx, oy + d * 0.14f)
+                    lineTo(ox + d * 0.86f, cy)
+                    lineTo(cx, oy + d * 0.86f)
+                    lineTo(ox + d * 0.14f, cy)
+                    close()
+                }
+                drawPath(
+                    path = diamond,
+                    color = col,
+                    style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+                drawCircle(
+                    color = col.copy(alpha = effectiveAlpha * 0.75f),
+                    radius = d * 0.11f,
+                    center = Offset(cx, cy),
+                )
+            }
         }
+    }
+}
+
+/**
+ * Renders the vector brand logo for a harness kind / wire [HarnessInfo], falling back to a clean
+ * token-styled monogram badge when a dynamically plugged-in harness has no custom vector logo.
+ */
+@Composable
+fun BrandLogo(
+    harnessKind: String,
+    harnessInfo: HarnessInfo? = null,
+    size: Dp = 16.dp,
+    contentDescription: String? = null,
+    alpha: Float = 1f,
+    modifier: Modifier = Modifier,
+) {
+    val resolvedBrand = resolveHarnessBrandOrNull(harnessKind, harnessInfo)
+    if (resolvedBrand != null) {
+        BrandLogo(
+            brand = resolvedBrand,
+            size = size,
+            contentDescription = contentDescription,
+            alpha = alpha,
+            modifier = modifier,
+        )
+        return
+    }
+
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val effectiveAlpha = alpha.coerceIn(0f, 1f)
+    val label = HarnessRegistry.shortLabel(harnessKind, harnessInfo).ifBlank { harnessKind.trim() }
+    val monogram = remember(label) { harnessFallbackMonogram(label) }
+    val semanticsMod = if (contentDescription != null) {
+        modifier.semantics { this.contentDescription = contentDescription }
+    } else {
+        modifier
+    }
+    val cornerRadius = (size.value * 0.28f).coerceAtLeast(3f).dp
+    val fontSize = (size.value * if (monogram.length > 1) 0.44f else 0.54f).coerceIn(7f, 14f).sp
+
+    Box(
+        modifier = semanticsMod
+            .size(size)
+            .alpha(effectiveAlpha)
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(SkeinTheme.chipBg)
+            .border(BorderStroke(0.5.dp, tokens.hairlineBorder), RoundedCornerShape(cornerRadius)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = monogram,
+            color = colors.text,
+            style = SkeinTypographyTokens.monoSmall.copy(
+                fontSize = fontSize,
+                lineHeight = fontSize,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+internal fun harnessFallbackMonogram(rawLabel: String): String {
+    val trimmed = rawLabel.trim()
+    if (trimmed.isEmpty()) return "?"
+    val words = trimmed.split(Regex("[\\s/_-]+")).filter { it.isNotBlank() }
+    return if (words.size >= 2) {
+        "${words[0].first()}${words[1].first()}".uppercase()
+    } else {
+        trimmed.take(2).uppercase()
     }
 }

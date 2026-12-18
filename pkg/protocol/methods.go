@@ -52,6 +52,10 @@ const (
 	MethodSessionCommands       = "session.commands"
 
 	MethodHarnessRefreshModels = "harness.refresh_models"
+	MethodHarnessUpgradeStatus = "harness.upgrade_status"
+	MethodHarnessCheckUpdates  = "harness.check_updates"
+	MethodHarnessUpgrade       = "harness.upgrade"
+	MethodHarnessCancelUpgrade = "harness.cancel_upgrade"
 
 	MethodRolesList = "roles.list"
 	MethodRolesSet  = "roles.set"
@@ -105,7 +109,8 @@ const (
 	NotifyEvent            = "events.push"
 	NotifyPTYExit          = "pty.exit"
 	NotifyHeartbeat        = "daemon.heartbeat"
-	NotifyHarnessesUpdated   = "harnesses.updated"
+	NotifyHarnessesUpdated      = "harnesses.updated"
+	NotifyHarnessUpgradeUpdated = "harnesses.upgrade_updated"
 	NotifyRolesUpdated       = "roles.updated"
 	NotifyProjectUpdated     = "project.updated"
 	NotifyAppUpdateAvailable = "app.update_available"

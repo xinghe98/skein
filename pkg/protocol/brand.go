@@ -41,23 +41,13 @@ func (b BrandID) Valid() bool {
 	}
 }
 
-// ResolveHarnessBrand maps a HarnessKind to its canonical BrandID.
+// ResolveHarnessBrand maps a HarnessKind (or registered alias) to its canonical BrandID.
 // Returns "" for unknown, empty, or PTY harness kinds.
 func ResolveHarnessBrand(kind HarnessKind) BrandID {
-	switch HarnessKind(strings.ToLower(strings.TrimSpace(string(kind)))) {
-	case HarnessCodex:
-		return BrandCodex
-	case HarnessOMP:
-		return BrandOMP
-	case HarnessOpenCode:
-		return BrandOpenCode
-	case HarnessAntigravity, "antigravity":
-		return BrandAntigravity
-	case HarnessDroid, "factory":
-		return BrandDroid
-	default:
-		return ""
+	if desc, ok := LookupHarnessDescriptor(kind); ok {
+		return desc.Brand
 	}
+	return ""
 }
 
 // ResolveModelBrand infers the upstream model-provider brand from a model's ID,

@@ -247,6 +247,13 @@ data class SkeinUiActions(
     val onRefreshModelRoles: (hostId: String, refresh: Boolean) -> Unit = { _, _ -> },
     val onSaveModelRoles: (hostId: String, roles: Map<String, ModelRoleConfig>) -> Unit = { _, _ -> },
     val onClearModelRolesError: () -> Unit = {},
+    val onSelectHarnessesHost: (hostId: String) -> Unit = {},
+    val onRefreshHarnessUpgradeStatus: (hostId: String) -> Unit = {},
+    val onCheckHarnessUpdates: (hostId: String, harness: String, force: Boolean) -> Unit = { _, _, _ -> },
+    val onUpgradeHarness: (hostId: String, harness: String, force: Boolean) -> Unit = { _, _, _ -> },
+    val onCancelHarnessUpgrade: (hostId: String, harness: String) -> Unit = { _, _ -> },
+    val onDismissHarnessUpgradeBusyPrompt: () -> Unit = {},
+    val onClearHarnessUpgradeError: () -> Unit = {},
 
     // Local Usage Statistics & Subscription Quotas
     val onOpenUsage: () -> Unit = {},
@@ -428,6 +435,13 @@ fun SkeinAppViewModel.toUiActions(): SkeinUiActions =
         onRefreshModelRoles = ::refreshModelRoles,
         onSaveModelRoles = ::saveModelRoles,
         onClearModelRolesError = ::clearModelRolesError,
+        onSelectHarnessesHost = ::selectHarnessesHost,
+        onRefreshHarnessUpgradeStatus = ::refreshHarnessUpgradeStatus,
+        onCheckHarnessUpdates = ::checkHarnessUpdates,
+        onUpgradeHarness = ::upgradeHarness,
+        onCancelHarnessUpgrade = ::cancelHarnessUpgrade,
+        onDismissHarnessUpgradeBusyPrompt = ::dismissHarnessUpgradeBusyPrompt,
+        onClearHarnessUpgradeError = ::clearHarnessUpgradeError,
         onOpenUsage = ::openUsage,
         onRefreshUsage = {
             refreshUsage(forcePricing = true)

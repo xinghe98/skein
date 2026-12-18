@@ -790,7 +790,7 @@ func estimateHostCacheContextDenom(r protocol.UsageSummaryResult) float64 {
 			cWrite := max(int64(0), m.CacheWriteTokens)
 			modelInput += inTok
 			modelCached += cRead
-			if m.Harness == protocol.HarnessCodex {
+			if protocol.HarnessInputTokensIncludesCached(m.Harness) {
 				denom += max(inTok, cRead) + cWrite
 			} else {
 				denom += inTok + cRead + cWrite

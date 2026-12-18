@@ -14,14 +14,12 @@ const (
 	HarnessPTY         HarnessKind = "pty"
 )
 
-// Valid reports whether k is a known HarnessKind.
+// Valid reports whether k is a canonical registered HarnessKind.
 func (k HarnessKind) Valid() bool {
-	switch k {
-	case HarnessOpenCode, HarnessAntigravity, HarnessCodex, HarnessOMP, HarnessDroid, HarnessPTY:
-		return true
-	default:
-		return false
-	}
+	harnessRegMu.RLock()
+	_, ok := harnessReg[k]
+	harnessRegMu.RUnlock()
+	return ok
 }
 
 // Capabilities describes what runtime operations a harness/session supports.
@@ -49,14 +47,20 @@ type ModelInfo struct {
 
 // HarnessInfo reports local availability and capabilities for a harness driver.
 type HarnessInfo struct {
-	Kind            HarnessKind  `json:"kind"`
-	DisplayName     string       `json:"display_name"`
-	Available       bool         `json:"available"`
-	Version         string       `json:"version,omitempty"`
-	BinaryPath      string       `json:"binary_path,omitempty"`
-	Capabilities    Capabilities `json:"capabilities"`
-	Models          []ModelInfo  `json:"models,omitempty"`
-	CatalogStatus   string       `json:"catalog_status,omitempty"` // "ready" | "loading" | "stale" | "auth_required" | "error"
-	CatalogError    string       `json:"catalog_error,omitempty"`
-	ModelsFetchedAt *time.Time   `json:"models_fetched_at,omitempty"`
+	Kind                 HarnessKind  `json:"kind"`
+	DisplayName          string       `json:"display_name"`
+	ShortLabel           string       `json:"short_label,omitempty"`
+	Brand                BrandID      `json:"brand,omitempty"`
+	Order                int          `json:"order,omitempty"`
+	Available            bool         `json:"available"`
+	Version              string       `json:"version,omitempty"`
+	BinaryPath           string       `json:"binary_path,omitempty"`
+	Capabilities         Capabilities `json:"capabilities"`
+	SupportsQuotas       bool         `json:"supports_quotas,omitempty"`
+	SupportsUpgrade      bool         `json:"supports_upgrade,omitempty"`
+	SupportsUpgradeCheck bool         `json:"supports_upgrade_check,omitempty"`
+	Models               []ModelInfo  `json:"models,omitempty"`
+	CatalogStatus        string       `json:"catalog_status,omitempty"` // "ready" | "loading" | "stale" | "auth_required" | "error"
+	CatalogError         string       `json:"catalog_error,omitempty"`
+	ModelsFetchedAt      *time.Time   `json:"models_fetched_at,omitempty"`
 }

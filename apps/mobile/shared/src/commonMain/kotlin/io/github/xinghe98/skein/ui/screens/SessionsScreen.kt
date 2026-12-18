@@ -136,6 +136,7 @@ import io.github.xinghe98.skein.platform.currentEpochMillis
 import io.github.xinghe98.skein.protocol.ActiveSubagentItem
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.ComposerDraft
+import io.github.xinghe98.skein.protocol.HarnessRegistry
 import io.github.xinghe98.skein.protocol.HostState
 import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
@@ -192,6 +193,7 @@ import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.SkeinTreeConnector
 import io.github.xinghe98.skein.ui.components.buildUniqueLazyKeys
 import io.github.xinghe98.skein.ui.components.harnessShortName
+import io.github.xinghe98.skein.ui.components.localizedHarnessShortLabel
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.shouldShowMascot
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
@@ -3201,14 +3203,12 @@ private fun localizedTransportLabel(mode: String): String = when (mode.trim().lo
 }
 
 @Composable
-private fun localizedHarnessGroupLabel(raw: String): String = when (raw.trim().lowercase()) {
-    ProtocolConstants.HARNESS_CODEX -> skeinString(SkeinStr.harness_codex)
-    ProtocolConstants.HARNESS_OMP -> skeinString(SkeinStr.harness_omp)
-    ProtocolConstants.HARNESS_OPENCODE -> skeinString(SkeinStr.harness_opencode)
-    ProtocolConstants.HARNESS_AGY, "antigravity" -> skeinString(SkeinStr.harness_agy)
-    ProtocolConstants.HARNESS_DROID, "factory" -> skeinString(SkeinStr.harness_droid)
-    "", "unknown" -> skeinString(SkeinStr.sidebar_harness_unknown)
-    else -> harnessShortName(raw)
+private fun localizedHarnessGroupLabel(raw: String): String {
+    val norm = HarnessRegistry.normalizeKind(raw)
+    if (norm.isEmpty() || norm == "unknown") {
+        return skeinString(SkeinStr.sidebar_harness_unknown)
+    }
+    return localizedHarnessShortLabel(norm)
 }
 
 @Composable

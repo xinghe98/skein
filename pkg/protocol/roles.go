@@ -120,15 +120,17 @@ func ValidateRoleName(raw string) error {
 	return nil
 }
 
-// IsStructuredHarness reports whether h is one of the 5 structured agent harnesses
+// IsStructuredHarness reports whether h is a registered structured agent harness
 // eligible for model role routing (excluding the raw PTY escape hatch).
 func IsStructuredHarness(h HarnessKind) bool {
-	switch HarnessKind(strings.ToLower(strings.TrimSpace(string(h)))) {
-	case HarnessCodex, HarnessOMP, HarnessOpenCode, HarnessAntigravity, HarnessDroid:
-		return true
-	default:
+	norm := HarnessKind(strings.ToLower(strings.TrimSpace(string(h))))
+	if norm == "" {
 		return false
 	}
+	harnessRegMu.RLock()
+	desc, ok := harnessReg[norm]
+	harnessRegMu.RUnlock()
+	return ok && desc.Structured
 }
 
 // IsValidRoleEffort reports whether raw is empty or one of Skein's canonical effort tiers.

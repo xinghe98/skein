@@ -20,58 +20,21 @@ type modelCatalogEntry struct {
 }
 
 func harnessMarkAndShortName(kind protocol.HarnessKind) (mark, shortName string) {
-	switch kind {
-	case protocol.HarnessCodex:
-		return "◈", "Codex"
-	case protocol.HarnessOMP:
-		return "◆", "OMP"
-	case protocol.HarnessOpenCode:
-		return "◎", "OpenCode"
-	case protocol.HarnessAntigravity:
-		return "✦", "Antigravity"
-	case protocol.HarnessDroid:
-		return "❖", "Droid"
-	default:
-		if kind != "" {
-			return "●", string(kind)
-		}
-		return "◈", "Codex"
+	if kind == "" {
+		return "●", protocol.HarnessShortLabel(protocol.HarnessCodex)
 	}
+	shortName = protocol.HarnessShortLabel(kind)
+	if shortName == "" {
+		shortName = protocol.HarnessDisplayName(kind)
+	}
+	if shortName == "" {
+		shortName = string(kind)
+	}
+	return "●", shortName
 }
 
 func (app *App) harnessCatalogForHost(hostID string) []protocol.HarnessInfo {
-	hs, hasHost := app.hostStateForID(hostID)
-	// Pure offline smoke mode (no pool attached and no host records): use demo fixtures.
-	if app.pool == nil && !hasHost && len(app.hosts) == 0 {
-		return seedOfflineSmokeHarnesses()
-	}
-
-	byKind := make(map[protocol.HarnessKind]protocol.HarnessInfo, len(structuredHarnesses))
-	if hasHost && len(hs.Harnesses) > 0 {
-		for _, hi := range hs.Harnesses {
-			if isStructuredHarness(hi.Kind) {
-				byKind[hi.Kind] = hi
-			}
-		}
-	}
-
-	out := make([]protocol.HarnessInfo, 0, len(structuredHarnesses))
-	for _, hk := range structuredHarnesses {
-		_, shortName := harnessMarkAndShortName(hk)
-		if hi, ok := byKind[hk]; ok {
-			if strings.TrimSpace(hi.DisplayName) == "" {
-				hi.DisplayName = shortName
-			}
-			out = append(out, hi)
-			continue
-		}
-		out = append(out, protocol.HarnessInfo{
-			Kind:        hk,
-			DisplayName: shortName,
-			Available:   false,
-		})
-	}
-	return out
+	return app.orderedStructuredHarnessesForHost(hostID)
 }
 
 func (app *App) refreshHostModelsAsync(hostID string, harness protocol.HarnessKind, force bool) {
@@ -199,10 +162,12 @@ func (app *App) resolveActiveModelInfo(th *threadItem) (protocol.HarnessInfo, pr
 		}
 	}
 	if !foundHI {
-		_, shortName := harnessMarkAndShortName(harness)
+		shortName := app.harnessShortLabel(hostID, harness)
 		activeHI = protocol.HarnessInfo{
 			Kind:        harness,
 			DisplayName: shortName,
+			ShortLabel:  shortName,
+			Brand:       app.harnessBrand(hostID, harness),
 			Available:   app.pool == nil,
 		}
 	}
@@ -434,7 +399,7 @@ func (app *App) finishModelPickerSelection(targetHarness protocol.HarnessKind, m
 }
 
 func (app *App) selectActiveThreadModel(targetHarness protocol.HarnessKind, modelID, effort string) {
-	if app.harnessSwitchInFlight || app.sessionCreateInFlight || !isStructuredHarness(targetHarness) {
+	if app.harnessSwitchInFlight || app.sessionCreateInFlight || !app.isKnownStructuredHarness(targetHarness) {
 		return
 	}
 	modelID = strings.TrimSpace(modelID)
@@ -716,7 +681,7 @@ func (app *App) filteredModelsForPickerTab(th *threadItem, catalog []protocol.Ha
 		tabLabel = m.ModelPickerStarred()
 		var startHits, subHits []modelCatalogEntry
 		for _, hi := range catalog {
-			_, shortName := harnessMarkAndShortName(hi.Kind)
+			shortName := harnessInfoShortLabel(hi)
 			for _, mod := range hi.Models {
 				if !app.isModelStarred(hi.Kind, mod.ID) {
 					continue
@@ -746,7 +711,7 @@ func (app *App) filteredModelsForPickerTab(th *threadItem, catalog []protocol.Ha
 		if hi.Kind != targetKind {
 			continue
 		}
-		_, shortName := harnessMarkAndShortName(hi.Kind)
+		shortName := harnessInfoShortLabel(hi)
 		tabLabel = shortName
 		tabAvailable = hi.Available
 		var startHits, subHits []modelCatalogEntry
@@ -805,12 +770,15 @@ func (app *App) renderModelPickerChipAndPopover(_ ThemeSpec, _ *threadItem, comp
 			starting := app.sessionCreateInFlight
 			disabled := running || syncing || app.harnessSwitchInFlight || starting
 
-			_, activeModel := app.resolveActiveModelInfo(curTh)
+			activeHI, activeModel := app.resolveActiveModelInfo(curTh)
 			curHarness := app.effectiveComposerHarness()
 			if curTh != nil && curTh.Harness != "" {
 				curHarness = curTh.Harness
 			}
-			_, harnessShort := harnessMarkAndShortName(curHarness)
+			harnessShort := harnessInfoShortLabel(activeHI)
+			if harnessShort == "" {
+				harnessShort = app.harnessShortLabel(app.effectiveComposerHostID(), curHarness)
+			}
 			displayName := strings.TrimSpace(activeModel.DisplayName)
 			if displayName == "" && curTh != nil {
 				displayName = strings.TrimSpace(curTh.ModelLabel)
@@ -845,6 +813,9 @@ func (app *App) renderModelPickerChipAndPopover(_ ThemeSpec, _ *threadItem, comp
 				tip = m.ComposerStartingSession(string(curHarness))
 			}
 			brand := protocol.ResolveModelBrand(activeModel.ID, activeModel.DisplayName, activeModel.Provider, curHarness)
+			if activeHI.Brand != "" && (brand == "" || brand == protocol.BrandOpenRouter) {
+				brand = activeHI.Brand
+			}
 			return chipSnap{
 				disabled:    disabled,
 				brand:       brand,
@@ -1045,13 +1016,15 @@ func (app *App) renderModelPickerCatalog() {
 			tabInfo = protocol.HarnessInfo{Available: true, CatalogStatus: "ready"}
 		} else {
 			targetKind := protocol.HarnessKind(activeTab)
-			_, shortName := harnessMarkAndShortName(targetKind)
-			tabLabel = shortName
+			tabLabel = app.harnessShortLabel(hostID, targetKind)
 			tabInfo = protocol.HarnessInfo{Kind: targetKind}
 			for _, hi := range catalog {
 				if hi.Kind == targetKind {
 					tabInfo = hi
 					tabAvailable = hi.Available
+					if lbl := harnessInfoShortLabel(hi); lbl != "" {
+						tabLabel = lbl
+					}
 					break
 				}
 			}
@@ -1103,11 +1076,11 @@ func (app *App) renderModelPickerCatalog() {
 			style.Gap(Space1),
 		).
 		Children(func() {
-			// 1. Horizontal Provider Tab Bar (Starred + Codex / OMP / OpenCode / Antigravity / Droid)
+			// 1. Horizontal Provider Tab Bar (Starred + dynamically discovered structured harnesses)
 			ui.Column().Style(style.Width(style.Fill), style.Gap(0)).Children(func() {
 				ui.Row().Key("model-picker-tabs").
 					Role(ui.RoleTabList).
-					Style(style.Width(style.Fill), style.Padding(0, SpaceHair, 0, SpaceHair), style.Justify(style.SpaceBetween), style.Gap(Space1), style.Align(style.End)).
+					Style(style.Width(style.Fill), style.Padding(0, SpaceHair, 0, SpaceHair), style.Justify(style.SpaceBetween), style.Gap(Space1), style.Align(style.End), style.Wrap(true)).
 					Children(func() {
 						// Starred tab
 						starActiveFn := func() bool {
@@ -1175,100 +1148,121 @@ func (app *App) renderModelPickerCatalog() {
 							)
 						})
 
-						for _, hk := range structuredHarnesses {
-							hk := hk
-							tabID := string(hk)
-							_, shortName := harnessMarkAndShortName(hk)
-							isActiveFn := func() bool {
-								_, _, activeTab, _, _, _, _, _ := readTabState()
-								return activeTab == tabID
+						ui.DynamicOn(func() string {
+							_, _, _, catalog, _, _, _, _ := readTabState()
+							var b strings.Builder
+							for _, hi := range catalog {
+								b.WriteString(string(hi.Kind))
+								b.WriteByte(':')
+								b.WriteString(harnessInfoShortLabel(hi))
+								b.WriteByte(':')
+								b.WriteString(string(harnessInfoBrand(hi)))
+								b.WriteByte('|')
 							}
-							isInUseFn := func() bool {
-								_, curHarness, _, _, _, _, _, _ := readTabState()
-								return hk == curHarness
+							return b.String()
+						}, func(_ string) {
+							hostID := app.effectiveComposerHostID()
+							if curTh := app.activeThread(); curTh != nil && curTh.HostID != "" {
+								hostID = curTh.HostID
 							}
-							isAvailableFn := func() bool {
-								_, _, _, catalog, _, _, _, _ := readTabState()
-								for _, hi := range catalog {
-									if hi.Kind == hk {
-										return hi.Available
-									}
+							catalog := app.harnessCatalogForHost(hostID)
+							for _, hi := range catalog {
+								hi := hi
+								hk := hi.Kind
+								tabID := string(hk)
+								shortName := harnessInfoShortLabel(hi)
+								brand := harnessInfoBrand(hi)
+								isActiveFn := func() bool {
+									_, _, activeTab, _, _, _, _, _ := readTabState()
+									return activeTab == tabID
 								}
-								return false
-							}
-
-							tab := ui.Column().Key("model-tab-"+tabID).
-								Group().
-								Role(ui.RoleTab).
-								Label(shortName).
-								Tooltip(shortName).
-								Checked(isActiveFn).
-								Focusable().
-								Style(
-									style.NoShrink(true),
-									style.MinWidth(36),
-									style.Align(style.Center),
-									style.Padding(tabPadFn),
-									style.Gap(Space1),
-									style.Cursor(style.CursorPointer),
-									transitionInteractiveColors().attr(),
-									style.Hover(style.Background(style.Palette.SurfaceHover), style.Radius(RadiusSM)),
-									style.Pressed(style.Background(style.Palette.SurfaceHover), style.Radius(RadiusSM)),
-								)
-							tab.OnClick(func() {
-								app.modelPickerTab = tabID
-								querySig.Set("")
-								app.notifyOverlay()
-							})
-							tab.Children(func() {
-								ui.Row().Style(style.Height(22), style.Align(style.Center), style.Gap(Space1)).Children(func() {
-									renderBrandLogo(protocol.ResolveHarnessBrand(hk), 16).
-										Style(
-											style.TextColor(func() style.Color {
-												if isActiveFn() {
-													return style.Palette.Text
-												}
-												return style.Palette.TextMuted
-											}),
-											style.GroupHover(style.TextColor(style.Palette.Text)),
-											style.Opacity(func() float32 {
-												if !isAvailableFn() && !isActiveFn() {
-													return 0.42
-												}
-												return 1
-											}),
-										)
-									// "In use" dot: the session's current harness. The underline
-									// below means "browsing"; both may show at once (signoff 1B).
-									ui.Show(isInUseFn, func() {
-										ui.Box().Key("model-tab-inuse-"+tabID).
-											Label(func() string {
-												app.overlayRev.Get()
-												return app.msgs().ModelPickerInUseDot()
-											}).
-											Style(
-												style.Width(4),
-												style.Height(4),
-												style.NoShrink(true),
-												style.Radius(RadiusPill),
-												style.Background(style.Palette.Accent),
-											)
-									})
-								})
-								ui.Box().Style(
-									style.AlignSelf(style.Stretch),
-									style.Height(2),
-									style.Radius(RadiusPill),
-									style.Background(func() style.Color {
-										app.themeRev.Get()
-										if isActiveFn() {
-											return style.Palette.Accent
+								isInUseFn := func() bool {
+									_, curHarness, _, _, _, _, _, _ := readTabState()
+									return hk == curHarness
+								}
+								isAvailableFn := func() bool {
+									_, _, _, curCatalog, _, _, _, _ := readTabState()
+									for _, curHI := range curCatalog {
+										if curHI.Kind == hk {
+											return curHI.Available
 										}
-										return app.currentTheme().Transparent
-									}),
-								)
-							})
-						}
+									}
+									return false
+								}
+
+								tab := ui.Column().Key("model-tab-"+tabID).
+									Group().
+									Role(ui.RoleTab).
+									Label(shortName).
+									Tooltip(shortName).
+									Checked(isActiveFn).
+									Focusable().
+									Style(
+										style.NoShrink(true),
+										style.MinWidth(36),
+										style.Align(style.Center),
+										style.Padding(tabPadFn),
+										style.Gap(Space1),
+										style.Cursor(style.CursorPointer),
+										transitionInteractiveColors().attr(),
+										style.Hover(style.Background(style.Palette.SurfaceHover), style.Radius(RadiusSM)),
+										style.Pressed(style.Background(style.Palette.SurfaceHover), style.Radius(RadiusSM)),
+									)
+								tab.OnClick(func() {
+									app.modelPickerTab = tabID
+									querySig.Set("")
+									app.notifyOverlay()
+								})
+								tab.Children(func() {
+									ui.Row().Style(style.Height(22), style.Align(style.Center), style.Gap(Space1)).Children(func() {
+										renderHarnessBrandBadge(brand, shortName, hk, 16).
+											Style(
+												style.TextColor(func() style.Color {
+													if isActiveFn() {
+														return style.Palette.Text
+													}
+													return style.Palette.TextMuted
+												}),
+												style.GroupHover(style.TextColor(style.Palette.Text)),
+												style.Opacity(func() float32 {
+													if !isAvailableFn() && !isActiveFn() {
+														return 0.42
+													}
+													return 1
+												}),
+											)
+										// "In use" dot: the session's current harness. The underline
+										// below means "browsing"; both may show at once (signoff 1B).
+										ui.Show(isInUseFn, func() {
+											ui.Box().Key("model-tab-inuse-"+tabID).
+												Label(func() string {
+													app.overlayRev.Get()
+													return app.msgs().ModelPickerInUseDot()
+												}).
+												Style(
+													style.Width(4),
+													style.Height(4),
+													style.NoShrink(true),
+													style.Radius(RadiusPill),
+													style.Background(style.Palette.Accent),
+												)
+										})
+									})
+									ui.Box().Style(
+										style.AlignSelf(style.Stretch),
+										style.Height(2),
+										style.Radius(RadiusPill),
+										style.Background(func() style.Color {
+											app.themeRev.Get()
+											if isActiveFn() {
+												return style.Palette.Accent
+											}
+											return app.currentTheme().Transparent
+										}),
+									)
+								})
+							}
+						})
 					})
 
 				ui.Box().Style(

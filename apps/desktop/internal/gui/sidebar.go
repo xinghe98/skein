@@ -4417,7 +4417,7 @@ func (app *App) renderProjectNewDraftRow(
 			entry := app.projectNewDrafts[projID]
 			isActive := app.draftProjectMode && activeID == "" && app.currentDraftProjectID() == projID
 			harness := entry.Harness
-			if !isStructuredHarness(harness) {
+			if !app.isKnownStructuredHarness(harness) {
 				harness = app.resolveNewThreadHarness(pg.HostID)
 			}
 			branch := strings.TrimSpace(entry.WorktreeBranch)

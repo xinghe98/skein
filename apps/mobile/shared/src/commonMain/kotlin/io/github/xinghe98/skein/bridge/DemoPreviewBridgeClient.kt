@@ -23,6 +23,8 @@ import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
 import io.github.xinghe98.skein.protocol.FileLocation
 import io.github.xinghe98.skein.protocol.FileOverlap
 import io.github.xinghe98.skein.protocol.HarnessInfo
+import io.github.xinghe98.skein.protocol.HarnessUpgradeResult
+import io.github.xinghe98.skein.protocol.HarnessUpgradeState
 import io.github.xinghe98.skein.protocol.HostInfo
 import io.github.xinghe98.skein.protocol.HostState
 import io.github.xinghe98.skein.protocol.InlineAnnotation
@@ -181,6 +183,10 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         put("host-lab-gpu-01", defaultDemoRoleConfigs())
         put("host-devbox", defaultDemoRoleConfigs())
     }
+    private val demoHarnessUpgradesByHost = LinkedHashMap<String, MutableMap<String, HarnessUpgradeState>>().apply {
+        put("host-lab-gpu-01", defaultDemoHarnessUpgrades().associateByTo(LinkedHashMap()) { it.kind })
+        put("host-devbox", defaultDemoHarnessUpgrades().associateByTo(LinkedHashMap()) { it.kind })
+    }
     private val demoPairedClients = LinkedHashMap<String, MutableList<PairedClient>>().apply {
         this["host-devbox"] = mutableListOf(
             PairedClient(
@@ -263,6 +269,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             syncLocalSeq = initialSeq,
             syncTargetSeq = initialSeq,
             harnesses = defaultDemoHarnesses(),
+            harnessUpgrades = defaultDemoHarnessUpgrades(),
         )
         _state.update { cur ->
             val filtered = cur.snapshot.hosts.filterNot { it.host.id == resolvedId }
@@ -1120,6 +1127,192 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             cur.copy(snapshot = cur.snapshot.copy(hosts = nextHosts))
         }
         resolved
+    }
+
+    override suspend fun getHarnessUpgradeStatus(
+        hostId: String,
+        harness: String,
+    ): Result<HarnessUpgradeResult> = runCatching {
+        val targetHost = _state.value.snapshot.hosts.firstOrNull { it.host.id == hostId }
+            ?: _state.value.snapshot.hosts.firstOrNull()
+            ?: error("Unknown demo host $hostId")
+        val now = currentIsoTimestamp()
+        val normHarness = harness.trim().lowercase()
+        val states = stateLock.withLock {
+            val map = demoHarnessUpgradesByHost.getOrPut(targetHost.host.id) {
+                defaultDemoHarnessUpgrades().associateByTo(LinkedHashMap()) { it.kind }
+            }
+            if (normHarness.isEmpty()) map.values.toList() else listOfNotNull(map[normHarness])
+        }
+        val allStates = stateLock.withLock {
+            demoHarnessUpgradesByHost[targetHost.host.id]?.values?.toList().orEmpty()
+        }
+        _state.update { cur ->
+            val nextHosts = cur.snapshot.hosts.map { hs ->
+                if (hs.host.id == targetHost.host.id) hs.copy(harnessUpgrades = allStates) else hs
+            }
+            cur.copy(snapshot = cur.snapshot.copy(hosts = nextHosts))
+        }
+        HarnessUpgradeResult(hostId = targetHost.host.id, states = states, updatedAt = now)
+    }
+
+    override suspend fun checkHarnessUpdates(
+        hostId: String,
+        harness: String,
+        force: Boolean,
+    ): Result<HarnessUpgradeResult> = runCatching {
+        val targetHost = _state.value.snapshot.hosts.firstOrNull { it.host.id == hostId }
+            ?: _state.value.snapshot.hosts.firstOrNull()
+            ?: error("Unknown demo host $hostId")
+        val now = currentIsoTimestamp()
+        val normHarness = harness.trim().lowercase()
+        val allStates = stateLock.withLock {
+            val map = demoHarnessUpgradesByHost.getOrPut(targetHost.host.id) {
+                defaultDemoHarnessUpgrades().associateByTo(LinkedHashMap()) { it.kind }
+            }
+            val kinds = if (normHarness.isEmpty()) map.keys.toList() else listOf(normHarness)
+            kinds.forEach { k ->
+                val cur = map[k] ?: return@forEach
+                map[k] = if (cur.supportsCheck) {
+                    val hasNewer = cur.latestVersion.isNotBlank() && cur.latestVersion != cur.currentVersion
+                    cur.copy(
+                        phase = ProtocolConstants.HARNESS_UPGRADE_PHASE_IDLE,
+                        checkStatus = if (hasNewer) {
+                            ProtocolConstants.HARNESS_CHECK_UPDATE_AVAILABLE
+                        } else {
+                            ProtocolConstants.HARNESS_CHECK_UP_TO_DATE
+                        },
+                        checkedAt = now,
+                        updatedAt = now,
+                    )
+                } else {
+                    cur.copy(
+                        checkStatus = ProtocolConstants.HARNESS_CHECK_UNSUPPORTED,
+                        checkedAt = now,
+                        updatedAt = now,
+                    )
+                }
+            }
+            map.values.toList()
+        }
+        _state.update { cur ->
+            val nextHosts = cur.snapshot.hosts.map { hs ->
+                if (hs.host.id == targetHost.host.id) hs.copy(harnessUpgrades = allStates) else hs
+            }
+            cur.copy(snapshot = cur.snapshot.copy(hosts = nextHosts))
+        }
+        val filtered = if (normHarness.isEmpty()) allStates else allStates.filter { it.kind == normHarness }
+        HarnessUpgradeResult(hostId = targetHost.host.id, states = filtered, updatedAt = now)
+    }
+
+    override suspend fun upgradeHarness(
+        hostId: String,
+        harness: String,
+        force: Boolean,
+    ): Result<HarnessUpgradeResult> = runCatching {
+        val targetHost = _state.value.snapshot.hosts.firstOrNull { it.host.id == hostId }
+            ?: _state.value.snapshot.hosts.firstOrNull()
+            ?: error("Unknown demo host $hostId")
+        val now = currentIsoTimestamp()
+        val normHarness = harness.trim().lowercase()
+        val allStates = stateLock.withLock {
+            val map = demoHarnessUpgradesByHost.getOrPut(targetHost.host.id) {
+                defaultDemoHarnessUpgrades().associateByTo(LinkedHashMap()) { it.kind }
+            }
+            val kinds = if (normHarness.isEmpty()) map.keys.toList() else listOf(normHarness)
+            for (k in kinds) {
+                val cur = map[k] ?: continue
+                if (normHarness.isNotEmpty() && !cur.supportsUpgrade) {
+                    throw IllegalStateException(
+                        "${ProtocolConstants.ERR_HARNESS_UPGRADE_UNSUPPORTED}: harness \"$k\" does not support automated upgrade",
+                    )
+                }
+                if (cur.supportsUpgrade && cur.activeSessions > 0 && !force) {
+                    throw IllegalStateException(
+                        "${ProtocolConstants.ERR_HARNESS_UPGRADE_BUSY_SESSIONS}: harness \"$k\" has ${cur.activeSessions} active session(s); confirm force upgrade to continue",
+                    )
+                }
+            }
+            kinds.forEach { k ->
+                val cur = map[k] ?: return@forEach
+                if (!cur.supportsUpgrade) return@forEach
+                val targetVersion = cur.latestVersion.ifBlank { cur.currentVersion }
+                val alreadyLatest = cur.currentVersion == targetVersion
+                map[k] = cur.copy(
+                    phase = if (alreadyLatest) {
+                        ProtocolConstants.HARNESS_UPGRADE_PHASE_UP_TO_DATE
+                    } else {
+                        ProtocolConstants.HARNESS_UPGRADE_PHASE_SUCCEEDED
+                    },
+                    checkStatus = ProtocolConstants.HARNESS_CHECK_UP_TO_DATE,
+                    previousVersion = cur.currentVersion,
+                    currentVersion = targetVersion,
+                    latestVersion = targetVersion,
+                    outputTail = "$ ${cur.commandPreview}\nResolved $k@$targetVersion\nCompleted cleanly.",
+                    errorCode = "",
+                    errorMessage = "",
+                    startedAt = now,
+                    finishedAt = now,
+                    updatedAt = now,
+                )
+            }
+            map.values.toList()
+        }
+        val verByKind = allStates.associate { it.kind to it.currentVersion }
+        _state.update { cur ->
+            val nextHosts = cur.snapshot.hosts.map { hs ->
+                if (hs.host.id == targetHost.host.id) {
+                    hs.copy(
+                        harnesses = hs.harnesses.map { h ->
+                            val nextVer = verByKind[h.kind].orEmpty()
+                            if (nextVer.isNotBlank()) h.copy(version = nextVer) else h
+                        },
+                        harnessUpgrades = allStates,
+                    )
+                } else {
+                    hs
+                }
+            }
+            cur.copy(snapshot = cur.snapshot.copy(hosts = nextHosts))
+        }
+        val filtered = if (normHarness.isEmpty()) allStates else allStates.filter { it.kind == normHarness }
+        HarnessUpgradeResult(hostId = targetHost.host.id, states = filtered, updatedAt = now)
+    }
+
+    override suspend fun cancelHarnessUpgrade(
+        hostId: String,
+        harness: String,
+    ): Result<HarnessUpgradeResult> = runCatching {
+        val targetHost = _state.value.snapshot.hosts.firstOrNull { it.host.id == hostId }
+            ?: _state.value.snapshot.hosts.firstOrNull()
+            ?: error("Unknown demo host $hostId")
+        val now = currentIsoTimestamp()
+        val normHarness = harness.trim().lowercase()
+        val allStates = stateLock.withLock {
+            val map = demoHarnessUpgradesByHost.getOrPut(targetHost.host.id) {
+                defaultDemoHarnessUpgrades().associateByTo(LinkedHashMap()) { it.kind }
+            }
+            val kinds = if (normHarness.isEmpty()) map.keys.toList() else listOf(normHarness)
+            kinds.forEach { k ->
+                val cur = map[k] ?: return@forEach
+                if (cur.isActive) {
+                    map[k] = cur.copy(
+                        phase = ProtocolConstants.HARNESS_UPGRADE_PHASE_CANCELLED,
+                        finishedAt = now,
+                        updatedAt = now,
+                    )
+                }
+            }
+            map.values.toList()
+        }
+        _state.update { cur ->
+            val nextHosts = cur.snapshot.hosts.map { hs ->
+                if (hs.host.id == targetHost.host.id) hs.copy(harnessUpgrades = allStates) else hs
+            }
+            cur.copy(snapshot = cur.snapshot.copy(hosts = nextHosts))
+        }
+        val filtered = if (normHarness.isEmpty()) allStates else allStates.filter { it.kind == normHarness }
+        HarnessUpgradeResult(hostId = targetHost.host.id, states = filtered, updatedAt = now)
     }
 
     override suspend fun submitAnnotationsJSON(
@@ -3601,6 +3794,72 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             )
         }
 
+        private fun defaultDemoHarnessUpgrades(): List<HarnessUpgradeState> = listOf(
+            HarnessUpgradeState(
+                kind = ProtocolConstants.HARNESS_OPENCODE,
+                phase = ProtocolConstants.HARNESS_UPGRADE_PHASE_IDLE,
+                checkStatus = ProtocolConstants.HARNESS_CHECK_UPDATE_AVAILABLE,
+                supportsCheck = true,
+                supportsUpgrade = true,
+                method = "builtin",
+                commandPreview = "opencode upgrade",
+                currentVersion = "0.3.12",
+                latestVersion = "0.3.15",
+                activeSessions = 1,
+                checkedAt = "2026-12-03T03:40:00Z",
+                updatedAt = "2026-12-03T03:40:00Z",
+            ),
+            HarnessUpgradeState(
+                kind = ProtocolConstants.HARNESS_AGY,
+                phase = ProtocolConstants.HARNESS_UPGRADE_PHASE_UNSUPPORTED,
+                checkStatus = ProtocolConstants.HARNESS_CHECK_UNSUPPORTED,
+                supportsCheck = false,
+                supportsUpgrade = false,
+                method = "external",
+                currentVersion = "2.1.0",
+                updatedAt = "2026-12-03T03:40:00Z",
+            ),
+            HarnessUpgradeState(
+                kind = ProtocolConstants.HARNESS_DROID,
+                phase = ProtocolConstants.HARNESS_UPGRADE_PHASE_IDLE,
+                checkStatus = ProtocolConstants.HARNESS_CHECK_UP_TO_DATE,
+                supportsCheck = true,
+                supportsUpgrade = true,
+                method = "npm",
+                commandPreview = "npm install -g @factory/cli@latest",
+                currentVersion = "1.17.2",
+                latestVersion = "1.17.2",
+                checkedAt = "2026-12-03T03:40:00Z",
+                updatedAt = "2026-12-03T03:40:00Z",
+            ),
+            HarnessUpgradeState(
+                kind = ProtocolConstants.HARNESS_CODEX,
+                phase = ProtocolConstants.HARNESS_UPGRADE_PHASE_IDLE,
+                checkStatus = ProtocolConstants.HARNESS_CHECK_UPDATE_AVAILABLE,
+                supportsCheck = true,
+                supportsUpgrade = true,
+                method = "npm",
+                commandPreview = "npm install -g @openai/codex@latest",
+                currentVersion = "0.24.0",
+                latestVersion = "0.25.0",
+                checkedAt = "2026-12-03T03:40:00Z",
+                updatedAt = "2026-12-03T03:40:00Z",
+            ),
+            HarnessUpgradeState(
+                kind = ProtocolConstants.HARNESS_OMP,
+                phase = ProtocolConstants.HARNESS_UPGRADE_PHASE_IDLE,
+                checkStatus = ProtocolConstants.HARNESS_CHECK_UP_TO_DATE,
+                supportsCheck = true,
+                supportsUpgrade = true,
+                method = "bun",
+                commandPreview = "bun install -g @oh-my-pi/pi-coding-agent@latest",
+                currentVersion = "19.2.0",
+                latestVersion = "19.2.0",
+                checkedAt = "2026-12-03T03:40:00Z",
+                updatedAt = "2026-12-03T03:40:00Z",
+            ),
+        )
+
         private fun defaultDemoCommands(): List<SlashCommand> = listOf(
             SlashCommand("plan", "Draft a structured plan before editing files", "[goal]", "builtin"),
             SlashCommand("review", "Review changed hunks and flag risk boundaries", "[path]", "skill"),
@@ -3685,6 +3944,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             )
 
             val demoHarnesses = defaultDemoHarnesses()
+            val demoHarnessUpgrades = defaultDemoHarnessUpgrades()
             val demoRoles = ModelRoleRules.resolveRoles(defaultDemoRoleConfigs(), demoHarnesses)
             val initialQuotaNowMs = currentEpochMillis()
             val hostStates = listOf(
@@ -3695,6 +3955,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                     syncLocalSeq = 148L,
                     syncTargetSeq = 148L,
                     harnesses = demoHarnesses,
+                    harnessUpgrades = demoHarnessUpgrades,
                     roles = demoRoles,
                     usageQuotas = buildDemoHostQuotas(labHost.id, labHost.name, initialQuotaNowMs),
                 ),
@@ -3705,6 +3966,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                     syncLocalSeq = 104L,
                     syncTargetSeq = 104L,
                     harnesses = demoHarnesses,
+                    harnessUpgrades = demoHarnessUpgrades,
                     roles = demoRoles,
                     usageQuotas = buildDemoHostQuotas(devboxHost.id, devboxHost.name, initialQuotaNowMs),
                 ),

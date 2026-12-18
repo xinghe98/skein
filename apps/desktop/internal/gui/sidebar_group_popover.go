@@ -732,13 +732,7 @@ func (app *App) buildHarnessGroups(threads []*threadItem, sortOrder client.Sideb
 		byKind[kind] = append(byKind[kind], th)
 	}
 
-	canonical := []protocol.HarnessKind{
-		protocol.HarnessCodex,
-		protocol.HarnessOMP,
-		protocol.HarnessOpenCode,
-		protocol.HarnessAntigravity,
-		protocol.HarnessDroid,
-	}
+	canonical := protocol.CanonicalStructuredHarnesses()
 	seen := make(map[protocol.HarnessKind]bool, len(canonical))
 	groups := make([]sidebarThreadGroup, 0, len(byKind)+1)
 	if pinnedGrp != nil {
@@ -752,12 +746,15 @@ func (app *App) buildHarnessGroups(threads []*threadItem, sortOrder client.Sideb
 		}
 		sortThreadsByOrder(items, sortOrder)
 		items = orderThreadsWithChildren(items)
-		mark, shortName := harnessMarkAndShortName(kind)
+		shortName := app.harnessShortLabel("", kind)
+		if shortName == "" {
+			shortName = string(kind)
+		}
 		groups = append(groups, sidebarThreadGroup{
 			Key:            string(kind),
 			CollapseKey:    "harness:" + string(kind),
 			Title:          shortName,
-			Badge:          mark,
+			Badge:          "●",
 			BadgeIsHarness: true,
 			Threads:        items,
 		})
@@ -775,6 +772,10 @@ func (app *App) buildHarnessGroups(threads []*threadItem, sortOrder client.Sideb
 		}
 	}
 	sort.Slice(extras, func(i, j int) bool {
+		oi, oj := app.harnessOrder("", extras[i]), app.harnessOrder("", extras[j])
+		if oi != oj {
+			return oi < oj
+		}
 		return string(extras[i]) < string(extras[j])
 	})
 	for _, kind := range extras {
@@ -927,7 +928,8 @@ func (app *App) renderSidebarCollapsibleGroupByKey(
 				if harnessKey == "" {
 					return
 				}
-				renderBrandLogo(protocol.ResolveHarnessBrand(protocol.HarnessKind(harnessKey)), 13).
+				hk := protocol.HarnessKind(harnessKey)
+				renderHarnessBrandBadge(app.harnessBrand("", hk), app.harnessShortLabel("", hk), hk, 13).
 					Style(
 						s.TextColor(s.Palette.TextMuted),
 						s.GroupHover(s.TextColor(s.Palette.Text)),

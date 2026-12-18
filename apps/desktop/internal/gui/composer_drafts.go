@@ -316,7 +316,7 @@ func (app *App) loadComposerDraftForCurrentContext() {
 		projID := app.currentDraftProjectID()
 		if projID != "" {
 			if entry, ok := app.projectNewDrafts[projID]; ok && client.HasComposerDraftContent(entry.Text, entry.Attachments) {
-				if isStructuredHarness(entry.Harness) {
+				if app.isKnownStructuredHarness(entry.Harness) {
 					app.preferredHarness = entry.Harness
 				}
 				if strings.TrimSpace(entry.Model) != "" {

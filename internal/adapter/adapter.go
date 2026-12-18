@@ -265,6 +265,72 @@ type Driver interface {
 	StartSession(ctx context.Context, cfg SessionConfig) (SessionHandle, error)
 }
 
+// HarnessUpgradePlan describes how a harness checks for updates and executes an in-place upgrade.
+type HarnessUpgradePlan struct {
+	SupportsCheck   bool
+	SupportsUpgrade bool
+	Method          string // "native" | "npm" | "pnpm" | "bun" | "brew" | "scoop" | "custom"
+	CommandPreview  string
+	// Upgrade command specification (executed directly without a shell).
+	UpgradeBinary string
+	UpgradeArgs   []string
+	UpgradeEnv    map[string]string
+	StripEnvKeys  []string
+}
+
+// HarnessUpdateCheckResult reports the result of checking whether a newer harness version exists.
+type HarnessUpdateCheckResult struct {
+	Status        string // protocol.HarnessUpdateCheck*
+	LatestVersion string
+	Message       string
+	OutputTail    string
+}
+
+// HarnessUpgrader is an optional extension implemented by Drivers that support
+// inspecting upgrade plans, checking for newer versions, and executing upgrades.
+type HarnessUpgrader interface {
+	ResolveUpgradePlan(ctx context.Context, customCommand []string) (HarnessUpgradePlan, error)
+	CheckForUpdate(ctx context.Context, currentVersion string, customCommand []string) (HarnessUpdateCheckResult, error)
+}
+
+// AntigravityUpdateArgs returns the canonical CLI arguments for updating the Antigravity CLI.
+// It NEVER invokes print mode (`-p` / `--print`).
+func AntigravityUpdateArgs() []string {
+	return []string{"update"}
+}
+
+// ValidateAntigravityUpdateArgs enforces that Antigravity upgrade invocations never pass
+// `-p`, `--print`, or `--prompt`, and when using default mode invoke `update`.
+func ValidateAntigravityUpdateArgs(args []string, allowCustom bool) error {
+	for _, raw := range args {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "-p" ||
+			trimmed == "--print" ||
+			trimmed == "--prompt" ||
+			strings.HasPrefix(trimmed, "-p=") ||
+			strings.HasPrefix(trimmed, "--print=") ||
+			strings.HasPrefix(trimmed, "--prompt=") {
+			return protocol.NewRPCError(
+				protocol.CodePolicyViolation,
+				protocol.ErrAntigravityPrintBlocked,
+				"antigravity compliance violation: -p/--print/--prompt is strictly forbidden",
+				map[string]any{"arg": trimmed},
+			)
+		}
+	}
+	if !allowCustom {
+		if len(args) != 1 || strings.TrimSpace(args[0]) != "update" {
+			return protocol.NewRPCError(
+				protocol.CodePolicyViolation,
+				protocol.ErrInvalidParams,
+				"antigravity upgrade must use exact args `update`",
+				map[string]any{"args": args},
+			)
+		}
+	}
+	return nil
+}
+
 // AntigravityACPArgs returns the canonical, compliance-verified CLI arguments
 // for starting Antigravity in ACP stdio mode with telemetry disabled.
 func AntigravityACPArgs() []string {

@@ -672,6 +672,7 @@ func (o *Orchestrator) probeDrivers(ctx context.Context, drivers []adapter.Drive
 			if err != nil {
 				info.Available = false
 			}
+			enrichHarnessDescriptorMeta(&info, d)
 			o.setLastProbed(info)
 			results[idx] = cloneHarnessInfo(info)
 		}(i, drv)
@@ -717,6 +718,7 @@ func (o *Orchestrator) ProbeAll(ctx context.Context) []protocol.HarnessInfo {
 			if err != nil {
 				info.Available = false
 			}
+			enrichHarnessDescriptorMeta(&info, d)
 			o.setLastProbed(info)
 
 			if disc, isDisc := d.(adapter.ModelDiscoverer); isDisc {
@@ -1173,20 +1175,68 @@ func (o *Orchestrator) onCatalogUpdated(_ protocol.HarnessKind) {
 }
 
 func quotaHarnessRank(kind protocol.HarnessKind) int {
-	switch kind {
-	case protocol.HarnessCodex:
-		return 0
-	case protocol.HarnessAntigravity:
-		return 1
-	case protocol.HarnessOMP:
-		return 2
-	case protocol.HarnessDroid:
-		return 3
-	case protocol.HarnessOpenCode:
-		return 4
-	default:
-		return 5
+	return protocol.HarnessQuotaOrder(kind)
+}
+
+func enrichHarnessDescriptorMeta(info *protocol.HarnessInfo, d adapter.Driver) {
+	if info == nil {
+		return
 	}
+	if desc, ok := protocol.LookupHarnessDescriptor(info.Kind); ok {
+		if strings.TrimSpace(info.DisplayName) == "" {
+			info.DisplayName = desc.DisplayName
+		}
+		if strings.TrimSpace(info.ShortLabel) == "" {
+			info.ShortLabel = desc.ShortLabel
+		}
+		if info.Brand == "" {
+			info.Brand = desc.Brand
+		}
+		if info.Order == 0 {
+			info.Order = desc.Order
+		}
+	} else {
+		if strings.TrimSpace(info.DisplayName) == "" {
+			info.DisplayName = string(info.Kind)
+		}
+		if strings.TrimSpace(info.ShortLabel) == "" {
+			info.ShortLabel = info.DisplayName
+		}
+	}
+	if d != nil {
+		if _, ok := d.(adapter.QuotaFetcher); ok {
+			info.SupportsQuotas = true
+		}
+		if upg, ok := d.(adapter.HarnessUpgrader); ok {
+			info.SupportsUpgrade = true
+			if plan, err := upg.ResolveUpgradePlan(context.Background(), nil); err == nil {
+				info.SupportsUpgrade = plan.SupportsUpgrade
+				info.SupportsUpgradeCheck = plan.SupportsCheck
+			}
+		}
+	}
+}
+
+// StructuredHarnessKinds returns all registered structured harness kinds (merged with
+// protocol.CanonicalStructuredHarnesses) in stable canonical order.
+func (o *Orchestrator) StructuredHarnessKinds() []protocol.HarnessKind {
+	seen := map[protocol.HarnessKind]struct{}{}
+	var out []protocol.HarnessKind
+	for _, k := range protocol.CanonicalStructuredHarnesses() {
+		seen[k] = struct{}{}
+		out = append(out, k)
+	}
+	for _, drv := range o.orderedDrivers() {
+		k := drv.Kind()
+		if k == "" || k == protocol.HarnessPTY {
+			continue
+		}
+		if _, exists := seen[k]; !exists {
+			seen[k] = struct{}{}
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 func (o *Orchestrator) orderedQuotaDrivers(filter protocol.HarnessKind) []adapter.Driver {
@@ -6230,6 +6280,40 @@ func (o *Orchestrator) lookupDriver(kind protocol.HarnessKind) (adapter.Driver, 
 	d, ok := o.drivers[kind]
 	o.driversMu.RUnlock()
 	return d, ok
+}
+
+// DriverForHarness returns the registered adapter.Driver for kind, if present.
+func (o *Orchestrator) DriverForHarness(kind protocol.HarnessKind) (adapter.Driver, bool) {
+	return o.lookupDriver(kind)
+}
+
+// ActiveSessionCountForHarness returns the number of live (in-memory attached) sessions
+// currently using the specified harness kind.
+func (o *Orchestrator) ActiveSessionCountForHarness(kind protocol.HarnessKind) int {
+	o.liveMu.RLock()
+	defer o.liveMu.RUnlock()
+	count := 0
+	for _, ls := range o.live {
+		if ls != nil && ls.harness == kind {
+			count++
+		}
+	}
+	return count
+}
+
+// ProbeSingleHarness forces a fresh Probe() of one registered harness driver and updates
+// Orchestrator's lastProbed cache so newly upgraded binaries report their updated version.
+func (o *Orchestrator) ProbeSingleHarness(ctx context.Context, kind protocol.HarnessKind) (protocol.HarnessInfo, bool) {
+	drv, ok := o.lookupDriver(kind)
+	if !ok {
+		return protocol.HarnessInfo{}, false
+	}
+	probed := o.probeDrivers(ctx, []adapter.Driver{drv})
+	if len(probed) == 0 {
+		return protocol.HarnessInfo{}, false
+	}
+	o.setLastProbed(probed[0])
+	return probed[0], true
 }
 
 func (o *Orchestrator) getLiveSession(sessionID string) (*liveSession, bool) {

@@ -221,20 +221,10 @@ func EffectiveLastTurnHarness(sess protocol.Session) protocol.HarnessKind {
 	return protocol.HarnessKind(strings.TrimSpace(string(sess.Harness)))
 }
 
-// CanonicalHarnessKind normalizes harness aliases ("antigravity" -> "agy",
-// "factory" -> "droid") for consistent cross-platform deduplication.
+// CanonicalHarnessKind normalizes harness aliases via protocol.NormalizeHarnessKind
+// (e.g. "antigravity" -> "agy", "factory" -> "droid") for consistent cross-platform deduplication.
 func CanonicalHarnessKind(raw protocol.HarnessKind) protocol.HarnessKind {
-	s := strings.ToLower(strings.TrimSpace(string(raw)))
-	switch s {
-	case "":
-		return ""
-	case "antigravity":
-		return protocol.HarnessAntigravity
-	case "factory":
-		return protocol.HarnessDroid
-	default:
-		return protocol.HarnessKind(s)
-	}
+	return protocol.NormalizeHarnessKind(string(raw))
 }
 
 // MergeUsedHarnesses returns a deduplicated slice of canonical harnesses
@@ -590,13 +580,7 @@ func groupSessionsByHarness(sessions []protocol.Session) []SidebarGroup {
 		byHarness[h] = append(byHarness[h], sess)
 	}
 
-	canonicalOrder := []protocol.HarnessKind{
-		protocol.HarnessCodex,
-		protocol.HarnessOMP,
-		protocol.HarnessOpenCode,
-		protocol.HarnessAntigravity,
-		protocol.HarnessDroid,
-	}
+	canonicalOrder := protocol.CanonicalStructuredHarnesses()
 	seen := make(map[protocol.HarnessKind]bool, len(canonicalOrder))
 	orderedKinds := make([]protocol.HarnessKind, 0, len(byHarness))
 	for _, h := range canonicalOrder {

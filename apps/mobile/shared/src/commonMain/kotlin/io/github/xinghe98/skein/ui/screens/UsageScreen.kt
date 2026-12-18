@@ -90,6 +90,9 @@ import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.IsoTimeParser
 import io.github.xinghe98.skein.platform.currentEpochMillis
 import io.github.xinghe98.skein.platform.rememberPlatformClipboard
+import io.github.xinghe98.skein.protocol.HarnessInfo
+import io.github.xinghe98.skein.protocol.HarnessRegistry
+import io.github.xinghe98.skein.protocol.HostState
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.UsageDailyPoint
 import io.github.xinghe98.skein.protocol.UsageHarnessBreakdown
@@ -97,10 +100,10 @@ import io.github.xinghe98.skein.protocol.UsageModelBreakdown
 import io.github.xinghe98.skein.protocol.UsageProjectBreakdown
 import io.github.xinghe98.skein.protocol.UsageQuotaEntry
 import io.github.xinghe98.skein.protocol.UsageQuotaWindow
+import io.github.xinghe98.skein.protocol.UsageQuotasResult
 import io.github.xinghe98.skein.protocol.UsageRecentSession
 import io.github.xinghe98.skein.protocol.UsageSummaryResult
 import io.github.xinghe98.skein.protocol.UsageTotals
-import io.github.xinghe98.skein.protocol.quotaHarnessOrder
 import io.github.xinghe98.skein.state.SkeinToastTone
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
@@ -120,6 +123,8 @@ import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
 import io.github.xinghe98.skein.ui.components.SkeinStatusBarScrim
 import io.github.xinghe98.skein.ui.components.buildUniqueLazyKeys
 import io.github.xinghe98.skein.ui.components.harnessShortName
+import io.github.xinghe98.skein.ui.components.localizedHarnessShortLabel
+import io.github.xinghe98.skein.ui.components.resolveBrandById
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.resolveModelBrand
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
@@ -303,14 +308,54 @@ private val UsageRangeOptions = listOf(
     ProtocolConstants.USAGE_RANGE_ALL to SkeinStr.usage_range_all,
 )
 
-private val UsageHarnessOptions = listOf(
-    "" to SkeinStr.usage_filter_all_harnesses,
-    ProtocolConstants.HARNESS_CODEX to SkeinStr.harness_codex,
-    ProtocolConstants.HARNESS_OMP to SkeinStr.harness_omp,
-    ProtocolConstants.HARNESS_OPENCODE to SkeinStr.harness_opencode,
-    ProtocolConstants.HARNESS_AGY to SkeinStr.harness_agy,
-    ProtocolConstants.HARNESS_DROID to SkeinStr.harness_droid,
-)
+/**
+ * Computes the dynamic harness filter pill list for UsageScreen by unioning:
+ * 1. All effective structured harnesses across connected hosts ([HarnessRegistry.effectiveStructuredHarnessesAcrossHosts]),
+ * 2. Any additional structured harnesses appearing in [summary] or [quotas],
+ * sorted deterministically by `(HarnessRegistry.order, kind)`.
+ */
+internal fun buildUsageHarnessFilterOptions(
+    hosts: List<HostState>,
+    summary: UsageSummaryResult?,
+    quotas: UsageQuotasResult?,
+): List<HarnessInfo> {
+    val byKind = LinkedHashMap<String, HarnessInfo>()
+    HarnessRegistry.effectiveStructuredHarnessesAcrossHosts(hosts).forEach { hi ->
+        byKind[hi.kind] = hi
+    }
+
+    fun ensureHarness(rawKind: String, displayName: String = "", brand: String = "") {
+        val norm = HarnessRegistry.normalizeKind(rawKind)
+        if (!HarnessRegistry.isStructuredKind(norm)) return
+        val existing = byKind[norm]
+        if (existing == null) {
+            byKind[norm] = HarnessInfo(
+                kind = norm,
+                displayName = displayName.trim().ifEmpty { HarnessRegistry.displayName(norm) },
+                shortLabel = HarnessRegistry.shortLabel(norm),
+                brand = brand.trim().lowercase().ifEmpty { HarnessRegistry.brandId(norm) },
+                order = HarnessRegistry.order(norm),
+                available = true,
+            )
+        } else if ((existing.displayName.isBlank() && displayName.isNotBlank()) ||
+            (existing.brand.isBlank() && brand.isNotBlank())
+        ) {
+            byKind[norm] = existing.copy(
+                displayName = existing.displayName.ifBlank { displayName.trim() },
+                brand = existing.brand.ifBlank { brand.trim().lowercase() },
+            )
+        }
+    }
+
+    summary?.byHarness?.forEach { ensureHarness(it.harness, brand = it.brand) }
+    summary?.byModel?.forEach { ensureHarness(it.harness) }
+    summary?.recentSessions?.forEach { ensureHarness(it.harness) }
+    quotas?.entries?.forEach { ensureHarness(it.harness, displayName = it.displayName, brand = it.brand) }
+
+    return byKind.values.sortedWith(
+        compareBy<HarnessInfo> { HarnessRegistry.order(it.kind, it) }.thenBy { it.kind },
+    )
+}
 
 /**
  * Applies the Layer 1 cross-platform subscription quota visibility rule shared by
@@ -325,19 +370,19 @@ fun filterUsageQuotaEntries(
     harnessFilter: String,
 ): Pair<List<UsageQuotaEntry>, List<String>> {
     if (entries.isEmpty()) return emptyList<UsageQuotaEntry>() to emptyList()
-    val filter = harnessFilter.trim().lowercase()
+    val filter = HarnessRegistry.normalizeKind(harnessFilter)
     if (filter.isNotEmpty()) {
-        return entries.filter { it.harness.trim().lowercase() == filter } to emptyList()
+        return entries.filter { HarnessRegistry.normalizeKind(it.harness) == filter } to emptyList()
     }
     val visible = ArrayList<UsageQuotaEntry>(entries.size)
     val seenUnsupported = LinkedHashSet<String>(2)
     for (entry in entries) {
         val status = entry.status.trim().lowercase()
-        val harness = entry.harness.trim().lowercase()
+        val harness = HarnessRegistry.normalizeKind(entry.harness)
         if (status == ProtocolConstants.QUOTA_STATUS_UNAVAILABLE) {
             continue
         }
-        if ((harness == ProtocolConstants.HARNESS_DROID || harness == ProtocolConstants.HARNESS_OPENCODE) &&
+        if (HarnessRegistry.foldsUnsupportedQuotas(harness) &&
             status == ProtocolConstants.QUOTA_STATUS_UNSUPPORTED &&
             entry.windows.isEmpty()
         ) {
@@ -347,7 +392,7 @@ fun filterUsageQuotaEntries(
         visible += entry
     }
     val unsupported = seenUnsupported.sortedWith(
-        compareBy<String> { quotaHarnessOrder(it) }.thenBy { it },
+        compareBy<String> { HarnessRegistry.quotaOrder(it) }.thenBy { it },
     )
     return visible to unsupported
 }
@@ -748,25 +793,37 @@ fun UsageScreen(
 
             // Harness filter row
             item(key = "usage-harness-filter") {
+                val harnessFilterOptions = remember(uiState.hosts, summary, uiState.usageQuotas) {
+                    buildUsageHarnessFilterOptions(
+                        hosts = uiState.hosts,
+                        summary = summary,
+                        quotas = uiState.usageQuotas,
+                    )
+                }
+                val normalizedFilter = HarnessRegistry.normalizeKind(uiState.usageHarnessFilter)
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(UsageHarnessOptions, key = { (kind, _) -> "harness:$kind" }) { (kind, labelKey) ->
+                    item(key = "harness:") {
                         SkeinActionPill(
-                            label = skeinString(labelKey),
-                            selected = uiState.usageHarnessFilter == kind,
-                            onClick = { actions.onSelectUsageHarness(kind) },
-                            leadingContent = if (kind.isNotEmpty()) {
-                                {
-                                    BrandLogo(
-                                        brand = resolveHarnessBrand(kind),
-                                        size = 13.dp,
-                                    )
-                                }
-                            } else {
-                                null
+                            label = skeinString(SkeinStr.usage_filter_all_harnesses),
+                            selected = normalizedFilter.isEmpty(),
+                            onClick = { actions.onSelectUsageHarness("") },
+                        )
+                    }
+                    items(harnessFilterOptions, key = { hi -> "harness:${hi.kind}" }) { hi ->
+                        SkeinActionPill(
+                            label = localizedHarnessShortLabel(hi.kind, hi),
+                            selected = normalizedFilter == hi.kind,
+                            onClick = { actions.onSelectUsageHarness(hi.kind) },
+                            leadingContent = {
+                                BrandLogo(
+                                    harnessKind = hi.kind,
+                                    harnessInfo = hi,
+                                    size = 13.dp,
+                                )
                             },
                         )
                     }
@@ -2409,7 +2466,7 @@ private fun UsageQuotaLedgerEntry(
     val tokens = SkeinTheme.tokens
     val localeTag = LocalSkeinLocale.current
     val normalizedStatus = entry.status.trim().lowercase()
-    val resolvedName = entry.displayName.ifBlank { harnessShortName(entry.harness) }
+    val resolvedName = entry.displayName.ifBlank { HarnessRegistry.quotaDisplayName(entry.harness) }
     val brandId = resolveUsageBrand(
         brand = entry.brand,
         provider = entry.provider,
@@ -2809,7 +2866,7 @@ private fun UsageQuotaStatusRailCard(
                     )
                 }
                 val normalizedStatus = entry.status.trim().lowercase()
-                val resolvedName = entry.displayName.ifBlank { harnessShortName(entry.harness) }
+                val resolvedName = entry.displayName.ifBlank { HarnessRegistry.quotaDisplayName(entry.harness) }
                 val brandId = resolveUsageBrand(
                     brand = entry.brand,
                     provider = entry.provider,
@@ -2990,7 +3047,7 @@ private fun UsageQuotaNoticesCard(
                 )
             }
             val normalizedStatus = entry.status.trim().lowercase()
-            val resolvedName = entry.displayName.ifBlank { harnessShortName(entry.harness) }
+            val resolvedName = entry.displayName.ifBlank { HarnessRegistry.quotaDisplayName(entry.harness) }
             val brandId = resolveUsageBrand(
                 brand = entry.brand,
                 provider = entry.provider,
@@ -3338,26 +3395,7 @@ internal fun resolveUsageBrand(
     provider: String = "",
     harness: String = "",
 ): SkeinBrandId {
-    val explicit = when (brand.trim().lowercase()) {
-        "codex" -> SkeinBrandId.CODEX
-        "omp" -> SkeinBrandId.OMP
-        "opencode" -> SkeinBrandId.OPENCODE
-        "antigravity", "agy" -> SkeinBrandId.ANTIGRAVITY
-        "droid", "factory" -> SkeinBrandId.DROID
-        "openai" -> SkeinBrandId.OPENAI
-        "anthropic" -> SkeinBrandId.ANTHROPIC
-        "google" -> SkeinBrandId.GOOGLE
-        "xai" -> SkeinBrandId.XAI
-        "deepseek" -> SkeinBrandId.DEEPSEEK
-        "zhipu" -> SkeinBrandId.ZHIPU
-        "qwen" -> SkeinBrandId.QWEN
-        "moonshot" -> SkeinBrandId.MOONSHOT
-        "meta" -> SkeinBrandId.META
-        "mistral" -> SkeinBrandId.MISTRAL
-        "minimax" -> SkeinBrandId.MINIMAX
-        "openrouter" -> SkeinBrandId.OPENROUTER
-        else -> null
-    }
+    val explicit = resolveBrandById(brand)
     return explicit ?: resolveModelBrand(
         modelId = model,
         displayName = displayName,

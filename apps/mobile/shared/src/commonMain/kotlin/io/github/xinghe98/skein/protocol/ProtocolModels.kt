@@ -354,6 +354,26 @@ object ProtocolConstants {
     const val ERR_UPDATE_NOT_AVAILABLE = "ERR_UPDATE_NOT_AVAILABLE"
     const val ERR_UPDATE_CHECKSUM_MISMATCH = "ERR_UPDATE_CHECKSUM_MISMATCH"
     const val ERR_UPDATE_INVALID_MANIFEST = "ERR_UPDATE_INVALID_MANIFEST"
+    const val ERR_HARNESS_UPGRADE_IN_PROGRESS = "ERR_HARNESS_UPGRADE_IN_PROGRESS"
+    const val ERR_HARNESS_UPGRADE_BUSY_SESSIONS = "ERR_HARNESS_UPGRADE_BUSY_SESSIONS"
+    const val ERR_HARNESS_UPGRADE_UNSUPPORTED = "ERR_HARNESS_UPGRADE_UNSUPPORTED"
+    const val ERR_HARNESS_UPGRADE_FAILED = "ERR_HARNESS_UPGRADE_FAILED"
+
+    // Harness upgrade lifecycle phases & update check statuses (pkg/protocol/harness_upgrade.go)
+    const val HARNESS_UPGRADE_PHASE_IDLE = "idle"
+    const val HARNESS_UPGRADE_PHASE_CHECKING = "checking"
+    const val HARNESS_UPGRADE_PHASE_UPGRADING = "upgrading"
+    const val HARNESS_UPGRADE_PHASE_SUCCEEDED = "succeeded"
+    const val HARNESS_UPGRADE_PHASE_UP_TO_DATE = "up_to_date"
+    const val HARNESS_UPGRADE_PHASE_FAILED = "failed"
+    const val HARNESS_UPGRADE_PHASE_CANCELLED = "cancelled"
+    const val HARNESS_UPGRADE_PHASE_UNSUPPORTED = "unsupported"
+
+    const val HARNESS_CHECK_UNKNOWN = "unknown"
+    const val HARNESS_CHECK_UPDATE_AVAILABLE = "update_available"
+    const val HARNESS_CHECK_UP_TO_DATE = "up_to_date"
+    const val HARNESS_CHECK_UNSUPPORTED = "unsupported"
+    const val HARNESS_CHECK_ERROR = "error"
 
     // App self-update targets, sources, and download phases (pkg/protocol/update.go)
     const val UPDATE_TARGET_ANDROID = "android"
@@ -444,6 +464,48 @@ data class HarnessInfo(
     @SerialName("catalog_status") val catalogStatus: String = "",
     @SerialName("catalog_error") val catalogError: String = "",
     @SerialName("models_fetched_at") val modelsFetchedAt: String = "",
+    @SerialName("short_label") val shortLabel: String = "",
+    val brand: String = "",
+    val order: Int = 0,
+    @SerialName("supports_quotas") val supportsQuotas: Boolean = false,
+    @SerialName("supports_upgrade") val supportsUpgrade: Boolean = false,
+    @SerialName("supports_upgrade_check") val supportsUpgradeCheck: Boolean = false,
+)
+
+@Serializable
+data class HarnessUpgradeState(
+    val kind: String = "",
+    val phase: String = ProtocolConstants.HARNESS_UPGRADE_PHASE_IDLE,
+    @SerialName("check_status") val checkStatus: String = ProtocolConstants.HARNESS_CHECK_UNKNOWN,
+    @SerialName("supports_check") val supportsCheck: Boolean = false,
+    @SerialName("supports_upgrade") val supportsUpgrade: Boolean = false,
+    val method: String = "",
+    @SerialName("command_preview") val commandPreview: String = "",
+    @SerialName("current_version") val currentVersion: String = "",
+    @SerialName("latest_version") val latestVersion: String = "",
+    @SerialName("previous_version") val previousVersion: String = "",
+    @SerialName("active_sessions") val activeSessions: Int = 0,
+    @SerialName("output_tail") val outputTail: String = "",
+    @SerialName("error_code") val errorCode: String = "",
+    @SerialName("error_message") val errorMessage: String = "",
+    @SerialName("checked_at") val checkedAt: String? = null,
+    @SerialName("started_at") val startedAt: String? = null,
+    @SerialName("finished_at") val finishedAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String = "",
+) {
+    val isActive: Boolean
+        get() = phase == ProtocolConstants.HARNESS_UPGRADE_PHASE_CHECKING ||
+            phase == ProtocolConstants.HARNESS_UPGRADE_PHASE_UPGRADING
+
+    val hasUpdateAvailable: Boolean
+        get() = checkStatus == ProtocolConstants.HARNESS_CHECK_UPDATE_AVAILABLE
+}
+
+@Serializable
+data class HarnessUpgradeResult(
+    @SerialName("host_id") val hostId: String = "",
+    val states: List<HarnessUpgradeState> = emptyList(),
+    @SerialName("updated_at") val updatedAt: String = "",
 )
 
 @Serializable
@@ -503,6 +565,7 @@ data class HostState(
     @SerialName("sync_target_seq") val syncTargetSeq: Long = 0L,
     @SerialName("last_error") val lastError: RPCError? = null,
     val harnesses: List<HarnessInfo> = emptyList(),
+    @SerialName("harness_upgrades") val harnessUpgrades: List<HarnessUpgradeState> = emptyList(),
     val roles: List<ResolvedModelRole> = emptyList(),
     @SerialName("usage_quotas") val usageQuotas: UsageQuotasResult? = null,
     @SerialName("hosted_updates") val hostedUpdates: List<AppUpdateRelease> = emptyList(),
@@ -593,13 +656,8 @@ object ModelRoleRules {
         ProtocolConstants.ROLE_BUILTIN_PLAN,
     )
 
-    val structuredHarnessKinds: List<String> = listOf(
-        ProtocolConstants.HARNESS_CODEX,
-        ProtocolConstants.HARNESS_OMP,
-        ProtocolConstants.HARNESS_OPENCODE,
-        ProtocolConstants.HARNESS_AGY,
-        ProtocolConstants.HARNESS_DROID,
-    )
+    val structuredHarnessKinds: List<String>
+        get() = HarnessRegistry.builtinStructuredKinds
 
     val effortOptions: List<String> = listOf(
         "",
@@ -656,7 +714,7 @@ object ModelRoleRules {
     }
 
     fun isStructuredHarness(raw: String): Boolean =
-        raw.trim().lowercase() in structuredHarnessKinds
+        HarnessRegistry.isStructuredKind(raw)
 
     fun defaultRoleEphemeral(role: String): Boolean =
         when (canonicalRoleName(role)) {
@@ -2173,14 +2231,8 @@ data class UsageQuotasResult(
     @SerialName("generated_at") val generatedAt: String = "",
 )
 
-internal fun quotaHarnessOrder(kind: String): Int = when (kind.trim().lowercase()) {
-    ProtocolConstants.HARNESS_CODEX -> 0
-    ProtocolConstants.HARNESS_AGY -> 1
-    ProtocolConstants.HARNESS_OMP -> 2
-    ProtocolConstants.HARNESS_DROID -> 3
-    ProtocolConstants.HARNESS_OPENCODE -> 4
-    else -> 5
-}
+internal fun quotaHarnessOrder(kind: String): Int =
+    HarnessRegistry.quotaOrder(kind)
 
 internal fun sortUsageQuotaEntries(entries: List<UsageQuotaEntry>): List<UsageQuotaEntry> =
     entries.sortedWith(
@@ -2220,9 +2272,7 @@ fun mergeUsageQuotas(
         for (e in r.entries) {
             val resolvedHostId = e.hostId.trim().ifEmpty { rHostId }
             val resolvedBrand = e.brand.trim().ifEmpty {
-                e.harness.trim().lowercase().let { h ->
-                    if (h == ProtocolConstants.HARNESS_AGY) "antigravity" else h
-                }
+                HarnessRegistry.brandId(e.harness).ifEmpty { HarnessRegistry.normalizeKind(e.harness) }
             }
             if (e.refreshing) {
                 anyRefreshing = true

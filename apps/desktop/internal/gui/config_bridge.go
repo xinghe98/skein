@@ -368,7 +368,7 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 	}
 
 	dh := strings.TrimSpace(cfg.DefaultHarness)
-	if dh == "" || isStructuredHarness(protocol.HarnessKind(dh)) {
+	if dh == "" || app.isKnownStructuredHarness(protocol.HarnessKind(dh)) {
 		app.defaultHarness = dh
 	}
 	app.defaultModel = strings.TrimSpace(cfg.DefaultModel)
@@ -918,7 +918,7 @@ func (app *App) setEditorPreference(cmd string) {
 
 func (app *App) setDefaultHarnessPreference(harness string) {
 	trimmed := strings.TrimSpace(harness)
-	if trimmed != "" && !isStructuredHarness(protocol.HarnessKind(trimmed)) {
+	if trimmed != "" && !app.isKnownStructuredHarness(protocol.HarnessKind(trimmed)) {
 		return
 	}
 	app.defaultHarness = trimmed
@@ -932,7 +932,7 @@ func (app *App) setDefaultHarnessPreference(harness string) {
 
 func (app *App) setDefaultModelPreference(harness protocol.HarnessKind, modelID, effort string) {
 	updates := make([]configFieldUpdate, 0, 3)
-	if isStructuredHarness(harness) {
+	if app.isKnownStructuredHarness(harness) {
 		app.defaultHarness = string(harness)
 		app.preferredHarness = harness
 		updates = append(updates, configFieldUpdate{Section: "", Key: "default_harness", Value: strconv.Quote(string(harness))})

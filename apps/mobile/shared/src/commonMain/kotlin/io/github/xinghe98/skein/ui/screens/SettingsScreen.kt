@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Refresh
@@ -103,6 +104,7 @@ private val SettingsCategoryGroups: List<List<SettingsCategory>> = listOf(
         SettingsCategory.NOTIFICATIONS,
         SettingsCategory.GENERAL,
         SettingsCategory.MODEL_ROLES,
+        SettingsCategory.HARNESSES,
     ),
     listOf(
         SettingsCategory.COLLABORATION,
@@ -288,6 +290,20 @@ fun ExpandedSettingsSplitScreen(
                                         visualSize = 34.dp,
                                         iconSize = 18.dp,
                                     )
+                                } else if (activeCategory == SettingsCategory.HARNESSES) {
+                                    val harnessHost = resolveHarnessesHost(uiState)
+                                    val harnessHostId = harnessHost?.host?.id.orEmpty()
+                                    val canRefreshHarnesses = harnessHost != null &&
+                                        (uiState.demoMode || harnessHost.isLive || harnessHost.host.connected) &&
+                                        !uiState.harnessesCheckBusy
+                                    SettingsTopBarCircleButton(
+                                        icon = Icons.Outlined.Refresh,
+                                        contentDescription = skeinString(SkeinStr.settings_harnesses_refresh),
+                                        onClick = { actions.onRefreshHarnessUpgradeStatus(harnessHostId) },
+                                        enabled = canRefreshHarnesses,
+                                        visualSize = 34.dp,
+                                        iconSize = 18.dp,
+                                    )
                                 }
                             },
                         )
@@ -461,6 +477,23 @@ fun SettingsCategoryScreen(
                         )
                     }
                 }
+                SettingsCategory.HARNESSES -> {
+                    {
+                        val harnessHost = resolveHarnessesHost(uiState)
+                        val harnessHostId = harnessHost?.host?.id.orEmpty()
+                        val canRefreshHarnesses = harnessHost != null &&
+                            (uiState.demoMode || harnessHost.isLive || harnessHost.host.connected) &&
+                            !uiState.harnessesCheckBusy
+                        SettingsTopBarCircleButton(
+                            icon = Icons.Outlined.Refresh,
+                            contentDescription = skeinString(SkeinStr.settings_harnesses_refresh),
+                            onClick = { actions.onRefreshHarnessUpgradeStatus(harnessHostId) },
+                            enabled = canRefreshHarnesses,
+                            visualSize = 36.dp,
+                            iconSize = 18.dp,
+                        )
+                    }
+                }
                 else -> null
             },
         )
@@ -615,10 +648,12 @@ private fun SettingsCategoryIndexList(
                         )
                         val trailingDotColor = when (category) {
                             SettingsCategory.HOSTS -> hostDotColor
+                            SettingsCategory.HARNESSES -> if (hasAnyHarnessUpdateAvailable(uiState.hosts)) colors.accent else null
                             SettingsCategory.ABOUT -> if (uiState.appUpdate.availableRelease != null) colors.accent else null
                             else -> null
                         }
-                        val monospaceValue = category == SettingsCategory.PROJECTS ||
+                        val monospaceValue = category == SettingsCategory.HARNESSES ||
+                            category == SettingsCategory.PROJECTS ||
                             category == SettingsCategory.HOSTS ||
                             category == SettingsCategory.ABOUT
 
@@ -856,6 +891,7 @@ private fun settingsCategoryIcon(category: SettingsCategory): ImageVector = when
     SettingsCategory.NOTIFICATIONS -> Icons.Outlined.Notifications
     SettingsCategory.GENERAL -> Icons.Outlined.Tune
     SettingsCategory.MODEL_ROLES -> Icons.Outlined.Hub
+    SettingsCategory.HARNESSES -> Icons.Outlined.Memory
     SettingsCategory.COLLABORATION -> Icons.Outlined.Groups
     SettingsCategory.PROJECTS -> Icons.Outlined.FolderOpen
     SettingsCategory.HOSTS -> Icons.Outlined.Dns
@@ -869,6 +905,7 @@ internal fun settingsCategoryTitle(category: SettingsCategory): String = when (c
     SettingsCategory.NOTIFICATIONS -> skeinString(SkeinStr.settings_category_notifications)
     SettingsCategory.GENERAL -> skeinString(SkeinStr.settings_section_general)
     SettingsCategory.MODEL_ROLES -> skeinString(SkeinStr.settings_category_model_roles)
+    SettingsCategory.HARNESSES -> skeinString(SkeinStr.settings_category_harnesses)
     SettingsCategory.COLLABORATION -> skeinString(SkeinStr.settings_section_collaboration)
     SettingsCategory.PROJECTS -> skeinString(SkeinStr.settings_section_projects)
     SettingsCategory.HOSTS -> skeinString(SkeinStr.settings_category_hosts)
@@ -913,6 +950,14 @@ private fun settingsCategorySummaryValue(
                 builtinTotal,
             )
         }
+    }
+    SettingsCategory.HARNESSES -> {
+        val (installed, total) = summarizeEffectiveHarnesses(resolveHarnessesHost(uiState))
+        skeinString(
+            SkeinStr.settings_harnesses_summary_installed,
+            installed,
+            total,
+        )
     }
     SettingsCategory.COLLABORATION -> peerPolicyShortLabel(peerPolicy)
     SettingsCategory.PROJECTS -> uiState.projects.size.toString()

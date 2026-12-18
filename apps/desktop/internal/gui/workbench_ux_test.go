@@ -658,8 +658,8 @@ func TestDynamicNewThreadHarnessEnvModeActiveProjectAndSettingsPersistence(t *te
 	}
 	assertNoTelemetryMarketing(t, "settings-session-defaults", tt.Texts())
 
-	if err := tt.Click("omp"); err != nil {
-		t.Fatalf("select omp in Settings Default Harness: %v", err)
+	if err := tt.Click("OMP"); err != nil {
+		t.Fatalf("select OMP in Settings Default Harness: %v", err)
 	}
 	if err := tt.Click("Local"); err != nil {
 		t.Fatalf("select Local in Settings Default Workspace Mode: %v", err)

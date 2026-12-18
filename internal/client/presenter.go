@@ -2418,23 +2418,7 @@ func matchesHarnessSearch(harness protocol.HarnessKind, queryLower string) bool 
 	if raw == "" {
 		return false
 	}
-	if strings.Contains(raw, queryLower) {
-		return true
-	}
-	switch protocol.HarnessKind(raw) {
-	case protocol.HarnessAntigravity:
-		return strings.Contains("antigravity", queryLower)
-	case protocol.HarnessOMP:
-		return strings.Contains("oh-my-pi", queryLower)
-	case protocol.HarnessOpenCode:
-		return strings.Contains("opencode", queryLower)
-	case protocol.HarnessCodex:
-		return strings.Contains("codex", queryLower)
-	case protocol.HarnessDroid:
-		return strings.Contains("droid", queryLower)
-	default:
-		return false
-	}
+	return protocol.HarnessSearchMatches(protocol.HarnessKind(raw), queryLower)
 }
 
 func isOrderedRuneSubsequence(lowerText, queryLower string) bool {

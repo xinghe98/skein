@@ -24,10 +24,11 @@ const (
 	settingsPageShortcuts  = "shortcuts"
 	settingsPageProjects   = "projects"
 	settingsPageHosts      = "hosts"
+	settingsPageHarnesses  = "harnesses"
 	settingsPageUsage      = "usage"
 	settingsPageAbout      = "about"
 
-	desktopAppVersion = "0.1.8"
+	desktopAppVersion = "0.1.9"
 )
 
 type segmentedOption struct {
@@ -90,6 +91,10 @@ func (app *App) openSettings(page string) {
 	if app.settingsPage == settingsPageRoles {
 		hid := app.ensureRolesSelectedHost()
 		app.refreshHostRolesAsync(hid, false)
+	}
+	if app.settingsPage == settingsPageHarnesses {
+		hid := app.ensureHarnessesSelectedHost()
+		app.refreshHarnessUpgradeStatusAsync(hid)
 	}
 	if app.settingsPage == settingsPageAbout {
 		app.checkHostUpdatesQuietAsync("")
@@ -169,6 +174,10 @@ func (app *App) selectSettingsPage(page string) {
 	} else {
 		app.closeRoleEditor()
 	}
+	if page == settingsPageHarnesses {
+		hid := app.ensureHarnessesSelectedHost()
+		app.refreshHarnessUpgradeStatusAsync(hid)
+	}
 	if page == settingsPageAbout {
 		app.checkHostUpdatesQuietAsync("")
 	}
@@ -183,6 +192,7 @@ func (app *App) stepSettingsPage(delta int) {
 		settingsPageShortcuts,
 		settingsPageProjects,
 		settingsPageHosts,
+		settingsPageHarnesses,
 		settingsPageUsage,
 		settingsPageAbout,
 	}
@@ -498,6 +508,7 @@ func (app *App) renderSettingsShell(_ ThemeSpec) {
 							[]settingsNavItem{
 								{id: settingsPageProjects, icon: "▤", labelFn: func() string { app.settingsRev.Get(); return app.msgs().SettingsPageProjects() }},
 								{id: settingsPageHosts, icon: "⬡", labelFn: func() string { app.settingsRev.Get(); return app.msgs().SettingsPageHosts() }},
+								{id: settingsPageHarnesses, icon: "⚙", labelFn: func() string { app.settingsRev.Get(); return app.msgs().SettingsPageHarnesses() }},
 								{id: settingsPageUsage, svgIcon: iconBarChart3, labelFn: func() string { app.settingsRev.Get(); return app.msgs().SettingsPageUsage() }},
 							},
 						)
@@ -597,6 +608,8 @@ func (app *App) renderSettingsShell(_ ThemeSpec) {
 														app.renderSettingsProjectsPage(spec)
 													case settingsPageHosts:
 														app.renderSettingsHostsPage(spec)
+													case settingsPageHarnesses:
+														app.renderSettingsHarnessesPage(spec)
 													case settingsPageUsage:
 														app.renderSettingsUsagePage(spec)
 													case settingsPageAbout:
@@ -972,6 +985,19 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 					ui.Button(m.SettingsPageHosts() + " →").Key("btn-search-goto-hosts").Style(s.Padding(5, 12)).
 						OnClick(func() {
 							app.selectSettingsPage(settingsPageHosts)
+						})
+				})
+			},
+		},
+		{
+			ID:       "harnesses",
+			Page:     m.SettingsPageHarnesses(),
+			Keywords: m.SettingsPageHarnesses() + " " + m.SettingsPageHarnessesDesc() + " harness harnesses upgrade update check version binary opencode agy antigravity droid codex omp 引擎 升级 更新 检查 版本",
+			Render: func(spec ThemeSpec) {
+				renderSettingsRow("search-harnesses", m.SettingsPageHarnesses(), m.SettingsPageHarnessesDesc(), func() {
+					ui.Button(m.SettingsPageHarnesses() + " →").Key("btn-search-goto-harnesses").Style(s.Padding(5, 12)).
+						OnClick(func() {
+							app.selectSettingsPage(settingsPageHarnesses)
 						})
 				})
 			},
@@ -1517,22 +1543,52 @@ func (app *App) renderSettingRowLanguage(_ ThemeSpec) {
 	})
 }
 
+func (app *App) defaultHarnessOptions() []segmentedOption {
+	m := app.msgs()
+	catalog := app.harnessCatalogForHost(app.activeHostID())
+	opts := make([]segmentedOption, 0, len(catalog)+1)
+	opts = append(opts, segmentedOption{ID: "", Label: m.SettingsHarnessAuto()})
+	seen := make(map[protocol.HarnessKind]bool, len(catalog))
+	for _, hi := range catalog {
+		if !isStructuredHarnessInfo(hi) || seen[hi.Kind] {
+			continue
+		}
+		seen[hi.Kind] = true
+		label := harnessInfoShortLabel(hi)
+		if label == "" {
+			label = string(hi.Kind)
+		}
+		opts = append(opts, segmentedOption{
+			ID:    string(hi.Kind),
+			Label: label,
+		})
+	}
+	return opts
+}
+
 func (app *App) renderSettingRowDefaultHarness(_ ThemeSpec) {
 	m := app.msgs()
-	opts := []segmentedOption{
-		{ID: "", Label: m.SettingsHarnessAuto()},
-		{ID: string(protocol.HarnessCodex), Label: string(protocol.HarnessCodex)},
-		{ID: string(protocol.HarnessOMP), Label: string(protocol.HarnessOMP)},
-		{ID: string(protocol.HarnessOpenCode), Label: string(protocol.HarnessOpenCode)},
-		{ID: string(protocol.HarnessAntigravity), Label: string(protocol.HarnessAntigravity)},
-		{ID: string(protocol.HarnessDroid), Label: string(protocol.HarnessDroid)},
-	}
 	renderSettingsRow("default-harness", m.SettingsRowDefaultHarness(), m.SettingsRowDefaultHarnessDesc(), func() {
-		renderSegmentedControl("default-harness", opts, func() string {
+		ui.DynamicOn(func() string {
 			app.settingsRev.Get()
-			return strings.TrimSpace(app.defaultHarness)
-		}, func(next string) {
-			app.setDefaultHarnessPreference(next)
+			app.shellRev.Get()
+			opts := app.defaultHarnessOptions()
+			var b strings.Builder
+			for _, o := range opts {
+				b.WriteString(o.ID)
+				b.WriteByte('=')
+				b.WriteString(o.Label)
+				b.WriteByte('|')
+			}
+			return b.String()
+		}, func(_ string) {
+			opts := app.defaultHarnessOptions()
+			renderSegmentedControl("default-harness", opts, func() string {
+				app.settingsRev.Get()
+				return strings.TrimSpace(app.defaultHarness)
+			}, func(next string) {
+				app.setDefaultHarnessPreference(next)
+			})
 		})
 	})
 }
@@ -2593,6 +2649,12 @@ func (app *App) renderSettingsAboutPage(_ ThemeSpec) {
 					}
 					return m.SettingsAboutHarnessesNone()
 				}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+
+				ui.Button(m.SettingsAboutHarnessesManageBtn()).Key("btn-about-harnesses-manage").
+					KeepFocus().Style(s.Padding(4, 10)).
+					OnClick(func() {
+						app.selectSettingsPage(settingsPageHarnesses)
+					})
 			})
 		})
 	})

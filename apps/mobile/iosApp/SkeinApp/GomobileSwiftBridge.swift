@@ -217,7 +217,7 @@ extension SkeinSnapshotListenerAdapter: MobileSnapshotListenerProtocol {}
 extension SkeinPTYListenerAdapter: MobilePTYListenerProtocol {}
 #endif
 
-// MARK: - GomobileSwiftBridge (134/134 Bridge Methods + 6/6 Callback Interfaces)
+// MARK: - GomobileSwiftBridge (138/138 Bridge Methods + 6/6 Callback Interfaces)
 
 /// Native Swift bridge binding `pkg/mobile` (`SkeinCore.xcframework` / `Mobile`) to KMP's
 /// `IosNativeBridgeDelegate` JSON RPC dispatch surface.
@@ -232,7 +232,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "TokenListener"
     ]
 
-    /// Complete registry of all 134 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
+    /// Complete registry of all 138 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
     public static let supportedBridgeMethods: Set<String> = [
         "AddLocalOrSSHHostJSON",
         "AllApprovalsJSON",
@@ -243,8 +243,10 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "BuildAttentionBucketsJSON",
         "BuildInterleavedTimelineJSON",
         "CancelAppUpdateDownload",
+        "CancelHarnessUpgradeJSON",
         "CancelTurn",
         "CheckAppUpdateJSON",
+        "CheckHarnessUpdatesJSON",
         "ClassifyApprovalBoundaryJSON",
         "Close",
         "ClosePTY",
@@ -265,6 +267,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "FormatMarkdownTableCSV",
         "FormatMarkdownTableTSV",
         "FormatSingleHunkPatchJSON",
+        "GetHarnessUpgradeStatusJSON",
         "GetPeerPolicyJSON",
         "GetSessionDigestJSON",
         "GetSessionJSON",
@@ -364,6 +367,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "SubmitAnnotationsJSON",
         "UnregisterPushDevice",
         "UpdatePlanJSON",
+        "UpgradeHarnessJSON",
         "UpsertMemoryJSON",
         "ValidateLinearMergeJSON",
         "WindowPlanStepsJSON",
@@ -501,6 +505,14 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 bridge.cancelAppUpdateDownload()
                 return encodeVoid()
 
+            case "CancelHarnessUpgradeJSON":
+                return encodeResult(
+                    try bridge.cancelHarnessUpgradeJSON(
+                        stringArg(args, 0),
+                        harness: stringArg(args, 1)
+                    )
+                )
+
             case "CancelTurn":
                 try bridge.cancelTurn(
                     stringArg(args, 0),
@@ -516,6 +528,15 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                         target: stringArg(args, 1),
                         currentVersionCode: int64Arg(args, 2),
                         currentVersionName: stringArg(args, 3)
+                    )
+                )
+
+            case "CheckHarnessUpdatesJSON":
+                return encodeResult(
+                    try bridge.checkHarnessUpdatesJSON(
+                        stringArg(args, 0),
+                        harness: stringArg(args, 1),
+                        force: boolArg(args, 2)
                     )
                 )
 
@@ -638,6 +659,14 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                     try bridge.formatSingleHunkPatchJSON(
                         stringArg(args, 0),
                         hunkIndex: intArg(args, 1)
+                    )
+                )
+
+            case "GetHarnessUpgradeStatusJSON":
+                return encodeResult(
+                    try bridge.getHarnessUpgradeStatusJSON(
+                        stringArg(args, 0),
+                        harness: stringArg(args, 1)
                     )
                 )
 
@@ -1343,6 +1372,15 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                     paramsJSON: stringArg(args, 1)
                 )
                 return encodeVoid()
+
+            case "UpgradeHarnessJSON":
+                return encodeResult(
+                    try bridge.upgradeHarnessJSON(
+                        stringArg(args, 0),
+                        harness: stringArg(args, 1),
+                        force: boolArg(args, 2)
+                    )
+                )
 
             case "UpsertMemoryJSON":
                 try bridge.upsertMemoryJSON(

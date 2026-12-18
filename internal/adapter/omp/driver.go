@@ -35,6 +35,12 @@ var (
 	_ adapter.CommandDiscoverer = (*Driver)(nil)
 )
 
+func init() {
+	adapter.RegisterDriverFactory(protocol.HarnessOMP, func(opts adapter.DriverBuildOptions) adapter.Driver {
+		return NewDriver(opts.BinaryOverride)
+	})
+}
+
 // NewDriver constructs an OMP adapter.Driver with an optional binary path override.
 func NewDriver(binaryOverride string) adapter.Driver {
 	return &Driver{

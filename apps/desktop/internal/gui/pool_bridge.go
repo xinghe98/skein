@@ -123,6 +123,18 @@ func extractRPCIntArg(args map[string]any, keys ...string) int {
 	return 0
 }
 
+func localizedHarnessArgLabel(args map[string]any) string {
+	raw := extractRPCStringArg(args, "harness")
+	if raw == "" {
+		return "harness"
+	}
+	_, shortName := harnessMarkAndShortName(protocol.HarnessKind(strings.ToLower(raw)))
+	if strings.TrimSpace(shortName) != "" {
+		return shortName
+	}
+	return raw
+}
+
 func (app *App) localizeRPCError(err error) string {
 	return localizeRPCErrorWith(app.msgs(), err)
 }
@@ -198,6 +210,18 @@ func localizeRPCErrorWith(m locales.Messages, err error) string {
 			return m.ErrUpdateInvalidManifest()
 		case protocol.ErrQuotaExhausted:
 			return m.ErrQuotaExhausted()
+		case protocol.ErrHarnessUpgradeInProgress:
+			return m.ErrHarnessUpgradeInProgress(localizedHarnessArgLabel(rpcErr.Args))
+		case protocol.ErrHarnessUpgradeBusySessions:
+			active := extractRPCIntArg(rpcErr.Args, "active_sessions", "activeSessions")
+			if active <= 0 {
+				active = 1
+			}
+			return m.ErrHarnessUpgradeBusySessions(localizedHarnessArgLabel(rpcErr.Args), active)
+		case protocol.ErrHarnessUpgradeUnsupported:
+			return m.ErrHarnessUpgradeUnsupported(localizedHarnessArgLabel(rpcErr.Args))
+		case protocol.ErrHarnessUpgradeFailed:
+			return m.ErrHarnessUpgradeFailed(localizedHarnessArgLabel(rpcErr.Args))
 		}
 		if protocol.IsQuotaExhaustedRPCError(rpcErr) {
 			return m.ErrQuotaExhausted()
@@ -364,6 +388,8 @@ func (app *App) drainPendingAsyncStateCore() bool {
 	app.pendingDesktopUpdateEvents = nil
 	rolesOutcome := app.pendingRolesOutcome
 	app.pendingRolesOutcome = nil
+	harnessesOutcomes := app.pendingHarnessesOutcomes
+	app.pendingHarnessesOutcomes = nil
 	app.poolMu.Unlock()
 
 	hadAnyAsync := activeTID != "" ||
@@ -403,7 +429,8 @@ func (app *App) drainPendingAsyncStateCore() bool {
 		len(acCommandsDone) > 0 ||
 		updatesOutcome != nil ||
 		len(desktopUpdateEvents) > 0 ||
-		rolesOutcome != nil
+		rolesOutcome != nil ||
+		len(harnessesOutcomes) > 0
 	if !hadAnyAsync {
 		return false
 	}
@@ -669,6 +696,9 @@ func (app *App) drainPendingAsyncStateCore() bool {
 	}
 	if rolesOutcome != nil {
 		app.applyPendingRolesOutcome(rolesOutcome)
+	}
+	if len(harnessesOutcomes) > 0 {
+		app.applyPendingHarnessesOutcomes(harnessesOutcomes)
 	}
 	for _, pr := range planResults {
 		if app.planSavingSessionID == "" || app.planSavingSessionID == pr.sessionID {
@@ -1301,9 +1331,19 @@ func hostsStateChanged(prev, next []client.HostState) bool {
 		}
 		for j := range a.Harnesses {
 			ha, hb := a.Harnesses[j], b.Harnesses[j]
-			if ha.Kind != hb.Kind || ha.Available != hb.Available || ha.DisplayName != hb.DisplayName || len(ha.Models) != len(hb.Models) {
+			if ha.Kind != hb.Kind ||
+				ha.Available != hb.Available ||
+				ha.DisplayName != hb.DisplayName ||
+				ha.Version != hb.Version ||
+				ha.BinaryPath != hb.BinaryPath ||
+				ha.CatalogStatus != hb.CatalogStatus ||
+				ha.CatalogError != hb.CatalogError ||
+				len(ha.Models) != len(hb.Models) {
 				return true
 			}
+		}
+		if !harnessUpgradeStatesEqual(a.HarnessUpgrades, b.HarnessUpgrades) {
+			return true
 		}
 		if a.UpdatesDir != b.UpdatesDir || !appUpdateReleasesEqual(a.HostedUpdates, b.HostedUpdates) {
 			return true
@@ -1313,6 +1353,33 @@ func hostsStateChanged(prev, next []client.HostState) bool {
 		}
 	}
 	return false
+}
+
+func harnessUpgradeStatesEqual(a, b []protocol.HarnessUpgradeState) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		sa, sb := a[i], b[i]
+		if sa.Kind != sb.Kind ||
+			sa.Phase != sb.Phase ||
+			sa.CheckStatus != sb.CheckStatus ||
+			sa.SupportsCheck != sb.SupportsCheck ||
+			sa.SupportsUpgrade != sb.SupportsUpgrade ||
+			sa.Method != sb.Method ||
+			sa.CommandPreview != sb.CommandPreview ||
+			sa.CurrentVersion != sb.CurrentVersion ||
+			sa.LatestVersion != sb.LatestVersion ||
+			sa.PreviousVersion != sb.PreviousVersion ||
+			sa.ActiveSessions != sb.ActiveSessions ||
+			sa.OutputTail != sb.OutputTail ||
+			sa.ErrorCode != sb.ErrorCode ||
+			sa.ErrorMessage != sb.ErrorMessage ||
+			!sa.UpdatedAt.Equal(sb.UpdatedAt) {
+			return false
+		}
+	}
+	return true
 }
 
 func resolvedModelRolesEqual(a, b []protocol.ResolvedModelRole) bool {
@@ -1733,6 +1800,9 @@ func (app *App) syncFromPool() {
 				app.refreshUsageQuotasSilentAsync()
 			}
 			app.restartUsageAutoRefreshTicker()
+		}
+		if newlyLiveHost && app.settingsOpen && app.settingsPage == settingsPageHarnesses {
+			app.refreshHarnessUpgradeStatusAsync(app.ensureHarnessesSelectedHost())
 		}
 		return
 	}
@@ -2482,6 +2552,9 @@ func (app *App) syncFromPool() {
 			}
 			app.restartUsageAutoRefreshTicker()
 		}
+		if newlyLiveHost && app.settingsOpen && app.settingsPage == settingsPageHarnesses {
+			app.refreshHarnessUpgradeStatusAsync(app.ensureHarnessesSelectedHost())
+		}
 		return
 	}
 
@@ -2534,6 +2607,9 @@ func (app *App) syncFromPool() {
 			app.refreshUsageQuotasSilentAsync()
 		}
 		app.restartUsageAutoRefreshTicker()
+	}
+	if newlyLiveHost && app.settingsOpen && app.settingsPage == settingsPageHarnesses {
+		app.refreshHarnessUpgradeStatusAsync(app.ensureHarnessesSelectedHost())
 	}
 }
 

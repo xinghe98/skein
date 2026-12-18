@@ -64,6 +64,7 @@ type Config struct {
 	Store              *store.Store
 	Drivers            []adapter.Driver
 	BinaryOverrides    map[string]string
+	UpgradeCommands    map[string][]string
 	WorktreeMgr        *worktree.Manager
 	PTYMgr             *pty.Manager
 	ApprovalPolicy     ApprovalBoundaryPolicy
@@ -105,8 +106,9 @@ type Server struct {
 	roleMgr       *RoleManager
 	projectIcons   *projectIconManager
 	pushDispatcher *PushDispatcher
-	folderTracker  *office.FolderTracker
-	updateMgr      *updateManager
+	folderTracker     *office.FolderTracker
+	updateMgr         *updateManager
+	harnessUpgradeMgr *HarnessUpgradeManager
 
 	folderBaseMu    sync.Mutex
 	folderBaselines map[string]bool
@@ -184,7 +186,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	version := strings.TrimSpace(cfg.DaemonVersion)
 	if version == "" {
-		version = "0.1.8-wave2"
+		version = "0.1.9-wave2"
 	}
 
 	localToken := strings.TrimSpace(cfg.LocalToken)
@@ -328,6 +330,12 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		DefaultRoles: defaultModelRoles,
 		OnUpdated:    srv.broadcastRolesUpdated,
 	})
+	srv.harnessUpgradeMgr = NewHarnessUpgradeManager(
+		hostID,
+		orch,
+		cfg.UpgradeCommands,
+		srv.broadcastHarnessUpgradeUpdated,
+	)
 	srv.peerPresence = NewPeerPresenceTracker(ctx, PeerPresenceConfig{
 		Store: st,
 		Hub:   hub,
@@ -925,6 +933,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		if s.peerCoord != nil {
 			s.peerCoord.Close()
 		}
+		if s.harnessUpgradeMgr != nil {
+			s.harnessUpgradeMgr.Close()
+		}
 		if err := s.orch.Close(); err != nil {
 			errs = append(errs, err)
 		}
@@ -1398,6 +1409,32 @@ func (s *Server) broadcastAppUpdateAvailable(releases []protocol.AppUpdateReleas
 			UpdatesDir: updatesDir,
 			UpdatedAt:  time.Now().UTC(),
 		},
+	)
+	if err != nil {
+		return
+	}
+	raw, err := json.Marshal(notif)
+	if err != nil {
+		return
+	}
+	s.broadcastNotification(raw)
+}
+
+func (s *Server) broadcastHarnessUpgradeUpdated(payload protocol.HarnessUpgradeUpdatedPayload) {
+	select {
+	case <-s.shutdownCh:
+		return
+	default:
+	}
+	if payload.HostID == "" {
+		payload.HostID = s.hostID
+	}
+	if payload.UpdatedAt.IsZero() {
+		payload.UpdatedAt = time.Now().UTC()
+	}
+	notif, err := protocol.NewNotification(
+		protocol.NotifyHarnessUpgradeUpdated,
+		payload,
 	)
 	if err != nil {
 		return

@@ -79,6 +79,7 @@ import io.github.xinghe98.skein.i18n.resolve
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.PlatformBuildInfo
 import io.github.xinghe98.skein.platform.PlatformLiveUpdatesController
+import io.github.xinghe98.skein.protocol.HarnessRegistry
 import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.SessionGroupMode
@@ -105,7 +106,7 @@ import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
 import io.github.xinghe98.skein.ui.components.SkeinSwitch
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.harnessShortName
-import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
+import io.github.xinghe98.skein.ui.components.localizedHarnessShortLabel
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
@@ -160,6 +161,11 @@ internal fun LazyListScope.settingsCategoryItems(
             selectedHostId = selectedModelRolesHostId,
             onSelectHost = onSelectModelRolesHost,
             onEditRole = onEditModelRole,
+        )
+
+        SettingsCategory.HARNESSES -> harnessesCategoryItems(
+            uiState = uiState,
+            actions = actions,
         )
 
         SettingsCategory.COLLABORATION -> collaborationCategoryItems(
@@ -1134,25 +1140,24 @@ private fun LazyListScope.generalCategoryItems(
                                 color = colors.text,
                             )
                         }
+                        val harnessChoices = remember(uiState.hosts) {
+                            HarnessRegistry.effectiveStructuredHarnessesAcrossHosts(uiState.hosts)
+                        }
+                        val selectedDefaultKind = HarnessRegistry.normalizeKind(uiState.defaultHarness)
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            listOf(
-                                ProtocolConstants.HARNESS_CODEX to SkeinStr.harness_codex,
-                                ProtocolConstants.HARNESS_OMP to SkeinStr.harness_omp,
-                                ProtocolConstants.HARNESS_OPENCODE to SkeinStr.harness_opencode,
-                                ProtocolConstants.HARNESS_AGY to SkeinStr.harness_agy,
-                                ProtocolConstants.HARNESS_DROID to SkeinStr.harness_droid,
-                            ).forEach { (kind, labelKey) ->
+                            harnessChoices.forEach { hi ->
                                 SkeinActionPill(
-                                    label = skeinString(labelKey),
-                                    selected = uiState.defaultHarness == kind,
-                                    onClick = { actions.onSetDefaultHarness(kind) },
+                                    label = localizedHarnessShortLabel(hi.kind, hi),
+                                    selected = selectedDefaultKind == hi.kind,
+                                    onClick = { actions.onSetDefaultHarness(hi.kind) },
                                     leadingContent = {
                                         BrandLogo(
-                                            brand = resolveHarnessBrand(kind),
+                                            harnessKind = hi.kind,
+                                            harnessInfo = hi,
                                             size = 13.dp,
                                         )
                                     },
@@ -1920,11 +1925,17 @@ private fun LazyListScope.troubleshootingCategoryItems(
                             color = colors.textMuted,
                         )
                     } else {
+                        val detectedInfoByKind = remember(uiState.hosts) {
+                            HarnessRegistry.effectiveStructuredHarnessesAcrossHosts(uiState.hosts)
+                                .associateBy { it.kind }
+                        }
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             detectedHarnesses.forEach { kind ->
+                                val normKind = HarnessRegistry.normalizeKind(kind)
+                                val info = detectedInfoByKind[normKind]
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
                                     color = colors.surfaceInset,
@@ -1936,11 +1947,12 @@ private fun LazyListScope.troubleshootingCategoryItems(
                                         horizontalArrangement = Arrangement.spacedBy(Space1),
                                     ) {
                                         BrandLogo(
-                                            brand = resolveHarnessBrand(kind),
+                                            harnessKind = kind,
+                                            harnessInfo = info,
                                             size = 13.dp,
                                         )
                                         Text(
-                                            text = harnessShortName(kind),
+                                            text = harnessShortName(kind, info),
                                             color = colors.text,
                                             style = SkeinTypographyTokens.monoSmall,
                                             fontWeight = FontWeight.Medium,

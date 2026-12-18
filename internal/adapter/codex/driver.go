@@ -38,6 +38,12 @@ var (
 	_ adapter.CommandDiscoverer = (*Driver)(nil)
 )
 
+func init() {
+	adapter.RegisterDriverFactory(protocol.HarnessCodex, func(opts adapter.DriverBuildOptions) adapter.Driver {
+		return NewDriver(opts.BinaryOverride)
+	})
+}
+
 // NewDriver constructs an adapter.Driver for `codex app-server` (`protocol.HarnessCodex`).
 func NewDriver(binaryOverride string) adapter.Driver {
 	return &Driver{

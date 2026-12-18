@@ -7,6 +7,8 @@ import io.github.xinghe98.skein.protocol.AppUpdateCheckResult
 import io.github.xinghe98.skein.protocol.AppUpdateDownloadState
 import io.github.xinghe98.skein.protocol.DiffFileStat
 import io.github.xinghe98.skein.protocol.HarnessInfo
+import io.github.xinghe98.skein.protocol.HarnessUpgradeResult
+import io.github.xinghe98.skein.protocol.HarnessUpgradeState
 import io.github.xinghe98.skein.protocol.MarkdownTableDto
 import io.github.xinghe98.skein.protocol.ModelRoleConfig
 import io.github.xinghe98.skein.protocol.ModelRoleRules
@@ -256,6 +258,7 @@ class Bridge internal constructor(
     )
     private val pushDevicesByHost = ConcurrentHashMap<String, ConcurrentHashMap<String, PushDeviceRecordDto>>()
     private val hostRoles = ConcurrentHashMap<String, Map<String, ModelRoleConfig>>()
+    private val hostHarnessUpgrades = ConcurrentHashMap<String, ConcurrentHashMap<String, HarnessUpgradeState>>()
     private val idCounter = AtomicInteger(1)
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -451,6 +454,7 @@ class Bridge internal constructor(
         pairedClients.remove(hostID)
         pushDevicesByHost.remove(hostID)
         hostRoles.remove(hostID)
+        hostHarnessUpgrades.remove(hostID)
         notifySnapshotUpdated(true)
     }
 
@@ -491,6 +495,7 @@ class Bridge internal constructor(
             put("sync_local_seq", JsonPrimitive(entry.initialSeq))
             put("sync_target_seq", JsonPrimitive(entry.initialSeq))
             put("harnesses", defaultStubHarnessesJson())
+            put("harness_upgrades", stubHarnessUpgradesJson(hostID))
             put("roles", resolvedHostRolesJson(hostID))
         }.toString()
     }
@@ -3268,5 +3273,227 @@ class Bridge internal constructor(
     private fun resolvedHostRolesJson(hostID: String): JsonArray {
         val resolved = resolveStubHostRoles(hostID)
         return json.parseToJsonElement(ProtocolJson.encodeToString(resolved)).jsonArray
+    }
+
+    // -------------------------------------------------------------------------
+    // Harness Upgrade & Update Check Bridge Methods (pkg/mobile/harness_upgrade_bridge.go)
+    // -------------------------------------------------------------------------
+
+    @Throws(Exception::class)
+    fun getHarnessUpgradeStatusJSON(hostID: String, harness: String): String {
+        requireConnectedHost(hostID)
+        val states = stubHarnessUpgradesForHost(hostID, harness)
+        val res = HarnessUpgradeResult(
+            hostId = hostID,
+            states = states,
+            updatedAt = Instant.now().toString(),
+        )
+        return ProtocolJson.encodeToString(res)
+    }
+
+    @Throws(Exception::class)
+    fun checkHarnessUpdatesJSON(hostID: String, harness: String, @Suppress("UNUSED_PARAMETER") force: Boolean): String {
+        requireConnectedHost(hostID)
+        val now = Instant.now().toString()
+        val store = ensureStubHarnessUpgrades(hostID)
+        val targetKinds = resolveStubHarnessKinds(harness)
+        targetKinds.forEach { kind ->
+            val cur = store[kind] ?: return@forEach
+            val next = if (cur.supportsCheck) {
+                cur.copy(
+                    phase = ProtocolConstants.HARNESS_UPGRADE_PHASE_IDLE,
+                    checkStatus = if (kind == ProtocolConstants.HARNESS_CODEX) {
+                        ProtocolConstants.HARNESS_CHECK_UPDATE_AVAILABLE
+                    } else {
+                        ProtocolConstants.HARNESS_CHECK_UP_TO_DATE
+                    },
+                    latestVersion = if (kind == ProtocolConstants.HARNESS_CODEX) "0.25.0" else cur.currentVersion,
+                    checkedAt = now,
+                    updatedAt = now,
+                )
+            } else {
+                cur.copy(
+                    checkStatus = ProtocolConstants.HARNESS_CHECK_UNSUPPORTED,
+                    checkedAt = now,
+                    updatedAt = now,
+                )
+            }
+            store[kind] = next
+        }
+        notifySnapshotUpdated(true)
+        val res = HarnessUpgradeResult(
+            hostId = hostID,
+            states = stubHarnessUpgradesForHost(hostID, harness),
+            updatedAt = now,
+        )
+        return ProtocolJson.encodeToString(res)
+    }
+
+    @Throws(Exception::class)
+    fun upgradeHarnessJSON(hostID: String, harness: String, force: Boolean): String {
+        requireConnectedHost(hostID)
+        val now = Instant.now().toString()
+        val store = ensureStubHarnessUpgrades(hostID)
+        val targetKinds = resolveStubHarnessKinds(harness)
+        for (kind in targetKinds) {
+            val cur = store[kind] ?: continue
+            if (cur.activeSessions > 0 && !force) {
+                throw IllegalStateException(
+                    "${ProtocolConstants.ERR_HARNESS_UPGRADE_BUSY_SESSIONS}: harness \"$kind\" has ${cur.activeSessions} active session(s); confirm force upgrade to continue",
+                )
+            }
+        }
+        targetKinds.forEach { kind ->
+            val cur = store[kind] ?: return@forEach
+            if (!cur.supportsUpgrade) return@forEach
+            val targetVer = cur.latestVersion.ifBlank { cur.currentVersion }
+            store[kind] = cur.copy(
+                phase = ProtocolConstants.HARNESS_UPGRADE_PHASE_SUCCEEDED,
+                checkStatus = ProtocolConstants.HARNESS_CHECK_UP_TO_DATE,
+                previousVersion = cur.currentVersion,
+                currentVersion = targetVer,
+                latestVersion = targetVer,
+                outputTail = "Upgraded $kind to $targetVer",
+                errorCode = "",
+                errorMessage = "",
+                startedAt = now,
+                finishedAt = now,
+                updatedAt = now,
+            )
+        }
+        notifySnapshotUpdated(true)
+        val res = HarnessUpgradeResult(
+            hostId = hostID,
+            states = stubHarnessUpgradesForHost(hostID, harness),
+            updatedAt = now,
+        )
+        return ProtocolJson.encodeToString(res)
+    }
+
+    @Throws(Exception::class)
+    fun cancelHarnessUpgradeJSON(hostID: String, harness: String): String {
+        requireConnectedHost(hostID)
+        val now = Instant.now().toString()
+        val store = ensureStubHarnessUpgrades(hostID)
+        resolveStubHarnessKinds(harness).forEach { kind ->
+            val cur = store[kind] ?: return@forEach
+            if (cur.isActive) {
+                store[kind] = cur.copy(
+                    phase = ProtocolConstants.HARNESS_UPGRADE_PHASE_CANCELLED,
+                    finishedAt = now,
+                    updatedAt = now,
+                )
+            }
+        }
+        notifySnapshotUpdated(true)
+        val res = HarnessUpgradeResult(
+            hostId = hostID,
+            states = stubHarnessUpgradesForHost(hostID, harness),
+            updatedAt = now,
+        )
+        return ProtocolJson.encodeToString(res)
+    }
+
+    private fun resolveStubHarnessKinds(harness: String): List<String> {
+        val norm = harness.trim().lowercase()
+        val canonical = listOf(
+            ProtocolConstants.HARNESS_OPENCODE,
+            ProtocolConstants.HARNESS_AGY,
+            ProtocolConstants.HARNESS_DROID,
+            ProtocolConstants.HARNESS_CODEX,
+            ProtocolConstants.HARNESS_OMP,
+        )
+        return if (norm.isEmpty()) canonical else listOf(norm)
+    }
+
+    private fun ensureStubHarnessUpgrades(hostID: String): ConcurrentHashMap<String, HarnessUpgradeState> {
+        return hostHarnessUpgrades.computeIfAbsent(hostID) {
+            val now = Instant.now().toString()
+            ConcurrentHashMap<String, HarnessUpgradeState>().apply {
+                put(
+                    ProtocolConstants.HARNESS_OPENCODE,
+                    HarnessUpgradeState(
+                        kind = ProtocolConstants.HARNESS_OPENCODE,
+                        phase = ProtocolConstants.HARNESS_UPGRADE_PHASE_IDLE,
+                        checkStatus = ProtocolConstants.HARNESS_CHECK_UP_TO_DATE,
+                        supportsCheck = true,
+                        supportsUpgrade = true,
+                        method = "builtin",
+                        commandPreview = "opencode upgrade",
+                        currentVersion = "0.3.12",
+                        latestVersion = "0.3.12",
+                        updatedAt = now,
+                    ),
+                )
+                put(
+                    ProtocolConstants.HARNESS_AGY,
+                    HarnessUpgradeState(
+                        kind = ProtocolConstants.HARNESS_AGY,
+                        phase = ProtocolConstants.HARNESS_UPGRADE_PHASE_UNSUPPORTED,
+                        checkStatus = ProtocolConstants.HARNESS_CHECK_UNSUPPORTED,
+                        supportsCheck = false,
+                        supportsUpgrade = false,
+                        method = "external",
+                        currentVersion = "2.1.0",
+                        updatedAt = now,
+                    ),
+                )
+                put(
+                    ProtocolConstants.HARNESS_DROID,
+                    HarnessUpgradeState(
+                        kind = ProtocolConstants.HARNESS_DROID,
+                        phase = ProtocolConstants.HARNESS_UPGRADE_PHASE_IDLE,
+                        checkStatus = ProtocolConstants.HARNESS_CHECK_UP_TO_DATE,
+                        supportsCheck = true,
+                        supportsUpgrade = true,
+                        method = "npm",
+                        commandPreview = "npm install -g @factory/cli@latest",
+                        currentVersion = "1.17.2",
+                        latestVersion = "1.17.2",
+                        updatedAt = now,
+                    ),
+                )
+                put(
+                    ProtocolConstants.HARNESS_CODEX,
+                    HarnessUpgradeState(
+                        kind = ProtocolConstants.HARNESS_CODEX,
+                        phase = ProtocolConstants.HARNESS_UPGRADE_PHASE_IDLE,
+                        checkStatus = ProtocolConstants.HARNESS_CHECK_UPDATE_AVAILABLE,
+                        supportsCheck = true,
+                        supportsUpgrade = true,
+                        method = "npm",
+                        commandPreview = "npm install -g @openai/codex@latest",
+                        currentVersion = "0.24.0",
+                        latestVersion = "0.25.0",
+                        updatedAt = now,
+                    ),
+                )
+                put(
+                    ProtocolConstants.HARNESS_OMP,
+                    HarnessUpgradeState(
+                        kind = ProtocolConstants.HARNESS_OMP,
+                        phase = ProtocolConstants.HARNESS_UPGRADE_PHASE_IDLE,
+                        checkStatus = ProtocolConstants.HARNESS_CHECK_UP_TO_DATE,
+                        supportsCheck = true,
+                        supportsUpgrade = true,
+                        method = "bun",
+                        commandPreview = "bun install -g @oh-my-pi/pi-coding-agent@latest",
+                        currentVersion = "19.2.0",
+                        latestVersion = "19.2.0",
+                        updatedAt = now,
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun stubHarnessUpgradesForHost(hostID: String, harness: String): List<HarnessUpgradeState> {
+        val store = ensureStubHarnessUpgrades(hostID)
+        return resolveStubHarnessKinds(harness).mapNotNull { store[it] }
+    }
+
+    private fun stubHarnessUpgradesJson(hostID: String): JsonArray {
+        val states = stubHarnessUpgradesForHost(hostID, "")
+        return json.parseToJsonElement(ProtocolJson.encodeToString(states)).jsonArray
     }
 }

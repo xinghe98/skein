@@ -86,7 +86,7 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 		projSem      = make(chan struct{}, hydrateMaxConcurrency)
 	)
 
-	phase2WG.Add(4)
+	phase2WG.Add(5)
 	go func() {
 		defer phase2WG.Done()
 		if _, err := p.ListApprovals(ctx, trimmedHostID, ""); err != nil {
@@ -104,6 +104,10 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 	go func() {
 		defer phase2WG.Done()
 		_, _ = p.ListRoles(ctx, trimmedHostID, false)
+	}()
+	go func() {
+		defer phase2WG.Done()
+		_, _ = p.GetHarnessUpgradeStatus(ctx, trimmedHostID, "")
 	}()
 
 	for _, proj := range projects {

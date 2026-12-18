@@ -3,6 +3,7 @@ package gui
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -11,14 +12,6 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-var structuredHarnesses = []protocol.HarnessKind{
-	protocol.HarnessCodex,
-	protocol.HarnessOMP,
-	protocol.HarnessOpenCode,
-	protocol.HarnessAntigravity,
-	protocol.HarnessDroid,
-}
-
 type pendingToastItem struct {
 	Text    string
 	IsError bool
@@ -26,12 +19,231 @@ type pendingToastItem struct {
 }
 
 func isStructuredHarness(k protocol.HarnessKind) bool {
-	switch k {
-	case protocol.HarnessCodex, protocol.HarnessOMP, protocol.HarnessOpenCode, protocol.HarnessAntigravity, protocol.HarnessDroid:
-		return true
-	default:
+	return protocol.IsStructuredHarness(k)
+}
+
+func isStructuredHarnessInfo(hi protocol.HarnessInfo) bool {
+	kind := protocol.NormalizeHarnessKind(string(hi.Kind))
+	return kind != "" && kind != protocol.HarnessPTY
+}
+
+func harnessInfoOrder(hi protocol.HarnessInfo) int {
+	if hi.Order > 0 {
+		return hi.Order
+	}
+	return protocol.HarnessOrder(hi.Kind)
+}
+
+func harnessInfoShortLabel(hi protocol.HarnessInfo) string {
+	if s := strings.TrimSpace(hi.ShortLabel); s != "" {
+		return s
+	}
+	if desc, ok := protocol.LookupHarnessDescriptor(hi.Kind); ok && strings.TrimSpace(desc.ShortLabel) != "" {
+		return desc.ShortLabel
+	}
+	if s := strings.TrimSpace(hi.DisplayName); s != "" {
+		return s
+	}
+	if s := protocol.HarnessShortLabel(hi.Kind); s != "" {
+		return s
+	}
+	return strings.TrimSpace(string(hi.Kind))
+}
+
+func harnessInfoDisplayName(hi protocol.HarnessInfo) string {
+	if s := strings.TrimSpace(hi.DisplayName); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(hi.ShortLabel); s != "" {
+		return s
+	}
+	if s := protocol.HarnessDisplayName(hi.Kind); s != "" {
+		return s
+	}
+	return strings.TrimSpace(string(hi.Kind))
+}
+
+func harnessInfoBrand(hi protocol.HarnessInfo) protocol.BrandID {
+	if hi.Brand != "" {
+		return hi.Brand
+	}
+	return protocol.ResolveHarnessBrand(hi.Kind)
+}
+
+func (app *App) isKnownStructuredHarness(k protocol.HarnessKind) bool {
+	norm := protocol.NormalizeHarnessKind(string(k))
+	if norm == "" || norm == protocol.HarnessPTY {
 		return false
 	}
+	if protocol.IsStructuredHarness(norm) {
+		return true
+	}
+	if app == nil {
+		return false
+	}
+	for _, hs := range app.hosts {
+		for _, hi := range hs.Harnesses {
+			if isStructuredHarnessInfo(hi) && protocol.NormalizeHarnessKind(string(hi.Kind)) == norm {
+				return true
+			}
+		}
+		for _, st := range hs.HarnessUpgrades {
+			if stKind := protocol.NormalizeHarnessKind(string(st.Kind)); stKind != "" && stKind != protocol.HarnessPTY && stKind == norm {
+				return true
+			}
+		}
+	}
+	for _, hs := range app.hostMap {
+		for _, hi := range hs.Harnesses {
+			if isStructuredHarnessInfo(hi) && protocol.NormalizeHarnessKind(string(hi.Kind)) == norm {
+				return true
+			}
+		}
+		for _, st := range hs.HarnessUpgrades {
+			if stKind := protocol.NormalizeHarnessKind(string(st.Kind)); stKind != "" && stKind != protocol.HarnessPTY && stKind == norm {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (app *App) lookupHostHarnessInfo(hostID string, kind protocol.HarnessKind) (protocol.HarnessInfo, bool) {
+	norm := protocol.NormalizeHarnessKind(string(kind))
+	if norm == "" || app == nil {
+		return protocol.HarnessInfo{}, false
+	}
+	if hs, ok := app.hostStateForID(hostID); ok {
+		for _, hi := range hs.Harnesses {
+			if protocol.NormalizeHarnessKind(string(hi.Kind)) == norm {
+				return hi, true
+			}
+		}
+	}
+	for _, hs := range app.hosts {
+		for _, hi := range hs.Harnesses {
+			if protocol.NormalizeHarnessKind(string(hi.Kind)) == norm {
+				return hi, true
+			}
+		}
+	}
+	for _, hs := range app.hostMap {
+		for _, hi := range hs.Harnesses {
+			if protocol.NormalizeHarnessKind(string(hi.Kind)) == norm {
+				return hi, true
+			}
+		}
+	}
+	return protocol.HarnessInfo{}, false
+}
+
+func (app *App) harnessShortLabel(hostID string, kind protocol.HarnessKind) string {
+	if hi, ok := app.lookupHostHarnessInfo(hostID, kind); ok {
+		if label := harnessInfoShortLabel(hi); label != "" {
+			return label
+		}
+	}
+	if s := protocol.HarnessShortLabel(kind); s != "" {
+		return s
+	}
+	return strings.TrimSpace(string(kind))
+}
+
+func (app *App) harnessBrand(hostID string, kind protocol.HarnessKind) protocol.BrandID {
+	if hi, ok := app.lookupHostHarnessInfo(hostID, kind); ok {
+		if b := harnessInfoBrand(hi); b != "" {
+			return b
+		}
+	}
+	return protocol.ResolveHarnessBrand(kind)
+}
+
+func (app *App) harnessOrder(hostID string, kind protocol.HarnessKind) int {
+	if hi, ok := app.lookupHostHarnessInfo(hostID, kind); ok {
+		return harnessInfoOrder(hi)
+	}
+	return protocol.HarnessOrder(kind)
+}
+
+// orderedStructuredHarnessesForHost merges every non-PTY HarnessInfo reported by
+// hostID with any remaining canonical protocol.StructuredHarnessDescriptors() as
+// unavailable placeholders, sorted stably by (Order, Kind).
+func (app *App) orderedStructuredHarnessesForHost(hostID string) []protocol.HarnessInfo {
+	hs, hasHost := app.hostStateForID(hostID)
+	// Pure offline smoke mode (no pool attached and no host records): use demo fixtures.
+	if app.pool == nil && !hasHost && len(app.hosts) == 0 {
+		return seedOfflineSmokeHarnesses()
+	}
+
+	descriptors := protocol.StructuredHarnessDescriptors()
+	byKind := make(map[protocol.HarnessKind]protocol.HarnessInfo, len(descriptors)+len(hs.Harnesses))
+	for _, desc := range descriptors {
+		byKind[desc.Kind] = protocol.HarnessInfo{
+			Kind:        desc.Kind,
+			DisplayName: desc.ShortLabel,
+			ShortLabel:  desc.ShortLabel,
+			Brand:       desc.Brand,
+			Order:       desc.Order,
+			Available:   false,
+		}
+	}
+
+	if hasHost && len(hs.Harnesses) > 0 {
+		for _, hi := range hs.Harnesses {
+			if !isStructuredHarnessInfo(hi) {
+				continue
+			}
+			kind := protocol.NormalizeHarnessKind(string(hi.Kind))
+			hi.Kind = kind
+			prev, hasPrev := byKind[kind]
+			if strings.TrimSpace(hi.DisplayName) == "" {
+				switch {
+				case strings.TrimSpace(hi.ShortLabel) != "":
+					hi.DisplayName = strings.TrimSpace(hi.ShortLabel)
+				case hasPrev && strings.TrimSpace(prev.DisplayName) != "":
+					hi.DisplayName = prev.DisplayName
+				default:
+					hi.DisplayName = protocol.HarnessShortLabel(kind)
+				}
+			}
+			if strings.TrimSpace(hi.ShortLabel) == "" {
+				switch {
+				case hasPrev && strings.TrimSpace(prev.ShortLabel) != "":
+					hi.ShortLabel = prev.ShortLabel
+				default:
+					hi.ShortLabel = harnessInfoShortLabel(hi)
+				}
+			}
+			if hi.Brand == "" {
+				if hasPrev && prev.Brand != "" {
+					hi.Brand = prev.Brand
+				} else {
+					hi.Brand = protocol.ResolveHarnessBrand(kind)
+				}
+			}
+			if hi.Order == 0 {
+				if hasPrev && prev.Order > 0 {
+					hi.Order = prev.Order
+				} else {
+					hi.Order = protocol.HarnessOrder(kind)
+				}
+			}
+			byKind[kind] = hi
+		}
+	}
+
+	out := make([]protocol.HarnessInfo, 0, len(byKind))
+	for _, hi := range byKind {
+		out = append(out, hi)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		oi, oj := harnessInfoOrder(out[i]), harnessInfoOrder(out[j])
+		if oi != oj {
+			return oi < oj
+		}
+		return out[i].Kind < out[j].Kind
+	})
+	return out
 }
 
 func normalizeEnvMode(raw string) string {
@@ -56,23 +268,7 @@ func defaultModelLabelForHarness(k protocol.HarnessKind, hs client.HostState, ha
 			}
 		}
 	}
-	switch k {
-	case protocol.HarnessCodex:
-		return "codex app-server"
-	case protocol.HarnessOMP:
-		return "omp"
-	case protocol.HarnessOpenCode:
-		return "opencode"
-	case protocol.HarnessAntigravity:
-		return "agy acp"
-	case protocol.HarnessDroid:
-		return "droid acp"
-	default:
-		if k != "" {
-			return string(k)
-		}
-		return "codex"
-	}
+	return protocol.HarnessDefaultModelHint(k)
 }
 
 func (app *App) hostStateForID(hostID string) (client.HostState, bool) {
@@ -97,21 +293,24 @@ func (app *App) hostStateForID(hostID string) (client.HostState, bool) {
 //  3. First available probed harness reported by the host
 //  4. Fallback to `protocol.HarnessCodex`
 func (app *App) resolveNewThreadHarness(hostID string) protocol.HarnessKind {
-	if isStructuredHarness(app.preferredHarness) {
+	if app.isKnownStructuredHarness(app.preferredHarness) {
 		return app.preferredHarness
 	}
-	if cfgDefault := protocol.HarnessKind(strings.TrimSpace(app.defaultHarness)); isStructuredHarness(cfgDefault) {
+	if cfgDefault := protocol.HarnessKind(strings.TrimSpace(app.defaultHarness)); app.isKnownStructuredHarness(cfgDefault) {
 		return cfgDefault
 	}
-	if th := app.activeThread(); th != nil && isStructuredHarness(th.Harness) {
+	if th := app.activeThread(); th != nil && app.isKnownStructuredHarness(th.Harness) {
 		return th.Harness
 	}
 	if hs, ok := app.hostStateForID(hostID); ok {
 		for _, hi := range hs.Harnesses {
-			if hi.Available && isStructuredHarness(hi.Kind) {
-				return hi.Kind
+			if hi.Available && isStructuredHarnessInfo(hi) {
+				return protocol.NormalizeHarnessKind(string(hi.Kind))
 			}
 		}
+	}
+	if canonical := protocol.CanonicalStructuredHarnesses(); len(canonical) > 0 {
+		return canonical[0]
 	}
 	return protocol.HarnessCodex
 }
@@ -340,7 +539,7 @@ func (app *App) effectiveComposerHostID() string {
 }
 
 func (app *App) effectiveComposerHarness() protocol.HarnessKind {
-	if th := app.activeThread(); th != nil && isStructuredHarness(th.Harness) {
+	if th := app.activeThread(); th != nil && app.isKnownStructuredHarness(th.Harness) {
 		return th.Harness
 	}
 	return app.resolveNewThreadHarness(app.effectiveComposerHostID())
@@ -359,7 +558,7 @@ func (app *App) switchActiveThreadHarness(target protocol.HarnessKind) {
 }
 
 func (app *App) switchActiveThreadHarnessWithModel(target protocol.HarnessKind, modelID, effort string) {
-	if app.harnessSwitchInFlight || app.sessionCreateInFlight || !isStructuredHarness(target) {
+	if app.harnessSwitchInFlight || app.sessionCreateInFlight || !app.isKnownStructuredHarness(target) {
 		return
 	}
 	modelID = strings.TrimSpace(modelID)

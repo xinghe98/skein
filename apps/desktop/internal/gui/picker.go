@@ -870,6 +870,12 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ArchivedSessionsTitle()
 	case actionAppCheckUpdates:
 		return m.ActionAppCheckUpdates()
+	case actionHarnessesOpen:
+		return m.ActionDescHarnessesOpen()
+	case actionHarnessCheckUpdates:
+		return m.ActionDescHarnessCheckUpdates()
+	case actionHarnessUpgradeAll:
+		return m.ActionDescHarnessUpgradeAll()
 	case actionOpenInEditor:
 		return m.ActionDescOpenEditor()
 	case actionSwitchHarness:

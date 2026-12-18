@@ -27,7 +27,7 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-const daemonVersion = "0.1.8-wave2"
+const daemonVersion = "0.1.9-wave2"
 
 type runOptions struct {
 	HomeDir      string
@@ -180,6 +180,7 @@ func run(ctx context.Context, opts runOptions) error {
 		EnableOnlinePricing: !envTruthy(os.Getenv("SKEIN_DISABLE_ONLINE_PRICING")),
 		Drivers:             builtinDrivers(cfg),
 		BinaryOverrides:     binaryOverrides(cfg),
+		UpgradeCommands:     upgradeCommands(cfg),
 		ModelRoles:          cfg.ToProtocolRoles(),
 		ApprovalPolicy: daemon.ApprovalBoundaryPolicy{
 			AutoApproveWorkspaceWrites: cfg.Approval.Mode == "boundary" && cfg.Approval.AutoApproveWorkspaceWrites,
