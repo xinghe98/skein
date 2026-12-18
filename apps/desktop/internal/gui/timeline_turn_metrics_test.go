@@ -110,7 +110,7 @@ func TestTimelineTurnMetricsPoolBridgeProjection(t *testing.T) {
 	if !liveMsg.TurnMetrics.IsLive || !liveMsg.TurnMetrics.IsEstimated {
 		t.Fatalf("expected live estimated TurnMetrics on a2-live, got %+v", liveMsg.TurnMetrics)
 	}
-	if liveMsg.TurnMetrics.TokensPerSec != 58.4 || liveMsg.TurnMetrics.TotalTokens != 420 || liveMsg.TurnMetrics.TTFTMs != 350 {
+	if liveMsg.TurnMetrics.TokensPerSec != 58.4 || liveMsg.TurnMetrics.TotalTokens != 420 || liveMsg.TurnMetrics.TTFTMs != 350 || liveMsg.TurnMetrics.DurationMs != 2500 {
 		t.Fatalf("unexpected live TurnMetrics values: %+v", liveMsg.TurnMetrics)
 	}
 
@@ -153,7 +153,7 @@ func TestTimelineTurnMetricsPoolBridgeProjection(t *testing.T) {
 		t.Fatalf("expected 2 messages for pending thought turn, got %d", len(pendingMsgs))
 	}
 	pCard := pendingMsgs[1]
-	if pCard.TurnID != "t3" || pCard.TurnMetrics == nil || !pCard.TurnMetrics.IsLive || pCard.TurnMetrics.TokensPerSec != 41.5 {
+	if pCard.TurnID != "t3" || pCard.TurnMetrics == nil || !pCard.TurnMetrics.IsLive || pCard.TurnMetrics.TokensPerSec != 41.5 || pCard.TurnMetrics.DurationMs != 1200 {
 		t.Fatalf("expected pending card to preserve TurnID=t3 and live TurnMetrics, got turnID=%q metrics=%+v", pCard.TurnID, pCard.TurnMetrics)
 	}
 }
@@ -395,10 +395,16 @@ func TestTimelineTurnMetricsHeadlessRenderToggleLocaleAndReactiveHygiene(t *test
 	}
 
 	// 1. Both completed exact and live estimated metrics render cleanly as pure
-	//    borderless text buttons without trailing "Generating" or "Est." pill badges.
-	for _, want := range []string{"78.4 tok/s", "12.8K tok", "~48.2 tok/s", "~840 tok"} {
+	//    borderless throughput · total-duration text buttons without trailing
+	//    "Generating" or "Est." pill badges, keeping token totals hidden until expanded.
+	for _, want := range []string{"78.4 tok/s", "4.8s", "~48.2 tok/s", "1.4s"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing expected turn metrics text %q; texts=%v", want, tt.Texts())
+		}
+	}
+	for _, hidden := range []string{"12.8K tok", "~840 tok"} {
+		if tt.HasText(hidden) {
+			t.Fatalf("collapsed turn metrics must show duration instead of token total %q; texts=%v", hidden, tt.Texts())
 		}
 	}
 	if hasExactText("Generating") || hasExactText("Est.") {
@@ -421,7 +427,7 @@ func TestTimelineTurnMetricsHeadlessRenderToggleLocaleAndReactiveHygiene(t *test
 
 	// 3. Click completed turn metrics button to toggle inline breakdown strip open & closed,
 	//    preserving Vim NORMAL mode and IME off.
-	doneLabel := "78.4 tok/s · 12.8K tok"
+	doneLabel := "78.4 tok/s · 4.8s"
 	acc, ok := tt.AccessByRole(ui.RoleButton, doneLabel)
 	if !ok {
 		t.Fatalf("missing RoleButton %q; access=%+v", doneLabel, tt.AccessAll())
@@ -436,7 +442,7 @@ func TestTimelineTurnMetricsHeadlessRenderToggleLocaleAndReactiveHygiene(t *test
 	tt.ClickAt(ui.Point{X: acc.Bounds.X + acc.Bounds.W/2, Y: acc.Bounds.Y + acc.Bounds.H/2})
 	for _, want := range []string{
 		"Speed", "Average output rate while streaming",
-		"Total", "All tokens consumed in this turn",
+		"Total", "All tokens consumed in this turn", "12.8K tok",
 		"Input", "New prompt & context sent to model", "9.6K tok",
 		"Output", "Visible reply tokens generated", "2.2K tok",
 		"Reasoning", "Internal thinking tokens used", "440 tok",
@@ -449,6 +455,9 @@ func TestTimelineTurnMetricsHeadlessRenderToggleLocaleAndReactiveHygiene(t *test
 			t.Fatalf("expanded inline breakdown card missing %q; texts=%v", want, tt.Texts())
 		}
 	}
+	if tt.HasText("~840 tok") {
+		t.Fatalf("collapsed live turn metrics must keep '~840 tok' hidden until expanded; texts=%v", tt.Texts())
+	}
 	if tt.HasText("Estimated from text length (exact usage unavailable)") {
 		t.Fatal("exact completed turn must not show estimated footer note")
 	}
@@ -457,15 +466,18 @@ func TestTimelineTurnMetricsHeadlessRenderToggleLocaleAndReactiveHygiene(t *test
 			app.Vim().Mode(), app.Vim().InputMethodEnabled())
 	}
 
-	// Expand the estimated live turn as well and verify the estimated explanation note renders.
-	if _, legacyFound := tt.AccessByRole(ui.RoleButton, "~48.2 tok/s · ~840 tok · Generating"); legacyFound {
+	// Expand the estimated live turn as well and verify its token breakdown & estimated note render.
+	if _, legacyFound := tt.AccessByRole(ui.RoleButton, "~48.2 tok/s · 1.4s · Generating"); legacyFound {
 		t.Fatal("live turn metrics button must not append ' · Generating' to its accessible label")
 	}
-	liveAcc, ok := tt.AccessByRole(ui.RoleButton, "~48.2 tok/s · ~840 tok")
+	liveAcc, ok := tt.AccessByRole(ui.RoleButton, "~48.2 tok/s · 1.4s")
 	if !ok {
-		t.Fatalf("missing live RoleButton '~48.2 tok/s · ~840 tok'; access=%+v", tt.AccessAll())
+		t.Fatalf("missing live RoleButton '~48.2 tok/s · 1.4s'; access=%+v", tt.AccessAll())
 	}
 	tt.ClickAt(ui.Point{X: liveAcc.Bounds.X + liveAcc.Bounds.W/2, Y: liveAcc.Bounds.Y + liveAcc.Bounds.H/2})
+	if !tt.HasText("~840 tok") {
+		t.Fatalf("expanded live turn card missing '~840 tok' breakdown row; texts=%v", tt.Texts())
+	}
 	if !tt.HasText("Estimated from text length (exact usage unavailable)") {
 		t.Fatalf("expanded estimated turn card missing estimated footer note; texts=%v", tt.Texts())
 	}
@@ -475,7 +487,7 @@ func TestTimelineTurnMetricsHeadlessRenderToggleLocaleAndReactiveHygiene(t *test
 	app.notifyAll()
 	tt.Frame()
 	for _, want := range []string{
-		"1.28万 tok", "~48.2 tok/s", "~840 tok",
+		"78.4 tok/s", "4.8s", "1.28万 tok", "~48.2 tok/s", "1.4s", "~840 tok",
 		"吞吐速度", "生成期间的平均输出速率",
 		"本轮总计", "本轮请求消耗的全部 Token",
 		"新增输入", "本次新发送的提示与上下文", "9620 tok",
@@ -483,7 +495,7 @@ func TestTimelineTurnMetricsHeadlessRenderToggleLocaleAndReactiveHygiene(t *test
 		"深度推理", "内部思考过程消耗的 Token", "440 tok",
 		"缓存命中", "复用历史上下文缓存（成本更低）", "600 tok",
 		"缓存写入", "写入上下文缓存供后续轮次复用", "1450 tok",
-		"总耗时", "本轮从发起到完成的全部时间", "4.8s",
+		"总耗时", "本轮从发起到完成的全部时间",
 		"首字延迟", "发出请求到收到首个字的时间", "410ms",
 		"引擎未上报精确用量，当前数值按文本长度估算",
 	} {
@@ -494,18 +506,18 @@ func TestTimelineTurnMetricsHeadlessRenderToggleLocaleAndReactiveHygiene(t *test
 	if hasExactText("生成中") || hasExactText("估算") {
 		t.Fatalf("zh-CN turn metrics must not render trailing '生成中' or '估算' pill badges; texts=%v", tt.Texts())
 	}
-	if _, ok := tt.AccessByRole(ui.RoleButton, "~48.2 tok/s · ~840 tok"); !ok {
-		t.Fatalf("missing zh-CN live RoleButton '~48.2 tok/s · ~840 tok'; access=%+v", tt.AccessAll())
+	if _, ok := tt.AccessByRole(ui.RoleButton, "~48.2 tok/s · 1.4s"); !ok {
+		t.Fatalf("missing zh-CN live RoleButton '~48.2 tok/s · 1.4s'; access=%+v", tt.AccessAll())
 	}
 
 	// Click again to collapse completed turn card in zh-CN.
-	zhAcc, ok := tt.AccessByRole(ui.RoleButton, "78.4 tok/s · 1.28万 tok")
+	zhAcc, ok := tt.AccessByRole(ui.RoleButton, "78.4 tok/s · 4.8s")
 	if !ok {
-		t.Fatalf("missing zh-CN RoleButton; access=%+v", tt.AccessAll())
+		t.Fatalf("missing zh-CN RoleButton '78.4 tok/s · 4.8s'; access=%+v", tt.AccessAll())
 	}
 	tt.ClickAt(ui.Point{X: zhAcc.Bounds.X + zhAcc.Bounds.W/2, Y: zhAcc.Bounds.Y + zhAcc.Bounds.H/2})
-	if tt.HasText("本次新发送的提示与上下文") {
-		t.Fatal("expected zh-CN inline breakdown collapsed after second click")
+	if tt.HasText("本次新发送的提示与上下文") || tt.HasText("1.28万 tok") {
+		t.Fatal("expected zh-CN inline breakdown and token total collapsed after second click")
 	}
 
 	// Flip through light theme & back to en-US to verify clean reactive rebuilds.
@@ -513,8 +525,8 @@ func TestTimelineTurnMetricsHeadlessRenderToggleLocaleAndReactiveHygiene(t *test
 	app.localeOverride = "en-US"
 	app.notifyAll()
 	tt.Frame()
-	if !tt.HasText("12.8K tok") || !tt.HasText("~48.2 tok/s") || !tt.HasText("~840 tok") || hasExactText("Generating") {
-		t.Fatalf("expected en-US borderless metrics without Generating pill after theme/locale flip; texts=%v", tt.Texts())
+	if !tt.HasText("4.8s") || !tt.HasText("~48.2 tok/s") || !tt.HasText("1.4s") || !tt.HasText("~840 tok") || tt.HasText("12.8K tok") || hasExactText("Generating") {
+		t.Fatalf("expected en-US borderless throughput/duration metrics (completed collapsed, live expanded) after theme/locale flip; texts=%v", tt.Texts())
 	}
 
 	// 4. Zero reactive hygiene violations.
@@ -967,27 +979,29 @@ func TestTimelineTurnMetricsInPlaceStreamingReservedFooterAndMarkdownDashPipe(t 
 	streamSteps := []struct {
 		tps      float64
 		tok      int64
+		durMs    int64
 		usedCtx  int64
 		wantTPS  string
-		wantTok  string
+		wantDur  string
 		wantRead string
 	}{
-		{58.6, 140, 12140, "~58.6 tok/s", "~140 tok", "~6.1%"},
-		{96.4, 380, 12800, "~96.4 tok/s", "~380 tok", "~6.4%"},
-		{112.8, 640, 13400, "~113 tok/s", "~640 tok", "~6.7%"},
+		{58.6, 140, 1800, 12140, "~58.6 tok/s", "1.8s", "~6.1%"},
+		{96.4, 380, 4500, 12800, "~96.4 tok/s", "4.5s", "~6.4%"},
+		{112.8, 640, 12000, 13400, "~113 tok/s", "12s", "~6.7%"},
 	}
 	for _, step := range streamSteps {
 		liveMsg.TurnMetrics.TokensPerSec = step.tps
 		liveMsg.TurnMetrics.TotalTokens = step.tok
 		liveMsg.TurnMetrics.OutputTokens = step.tok
+		liveMsg.TurnMetrics.DurationMs = step.durMs
 		th.ContextUsage = client.BuildContextWindowUsage(step.usedCtx, 200000, "claude-sonnet-4-5", true, true)
 		app.notifyTimeline()
 		app.notifyComposer()
 		tt.Frame()
 
-		if !tt.HasText(step.wantTPS) || !tt.HasText(step.wantTok) || !tt.HasText(step.wantRead) {
+		if !tt.HasText(step.wantTPS) || !tt.HasText(step.wantDur) || !tt.HasText(step.wantRead) {
 			t.Fatalf("missing updated in-place metrics (%q / %q / %q); texts=%v",
-				step.wantTPS, step.wantTok, step.wantRead, tt.Texts())
+				step.wantTPS, step.wantDur, step.wantRead, tt.Texts())
 		}
 	}
 	if gotMade := tt.Stats().Made; gotMade != madeBeforeDeltas {

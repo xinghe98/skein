@@ -4442,6 +4442,22 @@ func (app *App) renderSessionErrorCard(_ ThemeSpec, th *threadItem, maxW float32
 	if th != nil {
 		tid = th.ID
 	}
+	readErr := func() (*threadItem, *protocol.SessionErrorPayload, bool) {
+		app.timelineRev.Get()
+		app.sidebarRev.Get()
+		app.shellRev.Get()
+		app.themeRev.Get()
+		cur := app.activeThread()
+		if cur == nil || cur.LastError == nil {
+			return cur, nil, false
+		}
+		return cur, cur.LastError, protocol.IsQuotaExhaustedRPCError(&cur.LastError.Error)
+	}
+	dismissLabelFn := func() string {
+		app.themeRev.Get()
+		return app.msgs().SessionErrorDismissBtn()
+	}
+
 	ui.Row().Key("session-error-card-"+tid).
 		Role(ui.RoleAlert).
 		Style(
@@ -4463,28 +4479,119 @@ func (app *App) renderSessionErrorCard(_ ThemeSpec, th *threadItem, maxW float32
 			}),
 		).
 		Children(func() {
-			ui.Text(func() string {
-				app.themeRev.Get()
-				return "✕ " + app.msgs().SessionErrorTitle()
-			}).Style(
-				style.FontSize(12),
-				style.FontWeight(style.Bold),
-				style.TextColor(func() style.Color {
-					app.themeRev.Get()
-					return app.currentTheme().Tokens.StatusFailed
-				}),
-			)
-			ui.Text(func() string {
-				app.timelineRev.Get()
-				app.sidebarRev.Get()
-				app.themeRev.Get()
-				cur := app.activeThread()
-				if cur == nil || cur.LastError == nil {
-					return ""
-				}
-				rpcCopy := cur.LastError.Error
-				return app.localizeRPCError(&rpcCopy)
-			}).Style(style.FontSize(12), style.TextColor(style.Palette.Text), style.Grow(1), style.MinWidth(0))
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(SpaceHair)).Children(func() {
+				ui.Text(func() string {
+					_, _, isQuota := readErr()
+					m := app.msgs()
+					if isQuota {
+						return m.SessionErrorQuotaTitle()
+					}
+					return "✕ " + m.SessionErrorTitle()
+				}).Key("session-error-title").
+					Style(
+						style.FontSize(12),
+						style.FontWeight(style.Bold),
+						style.SingleLine(true),
+						style.TextColor(func() style.Color {
+							app.themeRev.Get()
+							return app.currentTheme().Tokens.StatusFailed
+						}),
+					)
+				ui.Text(func() string {
+					_, lastErr, _ := readErr()
+					if lastErr == nil {
+						return ""
+					}
+					rpcCopy := lastErr.Error
+					return app.localizeRPCError(&rpcCopy)
+				}).Key("session-error-message").
+					Tooltip(func() string {
+						_, lastErr, isQuota := readErr()
+						if !isQuota || lastErr == nil {
+							return ""
+						}
+						raw := strings.TrimSpace(lastErr.Error.Message)
+						if raw == "" {
+							return ""
+						}
+						rpcCopy := lastErr.Error
+						if raw == strings.TrimSpace(app.localizeRPCError(&rpcCopy)) {
+							return ""
+						}
+						return raw
+					}).
+					Style(style.FontSize(12), style.TextColor(style.Palette.Text), style.MinWidth(0))
+			})
+
+			ui.Row().Style(style.Align(style.Center), style.Gap(SpaceTight), style.NoShrink(true)).Children(func() {
+				ui.Show(func() bool {
+					_, _, isQuota := readErr()
+					return isQuota
+				}, func() {
+					ui.PrimaryButton(func() string {
+						app.themeRev.Get()
+						return app.msgs().SessionErrorSwitchModelBtn()
+					}).Key("btn-error-switch-model").
+						KeepFocus().
+						Disabled(func() bool {
+							app.shellRev.Get()
+							app.sidebarRev.Get()
+							app.timelineRev.Get()
+							app.overlayRev.Get()
+							return app.isActiveHostSyncing() || app.harnessSwitchInFlight || app.sessionCreateInFlight
+						}).
+						Style(
+							style.Padding(Space1, SpaceSnug),
+							style.Radius(RadiusPill),
+							style.FontSize(11),
+							style.FontWeight(style.Medium),
+							style.SingleLine(true),
+							style.NoShrink(true),
+						).
+						OnClick(func() {
+							app.openModelPicker()
+						})
+				})
+
+				ui.ButtonBase().Key("btn-error-dismiss").
+					Role(ui.RoleButton).
+					Label(dismissLabelFn).
+					Tooltip(dismissLabelFn).
+					KeepFocus().
+					Style(
+						style.Width(24),
+						style.Height(24),
+						style.Radius(NestedRadius(RadiusXL, Space2)),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.NoShrink(true),
+						style.Cursor(style.CursorPointer),
+						transitionInteractiveColors().attr(),
+						style.Dynamic(func() style.Attr {
+							app.themeRev.Get()
+							spec := app.currentTheme()
+							return style.Of(
+								style.Background(spec.Transparent),
+								style.Hover(style.Background(spec.Tokens.SecondaryBtnBg)),
+								style.Pressed(style.Background(spec.Tokens.SecondaryBtnHover)),
+							)
+						}),
+					).
+					OnClick(func() {
+						if cur := app.activeThread(); cur != nil {
+							app.dismissSessionError(cur.ID)
+						} else if tid != "" {
+							app.dismissSessionError(tid)
+						}
+					}).
+					Children(func() {
+						ui.Text("×").Style(
+							style.FontSize(14),
+							style.FontWeight(style.Medium),
+							style.TextColor(style.Palette.Text),
+						)
+					})
+			})
 		})
 }
 

@@ -164,7 +164,7 @@ object TurnMetricsFallback {
                 } else {
                     0.0
                 }
-                val durMs = if (summary.durationMs > 0L) summary.durationMs else genMs
+                val durMs = resolveCompletedWallDurationMs(summary, genMs)
                 return TurnMetrics(
                     tokensPerSec = tps,
                     totalTokens = totalTok,
@@ -196,6 +196,18 @@ object TurnMetricsFallback {
             estOut = estimateTurnFallbackTokens(message, thoughts)
         }
         if (estOut <= 0L) {
+            if (summary != null && summary.completed) {
+                val durMs = resolveCompletedWallDurationMs(summary, 0L)
+                if (durMs > 0L) {
+                    return TurnMetrics(
+                        durationMs = durMs,
+                        activeStreamMs = summary.activeStreamMs,
+                        ttftMs = computeTurnTtftMs(summary),
+                        isLive = false,
+                        isEstimated = false,
+                    )
+                }
+            }
             return null
         }
 
@@ -219,13 +231,13 @@ object TurnMetricsFallback {
                     }
                     else -> 0.0
                 }
-                durMs = if (activeMs > 0L) activeMs else spanMs
+                durMs = resolveLiveWallDurationMs(summary)
             } else {
                 val genMs = resolveCompletedGenerationMs(summary, estOut)
                 if (genMs > 0L) {
                     tps = roundTps(estOut.toDouble() / (genMs.toDouble() / 1000.0))
                 }
-                durMs = if (summary.durationMs > 0L) summary.durationMs else genMs
+                durMs = resolveCompletedWallDurationMs(summary, genMs)
             }
         }
 
@@ -266,6 +278,54 @@ object TurnMetricsFallback {
             return null
         }
         return IsoTimeParser.parseEpochMillis(trimmed)
+    }
+
+    private fun latestTurnEpochMillis(summary: TurnSummary?): Long? {
+        if (summary == null) return null
+        var latest = parseNonZeroEpochMillis(summary.completedAt)
+        val candidates = arrayOf(summary.lastActivityAt, summary.lastTokenAt, summary.firstTokenAt)
+        for (raw in candidates) {
+            val ts = parseNonZeroEpochMillis(raw) ?: continue
+            if (latest == null || ts > latest) {
+                latest = ts
+            }
+        }
+        return latest
+    }
+
+    private fun resolveCompletedWallDurationMs(summary: TurnSummary?, fallbackGenMs: Long): Long {
+        if (summary == null) return fallbackGenMs
+        var durMs = summary.durationMs
+        val started = parseNonZeroEpochMillis(summary.startedAt)
+        val completed = parseNonZeroEpochMillis(summary.completedAt)
+        if (started != null && completed != null && completed > started) {
+            val wall = completed - started
+            if (wall > durMs) {
+                durMs = wall
+            }
+        }
+        if (durMs <= 0L && started != null) {
+            val latest = latestTurnEpochMillis(summary)
+            if (latest != null && latest > started) {
+                durMs = latest - started
+            }
+        }
+        return if (durMs > 0L) durMs else fallbackGenMs
+    }
+
+    private fun resolveLiveWallDurationMs(summary: TurnSummary?): Long {
+        if (summary == null) return 0L
+        val started = parseNonZeroEpochMillis(summary.startedAt)
+        if (started != null) {
+            val latest = latestTurnEpochMillis(summary)
+            if (latest != null && latest > started) {
+                return latest - started
+            }
+        }
+        if (summary.activeStreamMs > 0L) {
+            return summary.activeStreamMs
+        }
+        return tokenSpanMs(summary)
     }
 
     private fun tokenSpanMs(summary: TurnSummary): Long {
@@ -331,7 +391,7 @@ object TurnMetricsFallback {
 
     /**
      * Formats a millisecond turn or TTFT duration concisely
-     * (e.g. `"420ms"`, `"3.4s"`, `"18s"`, `"1m 12s"`), matching Go `FormatTurnDurationMs`.
+     * (e.g. `"420ms"`, `"3.4s"`, `"18s"`, `"1m 12s"`, `"1h 2m 5s"`), matching Go `FormatTurnDurationMs`.
      */
     fun formatTurnDurationMs(ms: Long): String {
         if (ms <= 0L) return ""
@@ -343,7 +403,17 @@ object TurnMetricsFallback {
         if (totalSec < 60L) {
             return "${totalSec}s"
         }
-        return "${totalSec / 60L}m ${totalSec % 60L}s"
+        if (totalSec < 3600L) {
+            return "${totalSec / 60L}m ${totalSec % 60L}s"
+        }
+        val hours = totalSec / 3600L
+        val mins = (totalSec % 3600L) / 60L
+        val secs = totalSec % 60L
+        return when {
+            secs > 0L -> "${hours}h ${mins}m ${secs}s"
+            mins > 0L -> "${hours}h ${mins}m"
+            else -> "${hours}h"
+        }
     }
 
     /**
@@ -379,8 +449,9 @@ object TurnMetricsFallback {
     }
 
     /**
-     * Returns the single-line OMP-style summary combining throughput and total token count
-     * (e.g. `"74.2 tok/s · 1.25万 tok"` in `zh-CN` or `"74.2 tok/s · 12.5K tok"` in `en-US`).
+     * Returns the single-line OMP-style summary combining throughput and end-to-end total
+     * duration (e.g. `"74.2 tok/s · 1m 12s"`), falling back to compact token total only
+     * when neither throughput nor duration is present.
      */
     fun formatTurnMetricsCompactLine(metrics: TurnMetrics?, localeTag: String): String {
         if (metrics == null || !metrics.hasDisplayData) return ""
@@ -388,9 +459,14 @@ object TurnMetricsFallback {
         formatThroughputTps(metrics.tokensPerSec, metrics.isEstimated)
             .takeIf { it.isNotEmpty() }
             ?.let(parts::add)
-        formatTurnTokenTotal(metrics.totalTokens, localeTag, metrics.isEstimated)
+        formatTurnDurationMs(metrics.durationMs)
             .takeIf { it.isNotEmpty() }
             ?.let(parts::add)
+        if (parts.isEmpty()) {
+            formatTurnTokenTotal(metrics.totalTokens, localeTag, metrics.isEstimated)
+                .takeIf { it.isNotEmpty() }
+                ?.let(parts::add)
+        }
         return parts.joinToString(" · ")
     }
 }

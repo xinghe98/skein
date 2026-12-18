@@ -577,6 +577,7 @@ func (app *App) selectActiveThreadModel(targetHarness protocol.HarnessKind, mode
 				app.pendingHarnessErr = localizeRPCErrorWith(m, err)
 			} else {
 				app.pendingHarnessSucceeded = true
+				app.pendingHarnessSessionID = sessID
 				app.pendingHarnessErr = ""
 				app.pendingToasts = append(app.pendingToasts, pendingToastItem{
 					Text:    successMsg,
@@ -595,6 +596,7 @@ func (app *App) selectActiveThreadModel(targetHarness protocol.HarnessKind, mode
 	if effort != "" {
 		th.ReasoningEffort = effort
 	}
+	app.clearThreadSessionErrorLocal(th)
 	app.finishModelPickerSelection(targetHarness, modelID)
 	app.notifyComposer()
 	app.notifySidebar()

@@ -180,13 +180,15 @@ internal fun buildTurnMetricsDetailRows(
 }
 
 /**
- * Borderless text-button per-turn token throughput (`tok/s`) & total token footer rendered
- * beneath assistant replies with 100% parity against Layer 1 Go (`internal/client/turn_metrics.go`).
+ * Borderless text-button per-turn token throughput (`tok/s`) & end-to-end duration footer
+ * rendered beneath assistant replies with 100% parity against Layer 1 Go
+ * (`internal/client/turn_metrics.go`).
  *
- * Shows a 5-bar logarithmic micro throughput meter, tabular speed readout, locale-aware
- * compact total tokens (`万`/`亿` in `zh-CN`, `K`/`M`/`B` in `en-US`), and a tap-to-expand
- * breakdown card with non-zero token/latency rows (live status & loading live at the bottom
- * of the timeline via `TimelineLiveStatusBar`).
+ * Shows a 5-bar logarithmic micro throughput meter, tabular speed readout, total elapsed
+ * duration from message send to turn completion (falling back to compact total tokens only
+ * when both speed and duration are absent), and a tap-to-expand breakdown card with non-zero
+ * token/latency rows (live status & loading live at the bottom of the timeline via
+ * `TimelineLiveStatusBar`).
  */
 @Composable
 fun TurnMetricsFooter(
@@ -203,8 +205,17 @@ fun TurnMetricsFooter(
     val speedText = remember(metrics.tokensPerSec, metrics.isEstimated) {
         TurnMetricsFallback.formatThroughputTps(metrics.tokensPerSec, metrics.isEstimated)
     }
-    val totalText = remember(metrics.totalTokens, localeTag, metrics.isEstimated) {
-        TurnMetricsFallback.formatTurnTokenTotal(metrics.totalTokens, localeTag, metrics.isEstimated)
+    val durationText = remember(metrics.durationMs) {
+        TurnMetricsFallback.formatTurnDurationMs(metrics.durationMs)
+    }
+    val secondaryText = remember(speedText, durationText, metrics.totalTokens, localeTag, metrics.isEstimated) {
+        durationText.ifEmpty {
+            if (speedText.isEmpty()) {
+                TurnMetricsFallback.formatTurnTokenTotal(metrics.totalTokens, localeTag, metrics.isEstimated)
+            } else {
+                ""
+            }
+        }
     }
     val tier = remember(metrics.tokensPerSec) {
         TurnMetricsFallback.throughputSpeedTier(metrics.tokensPerSec)
@@ -304,7 +315,7 @@ fun TurnMetricsFooter(
                     )
                 }
 
-                if (speedText.isNotEmpty() && totalText.isNotEmpty()) {
+                if (speedText.isNotEmpty() && secondaryText.isNotEmpty()) {
                     Text(
                         text = "·",
                         color = colors.textMuted.copy(alpha = 0.72f),
@@ -314,9 +325,9 @@ fun TurnMetricsFooter(
                     )
                 }
 
-                if (totalText.isNotEmpty()) {
+                if (secondaryText.isNotEmpty()) {
                     Text(
-                        text = totalText,
+                        text = secondaryText,
                         color = colors.textMuted,
                         style = tabularMono,
                         maxLines = 1,

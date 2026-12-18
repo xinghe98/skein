@@ -109,6 +109,11 @@ func TestProjectionLiveStreamingAndToolPauseExclusion(t *testing.T) {
 	if asstLive.TurnMetrics.TTFTMs != 500 {
 		t.Fatalf("expected TTFTMs=500, got %d", asstLive.TurnMetrics.TTFTMs)
 	}
+	// Live DurationMs measures wall-clock elapsed time since user sent the message (0 -> 1500ms),
+	// including the 500ms TTFT rather than only ActiveStreamMs (1000ms).
+	if asstLive.TurnMetrics.DurationMs != 1500 {
+		t.Fatalf("expected live wall DurationMs=1500, got %d", asstLive.TurnMetrics.DurationMs)
+	}
 
 	// Simulate an 18-second tool call pause in the middle of the turn.
 	emit(6, protocol.EventToolCallStarted, "turn-1", base.Add(2*time.Second), protocol.ToolCallPayload{
@@ -121,6 +126,17 @@ func TestProjectionLiveStreamingAndToolPauseExclusion(t *testing.T) {
 		ToolCallID: "tc-1",
 		Status:     "done",
 	})
+	snapMidTool := ps.snapshot(nil)
+	itemsMidTool := BuildInterleavedTimeline(snapMidTool.Timelines["sess-1"], protocol.HarnessOMP, nil, true)
+	var asstMidTool *TimelineRenderItem
+	for i := range itemsMidTool {
+		if itemsMidTool[i].Kind == TimelineKindAssistantTurn {
+			asstMidTool = &itemsMidTool[i]
+		}
+	}
+	if asstMidTool == nil || asstMidTool.TurnMetrics == nil || asstMidTool.TurnMetrics.DurationMs != 20000 {
+		t.Fatalf("expected live DurationMs to track tool activity wall time 20000ms, got %+v", asstMidTool)
+	}
 	// Stream 2 more chunks after tool call across 1.0s (21s -> 22s).
 	emit(8, protocol.EventMessageDelta, "turn-1", base.Add(21*time.Second), protocol.MessageDeltaPayload{
 		MessageID: "msg-1",
@@ -254,6 +270,33 @@ func TestTurnMetricsFormattingParity(t *testing.T) {
 	if got := FormatTurnDurationMs(72_000); got != "1m 12s" {
 		t.Fatalf("FormatTurnDurationMs(72000) = %q", got)
 	}
+	if got := FormatTurnDurationMs(3_600_000); got != "1h" {
+		t.Fatalf("FormatTurnDurationMs(3600000) = %q", got)
+	}
+	if got := FormatTurnDurationMs(3_720_000); got != "1h 2m" {
+		t.Fatalf("FormatTurnDurationMs(3720000) = %q", got)
+	}
+	if got := FormatTurnDurationMs(3_725_000); got != "1h 2m 5s" {
+		t.Fatalf("FormatTurnDurationMs(3725000) = %q", got)
+	}
+	if got := FormatTurnMetricsCompactLine(&TurnMetrics{
+		TokensPerSec: 74.2,
+		TotalTokens:  12500,
+		DurationMs:   72_000,
+	}, "zh-CN"); got != "74.2 tok/s · 1m 12s" {
+		t.Fatalf("FormatTurnMetricsCompactLine speed+duration = %q, want %q", got, "74.2 tok/s · 1m 12s")
+	}
+	if got := FormatTurnMetricsCompactLine(&TurnMetrics{
+		DurationMs: 4820,
+	}, "en-US"); got != "4.8s" {
+		t.Fatalf("FormatTurnMetricsCompactLine duration-only = %q, want %q", got, "4.8s")
+	}
+	if got := FormatTurnMetricsCompactLine(&TurnMetrics{
+		TotalTokens: 840,
+		IsEstimated: true,
+	}, "zh-CN"); got != "~840 tok" {
+		t.Fatalf("FormatTurnMetricsCompactLine sparse token fallback = %q, want %q", got, "~840 tok")
+	}
 	if got := ThroughputBarCount(0, 5); got != 0 {
 		t.Fatalf("ThroughputBarCount(0) = %d", got)
 	}
@@ -338,5 +381,78 @@ func TestLiveThroughputSamplingCadenceDampsSubFrameBurstJitter(t *testing.T) {
 	updatedTPS := ps.timelines["sess-cadence"].Turns["t-cad"].LiveTokensPerSec
 	if updatedTPS <= firstTPS {
 		t.Fatalf("expected LiveTokensPerSec to refresh after 180ms cadence (%.1f -> %.1f)", firstTPS, updatedTPS)
+	}
+}
+
+func TestProjectionCompletedWallDurationFallbackAndDurationOnlyMetrics(t *testing.T) {
+	ps := newProjectionStore()
+	base := time.Date(2026, 12, 18, 4, 0, 0, 0, time.UTC)
+
+	emit := func(seq uint64, typ protocol.EventType, turnID string, ts time.Time, payload any) {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", typ, err)
+		}
+		ps.applyEvent("host-1", protocol.EventEnvelope{
+			Seq:       seq,
+			SessionID: "sess-wall",
+			TurnID:    turnID,
+			Type:      typ,
+			Timestamp: ts,
+			Payload:   raw,
+		})
+	}
+
+	emit(1, protocol.EventSessionCreated, "", base, protocol.Session{
+		ID:      "sess-wall",
+		HostID:  "host-1",
+		Harness: protocol.HarnessCodex,
+		Status:  protocol.SessionRunning,
+	})
+	emit(2, protocol.EventTurnStarted, "turn-short-payload", base, protocol.TurnStartedPayload{
+		TurnID:  "turn-short-payload",
+		Prompt:  "Fix build",
+		Harness: protocol.HarnessCodex,
+	})
+	// Adapter reports a shorter internal sub-call DurationMs (3s), while real wall time from
+	// EventTurnStarted -> EventTurnCompleted is 45s. Projection must use full 45s wall time.
+	emit(3, protocol.EventTurnCompleted, "turn-short-payload", base.Add(45*time.Second), protocol.TurnCompletedPayload{
+		TurnID:     "turn-short-payload",
+		StopReason: "end_turn",
+		DurationMs: 3000,
+		Harness:    protocol.HarnessCodex,
+		Usage:      &protocol.TokenUsage{InputTokens: 1000, OutputTokens: 200},
+	})
+
+	// Second turn: zero tokens/usage and DurationMs=0 in payload (e.g. cancelled/tool-only);
+	// projection recovers full 12s wall time from EventTurnStarted -> EventTurnCompleted and
+	// ComputeTurnMetrics still surfaces DurationMs for display.
+	emit(4, protocol.EventTurnStarted, "turn-zero-tok", base.Add(60*time.Second), protocol.TurnStartedPayload{
+		TurnID:  "turn-zero-tok",
+		Prompt:  "Cancel me",
+		Harness: protocol.HarnessCodex,
+	})
+	emit(5, protocol.EventTurnCompleted, "turn-zero-tok", base.Add(72*time.Second), protocol.TurnCompletedPayload{
+		TurnID:     "turn-zero-tok",
+		StopReason: "cancelled",
+		DurationMs: 0,
+		Harness:    protocol.HarnessCodex,
+	})
+
+	snap := ps.snapshot(nil)
+	tl := snap.Timelines["sess-wall"]
+	if got := tl.Turns["turn-short-payload"].DurationMs; got != 45_000 {
+		t.Fatalf("turn-short-payload DurationMs = %d, want 45000", got)
+	}
+	s2 := tl.Turns["turn-zero-tok"]
+	if s2.DurationMs != 12_000 {
+		t.Fatalf("turn-zero-tok DurationMs = %d, want 12000", s2.DurationMs)
+	}
+	m2 := ComputeTurnMetrics(protocol.HarnessCodex, &s2, nil, nil, false)
+	if m2 == nil || !m2.HasDisplayData() || m2.DurationMs != 12_000 {
+		t.Fatalf("expected duration-only TurnMetrics with 12000ms, got %+v", m2)
+	}
+	if got := FormatTurnMetricsCompactLine(m2, "zh-CN"); got != "12s" {
+		t.Fatalf("FormatTurnMetricsCompactLine(m2) = %q, want %q", got, "12s")
 	}
 }

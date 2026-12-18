@@ -983,13 +983,16 @@ func (s *Store) UpdateSession(ctx context.Context, sess protocol.Session) error 
 			pinned              = ?,
 			additions           = ?,
 			deletions           = ?,
+			active_tool         = CASE WHEN ? IN ('idle', 'stopped', 'error') THEN '' ELSE active_tool END,
+			pending_approval_json = CASE WHEN ? = 0 THEN '' ELSE pending_approval_json END,
 			updated_at_ms       = ?
 		WHERE id = ?
 	`, sess.WorktreeID, parentSessionID, parentSessionID, roleName, roleName, ephemeralInt,
 		sess.Title, string(sess.Harness), lastTurnHarness, lastTurnHarness, usedHarnessesJSON, usedHarnessesJSON, sess.Model, sess.ReasoningEffort,
 		string(sess.AccessMode), string(sess.Status), string(capsBytes),
 		sourceCtxJSON,
-		sess.UnreadApprovals, boolToInt(sess.Unread), boolToInt(sess.Muted), boolToInt(sess.Pinned), sess.Additions, sess.Deletions, updatedMs, sess.ID)
+		sess.UnreadApprovals, boolToInt(sess.Unread), boolToInt(sess.Muted), boolToInt(sess.Pinned), sess.Additions, sess.Deletions,
+		string(sess.Status), sess.UnreadApprovals, updatedMs, sess.ID)
 	if err != nil {
 		return fmt.Errorf("store: update session %q: %w", sess.ID, err)
 	}
@@ -1463,6 +1466,8 @@ func (s *Store) appendEvent(ctx context.Context, sessionID, turnID string, typ p
 	case protocol.EventTurnCompleted:
 		status = string(protocol.SessionIdle)
 		activeTool = ""
+		unreadApprovals = 0
+		pendingApprovalJSON = ""
 		var tc protocol.TurnCompletedPayload
 		if json.Unmarshal(payloadJSON, &tc) == nil {
 			if strings.TrimSpace(string(tc.Harness)) != "" {
@@ -1524,8 +1529,8 @@ func (s *Store) appendEvent(ctx context.Context, sessionID, turnID string, typ p
 		var resolved protocol.ApprovalResolution
 		_ = json.Unmarshal(payloadJSON, &resolved)
 		isCancelledFallback := resolved.Decision == protocol.DecisionDeny &&
-			(resolved.Note == "cancelled" || resolved.Note == "context_cancelled" || resolved.Note == "daemon_shutdown")
-		if status != string(protocol.SessionStopped) && !isCancelledFallback && unreadApprovals == 0 {
+			(resolved.Note == "cancelled" || resolved.Note == "context_cancelled" || resolved.Note == "context canceled" || resolved.Note == "daemon_shutdown")
+		if status == string(protocol.SessionWaitingApproval) && !isCancelledFallback && unreadApprovals == 0 {
 			status = string(protocol.SessionRunning)
 		}
 
@@ -1540,6 +1545,8 @@ func (s *Store) appendEvent(ctx context.Context, sessionID, turnID string, typ p
 	case protocol.EventSessionError:
 		status = string(protocol.SessionError)
 		activeTool = ""
+		unreadApprovals = 0
+		pendingApprovalJSON = ""
 	}
 
 	usedHarnessesJSON = marshalUsedHarnesses(usedHarnesses)

@@ -189,7 +189,9 @@ type App struct {
 	pendingRemoteBrowseQuery        string
 	pendingHarnessDone          bool
 	pendingHarnessSucceeded     bool
+	pendingHarnessSessionID     string
 	pendingHarnessErr           string
+	lastHarnessSwitchedSessionID string
 	pendingWorktreeDone         bool
 	pendingWorktreeSucceeded    bool
 	pendingWorktreeErr          string
@@ -464,8 +466,9 @@ type App struct {
 	awaitingNewThreadID    string
 	awaitingNewThreadUntil time.Time
 
-	securityAlert   *securityAlertState
-	dismissedSecSig string
+	securityAlert          *securityAlertState
+	dismissedSecSig        string
+	dismissedSessionErrors map[string]string
 
 	diagnostics      []DiagnosticItem
 	diagDismissed    bool
@@ -1903,6 +1906,9 @@ func isThreadRunningItem(th *threadItem) bool {
 	case protocol.SessionRunning:
 		return true
 	}
+	if th.LastError != nil && protocol.IsQuotaExhaustedRPCError(&th.LastError.Error) {
+		return false
+	}
 	if th.TimelineIncomplete {
 		return false
 	}
@@ -1916,6 +1922,83 @@ func isThreadRunningItem(th *threadItem) bool {
 		}
 	}
 	return false
+}
+
+func sessionErrorKey(e *protocol.SessionErrorPayload) string {
+	if e == nil {
+		return ""
+	}
+	return fmt.Sprintf("%s|%d|%s|%t", e.Error.ErrorCode, e.Error.Code, strings.TrimSpace(e.Error.Message), e.Recoverable)
+}
+
+func (app *App) filterDismissedSessionError(sessionID string, incoming *protocol.SessionErrorPayload) *protocol.SessionErrorPayload {
+	if incoming == nil {
+		if app != nil && app.dismissedSessionErrors != nil {
+			delete(app.dismissedSessionErrors, sessionID)
+		}
+		return nil
+	}
+	if app != nil && app.dismissedSessionErrors != nil {
+		if dismissedKey, ok := app.dismissedSessionErrors[sessionID]; ok && dismissedKey != "" {
+			if sessionErrorKey(incoming) == dismissedKey {
+				return nil
+			}
+			delete(app.dismissedSessionErrors, sessionID)
+		}
+	}
+	cpErr := *incoming
+	return &cpErr
+}
+
+func (app *App) clearThreadSessionErrorLocal(th *threadItem) bool {
+	if app == nil || th == nil {
+		return false
+	}
+	changed := false
+	if th.LastError != nil {
+		if key := sessionErrorKey(th.LastError); key != "" && th.ID != "" {
+			if app.dismissedSessionErrors == nil {
+				app.dismissedSessionErrors = make(map[string]string)
+			}
+			app.dismissedSessionErrors[th.ID] = key
+		}
+		th.LastError = nil
+		changed = true
+	}
+	if th.Status == protocol.SessionError {
+		th.Status = protocol.SessionIdle
+		changed = true
+	}
+	return changed
+}
+
+func (app *App) dismissSessionError(threadID string) {
+	if app == nil {
+		return
+	}
+	tid := strings.TrimSpace(threadID)
+	var th *threadItem
+	if tid != "" {
+		th = app.threadByID(tid)
+	} else {
+		th = app.activeThread()
+		if th != nil {
+			tid = th.ID
+		}
+	}
+	if th == nil || th.LastError == nil {
+		return
+	}
+	if key := sessionErrorKey(th.LastError); key != "" && tid != "" {
+		if app.dismissedSessionErrors == nil {
+			app.dismissedSessionErrors = make(map[string]string)
+		}
+		app.dismissedSessionErrors[tid] = key
+	}
+	th.LastError = nil
+	app.notifyTimeline()
+	app.notifyComposer()
+	app.notifySidebar()
 }
 
 func (app *App) isThreadRunning(th *threadItem) bool {

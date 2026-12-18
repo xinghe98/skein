@@ -350,6 +350,7 @@ object ProtocolConstants {
     const val ERR_PEER_RATE_LIMITED = "ERR_PEER_RATE_LIMITED"
     const val ERR_PEER_SCOPE_DENIED = "ERR_PEER_SCOPE_DENIED"
     const val ERR_PEER_TARGET_NOT_WORKING = "ERR_PEER_TARGET_NOT_WORKING"
+    const val ERR_QUOTA_EXHAUSTED = "ERR_QUOTA_EXHAUSTED"
     const val ERR_UPDATE_NOT_AVAILABLE = "ERR_UPDATE_NOT_AVAILABLE"
     const val ERR_UPDATE_CHECKSUM_MISMATCH = "ERR_UPDATE_CHECKSUM_MISMATCH"
     const val ERR_UPDATE_INVALID_MANIFEST = "ERR_UPDATE_INVALID_MANIFEST"
@@ -453,6 +454,44 @@ data class RPCError(
     val args: Map<String, JsonElement> = emptyMap(),
 ) {
     fun argString(key: String): String = (args[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
+}
+
+private val quotaExhaustedNeedles: List<String> = listOf(
+    "model_usage_exhausted",
+    "usage_exhausted",
+    "quota_exhausted",
+    "quota exceeded",
+    "exceeded your current quota",
+    "insufficient_quota",
+    "insufficient quota",
+    "usage limit reached",
+    "usage limit exceeded",
+    "out of quota",
+    "resource_exhausted",
+    "credit balance is too low",
+    "rate_limit_exceeded",
+    "too many requests",
+)
+
+/**
+ * Pure mirror of Go `pkg/protocol.IsQuotaExhaustedMessage`: reports whether a raw harness or
+ * upstream error message indicates that model/subscription usage quota has been exhausted.
+ */
+fun isQuotaExhaustedMessage(message: String): Boolean {
+    val lower = message.trim().lowercase()
+    if (lower.isEmpty()) return false
+    return quotaExhaustedNeedles.any { lower.contains(it) }
+}
+
+/**
+ * Pure mirror of Go `pkg/protocol.IsQuotaExhaustedRPCError`: reports whether [error] represents
+ * a model quota / usage exhaustion error (either canonical `ERR_QUOTA_EXHAUSTED` or a legacy
+ * daemon error message matching known quota-exhausted needles).
+ */
+fun isQuotaExhaustedRpcError(error: RPCError?): Boolean {
+    if (error == null) return false
+    return error.errorCode == ProtocolConstants.ERR_QUOTA_EXHAUSTED ||
+        isQuotaExhaustedMessage(error.message)
 }
 
 @Serializable
@@ -1250,6 +1289,8 @@ data class TurnSummary(
     @SerialName("live_tokens_per_sec") val liveTokensPerSec: Double = 0.0,
     val model: String = "",
     @SerialName("completed_seq") val completedSeq: Long = 0L,
+    @SerialName("completed_at") val completedAt: String = "",
+    @SerialName("last_activity_at") val lastActivityAt: String = "",
 )
 
 @Serializable
@@ -1268,7 +1309,7 @@ data class TurnMetrics(
     @SerialName("is_estimated") val isEstimated: Boolean = false,
 ) {
     val hasDisplayData: Boolean
-        get() = totalTokens > 0L || tokensPerSec > 0.0
+        get() = totalTokens > 0L || tokensPerSec > 0.0 || durationMs > 0L
 }
 
 @Serializable

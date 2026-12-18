@@ -3508,7 +3508,13 @@ fun ThreadWorkspaceScreen(
                                         }
 
                                         is TimelineDisplayItem.SessionErrorItem -> {
-                                            SessionErrorTrayCard(payload = item.payload)
+                                            SessionErrorTrayCard(
+                                                payload = item.payload,
+                                                onOpenModelHarnessPicker = {
+                                                    activeSheet = ActiveComposerSheet.MODEL_EFFORT
+                                                },
+                                                onDismiss = { actions.onDismissSessionError(sid) },
+                                            )
                                         }
                                     }
                                 }
@@ -3659,6 +3665,12 @@ fun ThreadWorkspaceScreen(
                                         { targetPath -> previewArtifactPath = targetPath }
                                     } else {
                                         null
+                                    },
+                                    onOpenModelHarnessPicker = {
+                                        activeSheet = ActiveComposerSheet.MODEL_EFFORT
+                                    },
+                                    onDismissSessionError = {
+                                        actions.onDismissSessionError(sid)
                                     },
                                 )
 

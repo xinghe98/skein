@@ -1124,5 +1124,9 @@
   "subagent_tray_action_review": "Review",
   "subagent_tray_action_locate": "Locate",
   "sidebar_subagent_running_one": "1 colleague",
-  "sidebar_subagent_running_many": "%1$d colleagues"
+  "sidebar_subagent_running_many": "%1$d colleagues",
+  "err_quota_exhausted": "Model usage quota exhausted. Switch to another model or harness to continue.",
+  "session_error_quota_title": "Model quota exhausted",
+  "session_error_switch_model_btn": "Switch Model / Harness",
+  "session_error_dismiss_btn": "Dismiss"
 }

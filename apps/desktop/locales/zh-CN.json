@@ -1399,5 +1399,9 @@
   "subagentTrayActionLocate": "定位",
   "subagentTrayViewingChildBanner": "正在查看实时协作者 · {title}",
   "subagentTrayBackToParent": "返回主会话",
-  "sidebarSubagentRunningBadge": "{count} 位协作者"
+  "sidebarSubagentRunningBadge": "{count} 位协作者",
+  "errQuotaExhausted": "当前模型额度已耗尽，请切换其他模型或引擎后继续。",
+  "sessionErrorQuotaTitle": "模型额度已耗尽",
+  "sessionErrorSwitchModelBtn": "切换模型 / 引擎",
+  "sessionErrorDismissBtn": "关闭"
 }

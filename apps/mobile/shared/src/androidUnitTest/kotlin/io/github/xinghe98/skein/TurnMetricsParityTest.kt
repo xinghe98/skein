@@ -176,6 +176,83 @@ class TurnMetricsParityTest {
         assertEquals(30L, liveMetrics.totalTokens)
         assertEquals(20.0, liveMetrics.tokensPerSec, 0.1)
         assertEquals(500L, liveMetrics.ttftMs)
+        // Wall-clock elapsed time since StartedAt (03:00:00.000Z -> 03:00:01.500Z), including 500ms TTFT
+        assertEquals(1_500L, liveMetrics.durationMs)
+
+        // Live wall-clock duration advances with lastActivityAt across a tool pause without diluting tok/s
+        val toolPauseSummary = liveSummary.copy(
+            lastActivityAt = "2026-12-13T03:00:20.000Z",
+        )
+        val toolPauseMetrics = TurnMetricsFallback.computeTurnMetrics(
+            harness = ProtocolConstants.HARNESS_OMP,
+            summary = toolPauseSummary,
+            message = null,
+            thoughts = emptyList(),
+            isStreaming = true,
+        )
+        assertNotNull(toolPauseMetrics)
+        toolPauseMetrics!!
+        assertEquals(20_000L, toolPauseMetrics.durationMs)
+        assertEquals(20.0, toolPauseMetrics.tokensPerSec, 0.1)
+
+        // Completed turn recovers full wall-clock duration from completedAt - startedAt when durationMs is shorter or 0
+        val shorterDurationCompleted = TurnSummary(
+            turnId = "turn-wall-recover-shorter",
+            completed = true,
+            startedAt = "2026-12-13T03:00:00.000Z",
+            firstTokenAt = "2026-12-13T03:00:01.000Z",
+            lastTokenAt = "2026-12-13T03:00:06.000Z",
+            completedAt = "2026-12-13T03:00:45.000Z",
+            durationMs = 5_000L,
+            activeStreamMs = 2_000L,
+            usage = TokenUsage(inputTokens = 1_000L, outputTokens = 200L),
+        )
+        val shorterRecovered = TurnMetricsFallback.computeTurnMetrics(
+            harness = ProtocolConstants.HARNESS_OMP,
+            summary = shorterDurationCompleted,
+            message = null,
+            thoughts = emptyList(),
+            isStreaming = false,
+        )
+        assertNotNull(shorterRecovered)
+        assertEquals(45_000L, shorterRecovered!!.durationMs)
+        assertEquals(100.0, shorterRecovered.tokensPerSec, 0.1)
+
+        val zeroDurationCompleted = shorterDurationCompleted.copy(
+            turnId = "turn-wall-recover-zero",
+            durationMs = 0L,
+        )
+        val zeroRecovered = TurnMetricsFallback.computeTurnMetrics(
+            harness = ProtocolConstants.HARNESS_OMP,
+            summary = zeroDurationCompleted,
+            message = null,
+            thoughts = emptyList(),
+            isStreaming = false,
+        )
+        assertNotNull(zeroRecovered)
+        assertEquals(45_000L, zeroRecovered!!.durationMs)
+
+        // Duration-only completed turn (no usage, no estimated output text) still emits displayable metrics
+        val durationOnlySummary = TurnSummary(
+            turnId = "turn-duration-only",
+            completed = true,
+            durationMs = 12_000L,
+        )
+        val durationOnlyMetrics = TurnMetricsFallback.computeTurnMetrics(
+            harness = ProtocolConstants.HARNESS_OMP,
+            summary = durationOnlySummary,
+            message = null,
+            thoughts = emptyList(),
+            isStreaming = false,
+        )
+        assertNotNull(durationOnlyMetrics)
+        durationOnlyMetrics!!
+        assertTrue(durationOnlyMetrics.hasDisplayData)
+        assertEquals(12_000L, durationOnlyMetrics.durationMs)
+        assertEquals(0L, durationOnlyMetrics.totalTokens)
+        assertEquals(0.0, durationOnlyMetrics.tokensPerSec, 0.0)
+        assertFalse(durationOnlyMetrics.isLive)
+        assertFalse(durationOnlyMetrics.isEstimated)
 
         // Go zero time.Time ("0001-01-01T00:00:00Z") must never produce bogus TTFT/span
         val zeroTsSummary = TurnSummary(
@@ -220,6 +297,9 @@ class TurnMetricsParityTest {
         assertEquals("3.4s", TurnMetricsFallback.formatTurnDurationMs(3_420L))
         assertEquals("18s", TurnMetricsFallback.formatTurnDurationMs(18_000L))
         assertEquals("1m 12s", TurnMetricsFallback.formatTurnDurationMs(72_000L))
+        assertEquals("1h", TurnMetricsFallback.formatTurnDurationMs(3_600_000L))
+        assertEquals("1h 2m", TurnMetricsFallback.formatTurnDurationMs(3_720_000L))
+        assertEquals("1h 2m 5s", TurnMetricsFallback.formatTurnDurationMs(3_725_000L))
 
         assertEquals(0, TurnMetricsFallback.throughputBarCount(0.0, 5))
         val bars12 = TurnMetricsFallback.throughputBarCount(12.0, 5)
@@ -236,15 +316,45 @@ class TurnMetricsParityTest {
         val compactMetrics = TurnMetrics(
             tokensPerSec = 74.2,
             totalTokens = 12_500L,
+            durationMs = 72_000L,
             isEstimated = false,
         )
         assertEquals(
-            "74.2 tok/s · 1.25万 tok",
+            "74.2 tok/s · 1m 12s",
             TurnMetricsFallback.formatTurnMetricsCompactLine(compactMetrics, "zh-CN"),
         )
         assertEquals(
-            "74.2 tok/s · 12.5K tok",
+            "74.2 tok/s · 1m 12s",
             TurnMetricsFallback.formatTurnMetricsCompactLine(compactMetrics, "en-US"),
+        )
+
+        val durationOnlyCompact = TurnMetrics(
+            durationMs = 4_800L,
+            isEstimated = false,
+        )
+        assertTrue(durationOnlyCompact.hasDisplayData)
+        assertEquals(
+            "4.8s",
+            TurnMetricsFallback.formatTurnMetricsCompactLine(durationOnlyCompact, "zh-CN"),
+        )
+        assertEquals(
+            "4.8s",
+            TurnMetricsFallback.formatTurnMetricsCompactLine(durationOnlyCompact, "en-US"),
+        )
+
+        val sparseTokenOnlyCompact = TurnMetrics(
+            tokensPerSec = 0.0,
+            durationMs = 0L,
+            totalTokens = 840L,
+            isEstimated = true,
+        )
+        assertEquals(
+            "~840 tok",
+            TurnMetricsFallback.formatTurnMetricsCompactLine(sparseTokenOnlyCompact, "zh-CN"),
+        )
+        assertEquals(
+            "~840 tok",
+            TurnMetricsFallback.formatTurnMetricsCompactLine(sparseTokenOnlyCompact, "en-US"),
         )
     }
 
@@ -297,8 +407,10 @@ class TurnMetricsParityTest {
               "duration_ms": 6200,
               "completed": false,
               "started_at": "2026-12-13T03:00:00Z",
+              "completed_at": "2026-12-13T03:00:06.200Z",
               "first_token_at": "2026-12-13T03:00:00.420Z",
               "last_token_at": "2026-12-13T03:00:03.620Z",
+              "last_activity_at": "2026-12-13T03:00:05.900Z",
               "active_stream_ms": 3200,
               "streamed_token_units": 24800,
               "estimated_output_tokens": 248,
@@ -307,6 +419,8 @@ class TurnMetricsParityTest {
         """.trimIndent()
         val summary = ProtocolJson.decodeFromString<TurnSummary>(summaryJson)
         assertEquals("turn-42", summary.turnId)
+        assertEquals("2026-12-13T03:00:06.200Z", summary.completedAt)
+        assertEquals("2026-12-13T03:00:05.900Z", summary.lastActivityAt)
         assertEquals(3_200L, summary.activeStreamMs)
         assertEquals(24_800L, summary.streamedTokenUnits)
         assertEquals(248L, summary.estimatedOutputTokens)
@@ -616,6 +730,11 @@ class TurnMetricsParityTest {
             source.contains("metrics.isLive && !reducedMotion && litBars > 0") &&
                 source.contains("activeBarAlpha: () -> Float") &&
                 source.contains("activeBarAlpha()"),
+        )
+        val footerSource = source.substringAfter("fun TurnMetricsFooter(")
+        assertTrue(
+            "TurnMetricsFooter must wire TurnMetricsFallback.formatTurnDurationMs(metrics.durationMs) on the collapsed bar",
+            footerSource.contains("TurnMetricsFallback.formatTurnDurationMs(metrics.durationMs)"),
         )
     }
 

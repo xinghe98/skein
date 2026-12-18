@@ -134,6 +134,7 @@ type turnState struct {
 	attachments           []protocol.ContextAttachment
 	clientMsgID           string
 	hopDepth              int
+	startedAt             time.Time
 	hasInjectedPreamble   bool
 	isDirectRole          bool
 	directChildID         string
@@ -1830,8 +1831,11 @@ func (o *Orchestrator) beginExclusiveSessionOp(sessionID, op string) (func(), er
 	}
 	if ls, ok := o.live[sessionID]; ok && ls != nil {
 		ls.mu.Lock()
-		if ls.activeTurn != nil {
-			busyTurn := ls.activeTurn.turnID
+		if ls.activeTurn != nil || ls.dispatchingCount > 0 {
+			busyTurn := ""
+			if ls.activeTurn != nil {
+				busyTurn = ls.activeTurn.turnID
+			}
 			ls.mu.Unlock()
 			return nil, protocol.NewRPCError(
 				protocol.CodeConflict,
@@ -2596,6 +2600,7 @@ func (o *Orchestrator) startTurnOnLive(
 		attachments: slices.Clone(params.Attachments),
 		clientMsgID: strings.TrimSpace(clientMsgID),
 		hopDepth:    hopDepth,
+		startedAt:   time.Now(),
 	}
 	ls.activeTurn = ts
 	ls.mu.Unlock()
@@ -2970,11 +2975,17 @@ func (o *Orchestrator) completeDirectRoleTurn(
 		env     protocol.EventEnvelope
 		haveEnv bool
 	)
+	effectiveDurationMs := durationMs
+	if ts != nil && !ts.startedAt.IsZero() {
+		if wallMs := time.Since(ts.startedAt).Milliseconds(); wallMs > effectiveDurationMs {
+			effectiveDurationMs = wallMs
+		}
+	}
 	if o.store != nil {
 		if appended, appErr := o.store.AppendEvent(ctx, ls.sessionID, ts.turnID, protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
 			TurnID:     ts.turnID,
 			StopReason: stopReason,
-			DurationMs: durationMs,
+			DurationMs: effectiveDurationMs,
 			Harness:    ls.harness,
 		}); appErr == nil {
 			env = appended
@@ -4380,14 +4391,18 @@ func (o *Orchestrator) CancelTurn(ctx context.Context, sessionID, turnID string)
 
 	ls, ok := o.getLiveSession(sessionID)
 	var (
-		isDirect      bool
-		directCancel  context.CancelFunc
-		directChildID string
-		handle        adapter.SessionHandle
+		isDirect        bool
+		directCancel    context.CancelFunc
+		directChildID   string
+		handle          adapter.SessionHandle
+		activeStartedAt time.Time
 	)
+	hasActiveTurn := false
 	if ok && ls != nil {
 		ls.mu.Lock()
 		if ls.activeTurn != nil {
+			hasActiveTurn = true
+			activeStartedAt = ls.activeTurn.startedAt
 			if turnID == "" {
 				turnID = ls.activeTurn.turnID
 			}
@@ -4424,12 +4439,53 @@ func (o *Orchestrator) CancelTurn(ctx context.Context, sessionID, turnID string)
 		return nil
 	}
 
+	recoverStaleRunningStatus := func() {
+		curSess, getErr := o.store.GetSession(ctx, sessionID)
+		if getErr != nil {
+			return
+		}
+		if curSess.Status == protocol.SessionRunning || curSess.Status == protocol.SessionWaitingApproval || curSess.UnreadApprovals > 0 {
+			curSess.Status = protocol.SessionIdle
+			curSess.UnreadApprovals = 0
+			curSess.UpdatedAt = time.Now().UTC()
+			if updErr := o.store.UpdateSession(ctx, curSess); updErr == nil {
+				if env, evErr := o.store.AppendEvent(ctx, curSess.ID, "", protocol.EventSessionUpdated, curSess); evErr == nil {
+					o.hub.Publish(env)
+				}
+			}
+		}
+	}
+
 	if !ok || handle == nil {
+		recoverStaleRunningStatus()
 		return nil
 	}
 
 	if err := handle.CancelTurn(ctx, turnID); err != nil {
+		if hasActiveTurn {
+			// Upstream refused or timed out on turn cancel: force-evict the wedged handle
+			// so the session does not stay permanently trapped in running state.
+			_ = o.closeLiveSession(sessionID, false)
+			cancelDurMs := int64(0)
+			if !activeStartedAt.IsZero() {
+				cancelDurMs = max(int64(0), time.Since(activeStartedAt).Milliseconds())
+			}
+			if env, evErr := o.store.AppendEvent(ctx, sessionID, turnID, protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+				TurnID:     turnID,
+				StopReason: "cancelled",
+				DurationMs: cancelDurMs,
+				Harness:    sess.Harness,
+				Model:      sess.Model,
+			}); evErr == nil {
+				o.hub.Publish(env)
+			}
+			recoverStaleRunningStatus()
+			return nil
+		}
 		return toRPCError(err)
+	}
+	if !hasActiveTurn {
+		recoverStaleRunningStatus()
 	}
 	return nil
 }
@@ -4582,6 +4638,12 @@ func (o *Orchestrator) SetModelWithEffort(ctx context.Context, sessionID, modelI
 		sess.ReasoningEffort = effort
 	}
 
+	if sess.Status == protocol.SessionError {
+		// Switching model/effort after a recoverable error (e.g. quota exhaustion) resets
+		// the session cleanly to idle so clients clear the error card and allow continuing.
+		sess.Status = protocol.SessionIdle
+		sess.UnreadApprovals = 0
+	}
 	sess.UpdatedAt = time.Now().UTC()
 	if err := o.store.UpdateSession(ctx, sess); err != nil {
 		return protocol.Session{}, err
@@ -4876,7 +4938,8 @@ func (o *Orchestrator) SetHarness(ctx context.Context, params protocol.SetSessio
 		return protocol.Session{}, err
 	}
 
-	// Close old live handle cleanly before spawning target harness.
+	// Cancel any lingering approvals and close old live handle cleanly before spawning target harness.
+	o.approvals.CancelSessionApprovals(sess.ID)
 	_ = o.closeLiveSession(sess.ID, false)
 
 	ls := &liveSession{
@@ -4900,17 +4963,51 @@ func (o *Orchestrator) SetHarness(ctx context.Context, params protocol.SetSessio
 		effectiveEffort = sess.ReasoningEffort
 	}
 
-	newHandle, err := drv.StartSession(ctx, o.buildSessionConfig(
-		sess.ID,
-		sess.ProjectID,
-		targetResumeToken,
-		wtPath,
-		params.Harness,
-		targetModel,
-		effectiveEffort,
-		sess.AccessMode,
-		sink,
-	))
+	var (
+		newHandle         adapter.SessionHandle
+		usedFallbackFresh bool
+	)
+	if targetResumeToken != "" {
+		newHandle, err = drv.StartSession(ctx, o.buildSessionConfig(
+			sess.ID,
+			sess.ProjectID,
+			targetResumeToken,
+			wtPath,
+			params.Harness,
+			targetModel,
+			effectiveEffort,
+			sess.AccessMode,
+			sink,
+		))
+		if err != nil || newHandle == nil {
+			// Fall back to a fresh session + full context handoff if upstream rejects a stale resume token.
+			usedFallbackFresh = true
+			targetResumeToken = ""
+			newHandle, err = drv.StartSession(ctx, o.buildSessionConfig(
+				sess.ID,
+				sess.ProjectID,
+				"",
+				wtPath,
+				params.Harness,
+				targetModel,
+				effectiveEffort,
+				sess.AccessMode,
+				sink,
+			))
+		}
+	} else {
+		newHandle, err = drv.StartSession(ctx, o.buildSessionConfig(
+			sess.ID,
+			sess.ProjectID,
+			"",
+			wtPath,
+			params.Harness,
+			targetModel,
+			effectiveEffort,
+			sess.AccessMode,
+			sink,
+		))
+	}
 	if err != nil {
 		// Do NOT overwrite stored sess.Harness so the old harness stays intact and lazily resumable.
 		return protocol.Session{}, toRPCError(err)
@@ -4923,6 +5020,16 @@ func (o *Orchestrator) SetHarness(ctx context.Context, params protocol.SetSessio
 			map[string]any{"harness": string(params.Harness)},
 		)
 	}
+	if usedFallbackFresh && mode != HandoffModeFull {
+		if fullPacket, fullErr := BuildContextHandoff(ctx, o.store, HandoffBuildOptions{
+			SourceSessionID: sess.ID,
+			SourceHarness:   oldHarness,
+			TargetHarness:   params.Harness,
+			Mode:            HandoffModeFull,
+		}); fullErr == nil {
+			packet = fullPacket
+		}
+	}
 
 	ls.handle = newHandle
 	sess.Harness = params.Harness
@@ -4932,6 +5039,10 @@ func (o *Orchestrator) SetHarness(ctx context.Context, params protocol.SetSessio
 	sess.Model = targetModel
 	sess.ReasoningEffort = effectiveEffort
 	sess.Capabilities = newHandle.Capabilities()
+	// Always reset status & transient turn indicators to idle on the fresh target handle so
+	// clients clear any stale SessionError (e.g. model_usage_exhausted) or wedged SessionRunning.
+	sess.Status = protocol.SessionIdle
+	sess.UnreadApprovals = 0
 	sess.UpdatedAt = time.Now().UTC()
 
 	if err := o.store.UpdateSession(ctx, sess); err != nil {
@@ -6815,6 +6926,16 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 			}
 		}
 
+	case protocol.EventSessionError:
+		if errPayload, ok := decodeAs[protocol.SessionErrorPayload](payload); ok {
+			if (errPayload.Error.ErrorCode == "" || errPayload.Error.ErrorCode == protocol.ErrInternal) &&
+				protocol.IsQuotaExhaustedMessage(errPayload.Error.Message) {
+				errPayload.Error.Code = protocol.CodeRateLimited
+				errPayload.Error.ErrorCode = protocol.ErrQuotaExhausted
+				outPayload = errPayload
+			}
+		}
+
 	case protocol.EventSessionUpdated:
 		if updated, ok := decodeAs[protocol.Session](payload); ok {
 			isStoppedTransition = updated.Status == protocol.SessionStopped
@@ -6891,7 +7012,7 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 
 	case protocol.EventTurnCompleted:
 		if completed, ok := decodeAs[protocol.TurnCompletedPayload](payload); ok {
-			outPayload = s.enrichTurnCompletedPayload(ctx, completed)
+			outPayload = s.enrichTurnCompletedPayload(ctx, turnID, completed)
 		}
 	}
 
@@ -6922,13 +7043,17 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 		if s.ls.activeTurn != nil && (turnID == "" || s.ls.activeTurn.turnID == turnID) {
 			s.ls.activeTurn = nil
 		}
-		if len(s.ls.queuedTurns) > 0 && (stopReason != "cancelled" || s.ls.queuedTurns[0].interruptDispatch) {
+		s.ls.pendingSteers = nil
+		// Never auto-dispatch queued turns onto a failed/errored session (e.g. quota exhausted);
+		// only auto-dispatch on normal completion or explicit interrupt-and-send.
+		if len(s.ls.queuedTurns) > 0 && ((stopReason != "cancelled" && stopReason != "error") || s.ls.queuedTurns[0].interruptDispatch) {
 			item := s.ls.queuedTurns[0]
 			s.ls.queuedTurns = s.ls.queuedTurns[1:]
 			s.ls.dispatchingCount++
 			nextQueued = &item
 		}
 		s.ls.mu.Unlock()
+		s.orch.approvals.CancelSessionApprovals(s.ls.sessionID)
 		s.orch.clearConflictSteerForSession(s.ls.sessionID)
 		if hasCompleted {
 			s.recordTurnCompletedUsage(ctx, env, turnID, completed)
@@ -6990,14 +7115,17 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 
 	case protocol.EventSessionError:
 		errPayload, hasErrPayload := decodeAs[protocol.SessionErrorPayload](outPayload)
-		if !hasErrPayload || !errPayload.Recoverable {
-			// Clear activeTurn BEFORE publishing a non-recoverable session error so
-			// watchers/callers reacting immediately (e.g., ephemeral auto-sleep or
-			// spawn slot accounting) do not observe a stale activeTurn.
+		if !hasErrPayload || !errPayload.Recoverable || protocol.IsQuotaExhaustedRPCError(&errPayload.Error) {
+			// Clear activeTurn/steers BEFORE publishing fatal or quota-exhausted session errors so
+			// watchers/callers reacting immediately (e.g., switch_harness, ephemeral auto-sleep)
+			// never race into ERR_SESSION_BUSY or stale approval state.
 			s.ls.mu.Lock()
-			s.ls.activeTurn = nil
+			if !hasErrPayload || !errPayload.Recoverable {
+				s.ls.activeTurn = nil
+			}
 			s.ls.pendingSteers = nil
 			s.ls.mu.Unlock()
+			s.orch.approvals.CancelSessionApprovals(s.ls.sessionID)
 		}
 		s.orch.clearConflictSteerForSession(s.ls.sessionID)
 		s.orch.hub.Publish(env)
@@ -7019,7 +7147,25 @@ func resolveHandleActiveModel(handle adapter.SessionHandle) string {
 	return ""
 }
 
-func (s *sessionEventSink) enrichTurnCompletedPayload(ctx context.Context, completed protocol.TurnCompletedPayload) protocol.TurnCompletedPayload {
+func (s *sessionEventSink) enrichTurnCompletedPayload(ctx context.Context, turnID string, completed protocol.TurnCompletedPayload) protocol.TurnCompletedPayload {
+	var activeStartedAt time.Time
+	if s.ls != nil {
+		s.ls.mu.Lock()
+		if active := s.ls.activeTurn; active != nil && !active.startedAt.IsZero() {
+			tid := strings.TrimSpace(turnID)
+			cid := strings.TrimSpace(completed.TurnID)
+			if (tid == "" || active.turnID == tid) && (cid == "" || active.turnID == cid) {
+				activeStartedAt = active.startedAt
+			}
+		}
+		s.ls.mu.Unlock()
+	}
+	if !activeStartedAt.IsZero() {
+		if wallMs := time.Since(activeStartedAt).Milliseconds(); wallMs > completed.DurationMs {
+			completed.DurationMs = wallMs
+		}
+	}
+
 	h := s.ls.getHandle()
 	harness := completed.Harness
 	if harness == "" && h != nil {

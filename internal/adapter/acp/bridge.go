@@ -404,14 +404,20 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 			if u.Notice.Description != nil && strings.TrimSpace(*u.Notice.Description) != "" {
 				msg += ": " + strings.TrimSpace(*u.Notice.Description)
 			}
+			code := protocol.CodeInternalError
+			errCode := protocol.ErrInternal
+			if protocol.IsQuotaExhaustedMessage(msg) {
+				code = protocol.CodeRateLimited
+				errCode = protocol.ErrQuotaExhausted
+			}
 			out = append(out, queuedEmit{
 				typ:    protocol.EventSessionError,
 				turnID: turnID,
 				payload: protocol.SessionErrorPayload{
 					Recoverable: true,
 					Error: *protocol.NewRPCError(
-						protocol.CodeInternalError,
-						protocol.ErrInternal,
+						code,
+						errCode,
 						msg,
 						nil,
 					),
@@ -856,7 +862,7 @@ func (b *acpClientBridge) CreateElicitation(ctx context.Context, req acp.CreateE
 
 	reqCtx, reqCancel := context.WithCancel(ctx)
 	s.mu.Lock()
-	if s.closed {
+	if s.closed || s.activeTurn == nil || s.activeTurn.cancelRequested {
 		s.mu.Unlock()
 		reqCancel()
 		return acp.CreateElicitationResponse{
@@ -873,13 +879,17 @@ func (b *acpClientBridge) CreateElicitation(ctx context.Context, req acp.CreateE
 		reqCancel()
 	}()
 
-	s.emit(context.Background(), protocol.EventApprovalRequested, turnID, approvalReq)
+	s.emit(reqCtx, protocol.EventApprovalRequested, turnID, approvalReq)
 
 	res, err := s.cfg.Approvals.RequestApproval(reqCtx, approvalReq)
 	if reqCtx.Err() != nil || err != nil || res.Decision == protocol.DecisionDeny {
 		note := res.Note
-		if err != nil && note == "" {
-			note = err.Error()
+		if note == "" {
+			if reqCtx.Err() != nil || errors.Is(err, context.Canceled) {
+				note = "cancelled"
+			} else if err != nil {
+				note = err.Error()
+			}
 		}
 		s.emit(context.Background(), protocol.EventApprovalResolved, turnID, protocol.ApprovalResolution{
 			ApprovalID: approvalID,

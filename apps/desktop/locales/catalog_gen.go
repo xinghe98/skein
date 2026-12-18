@@ -15389,3 +15389,43 @@ func SidebarSubagentRunningBadge(count int) string {
 func (msgs Messages) SidebarSubagentRunningBadge(count int) string {
 	return Catalog.Format(msgs.locale, "sidebarSubagentRunningBadge", map[string]any{"count": count})
 }
+
+// ErrQuotaExhausted says "Model usage quota exhausted. Switch to another model or harness to continue."
+// in the language the app shows.
+func ErrQuotaExhausted() string { return In(i18n.Locale()).ErrQuotaExhausted() }
+
+// ErrQuotaExhausted says "Model usage quota exhausted. Switch to another model or harness to continue."
+// in the language of msgs.
+func (msgs Messages) ErrQuotaExhausted() string {
+	return Catalog.Format(msgs.locale, "errQuotaExhausted", nil)
+}
+
+// SessionErrorQuotaTitle says "Model quota exhausted"
+// in the language the app shows.
+func SessionErrorQuotaTitle() string { return In(i18n.Locale()).SessionErrorQuotaTitle() }
+
+// SessionErrorQuotaTitle says "Model quota exhausted"
+// in the language of msgs.
+func (msgs Messages) SessionErrorQuotaTitle() string {
+	return Catalog.Format(msgs.locale, "sessionErrorQuotaTitle", nil)
+}
+
+// SessionErrorSwitchModelBtn says "Switch Model / Harness"
+// in the language the app shows.
+func SessionErrorSwitchModelBtn() string { return In(i18n.Locale()).SessionErrorSwitchModelBtn() }
+
+// SessionErrorSwitchModelBtn says "Switch Model / Harness"
+// in the language of msgs.
+func (msgs Messages) SessionErrorSwitchModelBtn() string {
+	return Catalog.Format(msgs.locale, "sessionErrorSwitchModelBtn", nil)
+}
+
+// SessionErrorDismissBtn says "Dismiss"
+// in the language the app shows.
+func SessionErrorDismissBtn() string { return In(i18n.Locale()).SessionErrorDismissBtn() }
+
+// SessionErrorDismissBtn says "Dismiss"
+// in the language of msgs.
+func (msgs Messages) SessionErrorDismissBtn() string {
+	return Catalog.Format(msgs.locale, "sessionErrorDismissBtn", nil)
+}

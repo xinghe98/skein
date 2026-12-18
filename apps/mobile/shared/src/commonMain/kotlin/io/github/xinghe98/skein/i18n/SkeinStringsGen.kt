@@ -236,6 +236,7 @@ enum class SkeinStringKey(val id: String) {
     ERR_PEER_SCOPE_DENIED("err_peer_scope_denied"),
     ERR_PEER_TARGET_NOT_WORKING("err_peer_target_not_working"),
     ERR_PROJECT_NOT_FOUND("err_project_not_found"),
+    ERR_QUOTA_EXHAUSTED("err_quota_exhausted"),
     ERR_RELAY_E2EE_AUTH_FAILED("err_relay_e2ee_auth_failed"),
     ERR_RELAY_ROUTE_NOT_FOUND("err_relay_route_not_found"),
     ERR_RELAY_UNREACHABLE("err_relay_unreachable"),
@@ -547,6 +548,9 @@ enum class SkeinStringKey(val id: String) {
     SESSION_DELETE_CONFIRM_ACTION("session_delete_confirm_action"),
     SESSION_DELETE_CONFIRM_BODY("session_delete_confirm_body"),
     SESSION_DELETE_CONFIRM_TITLE("session_delete_confirm_title"),
+    SESSION_ERROR_DISMISS_BTN("session_error_dismiss_btn"),
+    SESSION_ERROR_QUOTA_TITLE("session_error_quota_title"),
+    SESSION_ERROR_SWITCH_MODEL_BTN("session_error_switch_model_btn"),
     SESSIONS_ACTIVE_TOOL("sessions_active_tool"),
     SESSIONS_EMPTY("sessions_empty"),
     SESSIONS_FILTER_ALL("sessions_filter_all"),
@@ -1374,6 +1378,7 @@ object SkeinStr {
     const val err_peer_scope_denied: String = "err_peer_scope_denied"
     const val err_peer_target_not_working: String = "err_peer_target_not_working"
     const val err_project_not_found: String = "err_project_not_found"
+    const val err_quota_exhausted: String = "err_quota_exhausted"
     const val err_relay_e2ee_auth_failed: String = "err_relay_e2ee_auth_failed"
     const val err_relay_route_not_found: String = "err_relay_route_not_found"
     const val err_relay_unreachable: String = "err_relay_unreachable"
@@ -1685,6 +1690,9 @@ object SkeinStr {
     const val session_delete_confirm_action: String = "session_delete_confirm_action"
     const val session_delete_confirm_body: String = "session_delete_confirm_body"
     const val session_delete_confirm_title: String = "session_delete_confirm_title"
+    const val session_error_dismiss_btn: String = "session_error_dismiss_btn"
+    const val session_error_quota_title: String = "session_error_quota_title"
+    const val session_error_switch_model_btn: String = "session_error_switch_model_btn"
     const val sessions_active_tool: String = "sessions_active_tool"
     const val sessions_empty: String = "sessions_empty"
     const val sessions_filter_all: String = "sessions_filter_all"
@@ -2358,7 +2366,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1126) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1130) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2591,6 +2599,7 @@ object SkeinStringCatalog {
         put("err_peer_scope_denied", "Peer access denied outside the permitted project or session scope.")
         put("err_peer_target_not_working", "Target session is not working (%1\$s); non-working sessions are read-only.")
         put("err_project_not_found", "Project %1\$s was not found.")
+        put("err_quota_exhausted", "Model usage quota exhausted. Switch to another model or harness to continue.")
         put("err_relay_e2ee_auth_failed", "E2EE Relay host key verification failed for %1\$s (expected %2\$s, got %3\$s).")
         put("err_relay_route_not_found", "E2EE Relay route %1\$s is offline or not bound.")
         put("err_relay_unreachable", "E2EE Relay (%1\$s) is unreachable.")
@@ -2902,6 +2911,9 @@ object SkeinStringCatalog {
         put("session_delete_confirm_action", "Delete")
         put("session_delete_confirm_body", "Permanently delete \"%1\$s\" and its local history? This cannot be undone.")
         put("session_delete_confirm_title", "Delete session?")
+        put("session_error_dismiss_btn", "Dismiss")
+        put("session_error_quota_title", "Model quota exhausted")
+        put("session_error_switch_model_btn", "Switch Model / Harness")
         put("sessions_active_tool", "Tool: %1\$s")
         put("sessions_empty", "No sessions match this filter.")
         put("sessions_filter_all", "All")
@@ -3487,7 +3499,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1126) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1130) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -3720,6 +3732,7 @@ object SkeinStringCatalog {
         put("err_peer_scope_denied", "无权跨项目或越权访问目标同伴会话。")
         put("err_peer_target_not_working", "目标会话当前未在运行中（%1\$s）；非运行中会话仅支持只读查阅。")
         put("err_project_not_found", "未找到项目 %1\$s。")
+        put("err_quota_exhausted", "当前模型额度已耗尽，请切换其他模型或引擎后继续。")
         put("err_relay_e2ee_auth_failed", "端到端中继主机 %1\$s 密钥校验失败（期望 %2\$s，实际 %3\$s）。")
         put("err_relay_route_not_found", "端到端加密中继路由 %1\$s 未上线或未绑定。")
         put("err_relay_unreachable", "无法连接端到端加密中继（%1\$s）。")
@@ -4031,6 +4044,9 @@ object SkeinStringCatalog {
         put("session_delete_confirm_action", "确认删除")
         put("session_delete_confirm_body", "将永久删除「%1\$s」及其本地会话记录，此操作无法撤销。")
         put("session_delete_confirm_title", "确认删除会话？")
+        put("session_error_dismiss_btn", "关闭")
+        put("session_error_quota_title", "模型额度已耗尽")
+        put("session_error_switch_model_btn", "切换模型 / 引擎")
         put("sessions_active_tool", "工具: %1\$s")
         put("sessions_empty", "当前筛选条件下暂无会话。")
         put("sessions_filter_all", "全部")

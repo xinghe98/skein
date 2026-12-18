@@ -3,6 +3,8 @@ package io.github.xinghe98.skein.i18n
 import androidx.compose.runtime.Composable
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.RPCError
+import io.github.xinghe98.skein.protocol.isQuotaExhaustedMessage
+import io.github.xinghe98.skein.protocol.isQuotaExhaustedRpcError
 
 /**
  * Pure multiplatform UI message descriptor backed by single-source [SkeinStringCatalog].
@@ -40,8 +42,11 @@ object SkeinErrorLocalizer {
             (shortCodeRegex.matches(trimmed) || trimmed.length <= 24)
     }
 
-    fun fromRpcError(error: RPCError): UiMessageSpec =
-        fromErrorCode(
+    fun fromRpcError(error: RPCError): UiMessageSpec {
+        if (isQuotaExhaustedRpcError(error)) {
+            return UiMessageSpec.StringKeySpec(SkeinStr.err_quota_exhausted)
+        }
+        return fromErrorCode(
             errorCode = error.errorCode,
             args = mapOf(
                 "host" to error.argString("host").ifBlank { error.argString("host_id") },
@@ -64,6 +69,7 @@ object SkeinErrorLocalizer {
             ),
             fallbackMessage = error.message,
         )
+    }
 
     fun fromErrorCode(
         errorCode: String,
@@ -170,6 +176,8 @@ object SkeinErrorLocalizer {
                     SkeinStr.err_peer_target_not_working,
                     listOf(args["status"].orEmpty().ifBlank { "?" }),
                 )
+            ProtocolConstants.ERR_QUOTA_EXHAUSTED ->
+                UiMessageSpec.StringKeySpec(SkeinStr.err_quota_exhausted)
             ProtocolConstants.ERR_UPDATE_NOT_AVAILABLE ->
                 UiMessageSpec.StringKeySpec(SkeinStr.err_update_not_available)
             ProtocolConstants.ERR_UPDATE_CHECKSUM_MISMATCH ->
@@ -177,7 +185,9 @@ object SkeinErrorLocalizer {
             ProtocolConstants.ERR_UPDATE_INVALID_MANIFEST ->
                 UiMessageSpec.StringKeySpec(SkeinStr.err_update_invalid_manifest)
             else -> {
-                if (errorCode.isNotBlank()) {
+                if (isQuotaExhaustedMessage(fallbackMessage)) {
+                    UiMessageSpec.StringKeySpec(SkeinStr.err_quota_exhausted)
+                } else if (errorCode.isNotBlank()) {
                     UiMessageSpec.StringKeySpec(
                         SkeinStr.err_generic,
                         listOf(errorCode, fallbackMessage.ifBlank { errorCode }),
@@ -197,6 +207,8 @@ object SkeinErrorLocalizer {
         val matchedCode = KNOWN_CODES.firstOrNull { msg.contains(it) }
         return if (matchedCode != null) {
             fromErrorCode(matchedCode, fallbackMessage = msg)
+        } else if (isQuotaExhaustedMessage(msg)) {
+            UiMessageSpec.StringKeySpec(SkeinStr.err_quota_exhausted)
         } else {
             UiMessageSpec.PlainText(msg.ifBlank { throwable::class.simpleName ?: "Error" })
         }
@@ -226,6 +238,7 @@ object SkeinErrorLocalizer {
         ProtocolConstants.ERR_PEER_RATE_LIMITED,
         ProtocolConstants.ERR_PEER_SCOPE_DENIED,
         ProtocolConstants.ERR_PEER_TARGET_NOT_WORKING,
+        ProtocolConstants.ERR_QUOTA_EXHAUSTED,
         ProtocolConstants.ERR_UPDATE_NOT_AVAILABLE,
         ProtocolConstants.ERR_UPDATE_CHECKSUM_MISMATCH,
         ProtocolConstants.ERR_UPDATE_INVALID_MANIFEST,

@@ -472,6 +472,7 @@ func (app *App) switchActiveThreadHarnessWithModel(target protocol.HarnessKind, 
 				app.pendingHarnessErr = localizeRPCErrorWith(m, err)
 			} else {
 				app.pendingHarnessSucceeded = true
+				app.pendingHarnessSessionID = sessID
 				app.pendingHarnessErr = ""
 				app.pendingToasts = append(app.pendingToasts, pendingToastItem{
 					Text:    successMsg,
@@ -499,6 +500,7 @@ func (app *App) switchActiveThreadHarnessWithModel(target protocol.HarnessKind, 
 		_, activeMod := app.resolveActiveModelInfo(th)
 		th.ReasoningEffort = resolveEffectiveEffort(th, activeMod)
 	}
+	app.clearThreadSessionErrorLocal(th)
 	app.preferredHarness = target
 	if modelID != "" || effort != "" {
 		app.setDefaultModelPreference(target, th.ModelLabel, th.ReasoningEffort)

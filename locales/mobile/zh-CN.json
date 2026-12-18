@@ -1124,5 +1124,9 @@
   "subagent_tray_action_review": "去审批",
   "subagent_tray_action_locate": "定位",
   "sidebar_subagent_running_one": "1 位协作者",
-  "sidebar_subagent_running_many": "%1$d 位协作者"
+  "sidebar_subagent_running_many": "%1$d 位协作者",
+  "err_quota_exhausted": "当前模型额度已耗尽，请切换其他模型或引擎后继续。",
+  "session_error_quota_title": "模型额度已耗尽",
+  "session_error_switch_model_btn": "切换模型 / 引擎",
+  "session_error_dismiss_btn": "关闭"
 }

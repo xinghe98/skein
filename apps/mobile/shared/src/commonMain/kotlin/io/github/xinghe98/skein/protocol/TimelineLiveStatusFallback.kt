@@ -412,13 +412,46 @@ object TimelineLiveStatusFallback {
         var hasStreamingContent = false
         var latestMessageSeq = 0L
 
+        var seenAssistantBlock = false
+        var latestTurnId: String? = null
         for (idx in items.lastIndex downTo 0) {
-            val block = items[idx] as? TimelineDisplayItem.AssistantTurnBlock ?: continue
+            val item = items[idx]
+            // Never cross a newer turn boundary into an earlier completed/failed turn:
+            // an orphaned running tool call (e.g. `ask_question`) from Turn 1 must never
+            // leak onto Turn 2 after switching harnesses or restarting.
+            if (item is TimelineDisplayItem.UserTurnItem && !item.message.steered) {
+                break
+            }
+            if (item is TimelineDisplayItem.PeerMessageItem && item.wokeTurn) {
+                break
+            }
+            if (item is TimelineDisplayItem.OptimisticTurnItem &&
+                item.optimistic.kind != ProtocolConstants.OPTIMISTIC_TURN_STEER
+            ) {
+                break
+            }
+            if (item is TimelineDisplayItem.SessionErrorItem) {
+                break
+            }
+
+            val block = item as? TimelineDisplayItem.AssistantTurnBlock ?: continue
+            val blockTurnId = block.turnId.trim()
+            if (seenAssistantBlock) {
+                val latestTid = latestTurnId
+                if (latestTid != null && latestTid.isNotEmpty() && blockTurnId.isNotEmpty() && blockTurnId != latestTid) {
+                    break
+                }
+            } else {
+                seenAssistantBlock = true
+                latestTurnId = blockTurnId
+            }
+
             val blockHasActiveSummary = block.activitySummary.activeCount > 0
             val blockActiveTools = if (blockHasActiveSummary) emptyList() else block.activeToolCalls
             val blockHasActiveThought = block.thoughts.any { !it.completed }
             if (!block.isStreaming && !blockHasActiveSummary && blockActiveTools.isEmpty() && !blockHasActiveThought) {
-                continue
+                // Latest assistant block is already settled; do not resurrect orphaned tools from earlier turns.
+                break
             }
 
             if (blockHasActiveSummary) {

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -89,6 +90,7 @@ type sessionHandle struct {
 	model             string
 	reasoningEffort   string
 	accessMode        protocol.AccessMode
+	status            protocol.SessionStatus
 	models            []protocol.ModelInfo
 	onModelsChanged   func([]protocol.ModelInfo)
 	commands          []protocol.SlashCommand
@@ -157,6 +159,7 @@ func startACPSession(
 		sessionCtx:      sessionCtx,
 		sessionCancel:   sessionCancel,
 		accessMode:      accessMode,
+		status:          protocol.SessionIdle,
 		model:           strings.TrimSpace(cfg.Model),
 		reasoningEffort: strings.TrimSpace(cfg.ReasoningEffort),
 		promptSteers:    profile.kind == protocol.HarnessAntigravity,
@@ -599,6 +602,7 @@ func (s *sessionHandle) StartTurn(ctx context.Context, req adapter.TurnRequest) 
 		done:         make(chan struct{}),
 	}
 	s.activeTurn = ts
+	s.status = protocol.SessionRunning
 	s.turnReportedCostUSD = 0
 	s.hasTurnReportedCost = false
 	s.mu.Unlock()
@@ -616,7 +620,11 @@ func (s *sessionHandle) StartTurn(ctx context.Context, req adapter.TurnRequest) 
 
 func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 	doneCh := ts.done
+	cur := ts
 	defer func() {
+		if cur != nil && cur != ts {
+			cur.promptCancel()
+		}
 		ts.promptCancel()
 		close(doneCh)
 	}()
@@ -625,7 +633,6 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 	sid := s.acpSessionID
 	s.mu.Unlock()
 
-	cur := ts
 	resp, promptErr := s.conn.Prompt(cur.promptCtx, acp.PromptRequest{
 		SessionId: sid,
 		Prompt:    blocks,
@@ -637,7 +644,9 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 		var pendingEvents []queuedEmit
 		var wasCancelled bool
 		var promoted *turnState
+		var cancelledSteer *turnState
 		var resolvedModel string
+		var permCancels []context.CancelFunc
 
 		s.mu.Lock()
 		pendingEvents = append(pendingEvents, s.flushActiveThoughtLocked(cur)...)
@@ -655,7 +664,10 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 				usageDelta.CacheWriteTokens += u.CacheWriteTokens
 			}
 		}
-		if s.steeringTurn != nil && !s.closed {
+		// Only promote a concurrent steering turn when the current prompt completed cleanly;
+		// never promote on error/cancellation (e.g. model_usage_exhausted) or runTurn can wedge
+		// waiting indefinitely on steerSettledCh.
+		if s.steeringTurn != nil && !s.closed && promptErr == nil && !wasCancelled {
 			promoted = s.steeringTurn
 			s.steeringTurn = nil
 			if promoted.msgSeq < cur.msgSeq {
@@ -668,6 +680,10 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 			s.activeTurn = promoted
 			cur.promptCancel()
 		} else {
+			if s.steeringTurn != nil {
+				cancelledSteer = s.steeringTurn
+				s.steeringTurn = nil
+			}
 			if s.hasTurnReportedCost && s.turnReportedCostUSD > 0 {
 				if usageDelta == nil {
 					usageDelta = &protocol.TokenUsage{}
@@ -691,11 +707,23 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 			s.hasTurnContextUpdate = false
 			resolvedModel = strings.TrimSpace(s.model)
 			for id, cancel := range s.pendingPerms {
-				cancel()
+				permCancels = append(permCancels, cancel)
 				delete(s.pendingPerms, id)
 			}
+			finalToolStatus := "done"
+			if promptErr != nil || wasCancelled {
+				finalToolStatus = "failed"
+			}
+			pendingEvents = append(pendingEvents, s.finalizeOpenToolsLocked(cur.turnID, finalToolStatus)...)
 		}
 		s.mu.Unlock()
+
+		for _, cancel := range permCancels {
+			cancel()
+		}
+		if cancelledSteer != nil {
+			cancelledSteer.promptCancel()
+		}
 
 		for _, ev := range pendingEvents {
 			s.emit(context.Background(), ev.typ, ev.turnID, ev.payload)
@@ -721,6 +749,13 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 		s.mu.Lock()
 		if s.activeTurn == cur {
 			s.activeTurn = nil
+		}
+		if !s.closed {
+			if stopReason == "error" {
+				s.status = protocol.SessionError
+			} else {
+				s.status = protocol.SessionIdle
+			}
 		}
 		s.mu.Unlock()
 
@@ -1426,23 +1461,31 @@ func (s *sessionHandle) Close() error {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
 		s.closed = true
+		s.status = protocol.SessionStopped
 		cancels := make([]context.CancelFunc, 0, len(s.pendingPerms))
 		for id, fn := range s.pendingPerms {
 			cancels = append(cancels, fn)
 			delete(s.pendingPerms, id)
 		}
 		var active, steering *turnState
+		activeTurnID := ""
 		if s.activeTurn != nil {
 			s.activeTurn.cancelRequested = true
 			active = s.activeTurn
+			activeTurnID = active.turnID
 		}
 		if s.steeringTurn != nil {
 			s.steeringTurn.cancelRequested = true
 			steering = s.steeringTurn
 		}
+		closedToolEvents := s.finalizeOpenToolsLocked(activeTurnID, "failed")
 		canCloseSess := s.agentCaps.SessionCapabilities.Close != nil && s.acpSessionID != ""
 		sid := s.acpSessionID
 		s.mu.Unlock()
+
+		for _, ev := range closedToolEvents {
+			s.emit(context.Background(), ev.typ, ev.turnID, ev.payload)
+		}
 
 		for _, fn := range cancels {
 			fn()
@@ -1494,11 +1537,16 @@ func (s *sessionHandle) watchDisconnect() {
 	}
 	s.unexpectedDisconnectEmitted = true
 	s.closed = true
+	s.status = protocol.SessionStopped
+	closedToolEvents := s.finalizeOpenToolsLocked("", "failed")
 	snap := s.sessionSnapshotLocked()
 	snap.Status = protocol.SessionStopped
 	s.mu.Unlock()
 
 	s.sessionCancel()
+	for _, ev := range closedToolEvents {
+		s.emit(context.Background(), ev.typ, ev.turnID, ev.payload)
+	}
 	s.emit(context.Background(), protocol.EventSessionUpdated, "", snap)
 }
 
@@ -1531,10 +1579,61 @@ func (s *sessionHandle) emitPromptError(turnID string, err error) {
 	})
 }
 
+func (s *sessionHandle) finalizeOpenToolsLocked(turnID, status string) []queuedEmit {
+	if len(s.tools) == 0 {
+		return nil
+	}
+	if status == "" {
+		status = "failed"
+	}
+	ids := make([]string, 0, len(s.tools))
+	for id := range s.tools {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]queuedEmit, 0, len(ids)*2)
+	for _, toolID := range ids {
+		tracked := s.tools[toolID]
+		delete(s.tools, toolID)
+		if tracked == nil {
+			continue
+		}
+		out = append(out, queuedEmit{
+			typ:    protocol.EventToolCallUpdated,
+			turnID: turnID,
+			payload: protocol.ToolCallUpdatePayload{
+				ToolCallID: toolID,
+				Status:     status,
+				Locations:  mapACPLocations(tracked.locations),
+				Additions:  tracked.additions,
+				Deletions:  tracked.deletions,
+			},
+		})
+		out = append(out, queuedEmit{
+			typ:    protocol.EventWorkLogEntry,
+			turnID: turnID,
+			payload: protocol.WorkLogPayload{
+				EntryID:   toolID,
+				Kind:      mapWorkLogKind(tracked.acpKind, nonEmpty(tracked.name, tracked.title)),
+				Title:     nonEmpty(tracked.title, tracked.name, toolID),
+				FilePaths: collectApprovalPaths(tracked.locations, nil, extractRawInputPaths(tracked.rawInput)),
+				Additions: tracked.additions,
+				Deletions: tracked.deletions,
+				Status:    status,
+			},
+		})
+	}
+	return out
+}
+
 func (s *sessionHandle) sessionSnapshotLocked() protocol.Session {
-	status := protocol.SessionIdle
-	if s.activeTurn != nil {
+	status := s.status
+	if s.closed {
+		status = protocol.SessionStopped
+	} else if s.activeTurn != nil {
 		status = protocol.SessionRunning
+	} else if status == "" {
+		status = protocol.SessionIdle
 	}
 	return protocol.Session{
 		ID:              s.cfg.SessionID,
@@ -1590,6 +1689,9 @@ func convertACPError(prefix string, err error, stderrTail string) *protocol.RPCE
 		} else if reqErr.Code == protocol.CodeMethodNotFound {
 			code = protocol.CodeCapabilityUnsupported
 			errCode = protocol.ErrCapabilityUnsupported
+		} else if protocol.IsQuotaExhaustedMessage(reqErr.Message) {
+			code = protocol.CodeRateLimited
+			errCode = protocol.ErrQuotaExhausted
 		}
 		if len(args) == 0 {
 			args = nil
@@ -1597,6 +1699,12 @@ func convertACPError(prefix string, err error, stderrTail string) *protocol.RPCE
 		return protocol.NewRPCError(code, errCode, prefix+": "+reqErr.Message, args)
 	}
 
+	if protocol.IsQuotaExhaustedMessage(err.Error()) {
+		if len(args) == 0 {
+			args = nil
+		}
+		return protocol.NewRPCError(protocol.CodeRateLimited, protocol.ErrQuotaExhausted, prefix+": "+err.Error(), args)
+	}
 	if len(args) == 0 {
 		args = nil
 	}

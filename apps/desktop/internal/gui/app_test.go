@@ -1832,7 +1832,7 @@ action = "mode.normal"
 		t.Fatalf("expected Vim to stay in INSERT after queueing follow-up, got %s", app.Vim().Mode())
 	}
 
-	// Push live ToolCall, SessionError (ErrAntigravityPrintBlocked), and ApprovalRequested while in INSERT!
+	// Push live ToolCall while in INSERT and verify it renders live before error settlement.
 	seqTool := srv.serverSeq.Add(1)
 	evTool, _ := protocol.NewEventEnvelope(seqTool, seqTool, "sess-sync", "turn-1", time.Now(), protocol.EventToolCallStarted, protocol.ToolCallPayload{
 		ToolCallID: "tc-1",
@@ -1843,6 +1843,12 @@ action = "mode.normal"
 	})
 	srv.PushEvent(*evTool)
 
+	waitForCondition(t, tt, 4*time.Second, func() bool {
+		return tt.HasText("run_tests") && tt.HasText("registry.go:L42")
+	}, "live ToolCall projection")
+
+	// Push SessionError (ErrAntigravityPrintBlocked) and ApprovalRequested while in INSERT!
+	// SessionError settles open tools cleanly to failed so they never stay stuck spinning.
 	seqErr := srv.serverSeq.Add(1)
 	evErr, _ := protocol.NewEventEnvelope(seqErr, seqErr, "sess-sync", "turn-1", time.Now(), protocol.EventSessionError, protocol.SessionErrorPayload{
 		Error: *protocol.NewRPCError(protocol.CodePolicyViolation, protocol.ErrAntigravityPrintBlocked, "blocked", nil),
@@ -1860,11 +1866,19 @@ action = "mode.normal"
 	srv.PushEvent(*evAppr)
 
 	waitForCondition(t, tt, 4*time.Second, func() bool {
-		return tt.HasText("run_tests") &&
-			tt.HasText("registry.go:L42") &&
+		return tt.HasText("Ran 1 command") &&
+			tt.HasText("1 failed") &&
 			tt.HasText("Policy guard: calling agy with -p/--print is strictly forbidden.") &&
 			tt.HasText("Approve [y]")
-	}, "ToolCall + SessionError + ApprovalRequested projection")
+	}, "ToolCall settlement + SessionError + ApprovalRequested projection")
+
+	// Expanding the settled activity summary still exposes the failed tool call and file location.
+	if err := tt.Click("Ran 1 command"); err != nil {
+		t.Fatalf("expand settled activity summary: %v", err)
+	}
+	waitForCondition(t, tt, 2*time.Second, func() bool {
+		return tt.HasText("run_tests") && tt.HasText("registry.go:L42")
+	}, "expanded failed ToolCall details")
 
 	// Verify hooks.toml ApprovalRequested fired on UI sync and exited INSERT -> NORMAL!
 	if app.Vim().Mode() != vim.ModeNormal {

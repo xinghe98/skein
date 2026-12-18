@@ -34,6 +34,7 @@ import io.github.xinghe98.skein.platform.currentTimezoneOffsetMinutes
 import io.github.xinghe98.skein.platform.preCacheOptimisticImageAttachments
 import io.github.xinghe98.skein.platform.randomUuidString
 import io.github.xinghe98.skein.protocol.ActiveSubagentItem
+import io.github.xinghe98.skein.protocol.ActivitySummaryFallback
 import io.github.xinghe98.skein.protocol.AppUpdateCheckResult
 import io.github.xinghe98.skein.protocol.AppUpdateDownloadState
 import io.github.xinghe98.skein.protocol.AppUpdateRelease
@@ -85,6 +86,7 @@ import io.github.xinghe98.skein.protocol.RegisterPushDeviceParamsDto
 import io.github.xinghe98.skein.protocol.ResolvedModelRole
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionDigest
+import io.github.xinghe98.skein.protocol.SessionErrorPayload
 import io.github.xinghe98.skein.protocol.SessionGroupMode
 import io.github.xinghe98.skein.protocol.SessionSortOrder
 import io.github.xinghe98.skein.protocol.SessionTimeline
@@ -632,6 +634,7 @@ data class SkeinUiState(
     val archivedSessions: List<Session> = emptyList(),
     val archivedSessionsLoading: Boolean = false,
     val timelines: Map<String, SessionTimeline> = emptyMap(),
+    val dismissedSessionErrorKeys: Map<String, String> = emptyMap(),
     val digests: Map<String, SessionDigest> = emptyMap(),
     val approvals: List<ApprovalRequest> = emptyList(),
     val sessionFilter: SessionFilter = SessionFilter.ALL,
@@ -5121,6 +5124,110 @@ class SkeinAppViewModel(
         _uiState.update { it.copy(modelSwitchError = null) }
     }
 
+    fun dismissSessionError(sessionId: String) {
+        val sid = sessionId.trim()
+        if (sid.isEmpty()) return
+        _uiState.update { cur ->
+            val tl = cur.timelines[sid]
+            val currentErr = tl?.lastError
+            val nextDismissed = if (currentErr != null) {
+                cur.dismissedSessionErrorKeys + (sid to sessionErrorKey(currentErr))
+            } else {
+                cur.dismissedSessionErrorKeys
+            }
+            val nextTimelines = if (tl != null && tl.lastError != null) {
+                cur.timelines + (sid to tl.copy(lastError = null))
+            } else {
+                cur.timelines
+            }
+            cur.copy(
+                timelines = nextTimelines,
+                dismissedSessionErrorKeys = nextDismissed,
+            )
+        }
+    }
+
+    private fun clearSessionTimelineError(sessionId: String) {
+        val sid = sessionId.trim()
+        if (sid.isEmpty()) return
+        _uiState.update { cur ->
+            val tl = cur.timelines[sid]
+            val hasDismissed = sid in cur.dismissedSessionErrorKeys
+            if (tl?.lastError == null && !hasDismissed) {
+                cur
+            } else {
+                cur.copy(
+                    timelines = if (tl != null && tl.lastError != null) {
+                        cur.timelines + (sid to tl.copy(lastError = null))
+                    } else {
+                        cur.timelines
+                    },
+                    dismissedSessionErrorKeys = if (hasDismissed) {
+                        cur.dismissedSessionErrorKeys - sid
+                    } else {
+                        cur.dismissedSessionErrorKeys
+                    },
+                )
+            }
+        }
+    }
+
+    private fun settleTimelineAfterRecovery(timeline: SessionTimeline): SessionTimeline {
+        val settledMessages = if (timeline.messages.any { it.streaming }) {
+            timeline.messages.map { if (it.streaming) it.copy(streaming = false) else it }
+        } else {
+            timeline.messages
+        }
+        val settledThoughts = if (timeline.thoughts.any { !it.completed }) {
+            timeline.thoughts.map { if (!it.completed) it.copy(completed = true) else it }
+        } else {
+            timeline.thoughts
+        }
+        val settledToolCalls = timeline.toolCalls.map { tc ->
+            val isSubagent = ActivitySummaryFallback.classifyCategory(tc.kind, tc.name) ==
+                ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT
+            if (!isSubagent && LocalPresenterRules.isToolCallActive(tc.status)) {
+                tc.copy(status = "done")
+            } else {
+                tc
+            }
+        }
+        val settledWorkLog = timeline.workLog.map { wl ->
+            val hasChildSession = wl.subagent != null && wl.subagent.childSessionId.isNotBlank()
+            val isSubagent = hasChildSession ||
+                ActivitySummaryFallback.classifyCategory(wl.kind, wl.title) ==
+                ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT
+            if (!isSubagent && LocalPresenterRules.isToolCallActive(wl.status)) {
+                wl.copy(status = "done")
+            } else {
+                wl
+            }
+        }
+        val settledActivitySummary = timeline.activitySummary?.let { summary ->
+            if (summary.items.any { it.active && it.category != ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT }) {
+                ActivitySummaryFallback.fromItems(
+                    summary.items.map { item ->
+                        if (item.active && item.category != ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT) {
+                            item.copy(status = "done", active = false)
+                        } else {
+                            item
+                        }
+                    },
+                )
+            } else {
+                summary
+            }
+        }
+        return timeline.copy(
+            messages = settledMessages,
+            thoughts = settledThoughts,
+            toolCalls = settledToolCalls,
+            workLog = settledWorkLog,
+            activitySummary = settledActivitySummary,
+            lastError = null,
+        )
+    }
+
     private fun resolveModelEffortsCount(
         state: SkeinUiState,
         hostId: String,
@@ -5174,12 +5281,25 @@ class SkeinAppViewModel(
                             harness = resolvedHarness,
                             modelId = resolvedModel,
                         )
+                        val returnedStatus = updatedSession.status.trim()
+                        val resolvedStatus = when {
+                            returnedStatus.isNotEmpty() &&
+                                returnedStatus != ProtocolConstants.SESSION_ERROR &&
+                                returnedStatus != ProtocolConstants.SESSION_RUNNING -> returnedStatus
+                            else -> ProtocolConstants.SESSION_IDLE
+                        }
                         fun patchSession(existing: Session): Session =
                             if (existing.id == sessionId) {
                                 existing.copy(
                                     harness = resolvedHarness.ifBlank { existing.harness },
                                     model = resolvedModel.ifBlank { existing.model },
                                     reasoningEffort = resolvedEffort,
+                                    status = resolvedStatus,
+                                    unreadApprovals = if (resolvedStatus == ProtocolConstants.SESSION_IDLE) {
+                                        0
+                                    } else {
+                                        existing.unreadApprovals
+                                    },
                                     capabilities = if (updatedSession.id.isNotBlank()) {
                                         updatedSession.capabilities
                                     } else {
@@ -5195,9 +5315,20 @@ class SkeinAppViewModel(
                         } else {
                             cur.archivedSessions
                         }
+                        val updatedTimelines = cur.timelines[sessionId]?.let { existingTl ->
+                            cur.timelines + (sessionId to settleTimelineAfterRecovery(existingTl))
+                        } ?: cur.timelines
+                        val updatedApprovals = if (cur.approvals.any { it.sessionId == sessionId }) {
+                            cur.approvals.filterNot { it.sessionId == sessionId }
+                        } else {
+                            cur.approvals
+                        }
                         cur.copy(
                             sessions = updatedSessions,
                             archivedSessions = updatedArchived,
+                            timelines = updatedTimelines,
+                            approvals = updatedApprovals,
+                            dismissedSessionErrorKeys = cur.dismissedSessionErrorKeys - sessionId,
                             handoffPreview = null,
                             modelSwitchInFlight = false,
                             modelSwitchError = null,
@@ -5245,9 +5376,13 @@ class SkeinAppViewModel(
                             )
                             fun patchSession(existing: Session): Session =
                                 if (existing.id == sessionId) {
+                                    val recoveredToIdle = existing.status == ProtocolConstants.SESSION_ERROR ||
+                                        existing.status == ProtocolConstants.SESSION_RUNNING
                                     existing.copy(
                                         model = resolvedModel,
                                         reasoningEffort = resolvedEffort,
+                                        status = if (recoveredToIdle) ProtocolConstants.SESSION_IDLE else existing.status,
+                                        unreadApprovals = if (recoveredToIdle) 0 else existing.unreadApprovals,
                                     )
                                 } else {
                                     existing
@@ -5258,9 +5393,14 @@ class SkeinAppViewModel(
                             } else {
                                 cur.archivedSessions
                             }
+                            val updatedTimelines = cur.timelines[sessionId]?.let { existingTl ->
+                                cur.timelines + (sessionId to settleTimelineAfterRecovery(existingTl))
+                            } ?: cur.timelines
                             cur.copy(
                                 sessions = updatedSessions,
                                 archivedSessions = updatedArchived,
+                                timelines = updatedTimelines,
+                                dismissedSessionErrorKeys = cur.dismissedSessionErrorKeys - sessionId,
                                 modelSwitchInFlight = false,
                                 modelSwitchError = null,
                                 modelSwitchCompletedSeq = cur.modelSwitchCompletedSeq + 1L,
@@ -5744,6 +5884,7 @@ class SkeinAppViewModel(
         val hostId = session.hostId.ifBlank { state.hosts.firstOrNull()?.host?.id.orEmpty() }
         if (hostId.isBlank()) return
         discardSessionDraft(sessionId)
+        clearSessionTimelineError(sessionId)
         if (attachments.isNotEmpty()) {
             preCacheOptimisticImageAttachments(
                 hostId = hostId,
@@ -5803,6 +5944,7 @@ class SkeinAppViewModel(
         val hostId = session.hostId.ifBlank { state.hosts.firstOrNull()?.host?.id.orEmpty() }
         if (hostId.isBlank()) return
         discardSessionDraft(sessionId)
+        clearSessionTimelineError(sessionId)
         if (attachments.isNotEmpty()) {
             preCacheOptimisticImageAttachments(
                 hostId = hostId,
@@ -6391,6 +6533,7 @@ class SkeinAppViewModel(
             ?.turnId
             .orEmpty()
         val client = activeClient ?: return
+        clearSessionTimelineError(sessionId)
         vmScope.launch {
             client.cancelTurn(session.hostId, sessionId, activeTurnId).onFailure { err ->
                 showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
@@ -6400,6 +6543,12 @@ class SkeinAppViewModel(
 
     fun retryOptimisticMessage(clientMsgId: String) {
         val client = activeClient ?: return
+        val matchedSid = _uiState.value.timelines.entries
+            .firstOrNull { (_, tl) -> tl.optimistic.any { it.clientMsgId == clientMsgId } }
+            ?.key
+        if (!matchedSid.isNullOrBlank()) {
+            clearSessionTimelineError(matchedSid)
+        }
         vmScope.launch {
             client.retryOptimistic(clientMsgId).onFailure { err ->
                 showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
@@ -7718,6 +7867,7 @@ class SkeinAppViewModel(
                 (cur.demoMode || liveOrConnectedHostIds.isNotEmpty())
 
             val mergedTimelines = snap.timelines.toMutableMap()
+            val finalSessionById = finalOrderedSessions.associateBy { it.id }
             cur.timelines.forEach { (sid, prevTl) ->
                 val keepOnDisconnectOrTransient = sid in snap.sessions ||
                     sid in pendingReactivatingIds ||
@@ -7726,13 +7876,29 @@ class SkeinAppViewModel(
                     } == true)
                 if (keepOnDisconnectOrTransient && prevTl.hasConversationHistory()) {
                     val snapTl = snap.timelines[sid]
+                    val nextSession = snap.sessions[sid] ?: finalSessionById[sid]
+                    val canPreserveError = nextSession?.status == ProtocolConstants.SESSION_ERROR
                     if (snapTl == null || snapTl.isTranscriptBlank()) {
                         mergedTimelines[sid] = if (snapTl == null) {
-                            prevTl
+                            val preservedLastError = if (canPreserveError) prevTl.lastError else null
+                            if (prevTl.lastError == preservedLastError) {
+                                prevTl
+                            } else {
+                                prevTl.copy(lastError = preservedLastError)
+                            }
                         } else {
+                            val isEmptyPlaceholder = snapTl.messages.isEmpty() &&
+                                snapTl.toolCalls.isEmpty() &&
+                                snapTl.thoughts.isEmpty() &&
+                                snapTl.workLog.isEmpty()
+                            val preservedLastError = snapTl.lastError ?: if (isEmptyPlaceholder && canPreserveError) {
+                                prevTl.lastError
+                            } else {
+                                null
+                            }
                             prevTl.copy(
                                 queuedTurns = snapTl.queuedTurns.ifEmpty { prevTl.queuedTurns },
-                                lastError = snapTl.lastError ?: prevTl.lastError,
+                                lastError = preservedLastError,
                                 peerMessages = snapTl.peerMessages.ifEmpty { prevTl.peerMessages },
                                 timelineIncomplete = snapTl.timelineIncomplete || prevTl.timelineIncomplete,
                             )
@@ -7740,6 +7906,33 @@ class SkeinAppViewModel(
                     } else if (snapTl.timelineIncomplete || (!prevTl.timelineIncomplete && sid in pendingReactivatingIds)) {
                         mergeOlderHydratedHistory(prevTl, snapTl)?.let { merged ->
                             mergedTimelines[sid] = merged
+                        }
+                    }
+                }
+            }
+            val nextDismissedSessionErrorKeys = cur.dismissedSessionErrorKeys.toMutableMap()
+            if (nextDismissedSessionErrorKeys.isNotEmpty()) {
+                val entries = nextDismissedSessionErrorKeys.entries.toList()
+                for ((sid, dismissedKey) in entries) {
+                    val tl = mergedTimelines[sid]
+                    val err = tl?.lastError
+                    val snapTl = snap.timelines[sid]
+                    val sess = snap.sessions[sid] ?: finalSessionById[sid]
+                    when {
+                        err != null && sessionErrorKey(err) == dismissedKey -> {
+                            mergedTimelines[sid] = tl.copy(lastError = null)
+                        }
+                        err != null -> {
+                            nextDismissedSessionErrorKeys.remove(sid)
+                        }
+                        sess == null && tl == null -> {
+                            nextDismissedSessionErrorKeys.remove(sid)
+                        }
+                        sess != null && sess.status != ProtocolConstants.SESSION_ERROR && snapTl != null -> {
+                            nextDismissedSessionErrorKeys.remove(sid)
+                        }
+                        snapTl != null && !snapTl.isTranscriptBlank() && snapTl.lastError == null -> {
+                            nextDismissedSessionErrorKeys.remove(sid)
                         }
                     }
                 }
@@ -7790,6 +7983,7 @@ class SkeinAppViewModel(
                 groupedSessions = groupsForState,
                 sessionCommands = snap.sessionCommands,
                 timelines = mergedTimelines,
+                dismissedSessionErrorKeys = nextDismissedSessionErrorKeys,
                 diffs = snap.diffs,
                 plans = snap.plans,
                 digests = bridgeState.digests,
@@ -8180,6 +8374,9 @@ class SkeinAppViewModel(
                 phase == ProtocolConstants.PHASE_CONNECTING_SSH ||
                 phase == ProtocolConstants.PHASE_CONNECTING_WSS ||
                 phase == ProtocolConstants.PHASE_FALLBACK_RELAY
+
+        internal fun sessionErrorKey(payload: SessionErrorPayload): String =
+            "${payload.error.errorCode.trim().ifBlank { payload.error.code.toString() }}|${payload.error.message.trim()}"
 
         private fun SessionTimeline.hasConversationHistory(): Boolean =
             messages.isNotEmpty() || thoughts.isNotEmpty() || toolCalls.isNotEmpty() || workLog.isNotEmpty()

@@ -10,6 +10,7 @@ package protocol
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // Standard JSON-RPC 2.0 numeric error codes and skein domain range (-32000..-32099).
@@ -68,6 +69,7 @@ const (
 	ErrPeerTargetNotWorking    ErrorCode = "ERR_PEER_TARGET_NOT_WORKING"
 	ErrRoleNotFound            ErrorCode = "ERR_ROLE_NOT_FOUND"
 	ErrRoleUnavailable         ErrorCode = "ERR_ROLE_UNAVAILABLE"
+	ErrQuotaExhausted          ErrorCode = "ERR_QUOTA_EXHAUSTED"
 	ErrUpdateNotAvailable      ErrorCode = "ERR_UPDATE_NOT_AVAILABLE"
 	ErrUpdateChecksumMismatch  ErrorCode = "ERR_UPDATE_CHECKSUM_MISMATCH"
 	ErrUpdateInvalidManifest   ErrorCode = "ERR_UPDATE_INVALID_MANIFEST"
@@ -183,4 +185,42 @@ func IsPeerError(err error) bool {
 	default:
 		return false
 	}
+}
+
+// IsQuotaExhaustedMessage reports whether a raw harness or upstream error message
+// indicates that model/subscription usage quota or rate allowance has been exhausted.
+func IsQuotaExhaustedMessage(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	if lower == "" {
+		return false
+	}
+	for _, needle := range []string{
+		"model_usage_exhausted",
+		"usage_exhausted",
+		"quota_exhausted",
+		"quota exceeded",
+		"exceeded your current quota",
+		"insufficient_quota",
+		"insufficient quota",
+		"usage limit reached",
+		"usage limit exceeded",
+		"out of quota",
+		"resource_exhausted",
+		"credit balance is too low",
+		"rate_limit_exceeded",
+		"too many requests",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsQuotaExhaustedRPCError reports whether err represents a model quota / usage exhaustion error.
+func IsQuotaExhaustedRPCError(err *RPCError) bool {
+	if err == nil {
+		return false
+	}
+	return err.ErrorCode == ErrQuotaExhausted || IsQuotaExhaustedMessage(err.Message)
 }

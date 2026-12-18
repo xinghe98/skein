@@ -196,6 +196,11 @@ func localizeRPCErrorWith(m locales.Messages, err error) string {
 			return m.ErrUpdateChecksumMismatch()
 		case protocol.ErrUpdateInvalidManifest:
 			return m.ErrUpdateInvalidManifest()
+		case protocol.ErrQuotaExhausted:
+			return m.ErrQuotaExhausted()
+		}
+		if protocol.IsQuotaExhaustedRPCError(rpcErr) {
+			return m.ErrQuotaExhausted()
 		}
 		if strings.TrimSpace(rpcErr.Message) != "" {
 			return rpcErr.Message
@@ -230,6 +235,19 @@ func (app *App) drainPendingAsyncState() {
 func (app *App) settleAsyncModelPickerSuccess() {
 	app.harnessSwitchInFlight = false
 	app.harnessSwitcherErr = ""
+	switchedSID := app.lastHarnessSwitchedSessionID
+	app.lastHarnessSwitchedSessionID = ""
+	var switchedTh *threadItem
+	if switchedSID != "" {
+		switchedTh = app.threadByID(switchedSID)
+	} else {
+		switchedTh = app.activeThread()
+	}
+	if app.clearThreadSessionErrorLocal(switchedTh) {
+		app.notifyTimeline()
+		app.notifyComposer()
+		app.notifySidebar()
+	}
 	if !ensureBool(&app.modelPickerOpen).Peek() {
 		return
 	}
@@ -310,6 +328,8 @@ func (app *App) drainPendingAsyncStateCore() bool {
 	app.pendingHarnessDone = false
 	harnessSucceeded := app.pendingHarnessSucceeded
 	app.pendingHarnessSucceeded = false
+	harnessSessionID := app.pendingHarnessSessionID
+	app.pendingHarnessSessionID = ""
 	harnessErr := app.pendingHarnessErr
 	app.pendingHarnessErr = ""
 	worktreeDone := app.pendingWorktreeDone
@@ -550,6 +570,14 @@ func (app *App) drainPendingAsyncStateCore() bool {
 	if harnessSucceeded {
 		app.harnessSwitchInFlight = false
 		app.harnessSwitcherErr = ""
+		app.lastHarnessSwitchedSessionID = harnessSessionID
+		var targetTh *threadItem
+		if harnessSessionID != "" {
+			targetTh = app.threadByID(harnessSessionID)
+		} else {
+			targetTh = app.activeThread()
+		}
+		app.clearThreadSessionErrorLocal(targetTh)
 	}
 	if harnessErr != "" {
 		if ensureBool(&app.modelPickerOpen).Peek() {
@@ -2088,10 +2116,7 @@ func (app *App) syncFromPool() {
 		var lastErr *protocol.SessionErrorPayload
 		var queuedTurns []client.QueuedTurn
 		if tl != nil {
-			if tl.LastError != nil {
-				cpErr := *tl.LastError
-				lastErr = &cpErr
-			}
+			lastErr = app.filterDismissedSessionError(sess.ID, tl.LastError)
 			if len(tl.QueuedTurns) > 0 {
 				queuedTurns = append([]client.QueuedTurn(nil), tl.QueuedTurns...)
 			}
@@ -2594,11 +2619,7 @@ func (app *App) syncViewingArchivedThreadFromSnapshot(
 		SourceContext:   th.SourceContext,
 	}
 
-	var lastErr *protocol.SessionErrorPayload
-	if tl.LastError != nil {
-		cpErr := *tl.LastError
-		lastErr = &cpErr
-	}
+	lastErr := app.filterDismissedSessionError(archID, tl.LastError)
 	var queuedTurns []client.QueuedTurn
 	if len(tl.QueuedTurns) > 0 {
 		queuedTurns = append([]client.QueuedTurn(nil), tl.QueuedTurns...)
@@ -2871,10 +2892,7 @@ func (app *App) syncEphemeralThreadsFromSnapshot(
 		var lastErr *protocol.SessionErrorPayload
 		var queuedTurns []client.QueuedTurn
 		if tl != nil {
-			if tl.LastError != nil {
-				cpErr := *tl.LastError
-				lastErr = &cpErr
-			}
+			lastErr = app.filterDismissedSessionError(sess.ID, tl.LastError)
 			if len(tl.QueuedTurns) > 0 {
 				queuedTurns = append([]client.QueuedTurn(nil), tl.QueuedTurns...)
 			}
@@ -4091,7 +4109,10 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 				}
 			}
 		}
-		pendingCard.Done = !pendingCard.ThoughtStreaming && !hasActiveToolCall(pendingCard.ToolCalls) && sess.Status != protocol.SessionRunning
+		// Only keep an unattached tool-only card unfinished while the session is
+		// actually running; orphaned active tools on idle/error/stopped/waiting
+		// sessions must never trap isThreadRunning(th) in a busy state.
+		pendingCard.Done = !pendingCard.ThoughtStreaming && sess.Status != protocol.SessionRunning
 		var pendingSeq uint64
 		var pendingTS time.Time
 		if rawTh := rawThoughtsByTurn[turnID]; len(rawTh) > 0 && rawTh[0].Seq > 0 {
@@ -4268,7 +4289,7 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 				if tcs := toolsByTurn[m.TurnID]; len(tcs) > 0 {
 					usedToolTurns[m.TurnID] = true
 					tm.ToolCalls = append([]client.ToolCallState(nil), tcs...)
-					if hasActiveToolCall(tcs) {
+					if sess.Status == protocol.SessionRunning && hasActiveToolCall(tcs) {
 						tm.Done = false
 					}
 				}
@@ -4346,7 +4367,8 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 				}
 			}
 		}
-		pendingCard.Done = !pendingCard.ThoughtStreaming && !hasActiveToolCall(pendingCard.ToolCalls) && sess.Status != protocol.SessionRunning
+		// Only keep an unkeyed tool card unfinished while the session is actively running.
+		pendingCard.Done = !pendingCard.ThoughtStreaming && sess.Status != protocol.SessionRunning
 		var pendingSeq uint64
 		var pendingTS time.Time
 		if unkeyedThought.hasAny && !unkeyedThought.startedAt.IsZero() {

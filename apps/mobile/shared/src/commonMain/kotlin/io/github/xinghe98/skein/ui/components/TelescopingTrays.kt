@@ -75,6 +75,7 @@ import io.github.xinghe98.skein.protocol.QuestionPrompt
 import io.github.xinghe98.skein.protocol.QueuedTurn
 import io.github.xinghe98.skein.protocol.SessionErrorPayload
 import io.github.xinghe98.skein.protocol.canonicalHarnessKind
+import io.github.xinghe98.skein.protocol.isQuotaExhaustedRpcError
 import io.github.xinghe98.skein.ui.theme.ActivityCategoryLoader
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
@@ -200,6 +201,8 @@ fun TelescopingTraysStack(
     activeSubagents: List<ActiveSubagentItem> = emptyList(),
     onInspectSubagent: (String) -> Unit = {},
     onLocateSubagent: (ActiveSubagentItem) -> Unit = {},
+    onOpenModelHarnessPicker: () -> Unit = {},
+    onDismissSessionError: () -> Unit = {},
 ) {
     val reducedMotion = rememberReducedMotion()
     var lastPlanSteps by remember { mutableStateOf(planSteps) }
@@ -208,7 +211,7 @@ fun TelescopingTraysStack(
     if (activeSubagents.isNotEmpty()) lastActiveSubagents = activeSubagents
     var lastQueuedTurns by remember { mutableStateOf(queuedTurns) }
     if (queuedTurns.isNotEmpty()) lastQueuedTurns = queuedTurns
-    var lastErrorSnapshot by remember { mutableStateOf(lastError) }
+    var lastErrorSnapshot by remember(sessionId) { mutableStateOf(lastError) }
     if (lastError != null) lastErrorSnapshot = lastError
     var lastApprovalSnapshot by remember { mutableStateOf(pendingApproval) }
     if (pendingApproval != null) lastApprovalSnapshot = pendingApproval
@@ -296,6 +299,8 @@ fun TelescopingTraysStack(
                 if (errPayload != null) {
                     SessionErrorTrayCard(
                         payload = errPayload,
+                        onOpenModelHarnessPicker = onOpenModelHarnessPicker,
+                        onDismiss = onDismissSessionError,
                         modifier = Modifier
                             .width(step1W)
                             .padding(bottom = SpaceTight),
@@ -972,9 +977,17 @@ private fun QueueTelescopingTray(
 internal fun SessionErrorTrayCard(
     payload: SessionErrorPayload,
     modifier: Modifier = Modifier,
+    onOpenModelHarnessPicker: () -> Unit = {},
+    onDismiss: () -> Unit = {},
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val isQuota = isQuotaExhaustedRpcError(payload.error)
+    val titleText = if (isQuota) {
+        skeinString(SkeinStr.session_error_quota_title)
+    } else {
+        skeinString(SkeinStr.timeline_session_error_title)
+    }
 
     Surface(
         modifier = modifier,
@@ -985,10 +998,11 @@ internal fun SessionErrorTrayCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(Space1),
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(SpaceTight),
             ) {
@@ -999,17 +1013,65 @@ internal fun SessionErrorTrayCard(
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
-                    text = skeinString(SkeinStr.timeline_session_error_title),
+                    text = titleText,
                     color = tokens.statusFailed,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = skeinString(SkeinStr.session_error_dismiss_btn),
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
             Text(
                 text = SkeinErrorLocalizer.fromRpcError(payload.error).resolve(),
                 color = colors.text,
                 style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(end = 8.dp),
             )
+            if (isQuota) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = Space1, end = 8.dp),
+                    horizontalArrangement = Arrangement.Start,
+                ) {
+                    SkeinCompactSurface(
+                        onClick = onOpenModelHarnessPicker,
+                        shape = CircleShape,
+                        color = colors.surface,
+                        contentColor = colors.text,
+                        border = BorderStroke(1.dp, tokens.statusFailed.copy(alpha = 0.55f)),
+                        pressedScale = 0.96f,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 44.dp)
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = skeinString(SkeinStr.session_error_switch_model_btn),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

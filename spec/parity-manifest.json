@@ -839,6 +839,45 @@
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ActiveSubagentsParityTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/SidebarGroupingTest.kt"
       ]
+    },
+    {
+      "id": "quota_exhausted_and_handoff_recovery",
+      "summary": "Structured ERR_QUOTA_EXHAUSTED classification across ACP and all harnesses, deterministic turn-error cleanup (closing open tools, preventing late elicitation cancellation from reverting SessionError to SessionRunning, preventing steer hangs & queued turn auto-dispatch on error), clean SetHarness/SetModelWithEffort error reset with stale-resume fresh-handoff fallback, CancelTurn wedged-handle rescue, and synced Desktop & Mobile quota-exhausted error cards with 1-click Switch Model/Harness CTA and dismiss action",
+      "shared_go": [
+        "pkg/protocol/errors.go",
+        "internal/adapter/acp/session.go",
+        "internal/adapter/acp/bridge.go",
+        "internal/adapter/acp/quota_exhausted_test.go",
+        "internal/store/store.go",
+        "internal/store/quota_error_store_test.go",
+        "internal/daemon/orchestrator.go",
+        "internal/daemon/quota_handoff_test.go",
+        "internal/client/projection.go",
+        "internal/client/quota_projection_test.go"
+      ],
+      "desktop": [
+        "apps/desktop/internal/gui/pool_bridge.go",
+        "apps/desktop/internal/gui/app.go",
+        "apps/desktop/internal/gui/timeline_live_status.go",
+        "apps/desktop/internal/gui/session_controls.go",
+        "apps/desktop/internal/gui/composer_model_picker.go",
+        "apps/desktop/internal/gui/timeline.go",
+        "apps/desktop/internal/gui/quota_exhausted_recovery_test.go",
+        "apps/desktop/locales/en-US.json",
+        "apps/desktop/locales/zh-CN.json"
+      ],
+      "mobile": [
+        "locales/mobile/en-US.json",
+        "locales/mobile/zh-CN.json",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/ProtocolModels.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/i18n/SkeinErrorLocalizer.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinUiActions.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinAppViewModel.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/TimelineLiveStatusFallback.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/TelescopingTrays.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/QuotaExhaustedRecoveryParityTest.kt"
+      ]
     }
   ],
   "desktop_only_exemptions": [

@@ -3285,5 +3285,9 @@
     "placeholders": {
       "count": { "type": "int" }
     }
-  }
+  },
+  "errQuotaExhausted": "Model usage quota exhausted. Switch to another model or harness to continue.",
+  "sessionErrorQuotaTitle": "Model quota exhausted",
+  "sessionErrorSwitchModelBtn": "Switch Model / Harness",
+  "sessionErrorDismissBtn": "Dismiss"
 }

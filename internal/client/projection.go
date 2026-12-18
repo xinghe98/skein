@@ -120,8 +120,10 @@ type TurnSummary struct {
 	Usage                 *protocol.TokenUsage `json:"usage,omitempty"`
 	Completed             bool                 `json:"completed"`
 	StartedAt             time.Time            `json:"started_at,omitempty"`
+	CompletedAt           time.Time            `json:"completed_at,omitempty"`
 	FirstTokenAt          time.Time            `json:"first_token_at,omitempty"`
 	LastTokenAt           time.Time            `json:"last_token_at,omitempty"`
+	LastActivityAt        time.Time            `json:"last_activity_at,omitempty"`
 	ActiveStreamMs        int64                `json:"active_stream_ms,omitempty"`
 	StreamedTokenUnits    int64                `json:"streamed_token_units,omitempty"`
 	EstimatedOutputTokens int64                `json:"estimated_output_tokens,omitempty"`
@@ -1228,6 +1230,50 @@ func (ps *projectionStore) recordChildHarnessOnParent(child protocol.Session) {
 	ps.bumpSessionRev(parentID)
 }
 
+func finalizeTimelineOpenTools(tl *SessionTimeline, matchTurnID string, excludeTurnID string, terminalStatus string) bool {
+	if tl == nil {
+		return false
+	}
+	if terminalStatus == "" {
+		terminalStatus = "failed"
+	}
+	changed := false
+	for i := range tl.ToolCalls {
+		tc := &tl.ToolCalls[i]
+		if !IsToolCallActive(tc.Status) {
+			continue
+		}
+		if matchTurnID != "" && tc.TurnID != matchTurnID {
+			continue
+		}
+		if excludeTurnID != "" && tc.TurnID == excludeTurnID {
+			continue
+		}
+		tc.Status = terminalStatus
+		changed = true
+	}
+	for i := range tl.WorkLog {
+		wl := &tl.WorkLog[i]
+		if !IsToolCallActive(wl.Status) {
+			continue
+		}
+		// Never prematurely close cross-harness spawned child subagent worklogs;
+		// their lifecycle is tracked authoritatively via the child session.
+		if wl.Subagent != nil && strings.TrimSpace(wl.Subagent.ChildSessionID) != "" {
+			continue
+		}
+		if matchTurnID != "" && wl.TurnID != matchTurnID {
+			continue
+		}
+		if excludeTurnID != "" && wl.TurnID == excludeTurnID {
+			continue
+		}
+		wl.Status = terminalStatus
+		changed = true
+	}
+	return changed
+}
+
 func clearTimelineStreaming(tl *SessionTimeline) {
 	if tl == nil {
 		return
@@ -1697,7 +1743,15 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 					tl.LastError = nil
 				}
 				if updatedStatus == protocol.SessionIdle {
+					if len(ps.approvals[sess.ID]) > 0 && sess.UnreadApprovals == 0 {
+						delete(ps.approvals, sess.ID)
+						delete(ps.approvalHosts, sess.ID)
+					}
 					ps.clearTimelineStreamingUpToSeq(sess.ID, tl, ev.Seq)
+					if finalizeTimelineOpenTools(tl, "", "", "done") {
+						ps.bumpActivityRev(sess.ID)
+						ps.bumpSessionRev(sess.ID)
+					}
 				}
 				if updatedStatus == protocol.SessionStopped {
 					delete(ps.approvals, sess.ID)
@@ -1706,6 +1760,10 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 					cur.UnreadApprovals = 0
 					ps.sessions[sess.ID] = cur
 					ps.clearTimelineStreamingForSession(sess.ID, tl)
+					if finalizeTimelineOpenTools(tl, "", "", "failed") {
+						ps.bumpActivityRev(sess.ID)
+						ps.bumpSessionRev(sess.ID)
+					}
 				}
 			}
 		}
@@ -1739,6 +1797,10 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 		}
 		if sid != "" {
 			tl := ps.ensureTimeline(sid)
+			tl.LastError = nil
+			if finalizeTimelineOpenTools(tl, "", turnID, "done") {
+				ps.bumpActivityRev(sid)
+			}
 			msgID := fmt.Sprintf("turn-%s-%d", turnID, ev.Seq)
 			tl.Messages = append(tl.Messages, TimelineMessage{
 				ID:          msgID,
@@ -1887,6 +1949,17 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 					tl.Thoughts[i].Completed = true
 				}
 			}
+			sr := strings.ToLower(strings.TrimSpace(p.StopReason))
+			toolTerminalStatus := "done"
+			if sr == "error" || sr == "cancelled" {
+				toolTerminalStatus = "failed"
+			}
+			if finalizeTimelineOpenTools(tl, turnID, "", toolTerminalStatus) {
+				ps.bumpActivityRev(sid)
+			}
+			if sr != "error" {
+				tl.LastError = nil
+			}
 			var usageCopy *protocol.TokenUsage
 			if p.Usage != nil {
 				u := *p.Usage
@@ -1899,7 +1972,19 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 				prev := tl.Turns[turnID]
 				prev.TurnID = turnID
 				prev.StopReason = p.StopReason
-				prev.DurationMs = p.DurationMs
+				if !ev.Timestamp.IsZero() {
+					prev.CompletedAt = ev.Timestamp
+					if prev.LastActivityAt.IsZero() || ev.Timestamp.After(prev.LastActivityAt) {
+						prev.LastActivityAt = ev.Timestamp
+					}
+				}
+				durMs := p.DurationMs
+				if !prev.StartedAt.IsZero() && !ev.Timestamp.IsZero() && ev.Timestamp.After(prev.StartedAt) {
+					if eventWallMs := ev.Timestamp.Sub(prev.StartedAt).Milliseconds(); eventWallMs > durMs {
+						durMs = eventWallMs
+					}
+				}
+				prev.DurationMs = durMs
 				if m := strings.TrimSpace(p.Model); m != "" {
 					prev.Model = m
 					if len(tl.ToolCalls) > 0 || len(tl.WorkLog) > 0 {
@@ -1916,10 +2001,13 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 				delete(ps.turnStreamTrack, turnTrackKey(sid, turnID))
 			}
 			isHistorical := ps.isHistoricalStatusEvent(sid, ev.Seq)
-			sr := strings.ToLower(strings.TrimSpace(p.StopReason))
 			nextStatus := protocol.SessionIdle
 			if sr == "error" {
 				nextStatus = protocol.SessionError
+			}
+			if !isHistorical {
+				delete(ps.approvals, sid)
+				delete(ps.approvalHosts, sid)
 			}
 			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
 				turnHarness := p.Harness
@@ -1940,6 +2028,7 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 				}
 				if !isHistorical {
 					s.Status = nextStatus
+					s.UnreadApprovals = 0
 					if nextStatus != protocol.SessionError && sr != "cancelled" {
 						s.Unread = true
 					}
@@ -2202,7 +2291,7 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 			tl.ToolCalls = append(tl.ToolCalls, tc)
 		}
 		ps.bumpActivityRev(sid)
-		ps.recordTurnToolActivity(sid, ev.TurnID, ev.Timestamp)
+		ps.recordTurnToolActivity(tl, sid, ev.TurnID, ev.Timestamp)
 		isFreshLive := IsActivityStatusActive(p.Status) && (ev.Seq == 0 || ps.sessionSyntheticPlaceholder[sid] || (ps.sessionStatusSeq[sid] > 0 && ev.Seq > ps.sessionStatusSeq[sid]))
 		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
 			if isFreshLive && s.Status == protocol.SessionIdle {
@@ -2253,7 +2342,7 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 		if toolTurnID == "" && idx >= 0 {
 			toolTurnID = tl.ToolCalls[idx].TurnID
 		}
-		ps.recordTurnToolActivity(sid, toolTurnID, ev.Timestamp)
+		ps.recordTurnToolActivity(tl, sid, toolTurnID, ev.Timestamp)
 		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
 
 	case protocol.EventDiffUpdated:
@@ -2345,7 +2434,7 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 		ps.removeApprovalByID(targetSid, res.ApprovalID)
 		if targetSid != "" {
 			isCancelledFallback := res.Decision == protocol.DecisionDeny &&
-				(res.Note == "cancelled" || res.Note == "context_cancelled" || res.Note == "daemon_shutdown")
+				(res.Note == "cancelled" || res.Note == "context_cancelled" || res.Note == "context canceled" || res.Note == "daemon_shutdown")
 			isHistorical := ps.isHistoricalStatusEvent(targetSid, ev.Seq)
 			becameRunning := false
 			ps.touchSession(targetSid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
@@ -2373,12 +2462,19 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 		cp := p
 		tl.LastError = &cp
 		isHistorical := ps.isHistoricalStatusEvent(sid, ev.Seq)
+		shouldSettleError := !p.Recoverable || protocol.IsQuotaExhaustedRPCError(&cp.Error)
+		if !isHistorical && shouldSettleError {
+			ps.clearTimelineStreamingForSession(sid, tl)
+			if finalizeTimelineOpenTools(tl, ev.TurnID, "", "failed") {
+				ps.bumpActivityRev(sid)
+			}
+		}
 		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
-			if !isHistorical && !p.Recoverable {
+			if !isHistorical && shouldSettleError {
 				s.Status = protocol.SessionError
 			}
 		})
-		if !isHistorical && !p.Recoverable {
+		if !isHistorical && shouldSettleError {
 			ps.recordAuthoritativeStatus(sid, ev.Seq, protocol.SessionError)
 		}
 

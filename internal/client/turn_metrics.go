@@ -63,13 +63,13 @@ type TurnMetrics struct {
 	IsEstimated      bool    `json:"is_estimated,omitempty"`
 }
 
-// HasDisplayData reports whether this TurnMetrics contains meaningful speed or
-// token-count telemetry worth rendering on an assistant reply.
+// HasDisplayData reports whether this TurnMetrics contains meaningful speed,
+// duration, or token-count telemetry worth rendering on an assistant reply.
 func (m *TurnMetrics) HasDisplayData() bool {
 	if m == nil {
 		return false
 	}
-	return m.TotalTokens > 0 || m.TokensPerSec > 0
+	return m.TotalTokens > 0 || m.TokensPerSec > 0 || m.DurationMs > 0
 }
 
 // Clone returns a shallow copy of TurnMetrics (safe because all fields are values).
@@ -154,10 +154,7 @@ func ComputeTurnMetrics(
 			if genTok > 0 && genMs > 0 {
 				tps = roundTPS(float64(genTok) / (float64(genMs) / 1000.0))
 			}
-			durMs := summary.DurationMs
-			if durMs <= 0 {
-				durMs = genMs
-			}
+			durMs := resolveCompletedWallDurationMs(summary, genMs)
 			return &TurnMetrics{
 				TokensPerSec:     tps,
 				TotalTokens:      totalTok,
@@ -189,6 +186,17 @@ func ComputeTurnMetrics(
 		estOut = estimateTurnFallbackTokens(message, thoughts)
 	}
 	if estOut <= 0 {
+		if summary != nil && summary.Completed {
+			if durMs := resolveCompletedWallDurationMs(summary, 0); durMs > 0 {
+				return &TurnMetrics{
+					DurationMs:     durMs,
+					ActiveStreamMs: summary.ActiveStreamMs,
+					TTFTMs:         computeTurnTTFTMs(summary),
+					IsLive:         false,
+					IsEstimated:    false,
+				}
+			}
+		}
 		return nil
 	}
 
@@ -208,19 +216,13 @@ func ComputeTurnMetrics(
 			} else if spanMs := tokenSpanMs(summary); spanMs >= turnActiveStreamMinMs {
 				tps = roundTPS(float64(estOut) / (float64(spanMs) / 1000.0))
 			}
-			durMs = activeMs
-			if durMs <= 0 {
-				durMs = tokenSpanMs(summary)
-			}
+			durMs = resolveLiveWallDurationMs(summary)
 		} else {
 			genMs := resolveCompletedGenerationMs(summary, estOut)
 			if genMs > 0 {
 				tps = roundTPS(float64(estOut) / (float64(genMs) / 1000.0))
 			}
-			durMs = summary.DurationMs
-			if durMs <= 0 {
-				durMs = genMs
-			}
+			durMs = resolveCompletedWallDurationMs(summary, genMs)
 		}
 	}
 
@@ -263,6 +265,62 @@ func resolveCompletedGenerationMs(summary *TurnSummary, generatedTokens int64) i
 		return summary.ActiveStreamMs
 	}
 	return 0
+}
+
+func latestTurnTimestamp(summary *TurnSummary) time.Time {
+	if summary == nil {
+		return time.Time{}
+	}
+	latest := summary.CompletedAt
+	for _, ts := range []time.Time{summary.LastActivityAt, summary.LastTokenAt, summary.FirstTokenAt} {
+		if !ts.IsZero() && (latest.IsZero() || ts.After(latest)) {
+			latest = ts
+		}
+	}
+	return latest
+}
+
+// resolveCompletedWallDurationMs returns the total wall-clock duration (ms) from
+// when the user sent the message (StartedAt / daemon TurnStarted) until the turn
+// completed or ended, falling back to fallbackGenMs only when timestamps and
+// DurationMs are absent.
+func resolveCompletedWallDurationMs(summary *TurnSummary, fallbackGenMs int64) int64 {
+	if summary == nil {
+		return fallbackGenMs
+	}
+	durMs := summary.DurationMs
+	if !summary.StartedAt.IsZero() && !summary.CompletedAt.IsZero() && summary.CompletedAt.After(summary.StartedAt) {
+		if wall := summary.CompletedAt.Sub(summary.StartedAt).Milliseconds(); wall > durMs {
+			durMs = wall
+		}
+	}
+	if durMs <= 0 && !summary.StartedAt.IsZero() {
+		if latest := latestTurnTimestamp(summary); !latest.IsZero() && latest.After(summary.StartedAt) {
+			durMs = latest.Sub(summary.StartedAt).Milliseconds()
+		}
+	}
+	if durMs <= 0 {
+		return fallbackGenMs
+	}
+	return durMs
+}
+
+// resolveLiveWallDurationMs returns the elapsed wall-clock duration (ms) since
+// the user sent the message while a turn is still running, preferring wall time
+// from StartedAt over active streaming time so tool/thinking pauses are included.
+func resolveLiveWallDurationMs(summary *TurnSummary) int64 {
+	if summary == nil {
+		return 0
+	}
+	if !summary.StartedAt.IsZero() {
+		if latest := latestTurnTimestamp(summary); !latest.IsZero() && latest.After(summary.StartedAt) {
+			return latest.Sub(summary.StartedAt).Milliseconds()
+		}
+	}
+	if summary.ActiveStreamMs > 0 {
+		return summary.ActiveStreamMs
+	}
+	return tokenSpanMs(summary)
 }
 
 func tokenSpanMs(summary *TurnSummary) int64 {
@@ -338,7 +396,7 @@ func FormatTurnTokenTotal(totalTokens int64, locale string, estimated bool) stri
 }
 
 // FormatTurnDurationMs formats a millisecond turn or TTFT duration concisely
-// (e.g. "420ms", "3.4s", "18s", "1m 12s").
+// (e.g. "420ms", "3.4s", "18s", "1m 12s", "1h 2m 5s").
 func FormatTurnDurationMs(ms int64) string {
 	if ms <= 0 {
 		return ""
@@ -349,11 +407,23 @@ func FormatTurnDurationMs(ms int64) string {
 	if ms < 10_000 {
 		return fmt.Sprintf("%.1fs", float64(ms)/1000.0)
 	}
-	totalSec := int(math.Round(float64(ms) / 1000.0))
+	totalSec := int64(math.Round(float64(ms) / 1000.0))
 	if totalSec < 60 {
 		return fmt.Sprintf("%ds", totalSec)
 	}
-	return fmt.Sprintf("%dm %ds", totalSec/60, totalSec%60)
+	if totalSec < 3600 {
+		return fmt.Sprintf("%dm %ds", totalSec/60, totalSec%60)
+	}
+	hours := totalSec / 3600
+	mins := (totalSec % 3600) / 60
+	secs := totalSec % 60
+	if secs > 0 {
+		return fmt.Sprintf("%dh %dm %ds", hours, mins, secs)
+	}
+	if mins > 0 {
+		return fmt.Sprintf("%dh %dm", hours, mins)
+	}
+	return fmt.Sprintf("%dh", hours)
 }
 
 // ThroughputGaugeRatio maps a tok/s rate onto a smooth 0..1 logarithmic fill
@@ -405,7 +475,8 @@ func ThroughputSpeedTier(tps float64) ThroughputTier {
 }
 
 // FormatTurnMetricsCompactLine returns the single-line OMP-style summary string
-// combining throughput and total token count (e.g. "74.2 tok/s · 1.25万 tok").
+// combining throughput and end-to-end total duration (e.g. "74.2 tok/s · 1m 12s"),
+// falling back to compact token total only when neither throughput nor duration is present.
 func FormatTurnMetricsCompactLine(m *TurnMetrics, locale string) string {
 	if !m.HasDisplayData() {
 		return ""
@@ -414,8 +485,13 @@ func FormatTurnMetricsCompactLine(m *TurnMetrics, locale string) string {
 	if speed := FormatThroughputTPS(m.TokensPerSec, m.IsEstimated); speed != "" {
 		parts = append(parts, speed)
 	}
-	if total := FormatTurnTokenTotal(m.TotalTokens, locale, m.IsEstimated); total != "" {
-		parts = append(parts, total)
+	if dur := FormatTurnDurationMs(m.DurationMs); dur != "" {
+		parts = append(parts, dur)
+	}
+	if len(parts) == 0 {
+		if total := FormatTurnTokenTotal(m.TotalTokens, locale, m.IsEstimated); total != "" {
+			parts = append(parts, total)
+		}
 	}
 	return strings.Join(parts, " · ")
 }
@@ -468,7 +544,7 @@ func (ps *projectionStore) recordTurnStarted(tl *SessionTimeline, sessionID, tur
 	}
 }
 
-func (ps *projectionStore) recordTurnToolActivity(sessionID, turnID string, ts time.Time) {
+func (ps *projectionStore) recordTurnToolActivity(tl *SessionTimeline, sessionID, turnID string, ts time.Time) {
 	turnID = strings.TrimSpace(turnID)
 	if ps == nil || sessionID == "" || turnID == "" || ts.IsZero() {
 		return
@@ -476,6 +552,17 @@ func (ps *projectionStore) recordTurnToolActivity(sessionID, turnID string, ts t
 	tr := ps.ensureTurnTracker(sessionID, turnID)
 	if tr.lastToolAt.IsZero() || ts.After(tr.lastToolAt) {
 		tr.lastToolAt = ts
+	}
+	if tl != nil {
+		if tl.Turns == nil {
+			tl.Turns = make(map[string]TurnSummary)
+		}
+		summary := tl.Turns[turnID]
+		summary.TurnID = turnID
+		if summary.LastActivityAt.IsZero() || ts.After(summary.LastActivityAt) {
+			summary.LastActivityAt = ts
+		}
+		tl.Turns[turnID] = summary
 	}
 }
 
@@ -515,6 +602,9 @@ func (ps *projectionStore) recordTurnDelta(tl *SessionTimeline, sessionID, turnI
 	}
 	if !ts.IsZero() && (summary.LastTokenAt.IsZero() || ts.After(summary.LastTokenAt)) {
 		summary.LastTokenAt = ts
+	}
+	if !ts.IsZero() && (summary.LastActivityAt.IsZero() || ts.After(summary.LastActivityAt)) {
+		summary.LastActivityAt = ts
 	}
 	summary.StreamedTokenUnits += units
 	summary.EstimatedOutputTokens = TokenUnitsToCount(summary.StreamedTokenUnits)

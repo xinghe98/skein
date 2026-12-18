@@ -44,12 +44,17 @@ func (app *App) resolveTimelineLiveStatus(th *threadItem) client.TimelineLiveSta
 		})
 	}
 
+	isRunning := app.isThreadRunning(th)
 	in := client.TimelineLiveStatusInput{
 		SessionStatus:      th.Status,
-		IsRunning:          app.isThreadRunning(th),
-		HasPendingApproval: th.PendingApproval != nil && th.Status != protocol.SessionIdle,
+		Archived:           th.Archived,
+		IsRunning:          isRunning,
+		HasPendingApproval: th.PendingApproval != nil && th.Status != protocol.SessionIdle && th.Status != protocol.SessionError && th.Status != protocol.SessionStopped,
 		IsQuestionApproval: isQuestionApproval(th.PendingApproval),
 		IsStartingSession:  isStarting,
+	}
+	if !isRunning || th.Status == protocol.SessionError || th.Status == protocol.SessionStopped {
+		return client.ResolveTimelineLiveStatus(in)
 	}
 
 	var (

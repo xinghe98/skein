@@ -449,11 +449,11 @@ func reconcileTimelineMessages(prevMsgs, msgs []*timelineMessage) {
 }
 
 // renderTimelineAssistantFooter renders the compact, borderless inline footer
-// beneath an assistant reply, combining OMP-style turn throughput/token metrics
-// and the optional diff summary on a single row (non-wrapping while live to avoid
-// digit-wrap height oscillation; reserving assistantMetaRowH before token 1 arrives
-// so mounting turn-metrics causes a 0px vertical jump), with a click-to-toggle
-// inline breakdown drawer.
+// beneath an assistant reply, combining OMP-style turn throughput and end-to-end
+// total duration metrics and the optional diff summary on a single row
+// (non-wrapping while live to avoid digit-wrap height oscillation; reserving
+// assistantMetaRowH before token 1 arrives so mounting turn-metrics causes a
+// 0px vertical jump), with a click-to-toggle inline breakdown drawer.
 func (app *App) renderTimelineAssistantFooter(threadID string, msgID int, msgIdxFn func() int) {
 	c := ui.Current()
 	expanded := ui.NewSignal(false)
@@ -552,10 +552,11 @@ func (app *App) renderTimelineAssistantFooter(threadID string, msgID int, msgIdx
 }
 
 type turnMetricsChipShapeKey struct {
-	show       bool
-	hasSpeed   bool
-	hasTotal   bool
-	hasDetails bool
+	show             bool
+	hasSpeed         bool
+	hasDuration      bool
+	hasFallbackTotal bool
+	hasDetails       bool
 }
 
 func (app *App) renderTimelineTurnMetricsChip(
@@ -583,20 +584,22 @@ func (app *App) renderTimelineTurnMetricsChip(
 			return turnMetricsChipShapeKey{}
 		}
 		hasSpeed := client.FormatThroughputTPS(m.TokensPerSec, m.IsEstimated) != ""
-		hasTotal := client.FormatTurnTokenTotal(m.TotalTokens, loc, m.IsEstimated) != ""
-		hasDetails := hasSpeed || hasTotal ||
+		hasDuration := client.FormatTurnDurationMs(m.DurationMs) != ""
+		hasFallbackTotal := !hasSpeed && !hasDuration && client.FormatTurnTokenTotal(m.TotalTokens, loc, m.IsEstimated) != ""
+		hasDetails := hasSpeed || hasDuration ||
+			client.FormatTurnTokenTotal(m.TotalTokens, loc, m.IsEstimated) != "" ||
 			m.InputTokens > 0 || m.OutputTokens > 0 || m.ReasoningTokens > 0 ||
 			m.CachedTokens > 0 || m.CacheWriteTokens > 0 ||
-			client.FormatTurnDurationMs(m.DurationMs) != "" ||
 			client.FormatTurnDurationMs(m.TTFTMs) != ""
-		if !hasSpeed && !hasTotal && !hasDetails {
+		if !hasSpeed && !hasDuration && !hasFallbackTotal && !hasDetails {
 			return turnMetricsChipShapeKey{}
 		}
 		return turnMetricsChipShapeKey{
-			show:       true,
-			hasSpeed:   hasSpeed,
-			hasTotal:   hasTotal,
-			hasDetails: hasDetails,
+			show:             true,
+			hasSpeed:         hasSpeed,
+			hasDuration:      hasDuration,
+			hasFallbackTotal: hasFallbackTotal,
+			hasDetails:       hasDetails,
 		}
 	}, func(shape turnMetricsChipShapeKey) {
 		if !shape.show {
@@ -718,7 +721,7 @@ func (app *App) renderTimelineTurnMetricsChip(
 				)
 			}
 
-			if shape.hasSpeed && shape.hasTotal {
+			if shape.hasSpeed && shape.hasDuration {
 				ui.Text("·").
 					Style(
 						style.FontSize(chatDetailFontSize),
@@ -728,7 +731,24 @@ func (app *App) renderTimelineTurnMetricsChip(
 					)
 			}
 
-			if shape.hasTotal {
+			if shape.hasDuration {
+				ui.Text(func() string {
+					m, _ := readMetrics()
+					if m == nil {
+						return ""
+					}
+					return client.FormatTurnDurationMs(m.DurationMs)
+				}).Style(
+					style.Font("monospace"),
+					style.FontSize(chatDetailFontSize),
+					style.FontFeatures("tnum"),
+					style.SingleLine(true),
+					style.NoShrink(true),
+					mutedToInk,
+				)
+			}
+
+			if shape.hasFallbackTotal {
 				ui.Text(func() string {
 					m, loc := readMetrics()
 					if m == nil {
