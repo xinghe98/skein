@@ -1944,6 +1944,7 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 								style.Align(style.Center),
 								style.Justify(style.Center),
 								style.Overflow(style.Scroll),
+								transitionViewCrossfade().attr(),
 							).
 							Children(func() {
 								ui.Show(func() bool {
@@ -2579,7 +2580,11 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 		return app.flashRuntime.Query()
 	}
 
-	ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center)).Children(func() {
+	rowAttrs := []style.Attr{style.Width(style.Fill), style.Justify(style.Center)}
+	if item.chunkIdx == 0 {
+		rowAttrs = append(rowAttrs, transitionTimelineEntry().attr())
+	}
+	ui.Row().Style(rowAttrs...).Children(func() {
 		// Focus marker: a 3x16 Accent@0.6 tick inside the 8px left slot, aligned
 		// with the message's first line, instead of a full-height left border
 		// (which ran parallel to the expanded thinking rail).
@@ -3507,12 +3512,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 						})
 
 						// 7. Trailing disclosure chevron.
-						ui.Text(func() string {
-							if showBodyFn() {
-								return "▾"
-							}
-							return "▸"
-						}).Style(style.FontSize(11), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
+						app.renderDisclosureChevron(showBodyFn)
 					})
 
 					ui.Dynamic(func() {
@@ -3648,12 +3648,14 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 											bridgeLine := kindFg.MixOklab(muted, 0.35).Alpha(lineAlpha)
 											shuttleCol := kindFg
 											isBcast := k.isBroadcast
-											ui.Box().Key(fmt.Sprintf("peer-route-bridge-%d", msgID)).
+											var bridgeProgress float32 = 1
+											bridgeBox := ui.Box().Key(fmt.Sprintf("peer-route-bridge-%d", msgID)).
 												AccessHidden(true).
-												Style(style.Width(36), style.Height(12), style.NoShrink(true)).
-												Draw(func(p *ui.Painter, r ui.Rect) {
-													drawPeerRouteBridge(p, r, bridgeLine, shuttleCol, isBcast)
-												})
+												Style(style.Width(36), style.Height(12), style.NoShrink(true))
+											app.bindShuttleMountSweep(c, bridgeBox, &bridgeProgress)
+											bridgeBox.Draw(func(p *ui.Painter, r ui.Rect) {
+												drawPeerRouteBridgeProgress(p, r, bridgeLine, shuttleCol, isBcast, bridgeProgress)
+											})
 											if !k.isBroadcast && k.toHarness != "" {
 												renderBrandLogo(protocol.ResolveHarnessBrand(k.toHarness), 12).AccessHidden(true)
 											}
@@ -4193,13 +4195,10 @@ func (app *App) renderPlanTray(_ ThemeSpec, _ *threadItem, maxW float32) {
 						Style(style.FontSize(12), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.Text), style.Grow(1)).
 						TruncateMiddle()
 
-					ui.Text(func() string {
+					app.renderDisclosureChevron(func() bool {
 						app.planRev.Get()
-						if app.planTrayExpanded {
-							return "▾"
-						}
-						return "▸"
-					}).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+						return app.planTrayExpanded
+					})
 				})
 
 				ui.Button(func() string {
@@ -5014,6 +5013,8 @@ func formatChordKeycap(seq, goos string) string {
 // in the composer's trailing row (28px).
 const composerControlH float32 = 28
 
+type composerPrimaryActionMatchKey struct{}
+
 // composerPrimaryCircle renders the 28x28 circular primary composer button
 // (send / stop): monochrome near-white (dark) or near-black (light) fill,
 // borderless, opacity 0.4 when disabled, centering a 14px arrow-up glyph or
@@ -5037,7 +5038,7 @@ func composerPrimaryCircle(
 			style.Radius(RadiusPill),
 			style.Align(style.Center),
 			style.Justify(style.Center),
-			transitionInteractiveColors().attr(),
+			transitionComposerActionPrimary(composerPrimaryActionMatchKey{}).attr(),
 			style.Background(spec.Tokens.PrimaryBtnBg),
 			style.Hover(style.Background(spec.Tokens.PrimaryBtnHoverBg)),
 			style.Pressed(style.Background(spec.Tokens.PrimaryBtnActiveBg)),
@@ -5079,7 +5080,7 @@ func composerPrimaryPill(
 			style.Radius(RadiusPill),
 			style.Align(style.Center),
 			style.Justify(style.Center),
-			transitionInteractiveColors().attr(),
+			transitionComposerActionPrimary(composerPrimaryActionMatchKey{}).attr(),
 			style.Background(spec.Tokens.PrimaryBtnBg),
 			style.Hover(style.Background(spec.Tokens.PrimaryBtnHoverBg)),
 			style.Pressed(style.Background(spec.Tokens.PrimaryBtnActiveBg)),
@@ -5126,7 +5127,7 @@ func composerSecondaryCircle(
 			style.Radius(RadiusPill),
 			style.Align(style.Center),
 			style.Justify(style.Center),
-			transitionInteractiveColors().attr(),
+			transitionComposerActionSecondary().attr(),
 			style.Background(spec.Tokens.SecondaryBtnBg),
 			style.Hover(style.Background(hoverBg)),
 			style.Pressed(style.Background(pressBg)),
@@ -5170,7 +5171,7 @@ func composerSecondaryPill(
 			style.Radius(RadiusPill),
 			style.Align(style.Center),
 			style.Justify(style.Center),
-			transitionInteractiveColors().attr(),
+			transitionComposerActionSecondary().attr(),
 			style.Background(spec.Tokens.SecondaryBtnBg),
 			style.Hover(style.Background(spec.Tokens.SecondaryBtnHover)),
 			style.Pressed(style.Background(spec.Tokens.SecondaryBtnActive)),
@@ -5720,7 +5721,7 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 						// (10x10 rounded-3px square inside the circle).
 						if !k.hasDraft {
 							stopBtn := composerPrimaryCircle(spec, "btn-stop-turn", m.ComposerStop(), stopTip, !stopEnabled, func(ink style.Color) {
-								ui.Box().Style(style.Width(10), style.Height(10), style.Radius(3), style.Background(ink))
+								ui.Box().Key("composer-glyph-stop").Style(style.Width(10), style.Height(10), style.Radius(3), style.Background(ink), transitionComposerGlyph().attr())
 							})
 							stopBtn.OnClick(func() {
 								if stopEnabled {
@@ -5811,12 +5812,12 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 					strokeW := GlyphStrokeWeight(!spec.Dark)
 					sendBtn := composerPrimaryCircle(spec, "btn-send-turn", sendLabel, sendTip, sendDisabled, func(ink style.Color) {
 						if k.starting {
-							ui.Box().Key("btn-send-turn-loader").Style(style.Width(14), style.Height(14)).Draw(func(p *ui.Painter, r ui.Rect) {
+							ui.Box().Key("btn-send-turn-loader").Style(style.Width(14), style.Height(14), transitionComposerGlyph().attr()).Draw(func(p *ui.Painter, r ui.Rect) {
 								drawThinkingWeaveLoader(p, r, ink, ink.Alpha(0.55), strokeW, k.animateLoader, k.reduceMotion, false)
 							})
 							return
 						}
-						ui.Icon(iconArrowUp).Style(style.Width(14), style.Height(14), style.TextColor(ink))
+						ui.Icon(iconArrowUp).Key("composer-glyph-send").Style(style.Width(14), style.Height(14), style.TextColor(ink), transitionComposerGlyph().attr())
 					})
 					sendBtn.OnClick(func() {
 						if !sendDisabled {

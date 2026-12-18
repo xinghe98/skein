@@ -461,6 +461,30 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 					}),
 				)
 
+			var (
+				workLogSettleProgress float32 = 1
+				workLogStitchCol              = s.Transparent
+				workLogShuttleCol             = s.Transparent
+			)
+			app.bindShuttleTransitionSweep(c, summaryRow, func() bool {
+				app.timelineRev.Get()
+				return resolveMessageActivity(msg).ActiveCount > 0
+			}, &workLogSettleProgress)
+			ui.Effect(func() {
+				app.themeRev.Get()
+				tok := app.surfaceTokens()
+				nextStitch := tok.StatusDone.MixOklab(tok.HairlineBorder, 0.35)
+				nextShuttle := tok.StatusDone
+				if nextStitch != workLogStitchCol || nextShuttle != workLogShuttleCol {
+					workLogStitchCol = nextStitch
+					workLogShuttleCol = nextShuttle
+					summaryRow.Repaint()
+				}
+			})
+			summaryRow.Draw(func(p *ui.Painter, r ui.Rect) {
+				drawWorkLogShuttleSettle(p, r, workLogStitchCol, workLogShuttleCol, workLogSettleProgress)
+			})
+
 			summaryRow.OnClick(func() {
 				sum := resolveMessageActivity(msg)
 				if len(sum.Items) > 0 {
@@ -587,13 +611,7 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 						)
 				})
 
-				ui.Text(func() string {
-					app.timelineRev.Get()
-					if app.isToolsExpanded(msg) {
-						return "⌄"
-					}
-					return "›"
-				}).Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+				app.renderDisclosureChevron(expandedFn)
 			})
 
 			// 2. Colleague cards remain visible while tool details are folded and open
@@ -840,12 +858,7 @@ func (app *App) renderExpandedActivityPanel(
 
 				row.Children(func() {
 					if hasDetails {
-						ui.Text(func() string {
-							if itemExpandedFn() {
-								return "▾"
-							}
-							return "▸"
-						}).Style(s.FontSize(chatBadgeFontSize), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+						app.renderDisclosureChevron(itemExpandedFn)
 					}
 
 					if item.Active {
@@ -1175,4 +1188,34 @@ func (app *App) renderActivityDetailDrawer(
 				})
 			}
 		})
+}
+
+// drawWorkLogShuttleSettle paints the finite 340ms Selvedge & Shuttle tension
+// stitch along the bottom edge of a WorkLog summary bar when active tool calls
+// settle to done, returning to rest completely still at progress >= 1.
+func drawWorkLogShuttleSettle(p *ui.Painter, r ui.Rect, stitchCol, shuttleCol s.Color, progress float32) {
+	if progress <= 0 || progress >= 1 || r.W < 24 || r.H < 10 {
+		return
+	}
+	stitchCol = resolvePainterColor(p, stitchCol)
+	shuttleCol = resolvePainterColor(p, shuttleCol)
+	if stitchCol.A == 0 && shuttleCol.A == 0 {
+		return
+	}
+	fade := float32(1.0)
+	if progress > 0.72 {
+		fade = max(float32(0), (1.0-progress)/0.28)
+	}
+	x0 := r.X + Space2
+	x1 := r.X + r.W - Space2
+	if x1 <= x0+8 {
+		return
+	}
+	y := r.Y + r.H - 1.5
+	curX := x0 + (x1-x0)*progress
+	p.Line(x0, y, curX, y, 1.15, stitchCol.Alpha(0.70*fade))
+
+	var lens ui.Path
+	lens.MoveTo(curX-3.5, y).QuadTo(curX, y-1.6, curX+3.5, y).QuadTo(curX, y+1.6, curX-3.5, y).Close()
+	p.FillPath(&lens, shuttleCol.Alpha(0.90*fade))
 }

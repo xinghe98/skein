@@ -5,7 +5,6 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -17,6 +16,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
@@ -56,33 +56,64 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.time.TimeSource
 
-// Restrained tactile motion timing constants aligned with desktop apps/desktop/internal/gui/motion.go.
-const val FastMs: Int = 100
-const val MicroMs: Int = 120
-const val ContentMs: Int = 140
-const val StandardMs: Int = 150
-const val ModalMs: Int = 180
+// Taut-loom tactile motion timing constants derived from single-source design/tokens.json (SkeinTokensGen.kt).
+const val MicroMs: Int = SkeinGeneratedTokens.MotionMicroMs
+const val FastMs: Int = SkeinGeneratedTokens.MotionFastMs
+const val ContentMs: Int = SkeinGeneratedTokens.MotionContentMs
+const val StandardMs: Int = SkeinGeneratedTokens.MotionFastMs
+const val ModalMs: Int = SkeinGeneratedTokens.MotionModalMs
+const val ExitFastMs: Int = SkeinGeneratedTokens.MotionExitFastMs
+const val ExitModalMs: Int = SkeinGeneratedTokens.MotionExitModalMs
 
-// Natural exponential deceleration curves (zero tacky bounce / elastic overshoot).
-val EaseOutQuart = CubicBezierEasing(0.25f, 1f, 0.5f, 1f)
-val EaseOutQuint = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
-val EaseOutExpo = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
+// Natural exponential deceleration curves from design/tokens.json (zero bounce / elastic overshoot).
+val EaseOutQuart = CubicBezierEasing(
+    SkeinGeneratedTokens.MotionEaseOutQuartX1,
+    SkeinGeneratedTokens.MotionEaseOutQuartY1,
+    SkeinGeneratedTokens.MotionEaseOutQuartX2,
+    SkeinGeneratedTokens.MotionEaseOutQuartY2,
+)
+val EaseOutQuint = CubicBezierEasing(
+    SkeinGeneratedTokens.MotionEaseOutQuintX1,
+    SkeinGeneratedTokens.MotionEaseOutQuintY1,
+    SkeinGeneratedTokens.MotionEaseOutQuintX2,
+    SkeinGeneratedTokens.MotionEaseOutQuintY2,
+)
+val EaseOutExpo = CubicBezierEasing(
+    SkeinGeneratedTokens.MotionEaseOutExpoX1,
+    SkeinGeneratedTokens.MotionEaseOutExpoY1,
+    SkeinGeneratedTokens.MotionEaseOutExpoX2,
+    SkeinGeneratedTokens.MotionEaseOutExpoY2,
+)
 val EaseInOutStandard = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
 object SkeinMotion {
-    const val FastMs: Int = io.github.xinghe98.skein.ui.theme.FastMs
     const val MicroMs: Int = io.github.xinghe98.skein.ui.theme.MicroMs
+    const val FastMs: Int = io.github.xinghe98.skein.ui.theme.FastMs
     const val ContentMs: Int = io.github.xinghe98.skein.ui.theme.ContentMs
     const val StandardMs: Int = io.github.xinghe98.skein.ui.theme.StandardMs
     const val ModalMs: Int = io.github.xinghe98.skein.ui.theme.ModalMs
+    const val ExitFastMs: Int = io.github.xinghe98.skein.ui.theme.ExitFastMs
+    const val ExitModalMs: Int = io.github.xinghe98.skein.ui.theme.ExitModalMs
 
-    // Refined route & expressive spatial timings (exit ~75% of enter).
-    const val RouteEnterMs: Int = 260
-    const val RouteExitMs: Int = 200
-    const val TabEnterMs: Int = 190
-    const val TabExitMs: Int = 140
-    const val SheetEnterMs: Int = 220
-    const val SheetExitMs: Int = 160
+    // Single-source route, tab, toast, shuttle & stagger timings (exit <= enter).
+    const val RouteEnterMs: Int = SkeinGeneratedTokens.MotionRouteEnterMs
+    const val RouteExitMs: Int = SkeinGeneratedTokens.MotionRouteExitMs
+    const val TabEnterMs: Int = SkeinGeneratedTokens.MotionTabEnterMs
+    const val TabExitMs: Int = SkeinGeneratedTokens.MotionTabExitMs
+    const val SheetEnterMs: Int = SkeinGeneratedTokens.MotionModalMs
+    const val SheetExitMs: Int = SkeinGeneratedTokens.MotionExitModalMs
+    const val ToastEnterMs: Int = SkeinGeneratedTokens.MotionToastEnterMs
+    const val ToastExitMs: Int = SkeinGeneratedTokens.MotionToastExitMs
+    const val ShuttleSweepMs: Int = SkeinGeneratedTokens.MotionShuttleSweepMs
+    const val StaggerStepMs: Int = SkeinGeneratedTokens.MotionStaggerStepMs
+    const val StaggerMaxItems: Int = SkeinGeneratedTokens.MotionStaggerMaxItems
+
+    // Critical-damped taut spring constants (zero overshoot).
+    const val SpringBounce: Float = SkeinGeneratedTokens.MotionSpringBounce
+    const val SpringDampingTaut: Float = SkeinGeneratedTokens.MotionSpringDampingTaut
+    const val SpringStiffnessCrisp: Float = SkeinGeneratedTokens.MotionSpringStiffnessCrisp
+    const val SpringStiffnessLead: Float = SkeinGeneratedTokens.MotionSpringStiffnessLead
+    const val SpringStiffnessTrail: Float = SkeinGeneratedTokens.MotionSpringStiffnessTrail
 
     const val ThinkingWeavePeriodSec: Float = 1.65f
     const val ThinkingStaticPhase: Float = (PI / 6.0).toFloat()
@@ -93,41 +124,148 @@ object SkeinMotion {
     fun effectiveDuration(ms: Int, reducedMotion: Boolean): Int =
         io.github.xinghe98.skein.ui.theme.effectiveDuration(ms, reducedMotion)
 
+    /**
+     * Stagger delay for list/row choreography capped at `(StaggerMaxItems - 1) * StaggerStepMs`
+     * so large collections stay crisp and immediate.
+     */
+    fun staggerDelayMs(index: Int, reducedMotion: Boolean = false): Int {
+        if (reducedMotion || index <= 0) return 0
+        return index.coerceAtMost((StaggerMaxItems - 1).coerceAtLeast(0)) * StaggerStepMs
+    }
+
     fun <T> spatialSpring(reducedMotion: Boolean): FiniteAnimationSpec<T> =
-        if (reducedMotion) snap() else spring(dampingRatio = 0.88f, stiffness = 420f)
+        if (reducedMotion) snap() else spring(dampingRatio = SpringDampingTaut, stiffness = SpringStiffnessTrail)
 
     fun <T> fastSpatialSpring(reducedMotion: Boolean): FiniteAnimationSpec<T> =
-        if (reducedMotion) snap() else spring(dampingRatio = 0.90f, stiffness = 620f)
+        if (reducedMotion) snap() else spring(dampingRatio = SpringDampingTaut, stiffness = SpringStiffnessCrisp)
+
+    fun spatialFloatSpring(
+        reducedMotion: Boolean,
+        visibilityThreshold: Float = 0.001f,
+    ): FiniteAnimationSpec<Float> =
+        if (reducedMotion) {
+            snap()
+        } else {
+            spring(
+                dampingRatio = SpringDampingTaut,
+                stiffness = SpringStiffnessTrail,
+                visibilityThreshold = visibilityThreshold,
+            )
+        }
+
+    fun fastSpatialFloatSpring(
+        reducedMotion: Boolean,
+        visibilityThreshold: Float = 0.001f,
+    ): FiniteAnimationSpec<Float> =
+        if (reducedMotion) {
+            snap()
+        } else {
+            spring(
+                dampingRatio = SpringDampingTaut,
+                stiffness = SpringStiffnessCrisp,
+                visibilityThreshold = visibilityThreshold,
+            )
+        }
+
+    fun <T> microEffectsSpec(reducedMotion: Boolean): FiniteAnimationSpec<T> =
+        if (reducedMotion) snap() else tween(durationMillis = MicroMs, easing = EaseOutExpo)
+
+    fun <T> exitFastEffectsSpec(reducedMotion: Boolean): FiniteAnimationSpec<T> =
+        if (reducedMotion) snap() else tween(durationMillis = ExitFastMs, easing = EaseOutExpo)
 
     fun <T> fastEffectsSpec(reducedMotion: Boolean): FiniteAnimationSpec<T> =
         if (reducedMotion) snap() else tween(durationMillis = ContentMs, easing = EaseOutQuart)
 
     fun <T> defaultEffectsSpec(reducedMotion: Boolean): FiniteAnimationSpec<T> =
-        if (reducedMotion) snap() else tween(durationMillis = 200, easing = EaseOutQuint)
+        if (reducedMotion) snap() else tween(durationMillis = ModalMs, easing = EaseOutQuint)
 
     fun <T> emphasisSpec(reducedMotion: Boolean): FiniteAnimationSpec<T> =
         if (reducedMotion) snap() else tween(durationMillis = RouteEnterMs, easing = EaseOutExpo)
 
-    /** Scale the newly focused bottom tab glyph snaps down to before springing back to 1. */
-    const val NavIconPopFromScale: Float = 0.82f
+    fun <T> toastEnterSpec(reducedMotion: Boolean): FiniteAnimationSpec<T> =
+        if (reducedMotion) snap() else tween(durationMillis = ToastEnterMs, easing = EaseOutExpo)
 
-    /** Leading edge of the bottom tab capsule: reaches the target tab first. */
+    fun <T> toastExitSpec(reducedMotion: Boolean): FiniteAnimationSpec<T> =
+        if (reducedMotion) snap() else tween(durationMillis = ToastExitMs, easing = EaseOutExpo)
+
+    fun <T> shuttleSweepSpec(reducedMotion: Boolean): FiniteAnimationSpec<T> =
+        if (reducedMotion) snap() else tween(durationMillis = ShuttleSweepMs, easing = EaseOutExpo)
+
+    fun <T> disclosureChevronSpec(reducedMotion: Boolean): FiniteAnimationSpec<T> =
+        if (reducedMotion) snap() else tween(durationMillis = MicroMs, easing = EaseOutExpo)
+
+    @Composable
+    fun rememberChevronRotation(
+        expanded: Boolean,
+        collapsedDeg: Float = 0f,
+        expandedDeg: Float = 180f,
+        label: String = "skein-chevron-rotation",
+    ): Float {
+        val reducedMotion = rememberReducedMotion()
+        val rotation by animateFloatAsState(
+            targetValue = if (expanded) expandedDeg else collapsedDeg,
+            animationSpec = disclosureChevronSpec(reducedMotion),
+            label = label,
+        )
+        return rotation
+    }
+
+    /** Restrained scale the newly focused bottom tab glyph settles up from (`0.92f -> 1.0f`). */
+    const val NavIconPopFromScale: Float = 0.92f
+
+    /** Leading edge of the bottom tab capsule: reaches the target tab first with zero overshoot. */
     fun <T> navCapsuleLeadSpring(reducedMotion: Boolean): FiniteAnimationSpec<T> =
-        if (reducedMotion) snap() else spring(dampingRatio = 0.82f, stiffness = 900f)
+        if (reducedMotion) snap() else spring(dampingRatio = SpringDampingTaut, stiffness = SpringStiffnessLead)
 
-    /** Trailing edge of the bottom tab capsule: lags behind so the capsule briefly stretches. */
+    /** Trailing edge of the bottom tab capsule: trails tautly for a loom-thread stretch with zero overshoot. */
     fun <T> navCapsuleTrailSpring(reducedMotion: Boolean): FiniteAnimationSpec<T> =
-        if (reducedMotion) snap() else spring(dampingRatio = 0.86f, stiffness = 360f)
+        if (reducedMotion) snap() else spring(dampingRatio = SpringDampingTaut, stiffness = SpringStiffnessTrail)
 
-    /** Gently underdamped release for the focused bottom tab glyph pop. */
+    fun navCapsuleLeadFloatSpring(
+        reducedMotion: Boolean,
+        visibilityThreshold: Float = 0.001f,
+    ): FiniteAnimationSpec<Float> =
+        if (reducedMotion) {
+            snap()
+        } else {
+            spring(
+                dampingRatio = SpringDampingTaut,
+                stiffness = SpringStiffnessLead,
+                visibilityThreshold = visibilityThreshold,
+            )
+        }
+
+    fun navCapsuleTrailFloatSpring(
+        reducedMotion: Boolean,
+        visibilityThreshold: Float = 0.001f,
+    ): FiniteAnimationSpec<Float> =
+        if (reducedMotion) {
+            snap()
+        } else {
+            spring(
+                dampingRatio = SpringDampingTaut,
+                stiffness = SpringStiffnessTrail,
+                visibilityThreshold = visibilityThreshold,
+            )
+        }
+
+    /** Taut zero-overshoot micro settle for the newly focused bottom tab glyph (`0.92f -> 1.0f`). */
     fun <T> navIconPopSpring(reducedMotion: Boolean): FiniteAnimationSpec<T> =
-        if (reducedMotion) snap() else spring(dampingRatio = 0.55f, stiffness = 520f)
+        if (reducedMotion) snap() else spring(dampingRatio = SpringDampingTaut, stiffness = SpringStiffnessCrisp)
 
     fun intOffsetSpatialSpec(reducedMotion: Boolean): FiniteAnimationSpec<IntOffset> =
         if (reducedMotion) snap() else tween(durationMillis = RouteEnterMs, easing = EaseOutExpo)
 
     fun intSizeSpatialSpec(reducedMotion: Boolean): FiniteAnimationSpec<IntSize> =
-        if (reducedMotion) snap() else spring(dampingRatio = 0.90f, stiffness = Spring.StiffnessMediumLow)
+        if (reducedMotion) {
+            snap()
+        } else {
+            spring(
+                dampingRatio = SpringDampingTaut,
+                stiffness = SpringStiffnessTrail,
+                visibilityThreshold = IntSize(1, 1),
+            )
+        }
 
     /**
      * Smooth spatial push/pop transition for navigating between Home <-> Thread / Pairing.
@@ -152,7 +290,7 @@ object SkeinMotion {
             animationSpec = tween(durationMillis = RouteExitMs, easing = EaseOutQuart),
             targetOffsetX = exitOffset,
         ) + fadeOut(
-            animationSpec = tween(durationMillis = ContentMs, easing = EaseOutQuart),
+            animationSpec = tween(durationMillis = ExitModalMs, easing = EaseOutQuart),
         )
         return enter togetherWith exit
     }
@@ -174,7 +312,7 @@ object SkeinMotion {
             fadeIn(tween(TabEnterMs, easing = EaseOutQuart))
         } else {
             slideInHorizontally(
-                animationSpec = tween(TabEnterMs, easing = EaseOutQuint),
+                animationSpec = tween(TabEnterMs, easing = EaseOutExpo),
                 initialOffsetX = { (it / 16) * sign },
             ) + fadeIn(tween(TabEnterMs, easing = EaseOutQuart))
         }
@@ -201,7 +339,7 @@ object SkeinMotion {
         if (reducedMotion) {
             fadeOut(snap())
         } else {
-            fadeOut(tween(ContentMs, easing = EaseOutQuart)) +
+            fadeOut(tween(ExitModalMs, easing = EaseOutQuart)) +
                 scaleOut(tween(SheetExitMs, easing = EaseOutQuart), targetScale = 0.97f)
         }
 
@@ -210,7 +348,7 @@ object SkeinMotion {
             fadeIn(snap())
         } else {
             expandVertically(tween(SheetEnterMs, easing = EaseOutQuint)) +
-                fadeIn(tween(StandardMs, easing = EaseOutQuart))
+                fadeIn(tween(FastMs, easing = EaseOutQuart))
         }
 
     fun collapseExit(reducedMotion: Boolean): ExitTransition =
@@ -218,7 +356,61 @@ object SkeinMotion {
             fadeOut(snap())
         } else {
             shrinkVertically(tween(SheetExitMs, easing = EaseOutQuart)) +
-                fadeOut(tween(MicroMs, easing = EaseOutQuart))
+                fadeOut(tween(ExitFastMs, easing = EaseOutQuart))
+        }
+
+    fun toastEnterTransition(reducedMotion: Boolean): EnterTransition =
+        if (reducedMotion) {
+            fadeIn(snap())
+        } else {
+            slideInVertically(
+                animationSpec = toastEnterSpec(false),
+                initialOffsetY = { it / 3 },
+            ) + fadeIn(
+                animationSpec = toastEnterSpec(false),
+            )
+        }
+
+    fun toastExitTransition(reducedMotion: Boolean): ExitTransition =
+        if (reducedMotion) {
+            fadeOut(snap())
+        } else {
+            scaleOut(
+                animationSpec = toastExitSpec(false),
+                targetScale = 0.96f,
+            ) + fadeOut(
+                animationSpec = toastExitSpec(false),
+            )
+        }
+
+    fun scaleFadeEnter(
+        reducedMotion: Boolean,
+        initialScale: Float = 0.86f,
+    ): EnterTransition =
+        if (reducedMotion) {
+            fadeIn(snap())
+        } else {
+            fadeIn(microEffectsSpec(false)) +
+                scaleIn(microEffectsSpec(false), initialScale = initialScale)
+        }
+
+    fun scaleFadeExit(
+        reducedMotion: Boolean,
+        targetScale: Float = 0.86f,
+    ): ExitTransition =
+        if (reducedMotion) {
+            fadeOut(snap())
+        } else {
+            fadeOut(exitFastEffectsSpec(false)) +
+                scaleOut(exitFastEffectsSpec(false), targetScale = targetScale)
+        }
+
+    fun composerMorphTransition(reducedMotion: Boolean): ContentTransform =
+        if (reducedMotion) {
+            fadeIn(snap()) togetherWith fadeOut(snap())
+        } else {
+            scaleFadeEnter(false, initialScale = 0.86f) togetherWith
+                scaleFadeExit(false, targetScale = 0.86f)
         }
 }
 
@@ -229,7 +421,7 @@ fun effectiveDuration(ms: Int, reducedMotion: Boolean): Int =
 fun rememberReducedMotion(): Boolean = rememberPlatformReduceMotion()
 
 /**
- * Tactile press micro-scale (0.982f on press, spring release).
+ * Tactile press micro-scale (0.982f on press, zero-overshoot taut spring release).
  * Automatically no-ops when OS Reduced Motion is active.
  */
 fun Modifier.skeinPressScale(
@@ -242,8 +434,16 @@ fun Modifier.skeinPressScale(
         targetValue = if (pressed && !reducedMotion) pressedScale else 1f,
         animationSpec = when {
             reducedMotion -> snap()
-            pressed -> spring(dampingRatio = 0.85f, stiffness = 950f)
-            else -> spring(dampingRatio = 0.88f, stiffness = 520f)
+            pressed -> spring(
+                dampingRatio = SkeinMotion.SpringDampingTaut,
+                stiffness = SkeinMotion.SpringStiffnessLead,
+                visibilityThreshold = 0.0005f,
+            )
+            else -> spring(
+                dampingRatio = SkeinMotion.SpringDampingTaut,
+                stiffness = SkeinMotion.SpringStiffnessCrisp,
+                visibilityThreshold = 0.0005f,
+            )
         },
         label = "skein-press-scale",
     )

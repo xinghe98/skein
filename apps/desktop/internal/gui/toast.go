@@ -784,15 +784,7 @@ func (app *App) renderToastCard(c *ui.Context, entry toastEntry) {
 				style.Justify(style.Center),
 				style.NoShrink(true),
 				style.Cursor(style.CursorPointer),
-				ui.Animate(&ui.Transition{
-					Colors:  true,
-					Opacity: true,
-					Animation: ui.Animation{
-						Duration: MotionDurationMicro,
-						Ease:     ui.EaseOut,
-						Oklab:    true,
-					},
-				}),
+				transitionInteractiveColorsOpacity().attr(),
 				style.Dynamic(func() style.Attr {
 					app.themeRev.Get()
 					spec := app.currentTheme()

@@ -1,8 +1,13 @@
 package io.github.xinghe98.skein.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -396,9 +401,8 @@ fun ActivitySummaryCard(
                 item.collab.linkedItemId.isNotEmpty()
         }
     }
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+    val chevronRotation = SkeinMotion.rememberChevronRotation(
+        expanded = expanded,
         label = "activity-summary-chevron",
     )
     val headerInteraction = remember { MutableInteractionSource() }
@@ -432,34 +436,51 @@ fun ActivitySummaryCard(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     val leadActive = summary.items.lastOrNull { it.active }
+                    val hasActiveSummary = summary.activeCount > 0
+                    val summaryBadgeBg by animateColorAsState(
+                        targetValue = if (hasActiveSummary) {
+                            tokens.statusWorking.copy(alpha = 0.14f)
+                        } else {
+                            colors.text.copy(alpha = 0.06f)
+                        },
+                        animationSpec = SkeinMotion.microEffectsSpec(reducedMotion),
+                        label = "activity-summary-badge-bg",
+                    )
                     Box(
                         modifier = Modifier
                             .size(26.dp)
                             .clip(RoundedCornerShape(9.dp))
-                            .background(
-                                if (summary.activeCount > 0) {
-                                    tokens.statusWorking.copy(alpha = 0.14f)
-                                } else {
-                                    colors.text.copy(alpha = 0.06f)
-                                },
-                            ),
+                            .background(summaryBadgeBg),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (summary.activeCount > 0) {
-                            ActivityCategoryLoader(
-                                category = leadActive?.category.orEmpty(),
-                                kind = leadActive?.kind.orEmpty(),
-                                name = leadActive?.name.orEmpty(),
-                                color = tokens.statusWorking,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Outlined.Build,
-                                contentDescription = null,
-                                tint = colors.textMuted,
-                                modifier = Modifier.size(14.dp),
-                            )
+                        AnimatedContent(
+                            targetState = hasActiveSummary,
+                            transitionSpec = {
+                                if (reducedMotion) {
+                                    fadeIn(snap()) togetherWith fadeOut(snap())
+                                } else {
+                                    fadeIn(SkeinMotion.microEffectsSpec(false)) togetherWith
+                                        fadeOut(SkeinMotion.exitFastEffectsSpec(false))
+                                }
+                            },
+                            label = "activity-summary-badge-icon",
+                        ) { isActive ->
+                            if (isActive) {
+                                ActivityCategoryLoader(
+                                    category = leadActive?.category.orEmpty(),
+                                    kind = leadActive?.kind.orEmpty(),
+                                    name = leadActive?.name.orEmpty(),
+                                    color = tokens.statusWorking,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.Build,
+                                    contentDescription = null,
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
                         }
                     }
                     Text(
@@ -599,9 +620,8 @@ private fun ActiveActivityCompactRow(
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
     val interaction = remember { MutableInteractionSource() }
-    val chevronDeg by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+    val chevronDeg = SkeinMotion.rememberChevronRotation(
+        expanded = expanded,
         label = "active-activity-chevron",
     )
     val headline = item.command
@@ -699,9 +719,8 @@ private fun ActivityDetailRow(
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
-    val rowChevronDeg by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+    val rowChevronDeg = SkeinMotion.rememberChevronRotation(
+        expanded = expanded,
         label = "activity-row-chevron",
     )
     val normalizedStatus = ActivitySummaryFallback.normalizeStatus(item.status)
@@ -747,21 +766,34 @@ private fun ActivityDetailRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (item.active) {
-                ActivityCategoryLoader(
-                    category = item.category,
-                    kind = item.kind,
-                    name = item.name,
-                    color = iconTint,
-                    modifier = Modifier.size(16.dp),
-                )
-            } else {
-                Icon(
-                    imageVector = activityCategoryIcon(item.category),
-                    contentDescription = null,
-                    tint = iconTint,
-                    modifier = Modifier.size(16.dp),
-                )
+            AnimatedContent(
+                targetState = item.active,
+                transitionSpec = {
+                    if (reducedMotion) {
+                        fadeIn(snap()) togetherWith fadeOut(snap())
+                    } else {
+                        fadeIn(SkeinMotion.microEffectsSpec(false)) togetherWith
+                            fadeOut(SkeinMotion.exitFastEffectsSpec(false))
+                    }
+                },
+                label = "activity-detail-row-icon",
+            ) { isActive ->
+                if (isActive) {
+                    ActivityCategoryLoader(
+                        category = item.category,
+                        kind = item.kind,
+                        name = item.name,
+                        color = iconTint,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else {
+                    Icon(
+                        imageVector = activityCategoryIcon(item.category),
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
             Column(
                 modifier = Modifier.weight(1f),

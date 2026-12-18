@@ -121,6 +121,7 @@ import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import io.github.xinghe98.skein.platform.ProjectIconBitmapCache
+import io.github.xinghe98.skein.ui.theme.EaseOutExpo
 import io.github.xinghe98.skein.ui.theme.SkeinColors
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
@@ -535,10 +536,10 @@ fun SkeinSectionHeader(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
-    val reducedMotion = rememberReducedMotion()
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (collapsed == true) -90f else 0f,
-        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+    val chevronRotation = SkeinMotion.rememberChevronRotation(
+        expanded = collapsed != true,
+        collapsedDeg = -90f,
+        expandedDeg = 0f,
         label = "section-chevron",
     )
     Row(
@@ -670,7 +671,7 @@ fun SkeinSegmentedRow(
         targetValue = targetBg,
         animationSpec = when {
             reducedMotion -> snap()
-            pressed -> tween(durationMillis = 45)
+            pressed -> tween(durationMillis = SkeinMotion.ExitFastMs / 2, easing = EaseOutExpo)
             else -> SkeinMotion.fastEffectsSpec(false)
         },
         label = "seg-row-bg",
@@ -962,7 +963,7 @@ fun SkeinSlidingPillBar(
 
     val animatedPosition by animateFloatAsState(
         targetValue = clampedIndex.toFloat(),
-        animationSpec = SkeinMotion.spatialSpring(reducedMotion),
+        animationSpec = SkeinMotion.fastSpatialFloatSpring(reducedMotion),
         label = "sliding-pill-pos",
     )
 
@@ -1013,7 +1014,10 @@ fun SkeinSlidingPillBar(
                     modifier = Modifier
                         .weight(1f)
                         .padding(horizontal = 2.dp)
-                        .onGloballyPositioned { coords -> bounds[idx] = coords.boundsInParent() }
+                        .onGloballyPositioned { coords ->
+                            val rect = coords.boundsInParent()
+                            if (bounds[idx] != rect) bounds[idx] = rect
+                        }
                         .clip(thumbShape)
                         .semantics(mergeDescendants = true) {
                             role = Role.Tab
@@ -1578,7 +1582,7 @@ fun SkeinSwitch(
 
     val progress by animateFloatAsState(
         targetValue = if (checked) 1f else 0f,
-        animationSpec = SkeinMotion.fastSpatialSpring(reducedMotion),
+        animationSpec = SkeinMotion.fastSpatialFloatSpring(reducedMotion),
         label = "skein-switch-pos",
     )
     val trackColor by animateColorAsState(
@@ -1625,7 +1629,7 @@ fun SkeinSwitch(
     ) {
         Box(
             modifier = Modifier
-                .offset { IntOffset((travelPx * progress).roundToInt(), 0) }
+                .offset { IntOffset((travelPx * progress.coerceIn(0f, 1f)).roundToInt(), 0) }
                 .size(thumbSize)
                 .shadow(elevation = 1.dp, shape = CircleShape, clip = false)
                 .clip(CircleShape)
@@ -1681,10 +1685,10 @@ fun SkeinFloatingNavBar(
         lastSelectedIndex[0] = selectedIndex
         forward
     }
-    // The capsule edge facing the travel direction leads on a stiffer spring while the
-    // opposite edge trails, so the capsule stretches toward the target and settles back.
-    val leadSpec = SkeinMotion.navCapsuleLeadSpring<Float>(reducedMotion)
-    val trailSpec = SkeinMotion.navCapsuleTrailSpring<Float>(reducedMotion)
+    // The capsule edge facing the travel direction leads on a taut spring while the
+    // opposite edge trails, so the capsule stretches toward the target and settles with zero overshoot.
+    val leadSpec = SkeinMotion.navCapsuleLeadFloatSpring(reducedMotion)
+    val trailSpec = SkeinMotion.navCapsuleTrailFloatSpring(reducedMotion)
     val startEdgeIndex by animateFloatAsState(
         targetValue = selectedIndex.toFloat(),
         animationSpec = if (movingForward) trailSpec else leadSpec,
@@ -1831,7 +1835,10 @@ fun SkeinFloatingNavBar(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .onGloballyPositioned { coords -> slotBounds[idx] = coords.boundsInParent() }
+                                .onGloballyPositioned { coords ->
+                                    val rect = coords.boundsInParent()
+                                    if (slotBounds[idx] != rect) slotBounds[idx] = rect
+                                }
                                 .padding(horizontal = 2.dp)
                                 .skeinPressScale(
                                     interactionSource = interaction,

@@ -80,6 +80,7 @@ type DesignTokensSpec struct {
 	Buttons       ButtonTokens     `json:"buttons"`
 	Typography    TypographyTokens `json:"typography"`
 	Toast         ToastTokens      `json:"toast"`
+	Motion        MotionTokens     `json:"motion"`
 	Themes        []ThemeTokenSet  `json:"themes"`
 }
 
@@ -166,6 +167,32 @@ type ToastTokens struct {
 	DurationSuccessMs int     `json:"duration_success_ms"`
 	DurationWarningMs int     `json:"duration_warning_ms"`
 	DurationDangerMs  int     `json:"duration_danger_ms"`
+}
+
+type MotionTokens struct {
+	MicroMs              int       `json:"micro_ms"`
+	FastMs               int       `json:"fast_ms"`
+	ContentMs            int       `json:"content_ms"`
+	ModalMs              int       `json:"modal_ms"`
+	ExitFastMs           int       `json:"exit_fast_ms"`
+	ExitModalMs          int       `json:"exit_modal_ms"`
+	RouteEnterMs         int       `json:"route_enter_ms"`
+	RouteExitMs          int       `json:"route_exit_ms"`
+	TabEnterMs           int       `json:"tab_enter_ms"`
+	TabExitMs            int       `json:"tab_exit_ms"`
+	ToastEnterMs         int       `json:"toast_enter_ms"`
+	ToastExitMs          int       `json:"toast_exit_ms"`
+	ShuttleSweepMs       int       `json:"shuttle_sweep_ms"`
+	StaggerStepMs        int       `json:"stagger_step_ms"`
+	StaggerMaxItems      int       `json:"stagger_max_items"`
+	EaseOutQuart         []float64 `json:"ease_out_quart"`
+	EaseOutQuint         []float64 `json:"ease_out_quint"`
+	EaseOutExpo          []float64 `json:"ease_out_expo"`
+	SpringBounce         float64   `json:"spring_bounce"`
+	SpringDampingTaut    float64   `json:"spring_damping_taut"`
+	SpringStiffnessCrisp float64   `json:"spring_stiffness_crisp"`
+	SpringStiffnessLead  float64   `json:"spring_stiffness_lead"`
+	SpringStiffnessTrail float64   `json:"spring_stiffness_trail"`
 }
 
 type ThemeTokenSet struct {
@@ -506,6 +533,9 @@ func loadAndValidateDesignTokens(path string) (DesignTokensSpec, error) {
 	if err := validateToastTokens(spec.Toast); err != nil {
 		return DesignTokensSpec{}, err
 	}
+	if err := validateMotionTokens(spec.Motion); err != nil {
+		return DesignTokensSpec{}, err
+	}
 
 	if len(spec.Themes) != len(canonicalThemeOrder) {
 		return DesignTokensSpec{}, fmt.Errorf("design/tokens.json: expected %d themes, got %d", len(canonicalThemeOrder), len(spec.Themes))
@@ -607,6 +637,83 @@ func validateToastTokens(t ToastTokens) error {
 	}
 	if t.DurationDangerMs < 0 {
 		return fmt.Errorf("design/tokens.json: toast.duration_danger_ms must be >= 0 (0 = sticky), got %d", t.DurationDangerMs)
+	}
+	return nil
+}
+
+func validateMotionTokens(m MotionTokens) error {
+	durations := []struct {
+		name string
+		val  int
+	}{
+		{"micro_ms", m.MicroMs},
+		{"fast_ms", m.FastMs},
+		{"content_ms", m.ContentMs},
+		{"modal_ms", m.ModalMs},
+		{"exit_fast_ms", m.ExitFastMs},
+		{"exit_modal_ms", m.ExitModalMs},
+		{"route_enter_ms", m.RouteEnterMs},
+		{"route_exit_ms", m.RouteExitMs},
+		{"tab_enter_ms", m.TabEnterMs},
+		{"tab_exit_ms", m.TabExitMs},
+		{"toast_enter_ms", m.ToastEnterMs},
+		{"toast_exit_ms", m.ToastExitMs},
+	}
+	for _, d := range durations {
+		if d.val <= 0 || d.val > 250 {
+			return fmt.Errorf("design/tokens.json: motion.%s = %d must be in (0, 250]", d.name, d.val)
+		}
+	}
+	if m.ExitFastMs > m.FastMs {
+		return fmt.Errorf("design/tokens.json: motion.exit_fast_ms (%d) must be <= fast_ms (%d)", m.ExitFastMs, m.FastMs)
+	}
+	if m.ExitModalMs > m.ModalMs {
+		return fmt.Errorf("design/tokens.json: motion.exit_modal_ms (%d) must be <= modal_ms (%d)", m.ExitModalMs, m.ModalMs)
+	}
+	if m.RouteExitMs > m.RouteEnterMs {
+		return fmt.Errorf("design/tokens.json: motion.route_exit_ms (%d) must be <= route_enter_ms (%d)", m.RouteExitMs, m.RouteEnterMs)
+	}
+	if m.TabExitMs > m.TabEnterMs {
+		return fmt.Errorf("design/tokens.json: motion.tab_exit_ms (%d) must be <= tab_enter_ms (%d)", m.TabExitMs, m.TabEnterMs)
+	}
+	if m.ToastExitMs > m.ToastEnterMs {
+		return fmt.Errorf("design/tokens.json: motion.toast_exit_ms (%d) must be <= toast_enter_ms (%d)", m.ToastExitMs, m.ToastEnterMs)
+	}
+	if m.ShuttleSweepMs < 160 || m.ShuttleSweepMs > 600 {
+		return fmt.Errorf("design/tokens.json: motion.shuttle_sweep_ms = %d out of [160, 600]", m.ShuttleSweepMs)
+	}
+	if m.StaggerStepMs < 10 || m.StaggerStepMs > 60 {
+		return fmt.Errorf("design/tokens.json: motion.stagger_step_ms = %d out of [10, 60]", m.StaggerStepMs)
+	}
+	if m.StaggerMaxItems < 1 || m.StaggerMaxItems > 16 {
+		return fmt.Errorf("design/tokens.json: motion.stagger_max_items = %d out of [1, 16]", m.StaggerMaxItems)
+	}
+	curves := []struct {
+		name string
+		pts  []float64
+	}{
+		{"ease_out_quart", m.EaseOutQuart},
+		{"ease_out_quint", m.EaseOutQuint},
+		{"ease_out_expo", m.EaseOutExpo},
+	}
+	for _, c := range curves {
+		if len(c.pts) != 4 {
+			return fmt.Errorf("design/tokens.json: motion.%s must have 4 cubic-bezier control points, got %d", c.name, len(c.pts))
+		}
+		for i, v := range c.pts {
+			if v < 0 || v > 1 {
+				return fmt.Errorf("design/tokens.json: motion.%s[%d] = %v must be in [0, 1] (zero-overshoot discipline)", c.name, i, v)
+			}
+		}
+	}
+	if m.SpringBounce != 0 {
+		return fmt.Errorf("design/tokens.json: motion.spring_bounce = %v must be 0 (critical damping)", m.SpringBounce)
+	}
+	if m.SpringDampingTaut < 0.92 || m.SpringDampingTaut > 1.1 {
+		return fmt.Errorf("design/tokens.json: motion.spring_damping_taut = %v must be in [0.92, 1.1]", m.SpringDampingTaut)
+	}
+	if m.SpringStiffnessCrisp <= 0 || m.SpringStiffnessTrail <= 0 || m.SpringStiffnessLead < m.SpringStiffnessTrail {
+		return errors.New("design/tokens.json: invalid motion spring stiffness constants")
 	}
 	return nil
 }
@@ -1186,6 +1293,33 @@ func generateDesktopTokensGo(spec DesignTokensSpec) ([]byte, error) {
 	w("\tDurationDangerMs  int\n")
 	w("}\n\n")
 
+	w("// GeneratedMotionMetrics holds single-source taut-loom animation timings, curves, and critical springs from design/tokens.json.\n")
+	w("type GeneratedMotionMetrics struct {\n")
+	w("\tMicroMs              int\n")
+	w("\tFastMs               int\n")
+	w("\tContentMs            int\n")
+	w("\tModalMs              int\n")
+	w("\tExitFastMs           int\n")
+	w("\tExitModalMs          int\n")
+	w("\tRouteEnterMs         int\n")
+	w("\tRouteExitMs          int\n")
+	w("\tTabEnterMs           int\n")
+	w("\tTabExitMs            int\n")
+	w("\tToastEnterMs         int\n")
+	w("\tToastExitMs          int\n")
+	w("\tShuttleSweepMs       int\n")
+	w("\tStaggerStepMs        int\n")
+	w("\tStaggerMaxItems      int\n")
+	w("\tEaseOutQuart         [4]float32\n")
+	w("\tEaseOutQuint         [4]float32\n")
+	w("\tEaseOutExpo          [4]float32\n")
+	w("\tSpringBounce         float32\n")
+	w("\tSpringDampingTaut    float32\n")
+	w("\tSpringStiffnessCrisp float32\n")
+	w("\tSpringStiffnessLead  float32\n")
+	w("\tSpringStiffnessTrail float32\n")
+	w("}\n\n")
+
 	w("// GeneratedTokenMetrics aggregates all non-color design tokens from design/tokens.json.\n")
 	w("type GeneratedTokenMetrics struct {\n")
 	w("\tSpacing    GeneratedSpacingMetrics\n")
@@ -1196,6 +1330,7 @@ func generateDesktopTokensGo(spec DesignTokensSpec) ([]byte, error) {
 	w("\tButtons    GeneratedButtonMetrics\n")
 	w("\tTypography GeneratedTypographyMetrics\n")
 	w("\tToast      GeneratedToastMetrics\n")
+	w("\tMotion     GeneratedMotionMetrics\n")
 	w("}\n\n")
 
 	w("// GeneratedThemePalette holds the canonical 30 hex color tokens for one built-in theme.\n")
@@ -1318,6 +1453,31 @@ func generateDesktopTokensGo(spec DesignTokensSpec) ([]byte, error) {
 	w("\t\tDurationSuccessMs: %d,\n", spec.Toast.DurationSuccessMs)
 	w("\t\tDurationWarningMs: %d,\n", spec.Toast.DurationWarningMs)
 	w("\t\tDurationDangerMs:  %d,\n", spec.Toast.DurationDangerMs)
+	w("\t},\n")
+	w("\tMotion: GeneratedMotionMetrics{\n")
+	w("\t\tMicroMs:              %d,\n", spec.Motion.MicroMs)
+	w("\t\tFastMs:               %d,\n", spec.Motion.FastMs)
+	w("\t\tContentMs:            %d,\n", spec.Motion.ContentMs)
+	w("\t\tModalMs:              %d,\n", spec.Motion.ModalMs)
+	w("\t\tExitFastMs:           %d,\n", spec.Motion.ExitFastMs)
+	w("\t\tExitModalMs:          %d,\n", spec.Motion.ExitModalMs)
+	w("\t\tRouteEnterMs:         %d,\n", spec.Motion.RouteEnterMs)
+	w("\t\tRouteExitMs:          %d,\n", spec.Motion.RouteExitMs)
+	w("\t\tTabEnterMs:           %d,\n", spec.Motion.TabEnterMs)
+	w("\t\tTabExitMs:            %d,\n", spec.Motion.TabExitMs)
+	w("\t\tToastEnterMs:         %d,\n", spec.Motion.ToastEnterMs)
+	w("\t\tToastExitMs:          %d,\n", spec.Motion.ToastExitMs)
+	w("\t\tShuttleSweepMs:       %d,\n", spec.Motion.ShuttleSweepMs)
+	w("\t\tStaggerStepMs:        %d,\n", spec.Motion.StaggerStepMs)
+	w("\t\tStaggerMaxItems:      %d,\n", spec.Motion.StaggerMaxItems)
+	w("\t\tEaseOutQuart:         [4]float32{%s, %s, %s, %s},\n", formatGoFloat(spec.Motion.EaseOutQuart[0]), formatGoFloat(spec.Motion.EaseOutQuart[1]), formatGoFloat(spec.Motion.EaseOutQuart[2]), formatGoFloat(spec.Motion.EaseOutQuart[3]))
+	w("\t\tEaseOutQuint:         [4]float32{%s, %s, %s, %s},\n", formatGoFloat(spec.Motion.EaseOutQuint[0]), formatGoFloat(spec.Motion.EaseOutQuint[1]), formatGoFloat(spec.Motion.EaseOutQuint[2]), formatGoFloat(spec.Motion.EaseOutQuint[3]))
+	w("\t\tEaseOutExpo:          [4]float32{%s, %s, %s, %s},\n", formatGoFloat(spec.Motion.EaseOutExpo[0]), formatGoFloat(spec.Motion.EaseOutExpo[1]), formatGoFloat(spec.Motion.EaseOutExpo[2]), formatGoFloat(spec.Motion.EaseOutExpo[3]))
+	w("\t\tSpringBounce:         %s,\n", formatGoFloat(spec.Motion.SpringBounce))
+	w("\t\tSpringDampingTaut:    %s,\n", formatGoFloat(spec.Motion.SpringDampingTaut))
+	w("\t\tSpringStiffnessCrisp: %s,\n", formatGoFloat(spec.Motion.SpringStiffnessCrisp))
+	w("\t\tSpringStiffnessLead:  %s,\n", formatGoFloat(spec.Motion.SpringStiffnessLead))
+	w("\t\tSpringStiffnessTrail: %s,\n", formatGoFloat(spec.Motion.SpringStiffnessTrail))
 	w("\t},\n")
 	w("}\n\n")
 
@@ -1546,6 +1706,40 @@ func generateKotlinTokens(spec DesignTokensSpec) []byte {
 	w("    const val ToastDurationSuccessMs: Long = %dL\n", spec.Toast.DurationSuccessMs)
 	w("    const val ToastDurationWarningMs: Long = %dL\n", spec.Toast.DurationWarningMs)
 	w("    const val ToastDurationDangerMs: Long = %dL\n\n", spec.Toast.DurationDangerMs)
+
+	w("    // Single-source taut-loom motion timings, curves, and critical springs (design/tokens.json).\n")
+	w("    const val MotionMicroMs: Int = %d\n", spec.Motion.MicroMs)
+	w("    const val MotionFastMs: Int = %d\n", spec.Motion.FastMs)
+	w("    const val MotionContentMs: Int = %d\n", spec.Motion.ContentMs)
+	w("    const val MotionModalMs: Int = %d\n", spec.Motion.ModalMs)
+	w("    const val MotionExitFastMs: Int = %d\n", spec.Motion.ExitFastMs)
+	w("    const val MotionExitModalMs: Int = %d\n", spec.Motion.ExitModalMs)
+	w("    const val MotionRouteEnterMs: Int = %d\n", spec.Motion.RouteEnterMs)
+	w("    const val MotionRouteExitMs: Int = %d\n", spec.Motion.RouteExitMs)
+	w("    const val MotionTabEnterMs: Int = %d\n", spec.Motion.TabEnterMs)
+	w("    const val MotionTabExitMs: Int = %d\n", spec.Motion.TabExitMs)
+	w("    const val MotionToastEnterMs: Int = %d\n", spec.Motion.ToastEnterMs)
+	w("    const val MotionToastExitMs: Int = %d\n", spec.Motion.ToastExitMs)
+	w("    const val MotionShuttleSweepMs: Int = %d\n", spec.Motion.ShuttleSweepMs)
+	w("    const val MotionStaggerStepMs: Int = %d\n", spec.Motion.StaggerStepMs)
+	w("    const val MotionStaggerMaxItems: Int = %d\n", spec.Motion.StaggerMaxItems)
+	w("    const val MotionEaseOutQuartX1: Float = %sf\n", formatKotlinNumber(spec.Motion.EaseOutQuart[0]))
+	w("    const val MotionEaseOutQuartY1: Float = %sf\n", formatKotlinNumber(spec.Motion.EaseOutQuart[1]))
+	w("    const val MotionEaseOutQuartX2: Float = %sf\n", formatKotlinNumber(spec.Motion.EaseOutQuart[2]))
+	w("    const val MotionEaseOutQuartY2: Float = %sf\n", formatKotlinNumber(spec.Motion.EaseOutQuart[3]))
+	w("    const val MotionEaseOutQuintX1: Float = %sf\n", formatKotlinNumber(spec.Motion.EaseOutQuint[0]))
+	w("    const val MotionEaseOutQuintY1: Float = %sf\n", formatKotlinNumber(spec.Motion.EaseOutQuint[1]))
+	w("    const val MotionEaseOutQuintX2: Float = %sf\n", formatKotlinNumber(spec.Motion.EaseOutQuint[2]))
+	w("    const val MotionEaseOutQuintY2: Float = %sf\n", formatKotlinNumber(spec.Motion.EaseOutQuint[3]))
+	w("    const val MotionEaseOutExpoX1: Float = %sf\n", formatKotlinNumber(spec.Motion.EaseOutExpo[0]))
+	w("    const val MotionEaseOutExpoY1: Float = %sf\n", formatKotlinNumber(spec.Motion.EaseOutExpo[1]))
+	w("    const val MotionEaseOutExpoX2: Float = %sf\n", formatKotlinNumber(spec.Motion.EaseOutExpo[2]))
+	w("    const val MotionEaseOutExpoY2: Float = %sf\n", formatKotlinNumber(spec.Motion.EaseOutExpo[3]))
+	w("    const val MotionSpringBounce: Float = %sf\n", formatKotlinNumber(spec.Motion.SpringBounce))
+	w("    const val MotionSpringDampingTaut: Float = %sf\n", formatKotlinNumber(spec.Motion.SpringDampingTaut))
+	w("    const val MotionSpringStiffnessCrisp: Float = %sf\n", formatKotlinNumber(spec.Motion.SpringStiffnessCrisp))
+	w("    const val MotionSpringStiffnessLead: Float = %sf\n", formatKotlinNumber(spec.Motion.SpringStiffnessLead))
+	w("    const val MotionSpringStiffnessTrail: Float = %sf\n\n", formatKotlinNumber(spec.Motion.SpringStiffnessTrail))
 
 	for _, th := range spec.Themes {
 		propName := snakeToUpperCamel(th.ID)
@@ -1816,7 +2010,22 @@ func generateSwiftWidgetColors(spec DesignTokensSpec) []byte {
 	w("    public static let uiFontVfWeightRegular: Int = %d\n", spec.Typography.VFWeightRegular)
 	w("    public static let uiFontVfWeightMedium: Int = %d\n", spec.Typography.VFWeightMedium)
 	w("    public static let uiFontVfWeightSemibold: Int = %d\n", spec.Typography.VFWeightSemibold)
-	w("    public static let uiFontVfWeightBold: Int = %d\n", spec.Typography.VFWeightBold)
+	w("    public static let uiFontVfWeightBold: Int = %d\n\n", spec.Typography.VFWeightBold)
+
+	w("    public static let motionMicroSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Motion.MicroMs)/1000.0))
+	w("    public static let motionFastSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Motion.FastMs)/1000.0))
+	w("    public static let motionContentSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Motion.ContentMs)/1000.0))
+	w("    public static let motionModalSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Motion.ModalMs)/1000.0))
+	w("    public static let motionShuttleSweepSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Motion.ShuttleSweepMs)/1000.0))
+	w("    public static let motionEaseOutQuintX1: Double = %s\n", formatSwiftNumber(spec.Motion.EaseOutQuint[0]))
+	w("    public static let motionEaseOutQuintY1: Double = %s\n", formatSwiftNumber(spec.Motion.EaseOutQuint[1]))
+	w("    public static let motionEaseOutQuintX2: Double = %s\n", formatSwiftNumber(spec.Motion.EaseOutQuint[2]))
+	w("    public static let motionEaseOutQuintY2: Double = %s\n", formatSwiftNumber(spec.Motion.EaseOutQuint[3]))
+	w("    public static let motionEaseOutExpoX1: Double = %s\n", formatSwiftNumber(spec.Motion.EaseOutExpo[0]))
+	w("    public static let motionEaseOutExpoY1: Double = %s\n", formatSwiftNumber(spec.Motion.EaseOutExpo[1]))
+	w("    public static let motionEaseOutExpoX2: Double = %s\n", formatSwiftNumber(spec.Motion.EaseOutExpo[2]))
+	w("    public static let motionEaseOutExpoY2: Double = %s\n", formatSwiftNumber(spec.Motion.EaseOutExpo[3]))
+	w("    public static let motionSpringDampingTaut: Double = %s\n", formatSwiftNumber(spec.Motion.SpringDampingTaut))
 	w("}\n\n")
 
 	w("public struct SkeinWidgetPalette: Sendable, Equatable {\n")

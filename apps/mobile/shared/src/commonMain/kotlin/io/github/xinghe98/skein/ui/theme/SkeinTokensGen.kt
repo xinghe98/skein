@@ -123,6 +123,40 @@ object SkeinGeneratedTokens {
     const val ToastDurationWarningMs: Long = 7000L
     const val ToastDurationDangerMs: Long = 0L
 
+    // Single-source taut-loom motion timings, curves, and critical springs (design/tokens.json).
+    const val MotionMicroMs: Int = 110
+    const val MotionFastMs: Int = 150
+    const val MotionContentMs: Int = 140
+    const val MotionModalMs: Int = 180
+    const val MotionExitFastMs: Int = 100
+    const val MotionExitModalMs: Int = 125
+    const val MotionRouteEnterMs: Int = 200
+    const val MotionRouteExitMs: Int = 145
+    const val MotionTabEnterMs: Int = 160
+    const val MotionTabExitMs: Int = 115
+    const val MotionToastEnterMs: Int = 190
+    const val MotionToastExitMs: Int = 135
+    const val MotionShuttleSweepMs: Int = 340
+    const val MotionStaggerStepMs: Int = 24
+    const val MotionStaggerMaxItems: Int = 8
+    const val MotionEaseOutQuartX1: Float = 0.25f
+    const val MotionEaseOutQuartY1: Float = 1f
+    const val MotionEaseOutQuartX2: Float = 0.5f
+    const val MotionEaseOutQuartY2: Float = 1f
+    const val MotionEaseOutQuintX1: Float = 0.22f
+    const val MotionEaseOutQuintY1: Float = 1f
+    const val MotionEaseOutQuintX2: Float = 0.36f
+    const val MotionEaseOutQuintY2: Float = 1f
+    const val MotionEaseOutExpoX1: Float = 0.16f
+    const val MotionEaseOutExpoY1: Float = 1f
+    const val MotionEaseOutExpoX2: Float = 0.3f
+    const val MotionEaseOutExpoY2: Float = 1f
+    const val MotionSpringBounce: Float = 0f
+    const val MotionSpringDampingTaut: Float = 0.98f
+    const val MotionSpringStiffnessCrisp: Float = 760f
+    const val MotionSpringStiffnessLead: Float = 920f
+    const val MotionSpringStiffnessTrail: Float = 560f
+
     val SkeinDark: GeneratedThemePalette = GeneratedThemePalette(
         id = "skein_dark",
         name = "Skein Dark",

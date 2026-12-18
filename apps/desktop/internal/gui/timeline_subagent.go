@@ -609,9 +609,21 @@ func drawColleagueAvatarRing(
 	phase string,
 	isLive, animate, reduceMotion, slow bool,
 ) {
+	drawColleagueAvatarRingWithSettle(p, r, tone, statusCol, cardBg, phase, isLive, animate, reduceMotion, slow, 1.0)
+}
+
+func drawColleagueAvatarRingWithSettle(
+	p *ui.Painter,
+	r ui.Rect,
+	tone, statusCol, cardBg s.Color,
+	phase string,
+	isLive, animate, reduceMotion, slow bool,
+	settleProgress float32,
+) {
 	if r.W <= 6 || r.H <= 6 {
 		return
 	}
+	settleProgress = clamp01f(settleProgress)
 	tone = resolvePainterColor(p, tone)
 	statusCol = resolvePainterColor(p, statusCol)
 	cardBg = resolvePainterColor(p, cardBg)
@@ -678,12 +690,37 @@ func drawColleagueAvatarRing(
 		p.Border(ringRect, statusCol.Alpha(0.85), 1.4, ringRad)
 
 	case phase == "reported":
-		p.Border(ringRect, tone.Alpha(0.72), 1.25, ringRad)
+		ringAlpha := float32(0.72)
+		if settleProgress < 1 {
+			ringAlpha = 0.28 + 0.44*settleProgress
+		}
+		p.Border(ringRect, tone.Alpha(ringAlpha), 1.25, ringRad)
+		if settleProgress < 1 {
+			// Restrained Selvedge shuttle sweep from top (-90°) to completion dot (+45°).
+			const (
+				startAng = -math.Pi / 2.0
+				endAng   = math.Pi / 4.0
+				segs     = 10
+			)
+			curEnd := startAng + (endAng-startAng)*float64(settleProgress)
+			var sweep [segs][2]float32
+			for i := 0; i < segs; i++ {
+				a := startAng + (curEnd-startAng)*float64(i)/float64(segs-1)
+				sweep[i] = [2]float32{
+					cx + ringRad*float32(math.Cos(a)),
+					cy + ringRad*float32(math.Sin(a)),
+				}
+			}
+			p.StrokePolyline(sweep[:], 1.5, statusCol.Alpha(0.88))
+			tip := sweep[segs-1]
+			p.Fill(ui.Rect{X: tip[0] - 1.5, Y: tip[1] - 1.5, W: 3.0, H: 3.0}, statusCol, 1.5)
+		}
 		// Subtle bottom-right completion badge with card-background halo cutout.
 		bx := cx + ringRad*0.70
 		by := cy + ringRad*0.70
-		haloD := float32(7.5)
-		dotD := float32(5.2)
+		dotScale := float32(0.35 + 0.65*settleProgress)
+		haloD := float32(7.5) * dotScale
+		dotD := float32(5.2) * dotScale
 		if cardBg.A > 0 {
 			p.Fill(ui.Rect{X: bx - haloD*0.5, Y: by - haloD*0.5, W: haloD, H: haloD}, cardBg, haloD*0.5)
 		}
@@ -731,9 +768,14 @@ func drawColleaguePointerNotch(p *ui.Painter, r ui.Rect, alignFraction float32, 
 // drawColleagueHandoffBridge paints the Selvedge shuttle bridge between the Lead
 // monogram and the Colleague monogram inside the Collaboration Ledger header.
 func drawColleagueHandoffBridge(p *ui.Painter, r ui.Rect, leadCol, colleagueCol s.Color) {
+	drawColleagueHandoffBridgeProgress(p, r, leadCol, colleagueCol, 1.0)
+}
+
+func drawColleagueHandoffBridgeProgress(p *ui.Painter, r ui.Rect, leadCol, colleagueCol s.Color, progress float32) {
 	if r.W < 14 || r.H < 6 {
 		return
 	}
+	progress = clamp01f(progress)
 	leadCol = resolvePainterColor(p, leadCol)
 	colleagueCol = resolvePainterColor(p, colleagueCol)
 
@@ -741,18 +783,25 @@ func drawColleagueHandoffBridge(p *ui.Painter, r ui.Rect, leadCol, colleagueCol 
 	x0 := r.X + 1.0
 	x1 := r.X + r.W - 2.0
 
-	var stitch ui.Path
-	stitch.MoveTo(x0, y).LineTo(x1-2.5, y).Dash(0, 3.0, 2.5)
-	p.StrokePath(&stitch, 1.1, leadCol.MixOklab(colleagueCol, 0.5).Alpha(0.60))
+	linePull := min(float32(1), progress*1.30)
+	lineEnd := x0 + (x1-2.5-x0)*linePull
+	if lineEnd > x0 {
+		var stitch ui.Path
+		stitch.MoveTo(x0, y).LineTo(lineEnd, y).Dash(0, 3.0, 2.5)
+		p.StrokePath(&stitch, 1.1, leadCol.MixOklab(colleagueCol, 0.5).Alpha(0.60))
+	}
 
-	midX := r.X + r.W*0.44
+	midStart := x0 + 4.0
+	midRest := r.X + r.W*0.44
+	midX := midStart + (midRest-midStart)*progress
+	halfLen := float32(3.0) + float32(1.0)*progress
 	var shuttle ui.Path
-	shuttle.MoveTo(midX-4.0, y).QuadTo(midX, y-2.5, midX+4.0, y).QuadTo(midX, y+2.5, midX-4.0, y).Close()
-	p.FillPath(&shuttle, colleagueCol.Alpha(0.75))
+	shuttle.MoveTo(midX-halfLen, y).QuadTo(midX, y-2.5, midX+halfLen, y).QuadTo(midX, y+2.5, midX-halfLen, y).Close()
+	p.FillPath(&shuttle, colleagueCol.Alpha(0.55+0.20*progress))
 
 	var arrow ui.Path
 	arrow.MoveTo(x1-4.0, y-2.8).LineTo(x1, y).LineTo(x1-4.0, y+2.8)
-	p.StrokePath(&arrow, 1.15, colleagueCol.Alpha(0.88))
+	p.StrokePath(&arrow, 1.15, colleagueCol.Alpha(0.42+0.46*progress))
 }
 
 // drawColleagueLedgerStitch paints the Selvedge running-stitch connector rail
@@ -1149,21 +1198,25 @@ func (app *App) renderColleagueAvatarBox(
 	fallbackIdx int,
 ) {
 	c := ui.Current()
-	type avatarKey struct {
+	type avatarPaintState struct {
 		monogram     string
-		toneIdx      int
+		tone         s.Color
+		statusCol    s.Color
+		cardBg       s.Color
 		phase        string
 		isLive       bool
-		themeRev     uint64
 		animate      bool
 		reduceMotion bool
+		startedAt    time.Time
+		fontSize     float32
 	}
-	ui.DynamicOn(func() avatarKey {
-		app.timelineRev.Get()
-		tRev := app.themeRev.Get()
+
+	resolveState := func() avatarPaintState {
+		spec := app.currentTheme()
+		tok := app.surfaceTokens()
 		sa, absIdx, allSubs, ok := resolveMessageSubagentByID(msg, itemID)
 		if !ok {
-			return avatarKey{themeRev: tRev}
+			return avatarPaintState{}
 		}
 		idx := absIdx
 		if idx < 0 {
@@ -1171,65 +1224,108 @@ func (app *App) renderColleagueAvatarBox(
 		}
 		turnActive := msg != nil && !msg.Done
 		dn := colleagueDisplayName(app.msgs(), sa, idx, colleagueTypeCounts(allSubs))
-		return avatarKey{
-			monogram:     colleagueMonogram(sa, dn, idx),
-			toneIdx:      colleagueToneIndex(sa, idx),
-			phase:        resolveSubagentPhase(sa),
-			isLive:       isSubagentLive(sa, turnActive),
-			themeRev:     tRev,
-			animate:      app.shouldAnimateThinkingIn(c),
-			reduceMotion: c.Preferences().ReduceMotion,
-		}
-	}, func(k avatarKey) {
-		if k.monogram == "" {
-			return
-		}
-		spec := app.currentTheme()
-		tone := colleagueToneColor(spec, k.toneIdx)
+		monogram := colleagueMonogram(sa, dn, idx)
+		toneIdx := colleagueToneIndex(sa, idx)
+		tone := colleagueToneColor(spec, toneIdx)
+		phase := resolveSubagentPhase(sa)
+		live := isSubagentLive(sa, turnActive)
 		var statusCol s.Color
-		switch k.phase {
+		switch phase {
 		case "pending":
-			statusCol = spec.Tokens.StatusApproval
+			statusCol = tok.StatusApproval
 		case "failed":
-			statusCol = spec.Tokens.StatusFailed
+			statusCol = tok.StatusFailed
 		default:
-			statusCol = spec.Tokens.StatusDone
+			statusCol = tok.StatusDone
 		}
-		cardBg := spec.Tokens.CardBg.MixOklab(tone, 0.045).SRGB().Alpha(1.0)
-		var startedAt time.Time
-		if sa, _, _, ok := resolveMessageSubagentByID(msg, itemID); ok {
-			startedAt = sa.StartedAt
-		}
+		cardBg := tok.CardBg.MixOklab(tone, 0.045).SRGB().Alpha(1.0)
 		fontSize := float32(10.5)
-		if utf8.RuneCountInString(k.monogram) >= 2 {
+		if utf8.RuneCountInString(monogram) >= 2 {
 			fontSize = 9.5
 		}
+		return avatarPaintState{
+			monogram:     monogram,
+			tone:         tone,
+			statusCol:    statusCol,
+			cardBg:       cardBg,
+			phase:        phase,
+			isLive:       live,
+			animate:      app.shouldAnimateThinkingIn(c),
+			reduceMotion: c != nil && c.Preferences().ReduceMotion,
+			startedAt:    sa.StartedAt,
+			fontSize:     fontSize,
+		}
+	}
 
-		ui.Box().Key(key).
-			AccessHidden(true).
-			Style(
-				s.Width(28),
-				s.Height(28),
-				s.NoShrink(true),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-			).
-			Draw(func(p *ui.Painter, r ui.Rect) {
-				slow := !startedAt.IsZero() && !p.Now().IsZero() && p.Now().Sub(startedAt) > thinkingLoaderSlowAfter
-				drawColleagueAvatarRing(p, r, tone, statusCol, cardBg, k.phase, k.isLive, k.animate, k.reduceMotion, slow)
-			}).
-			Children(func() {
-				ui.Text(k.monogram).
-					Style(
-						s.Font(platformChatFont()),
-						s.FontSize(fontSize),
-						s.FontWeight(s.Semibold),
-						s.SingleLine(true),
-						s.TextColor(tone),
-					).
-					Unselectable()
-			})
+	var (
+		paintSt        avatarPaintState
+		settleProgress float32 = 1
+	)
+
+	avatarBox := ui.Box().Key(key).
+		AccessHidden(true).
+		Style(
+			s.Width(28),
+			s.Height(28),
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+		)
+
+	app.bindShuttleTransitionSweep(c, avatarBox, func() bool {
+		app.timelineRev.Get()
+		sa, _, _, ok := resolveMessageSubagentByID(msg, itemID)
+		if !ok {
+			return false
+		}
+		return isSubagentLive(sa, msg != nil && !msg.Done)
+	}, &settleProgress)
+
+	ui.Effect(func() {
+		app.timelineRev.Get()
+		app.themeRev.Get()
+		next := resolveState()
+		if next != paintSt {
+			paintSt = next
+			avatarBox.Repaint()
+		}
 	})
+
+	avatarBox.
+		Draw(func(p *ui.Painter, r ui.Rect) {
+			if paintSt.monogram == "" {
+				return
+			}
+			slow := !paintSt.startedAt.IsZero() && !p.Now().IsZero() && p.Now().Sub(paintSt.startedAt) > thinkingLoaderSlowAfter
+			drawColleagueAvatarRingWithSettle(p, r, paintSt.tone, paintSt.statusCol, paintSt.cardBg, paintSt.phase, paintSt.isLive, paintSt.animate, paintSt.reduceMotion, slow, settleProgress)
+		}).
+		Children(func() {
+			ui.Text(func() string {
+				app.timelineRev.Get()
+				app.themeRev.Get()
+				return resolveState().monogram
+			}).
+				Style(
+					s.Font(platformChatFont()),
+					s.FontWeight(s.Semibold),
+					s.SingleLine(true),
+					s.Dynamic(func() s.Attr {
+						app.timelineRev.Get()
+						app.themeRev.Get()
+						st := resolveState()
+						fs := st.fontSize
+						if fs <= 0 {
+							fs = 10.5
+						}
+						col := st.tone
+						if !col.IsSet() {
+							col = s.Palette.TextMuted
+						}
+						return s.Of(s.FontSize(fs), s.TextColor(col))
+					}),
+				).
+				Unselectable()
+		})
 }
 
 func (app *App) renderSmallMonogramBadge(monogram string, tone s.Color) {
@@ -1547,12 +1643,7 @@ func (app *App) renderColleagueCard(
 						)
 				})
 				ui.Show(hasDetailsFn, func() {
-					ui.Text(func() string {
-						if expandedFn() {
-							return "▾"
-						}
-						return "▸"
-					}).Style(s.FontSize(chatBadgeFontSize), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+					app.renderDisclosureChevron(expandedFn)
 				})
 			})
 		})
@@ -1672,12 +1763,7 @@ func (app *App) renderColleagueCard(
 					)
 			})
 			ui.Show(hasDetailsFn, func() {
-				ui.Text(func() string {
-					if expandedFn() {
-						return "▾"
-					}
-					return "▸"
-				}).Style(s.FontSize(chatBadgeFontSize), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+				app.renderDisclosureChevron(expandedFn)
 			})
 		})
 	})
@@ -1769,11 +1855,13 @@ func (app *App) renderColleagueLedgerDrawer(
 							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(SpaceHair)).Children(func() {
 								ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(SpaceTight), s.Align(s.Center)).Children(func() {
 									app.renderSmallMonogramBadge(m.CollabLeadMonogram(), leadCol)
-									ui.Box().AccessHidden(true).
-										Style(s.Width(30), s.Height(14), s.NoShrink(true)).
-										Draw(func(p *ui.Painter, r ui.Rect) {
-											drawColleagueHandoffBridge(p, r, leadCol, tone)
-										})
+									var bridgeProgress float32 = 1
+									bridgeBox := ui.Box().AccessHidden(true).
+										Style(s.Width(30), s.Height(14), s.NoShrink(true))
+									app.bindShuttleMountSweep(c, bridgeBox, &bridgeProgress)
+									bridgeBox.Draw(func(p *ui.Painter, r ui.Rect) {
+										drawColleagueHandoffBridgeProgress(p, r, leadCol, tone, bridgeProgress)
+									})
 									app.renderSmallMonogramBadge(monogram, tone)
 									ui.Text(displayName).
 										Style(

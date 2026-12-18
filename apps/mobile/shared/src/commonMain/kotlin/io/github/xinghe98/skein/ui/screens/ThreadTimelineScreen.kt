@@ -3524,7 +3524,8 @@ fun ThreadWorkspaceScreen(
                                         key = TIMELINE_BOTTOM_ANCHOR_KEY,
                                         contentType = "bottom_anchor",
                                     ) {
-                                        if (bottomLiveStatus.active) {
+                                        Box(modifier = Modifier.fillMaxWidth()) {
+                                            Spacer(modifier = Modifier.height(1.dp))
                                             TimelineLiveStatusBar(
                                                 status = bottomLiveStatus,
                                                 modifier = Modifier
@@ -3532,8 +3533,6 @@ fun ThreadWorkspaceScreen(
                                                     .padding(top = 2.dp, bottom = 4.dp)
                                                     .defaultMinSize(minHeight = 20.dp),
                                             )
-                                        } else {
-                                            Spacer(modifier = Modifier.height(1.dp))
                                         }
                                     }
                                 }
@@ -3549,18 +3548,8 @@ fun ThreadWorkspaceScreen(
                             // Jump-to-latest circular FAB
                             androidx.compose.animation.AnimatedVisibility(
                                 visible = showJumpToBottom,
-                                enter = if (reducedMotion) {
-                                    fadeIn(snap())
-                                } else {
-                                    fadeIn(SkeinMotion.fastEffectsSpec(false)) +
-                                        scaleIn(SkeinMotion.fastSpatialSpring(false), initialScale = 0.84f)
-                                },
-                                exit = if (reducedMotion) {
-                                    fadeOut(snap())
-                                } else {
-                                    fadeOut(SkeinMotion.fastEffectsSpec(false)) +
-                                        scaleOut(SkeinMotion.fastEffectsSpec(false), targetScale = 0.84f)
-                                },
+                                enter = SkeinMotion.scaleFadeEnter(reducedMotion, initialScale = 0.84f),
+                                exit = SkeinMotion.scaleFadeExit(reducedMotion, targetScale = 0.84f),
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .padding(bottom = composerDockHeight + 12.dp),
@@ -5745,9 +5734,8 @@ private fun AssistantThinkingStatusPill(
     val tabularMeta = remember {
         SkeinChatTypography.meta.copy(fontFeatureSettings = "tnum")
     }
-    val thoughtChevronDeg by animateFloatAsState(
-        targetValue = if (thoughtExpanded) 180f else 0f,
-        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+    val thoughtChevronDeg = SkeinMotion.rememberChevronRotation(
+        expanded = thoughtExpanded,
         label = "thought-chevron",
     )
 
@@ -5912,27 +5900,49 @@ private fun AssistantTurnCard(
                             .background(SkeinTheme.chipBg),
                         contentAlignment = Alignment.Center,
                     ) {
-                        when (headerVisual) {
-                            is AssistantHeaderVisual.ActiveActivity -> {
-                                ActivityCategoryLoader(
-                                    category = headerVisual.category,
-                                    kind = headerVisual.kind,
-                                    name = headerVisual.name,
-                                    color = tokens.statusWorking,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                            }
-                            AssistantHeaderVisual.BraidedThinking -> {
-                                BraidedThinkingIndicator(
-                                    color = if (colors.isDark) colors.accent else colors.text,
-                                    modifier = Modifier.size(width = 16.dp, height = 12.dp),
-                                )
-                            }
-                            AssistantHeaderVisual.Brand -> {
-                                BrandLogo(
-                                    brand = resolveHarnessBrand(block.harness),
-                                    size = 14.dp,
-                                )
+                        val headerReducedMotion = rememberReducedMotion()
+                        AnimatedContent(
+                            targetState = headerVisual,
+                            contentKey = { visual ->
+                                when (visual) {
+                                    is AssistantHeaderVisual.ActiveActivity ->
+                                        "active:${visual.category}:${visual.kind}"
+                                    AssistantHeaderVisual.BraidedThinking -> "thinking"
+                                    AssistantHeaderVisual.Brand -> "brand:${block.harness}"
+                                }
+                            },
+                            transitionSpec = {
+                                if (headerReducedMotion) {
+                                    fadeIn(snap()) togetherWith fadeOut(snap())
+                                } else {
+                                    fadeIn(SkeinMotion.microEffectsSpec(false)) togetherWith
+                                        fadeOut(SkeinMotion.exitFastEffectsSpec(false))
+                                }
+                            },
+                            label = "assistant-header-visual",
+                        ) { visual ->
+                            when (visual) {
+                                is AssistantHeaderVisual.ActiveActivity -> {
+                                    ActivityCategoryLoader(
+                                        category = visual.category,
+                                        kind = visual.kind,
+                                        name = visual.name,
+                                        color = tokens.statusWorking,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                                AssistantHeaderVisual.BraidedThinking -> {
+                                    BraidedThinkingIndicator(
+                                        color = if (colors.isDark) colors.accent else colors.text,
+                                        modifier = Modifier.size(width = 16.dp, height = 12.dp),
+                                    )
+                                }
+                                AssistantHeaderVisual.Brand -> {
+                                    BrandLogo(
+                                        brand = resolveHarnessBrand(block.harness),
+                                        size = 14.dp,
+                                    )
+                                }
                             }
                         }
                     }
@@ -7864,6 +7874,20 @@ private fun ExplicitFourVerbComposer(
                             }
                             val chipHighlight = if (colors.isDark) colors.accent else colors.text
                             val isActiveInterject = !effectiveQueueMode
+                            val chipTint by animateColorAsState(
+                                targetValue = if (isActiveInterject) colors.statusSteer else chipHighlight,
+                                animationSpec = SkeinMotion.microEffectsSpec(reducedMotion),
+                                label = "composer-delivery-tint",
+                            )
+                            val chipContainerColor by animateColorAsState(
+                                targetValue = if (isActiveInterject) {
+                                    lerp(SkeinTheme.chipBg, colors.statusSteer, 0.14f)
+                                } else {
+                                    tokens.secondaryBtnBg
+                                },
+                                animationSpec = SkeinMotion.microEffectsSpec(reducedMotion),
+                                label = "composer-delivery-bg",
+                            )
                             SkeinContextChip(
                                 label = deliveryLabel,
                                 leadingGlyph = null,
@@ -7872,12 +7896,8 @@ private fun ExplicitFourVerbComposer(
                                 } else {
                                     Icons.Outlined.ArrowUpward
                                 },
-                                tint = if (isActiveInterject) colors.statusSteer else chipHighlight,
-                                containerColor = if (isActiveInterject) {
-                                    lerp(SkeinTheme.chipBg, colors.statusSteer, 0.14f)
-                                } else {
-                                    tokens.secondaryBtnBg
-                                },
+                                tint = chipTint,
+                                containerColor = chipContainerColor,
                                 onClick = {
                                     if (canToggleDelivery) {
                                         useAlternateDelivery = !useAlternateDelivery
@@ -7926,8 +7946,8 @@ private fun ExplicitFourVerbComposer(
                     // Quiet secondary Stop circle (26.dp visual inside generous 38.dp touch target) while running with draft
                     AnimatedVisibility(
                         visible = isRunning && hasPayload && supportsCancel && !isSubmittingDraft,
-                        enter = if (reducedMotion) fadeIn(snap()) else fadeIn(SkeinMotion.fastEffectsSpec(false)) + scaleIn(SkeinMotion.fastSpatialSpring(false), initialScale = 0.8f),
-                        exit = if (reducedMotion) fadeOut(snap()) else fadeOut(SkeinMotion.fastEffectsSpec(false)) + scaleOut(SkeinMotion.fastEffectsSpec(false), targetScale = 0.8f),
+                        enter = SkeinMotion.scaleFadeEnter(reducedMotion, initialScale = 0.86f),
+                        exit = SkeinMotion.scaleFadeExit(reducedMotion, targetScale = 0.86f),
                     ) {
                         val stopDesc = skeinString(SkeinStr.timeline_action_stop)
                         val secStopInteraction = remember { MutableInteractionSource() }
@@ -7980,10 +8000,15 @@ private fun ExplicitFourVerbComposer(
                         ComposerButtonVisual.INTERRUPT -> skeinString(SkeinStr.composer_action_interrupt_send)
                         ComposerButtonVisual.SEND -> skeinString(SkeinStr.timeline_action_send)
                     }
-                    val actionBg = when (buttonVisual) {
+                    val targetActionBg = when (buttonVisual) {
                         ComposerButtonVisual.INTERRUPT -> colors.statusSteer
                         else -> tokens.primaryBtnBg
                     }
+                    val actionBg by animateColorAsState(
+                        targetValue = targetActionBg,
+                        animationSpec = SkeinMotion.microEffectsSpec(reducedMotion),
+                        label = "composer-action-bg",
+                    )
 
                     Box(
                         modifier = Modifier
@@ -8021,11 +8046,16 @@ private fun ExplicitFourVerbComposer(
                             .semantics { contentDescription = actionDescription },
                         contentAlignment = Alignment.Center,
                     ) {
+                        val actionAlpha by animateFloatAsState(
+                            targetValue = if (actionEnabled) 1f else 0.4f,
+                            animationSpec = SkeinMotion.microEffectsSpec(reducedMotion),
+                            label = "composer-action-alpha",
+                        )
                         Box(
                             modifier = Modifier
                                 .size(32.dp)
                                 .skeinPressScale(actionInteraction, pressedScale = 0.92f)
-                                .alpha(if (actionEnabled) 1f else 0.4f)
+                                .alpha(actionAlpha)
                                 .clip(CircleShape)
                                 .background(actionBg),
                             contentAlignment = Alignment.Center,
@@ -8033,14 +8063,7 @@ private fun ExplicitFourVerbComposer(
                             AnimatedContent(
                                 targetState = buttonVisual,
                                 transitionSpec = {
-                                    if (reducedMotion) {
-                                        fadeIn(snap()) togetherWith fadeOut(snap())
-                                    } else {
-                                        (scaleIn(SkeinMotion.fastSpatialSpring(false), initialScale = 0.78f) +
-                                            fadeIn(SkeinMotion.fastEffectsSpec(false))) togetherWith
-                                            (scaleOut(SkeinMotion.fastEffectsSpec(false), targetScale = 0.78f) +
-                                                fadeOut(SkeinMotion.fastEffectsSpec(false)))
-                                    }
+                                    SkeinMotion.composerMorphTransition(reducedMotion)
                                 },
                                 label = "composer-action-btn",
                             ) { state ->
@@ -8470,7 +8493,8 @@ fun ThreadTimelineScreen(
                         key = TIMELINE_BOTTOM_ANCHOR_KEY,
                         contentType = "bottom_anchor",
                     ) {
-                        if (legacyBottomLiveStatus.active) {
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            Spacer(modifier = Modifier.height(1.dp))
                             TimelineLiveStatusBar(
                                 status = legacyBottomLiveStatus,
                                 modifier = Modifier
@@ -8478,8 +8502,6 @@ fun ThreadTimelineScreen(
                                     .padding(top = 2.dp, bottom = 4.dp)
                                     .defaultMinSize(minHeight = 20.dp),
                             )
-                        } else {
-                            Spacer(modifier = Modifier.height(1.dp))
                         }
                     }
                 }

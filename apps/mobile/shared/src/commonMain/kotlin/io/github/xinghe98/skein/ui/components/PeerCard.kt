@@ -1,7 +1,8 @@
 package io.github.xinghe98.skein.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -860,28 +861,65 @@ fun PeerCard(
         }
     }
 
+    val settleSweepAnim = remember(message.id) { Animatable(0f) }
+    var prevCoupledLive by remember(message.id) { mutableStateOf(coupledLive) }
+    LaunchedEffect(coupledLive, reducedMotion) {
+        val transitionedToSettled = prevCoupledLive && !coupledLive && coupledBelow
+        prevCoupledLive = coupledLive
+        if (transitionedToSettled && !reducedMotion) {
+            settleSweepAnim.snapTo(0f)
+            settleSweepAnim.animateTo(1f, SkeinMotion.shuttleSweepSpec(reducedMotion))
+            settleSweepAnim.snapTo(0f)
+        } else {
+            settleSweepAnim.snapTo(0f)
+        }
+    }
+
+    val shuttleAnim = remember(message.id) { Animatable(if (expanded || reducedMotion) 1f else 0f) }
+    LaunchedEffect(expanded, reducedMotion) {
+        when {
+            !expanded -> shuttleAnim.snapTo(0f)
+            reducedMotion -> shuttleAnim.snapTo(1f)
+            else -> if (shuttleAnim.value < 1f) {
+                shuttleAnim.animateTo(1f, SkeinMotion.shuttleSweepSpec(reducedMotion))
+            }
+        }
+    }
+
     val headerInteraction = remember { MutableInteractionSource() }
     val isHeaderPressed by headerInteraction.collectIsPressedAsState()
     val headerA11yLabel = skeinString(
         if (expanded) SkeinStr.peer_card_collapse_label else SkeinStr.peer_card_expand_label,
         counterpartTag,
     )
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+    val chevronRotation = SkeinMotion.rememberChevronRotation(
+        expanded = expanded,
         label = "peer-card-chevron",
     )
 
+    val targetCapsuleBg = when {
+        isHeaderPressed -> colors.surfaceHover
+        expanded -> tokens.trayBg
+        else -> Color.Transparent
+    }
+    val capsuleBg by animateColorAsState(
+        targetValue = targetCapsuleBg,
+        animationSpec = SkeinMotion.microEffectsSpec(reducedMotion),
+        label = "peer-capsule-bg",
+    )
     val capsuleModifier = when {
         isHeaderPressed -> Modifier
-            .background(colors.surfaceHover, CircleShape)
+            .background(capsuleBg, CircleShape)
             .border(1.dp, colors.accent.copy(alpha = 0.45f), CircleShape)
         expanded -> Modifier
-            .background(tokens.trayBg, CircleShape)
+            .background(capsuleBg, CircleShape)
             .border(1.dp, tokens.hairlineBorder, CircleShape)
         searchSnippet != null -> Modifier
+            .background(capsuleBg, CircleShape)
             .border(1.dp, colors.accent, CircleShape)
-        else -> Modifier.peerBastingBorder(colors.textMuted.copy(alpha = 0.50f))
+        else -> Modifier
+            .background(capsuleBg, CircleShape)
+            .peerBastingBorder(colors.textMuted.copy(alpha = 0.50f))
     }
 
     val hopDepthText = if (message.hopDepth >= 2) {
@@ -906,6 +944,7 @@ fun PeerCard(
                     spec = selvedgeSpec,
                     relayPhase = phase,
                     haloAlpha = haloAlpha,
+                    settleSweep = if (reducedMotion) 0f else settleSweepAnim.value,
                 )
             }
             .padding(start = 28.dp),
@@ -1078,6 +1117,7 @@ fun PeerCard(
                             lineColor = threadRest,
                             shuttleColor = kindTint,
                             broadcast = isBroadcast,
+                            shuttleProgress = if (reducedMotion) 1f else shuttleAnim.value,
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

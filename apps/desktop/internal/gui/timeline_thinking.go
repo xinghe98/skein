@@ -536,14 +536,11 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, threadID string, m
 				})
 				btn.Children(func() {
 					ui.Text(labelTextFn).Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.FontFeatures("tnum"), s.SingleLine(true), s.TextColor(labelCol))
-					ui.Text(func() string {
+					app.renderDisclosureChevron(func() bool {
 						app.timelineRev.Get()
 						_, curMsg := resolve()
-						if curMsg != nil && curMsg.ThoughtOpen {
-							return "⌄"
-						}
-						return "›"
-					}).Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.SingleLine(true), s.TextColor(s.Palette.TextMuted))
+						return curMsg != nil && curMsg.ThoughtOpen
+					})
 				})
 			})
 

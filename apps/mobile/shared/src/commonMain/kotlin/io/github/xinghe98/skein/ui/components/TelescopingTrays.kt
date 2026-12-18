@@ -1,6 +1,7 @@
 package io.github.xinghe98.skein.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -364,14 +365,24 @@ private fun PlanTelescopingTray(
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
     var expanded by rememberSaveable { mutableStateOf(false) }
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+    val chevronRotation = SkeinMotion.rememberChevronRotation(
+        expanded = expanded,
         label = "plan-tray-chevron",
     )
 
     val doneCount = steps.count { it.status == ProtocolConstants.PLAN_DONE }
     val allDone = doneCount == steps.size && steps.isNotEmpty()
+    val targetProgress = if (steps.isNotEmpty()) doneCount.toFloat() / steps.size.toFloat() else 0f
+    val animatedProgress by animateFloatAsState(
+        targetValue = targetProgress.coerceIn(0f, 1f),
+        animationSpec = SkeinMotion.defaultEffectsSpec(reducedMotion),
+        label = "plan-tray-step-progress",
+    )
+    val progressColor by animateColorAsState(
+        targetValue = if (allDone) tokens.statusDone else tokens.statusPlan,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "plan-tray-progress-color",
+    )
     val current = activePlanStep(steps)
     val visibleSteps = windowedPlanSteps(steps)
 
@@ -446,6 +457,26 @@ private fun PlanTelescopingTray(
                 )
             }
 
+            // Crisp 2.dp step-fill weft progress thread beneath header row
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 14.dp, bottom = 7.dp)
+                    .height(2.dp)
+                    .clip(CircleShape)
+                    .background(tokens.hairlineBorder),
+            ) {
+                if (animatedProgress > 0.001f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(animatedProgress.coerceIn(0f, 1f))
+                            .height(2.dp)
+                            .clip(CircleShape)
+                            .background(progressColor),
+                    )
+                }
+            }
+
             AnimatedVisibility(
                 visible = expanded,
                 enter = SkeinMotion.expandEnter(reducedMotion),
@@ -510,9 +541,8 @@ private fun ActiveSubagentsTelescopingTray(
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
     var expanded by rememberSaveable(sessionId) { mutableStateOf(false) }
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+    val chevronRotation = SkeinMotion.rememberChevronRotation(
+        expanded = expanded,
         label = "active-subagents-tray-chevron",
     )
 
@@ -537,11 +567,16 @@ private fun ActiveSubagentsTelescopingTray(
         else ->
             skeinString(SkeinStr.subagent_tray_running_many, items.size, firstTitle)
     }
-    val borderColor = if (hasWaitingApproval) {
+    val targetBorderColor = if (hasWaitingApproval) {
         tokens.statusApproval.copy(alpha = 0.65f)
     } else {
         colors.borderSubtle.copy(alpha = 0.65f)
     }
+    val borderColor by animateColorAsState(
+        targetValue = targetBorderColor,
+        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        label = "active-subagents-border",
+    )
 
     Surface(
         modifier = modifier,
@@ -1090,6 +1125,7 @@ private fun ApprovalTelescopingBanner(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
     val haptics = LocalHapticFeedback.current
     val targetLabel = approval.command.ifBlank { approval.filePath }.ifBlank { approval.kind }
 
@@ -1287,6 +1323,7 @@ fun StructuredQuestionTrayCard(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
     val haptics = LocalHapticFeedback.current
     val questions = approval.questions
 
@@ -1504,16 +1541,24 @@ fun StructuredQuestionTrayCard(
 
                     currentQuestion.options.forEach { opt ->
                         val isSelected = opt.id in currentSelected
-                        val optionContainer = if (isSelected) {
-                            lerp(colors.surfaceInset, tokens.statusPlan, 0.16f)
-                        } else {
-                            colors.surfaceInset
-                        }
-                        val optionBorder = if (isSelected) {
-                            tokens.statusPlan.copy(alpha = 0.85f)
-                        } else {
-                            tokens.hairlineBorder
-                        }
+                        val optionContainer by animateColorAsState(
+                            targetValue = if (isSelected) {
+                                lerp(colors.surfaceInset, tokens.statusPlan, 0.16f)
+                            } else {
+                                colors.surfaceInset
+                            },
+                            animationSpec = SkeinMotion.microEffectsSpec(reducedMotion),
+                            label = "question-option-bg",
+                        )
+                        val optionBorder by animateColorAsState(
+                            targetValue = if (isSelected) {
+                                tokens.statusPlan.copy(alpha = 0.85f)
+                            } else {
+                                tokens.hairlineBorder
+                            },
+                            animationSpec = SkeinMotion.microEffectsSpec(reducedMotion),
+                            label = "question-option-border",
+                        )
                         Surface(
                             onClick = {
                                 if (isSyncing) return@Surface

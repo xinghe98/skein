@@ -160,13 +160,14 @@ data class PeerSelvedgeSpec(
 
 /**
  * Paints the 28.dp Shuttle Column gutter behind a [PeerCard] outer column.
- * Reads [relayPhase] and [haloAlpha] strictly during draw so live relay motion
- * never triggers recomposition.
+ * Reads [relayPhase], [haloAlpha], and [settleSweep] strictly during draw so live relay
+ * or single-shot settle motion never triggers recomposition.
  */
 internal fun DrawScope.drawPeerSelvedge(
     spec: PeerSelvedgeSpec,
     relayPhase: Float,
     haloAlpha: Float,
+    settleSweep: Float = 0f,
 ) {
     val edge = 28.dp.toPx()
     if (size.width < edge - 1.dp.toPx() || size.height < 8.dp.toPx()) return
@@ -245,6 +246,23 @@ internal fun DrawScope.drawPeerSelvedge(
         strokeWidth = 1.dp.toPx(),
         cap = StrokeCap.Round,
     )
+    if (settleSweep in 0.001f..0.999f) {
+        val fade = (1f - settleSweep).coerceIn(0f, 1f)
+        val glideEnd = weftStart + (edge - weftStart) * settleSweep
+        drawLine(
+            color = spec.live.copy(alpha = (spec.live.alpha * fade * 0.72f).coerceIn(0f, 1f)),
+            start = Offset(weftStart, cy),
+            end = Offset(glideEnd.coerceAtLeast(weftStart), cy),
+            strokeWidth = 1.25.dp.toPx(),
+            cap = StrokeCap.Round,
+        )
+        drawCircle(
+            color = spec.knot.copy(alpha = (fade * 0.45f).coerceIn(0f, 1f)),
+            radius = kr + fade * 2.dp.toPx(),
+            center = Offset(cx, cy),
+            style = Stroke(width = 1.dp.toPx()),
+        )
+    }
 
     // 3. Directional selvedge mark (painted last so knots and rings sit cleanly on top).
     when (spec.mark) {
@@ -418,6 +436,7 @@ internal fun Modifier.peerQuoteStitchBorder(color: Color): Modifier = this.drawB
  * 40×14.dp decorative route bridge painted between sender and recipient in the
  * expanded dispatch docket: muted line, lens-shaped kind shuttle, and either a
  * directional chevron or a 3-ray broadcast fan. Hidden from accessibility tree.
+ * [shuttleProgress] drives a single-shot 340ms taut weft throw (`0f -> 1f`) when opened.
  */
 @Composable
 internal fun PeerRouteBridge(
@@ -425,6 +444,7 @@ internal fun PeerRouteBridge(
     shuttleColor: Color,
     broadcast: Boolean,
     modifier: Modifier = Modifier,
+    shuttleProgress: Float = 1f,
 ) {
     Canvas(
         modifier = modifier
@@ -432,48 +452,61 @@ internal fun PeerRouteBridge(
             .clearAndSetSemantics {},
     ) {
         if (size.width <= 4f || size.height <= 4f) return@Canvas
+        val p = shuttleProgress.coerceIn(0f, 1f)
         val strokePx = 1.dp.toPx()
         val y = size.height * 0.5f
         val startX = 1.dp.toPx()
         val endX = size.width - 1.dp.toPx()
         val fanOriginX = endX - 8.dp.toPx()
         val lineEndX = if (broadcast) fanOriginX else endX - 3.5.dp.toPx()
+        val currentLineEndX = startX + (lineEndX.coerceAtLeast(startX) - startX) * p
 
-        drawLine(
-            color = lineColor,
-            start = Offset(startX, y),
-            end = Offset(lineEndX.coerceAtLeast(startX), y),
-            strokeWidth = strokePx,
-            cap = StrokeCap.Round,
-        )
+        if (currentLineEndX > startX) {
+            drawLine(
+                color = lineColor,
+                start = Offset(startX, y),
+                end = Offset(currentLineEndX, y),
+                strokeWidth = strokePx,
+                cap = StrokeCap.Round,
+            )
+        }
 
-        val cx = size.width * 0.45f
+        val restCx = size.width * 0.45f
         val halfW = 6.dp.toPx()
         val halfH = 3.5.dp.toPx()
+        val startCx = (startX + halfW).coerceAtMost(restCx)
+        val cx = startCx + (restCx - startCx) * p
         val lens = Path().apply {
             moveTo(cx - halfW, y)
             quadraticTo(cx, y - halfH, cx + halfW, y)
             quadraticTo(cx, y + halfH, cx - halfW, y)
             close()
         }
-        drawPath(path = lens, color = shuttleColor)
+        drawPath(
+            path = lens,
+            color = shuttleColor.copy(alpha = shuttleColor.alpha * (0.35f + 0.65f * p)),
+        )
 
-        if (broadcast) {
-            val fanSpread = 4.5.dp.toPx()
-            drawLine(lineColor, Offset(fanOriginX, y), Offset(endX, y - fanSpread), strokePx, StrokeCap.Round)
-            drawLine(lineColor, Offset(fanOriginX, y), Offset(endX, y), strokePx, StrokeCap.Round)
-            drawLine(lineColor, Offset(fanOriginX, y), Offset(endX, y + fanSpread), strokePx, StrokeCap.Round)
-        } else {
-            val chev = Path().apply {
-                moveTo(endX - 4.5.dp.toPx(), y - 3.dp.toPx())
-                lineTo(endX - 0.5.dp.toPx(), y)
-                lineTo(endX - 4.5.dp.toPx(), y + 3.dp.toPx())
+        val endAlpha = ((p - 0.50f) / 0.50f).coerceIn(0f, 1f)
+        if (endAlpha > 0.01f) {
+            val endTint = lineColor.copy(alpha = lineColor.alpha * endAlpha)
+            if (broadcast) {
+                val fanSpread = 4.5.dp.toPx()
+                drawLine(endTint, Offset(fanOriginX, y), Offset(endX, y - fanSpread), strokePx, StrokeCap.Round)
+                drawLine(endTint, Offset(fanOriginX, y), Offset(endX, y), strokePx, StrokeCap.Round)
+                drawLine(endTint, Offset(fanOriginX, y), Offset(endX, y + fanSpread), strokePx, StrokeCap.Round)
+            } else {
+                val chev = Path().apply {
+                    moveTo(endX - 4.5.dp.toPx(), y - 3.dp.toPx())
+                    lineTo(endX - 0.5.dp.toPx(), y)
+                    lineTo(endX - 4.5.dp.toPx(), y + 3.dp.toPx())
+                }
+                drawPath(
+                    path = chev,
+                    color = endTint,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
             }
-            drawPath(
-                path = chev,
-                color = lineColor,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
-            )
         }
     }
 }

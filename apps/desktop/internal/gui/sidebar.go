@@ -2744,7 +2744,7 @@ func (app *App) renderThreadRowByID(
 		s.Width(s.Fill),
 		s.Radius(RadiusLG),
 		s.Cursor(s.CursorPointer),
-		transitionCardInteractive().attr(),
+		transitionSidebarRow().attr(),
 		s.Gap(0),
 		s.Align(s.Stretch),
 	}
@@ -3640,7 +3640,7 @@ func (app *App) renderSettledCompactRowByID(
 			s.Align(s.Stretch),
 			s.Radius(RadiusMD),
 			s.Cursor(s.CursorPointer),
-			transitionCardInteractive().attr(),
+			transitionSidebarRow().attr(),
 			s.Dynamic(func() s.Attr {
 				activeID := ensureString(&app.activeThreadIDSig).Get()
 				app.themeRev.Get()
@@ -4335,7 +4335,7 @@ func (app *App) renderProjectNewDraftRow(
 		s.Width(s.Fill),
 		s.Radius(RadiusLG),
 		s.Cursor(s.CursorPointer),
-		transitionCardInteractive().attr(),
+		transitionSidebarRow().attr(),
 		s.Gap(0),
 		s.Align(s.Stretch),
 	}

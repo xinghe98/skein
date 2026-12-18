@@ -605,11 +605,19 @@ class SkeinThemeWcagTest {
             assertEquals("deriveOpticalTextMuted must be deterministic", muted, deriveOpticalTextMuted(primary, surface, dark))
         }
 
-        assertEquals(100, FastMs)
-        assertEquals(120, MicroMs)
-        assertEquals(140, ContentMs)
-        assertEquals(150, StandardMs)
-        assertEquals(180, ModalMs)
+        assertEquals(io.github.xinghe98.skein.ui.theme.SkeinGeneratedTokens.MotionFastMs, FastMs)
+        assertEquals(io.github.xinghe98.skein.ui.theme.SkeinGeneratedTokens.MotionMicroMs, MicroMs)
+        assertEquals(io.github.xinghe98.skein.ui.theme.SkeinGeneratedTokens.MotionContentMs, ContentMs)
+        assertEquals(io.github.xinghe98.skein.ui.theme.SkeinGeneratedTokens.MotionFastMs, StandardMs)
+        assertEquals(io.github.xinghe98.skein.ui.theme.SkeinGeneratedTokens.MotionModalMs, ModalMs)
+        assertEquals(
+            io.github.xinghe98.skein.ui.theme.SkeinGeneratedTokens.MotionExitFastMs,
+            io.github.xinghe98.skein.ui.theme.ExitFastMs,
+        )
+        assertEquals(
+            io.github.xinghe98.skein.ui.theme.SkeinGeneratedTokens.MotionExitModalMs,
+            io.github.xinghe98.skein.ui.theme.ExitModalMs,
+        )
         assertEquals(0, effectiveDuration(ModalMs, reducedMotion = true))
         assertEquals(ModalMs, effectiveDuration(ModalMs, reducedMotion = false))
         assertEquals(0, effectiveDuration(-10, reducedMotion = false))

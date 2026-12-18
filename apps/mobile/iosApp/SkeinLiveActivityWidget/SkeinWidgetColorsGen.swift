@@ -56,6 +56,21 @@ public enum SkeinWidgetTokens: Sendable {
     public static let uiFontVfWeightMedium: Int = 500
     public static let uiFontVfWeightSemibold: Int = 600
     public static let uiFontVfWeightBold: Int = 700
+
+    public static let motionMicroSeconds: Double = 0.11
+    public static let motionFastSeconds: Double = 0.15
+    public static let motionContentSeconds: Double = 0.14
+    public static let motionModalSeconds: Double = 0.18
+    public static let motionShuttleSweepSeconds: Double = 0.34
+    public static let motionEaseOutQuintX1: Double = 0.22
+    public static let motionEaseOutQuintY1: Double = 1
+    public static let motionEaseOutQuintX2: Double = 0.36
+    public static let motionEaseOutQuintY2: Double = 1
+    public static let motionEaseOutExpoX1: Double = 0.16
+    public static let motionEaseOutExpoY1: Double = 1
+    public static let motionEaseOutExpoX2: Double = 0.3
+    public static let motionEaseOutExpoY2: Double = 1
+    public static let motionSpringDampingTaut: Double = 0.98
 }
 
 public struct SkeinWidgetPalette: Sendable, Equatable {

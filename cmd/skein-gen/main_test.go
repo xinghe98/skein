@@ -107,6 +107,18 @@ func TestDesignTokensSingleSourceValidity(t *testing.T) {
 	if spec.Typography != wantTypography {
 		t.Fatalf("typography = %+v, want %+v", spec.Typography, wantTypography)
 	}
+	if spec.Motion.MicroMs != 110 || spec.Motion.FastMs != 150 || spec.Motion.ContentMs != 140 || spec.Motion.ModalMs != 180 ||
+		spec.Motion.ExitFastMs != 100 || spec.Motion.ExitModalMs != 125 ||
+		spec.Motion.RouteEnterMs != 200 || spec.Motion.RouteExitMs != 145 ||
+		spec.Motion.TabEnterMs != 160 || spec.Motion.TabExitMs != 115 ||
+		spec.Motion.ToastEnterMs != 190 || spec.Motion.ToastExitMs != 135 ||
+		spec.Motion.ShuttleSweepMs != 340 || spec.Motion.StaggerStepMs != 24 || spec.Motion.StaggerMaxItems != 8 ||
+		spec.Motion.SpringBounce != 0 || spec.Motion.SpringDampingTaut != 0.98 {
+		t.Fatalf("unexpected motion tokens: %+v", spec.Motion)
+	}
+	if len(spec.Motion.EaseOutExpo) != 4 || spec.Motion.EaseOutExpo[0] != 0.16 || spec.Motion.EaseOutExpo[1] != 1 {
+		t.Fatalf("unexpected motion.ease_out_expo: %+v", spec.Motion.EaseOutExpo)
+	}
 
 	// Verify 6 themes in exact BuiltinThemes() order.
 	wantThemes := []struct {
@@ -148,6 +160,19 @@ func TestDesignTokensSingleSourceValidity(t *testing.T) {
 	}
 	if _, err := loadAndValidateDesignTokens(badPath); err == nil {
 		t.Fatal("expected loadAndValidateDesignTokens to reject invalid hex #ZZZZZZ")
+	}
+
+	// Verify bouncy spring overshoot is rejected by motion validation.
+	bouncy := bytes.Replace(raw, []byte(`"spring_bounce": 0.0`), []byte(`"spring_bounce": 0.25`), 1)
+	if bytes.Equal(bouncy, raw) {
+		t.Fatal("tokens.json fixture no longer contains spring_bounce: 0.0")
+	}
+	bouncyPath := filepath.Join(badDir, "tokens-bouncy.json")
+	if err := os.WriteFile(bouncyPath, bouncy, 0o600); err != nil {
+		t.Fatalf("write bouncy tokens.json: %v", err)
+	}
+	if _, err := loadAndValidateDesignTokens(bouncyPath); err == nil {
+		t.Fatal("expected loadAndValidateDesignTokens to reject non-zero motion.spring_bounce")
 	}
 }
 
@@ -536,7 +561,7 @@ func TestGeneratedArtifactsFormatAndContracts(t *testing.T) {
 			declaredFuncs[d.Name.Name] = true
 		}
 	}
-	for _, wantType := range []string{"GeneratedDesignSpec", "GeneratedTokenMetrics", "GeneratedThemePalette"} {
+	for _, wantType := range []string{"GeneratedDesignSpec", "GeneratedTokenMetrics", "GeneratedMotionMetrics", "GeneratedThemePalette"} {
 		if !declaredTypes[wantType] {
 			t.Errorf("tokens_gen.go missing type %s", wantType)
 		}
@@ -569,6 +594,9 @@ func TestGeneratedArtifactsFormatAndContracts(t *testing.T) {
 		"val colleague4: Color,",
 		"Color(0xFF161618)",
 		"Color(0xFF18181B)",
+		"const val MotionMicroMs: Int = 110",
+		"const val MotionEaseOutExpoX1: Float = 0.16f",
+		"const val MotionSpringDampingTaut: Float = 0.98f",
 	} {
 		if !strings.Contains(ktTokens, needle) {
 			t.Errorf("SkeinTokensGen.kt missing expected token %q", needle)
@@ -614,6 +642,9 @@ func TestGeneratedArtifactsFormatAndContracts(t *testing.T) {
 		"public static let duskDark = SkeinWidgetPalette(",
 		"public static let duskLight = SkeinWidgetPalette(",
 		"public static func forThemeId(_ id: String) -> SkeinWidgetPalette",
+		"public static let motionMicroSeconds: Double = 0.11",
+		"public static let motionEaseOutExpoX1: Double = 0.16",
+		"public static let motionSpringDampingTaut: Double = 0.98",
 	} {
 		if !strings.Contains(swiftColors, needle) {
 			t.Errorf("SkeinWidgetColorsGen.swift missing expected snippet %q", needle)

@@ -2,14 +2,7 @@ package io.github.xinghe98.skein.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -65,8 +58,6 @@ import io.github.xinghe98.skein.i18n.resolve
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.state.SkeinToastItem
 import io.github.xinghe98.skein.state.SkeinToastTone
-import io.github.xinghe98.skein.ui.theme.EaseOutExpo
-import io.github.xinghe98.skein.ui.theme.EaseOutQuart
 import io.github.xinghe98.skein.ui.theme.RadiusMD
 import io.github.xinghe98.skein.ui.theme.RadiusXL
 import io.github.xinghe98.skein.ui.theme.SkeinColors
@@ -216,28 +207,10 @@ fun SkeinToastHost(
 
     val reducedMotion = rememberReducedMotion()
     val enterTransition = remember(reducedMotion) {
-        if (reducedMotion) {
-            fadeIn(snap())
-        } else {
-            slideInVertically(
-                animationSpec = tween(durationMillis = 260, easing = EaseOutExpo),
-                initialOffsetY = { it / 2 },
-            ) + fadeIn(
-                animationSpec = tween(durationMillis = 220, easing = EaseOutQuart),
-            )
-        }
+        SkeinMotion.toastEnterTransition(reducedMotion)
     }
     val exitTransition = remember(reducedMotion) {
-        if (reducedMotion) {
-            fadeOut(snap())
-        } else {
-            scaleOut(
-                animationSpec = tween(durationMillis = 160, easing = FastOutLinearInEasing),
-                targetScale = 0.96f,
-            ) + fadeOut(
-                animationSpec = tween(durationMillis = 160, easing = FastOutLinearInEasing),
-            )
-        }
+        SkeinMotion.toastExitTransition(reducedMotion)
     }
 
     val containerModifier = if (isExpandedLayout) {
@@ -324,7 +297,7 @@ private fun SkeinToastCard(
                                 if (!reducedMotion) {
                                     offsetX.animateTo(
                                         targetValue = dir * flingDistancePx,
-                                        animationSpec = tween(durationMillis = 120, easing = FastOutLinearInEasing),
+                                        animationSpec = SkeinMotion.toastExitSpec(reducedMotion),
                                     )
                                 }
                                 onDismiss()

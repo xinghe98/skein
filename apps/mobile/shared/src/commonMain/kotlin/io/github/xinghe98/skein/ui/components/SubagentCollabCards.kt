@@ -3,6 +3,7 @@ package io.github.xinghe98.skein.ui.components
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -638,9 +639,8 @@ internal fun SubagentCollabSection(
             // Overflow toggle for 5+ (phone) / 7+ (tablet) parallel colleagues
             if (hiddenCount > 0 || (showAll && subagents.size > initialCap)) {
                 val overflowInteraction = remember { MutableInteractionSource() }
-                val chevronDeg by animateFloatAsState(
-                    targetValue = if (showAll) 180f else 0f,
-                    animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+                val chevronDeg = SkeinMotion.rememberChevronRotation(
+                    expanded = showAll,
                     label = "collab-overflow-chevron",
                 )
                 val overflowLabel = when {
@@ -717,7 +717,7 @@ private fun CollabCardRowWithDrawer(
     }
     val animatedNotchIndex by animateFloatAsState(
         targetValue = lastNotchIndex.toFloat(),
-        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+        animationSpec = SkeinMotion.fastSpatialFloatSpring(reducedMotion),
         label = "collab-notch-position",
     )
 
@@ -796,7 +796,7 @@ private fun CollabCardRowWithDrawer(
                     contentKey = { it.id },
                     transitionSpec = {
                         fadeIn(SkeinMotion.fastEffectsSpec(reducedMotion)) togetherWith
-                            fadeOut(SkeinMotion.fastEffectsSpec(reducedMotion))
+                            fadeOut(SkeinMotion.exitFastEffectsSpec(reducedMotion))
                     },
                     label = "collab-ledger-swap",
                 ) { target ->
@@ -914,25 +914,61 @@ private fun ColleagueCompactCard(
         }
         listOf(primary, durationLabel).filter { it.isNotBlank() }.joinToString(" · ")
     }
-    val chevronDeg by animateFloatAsState(
-        targetValue = if (selected) 180f else 0f,
-        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+    val chevronDeg = SkeinMotion.rememberChevronRotation(
+        expanded = selected,
         label = "collab-compact-chevron",
+    )
+    var sawLive by remember(item.id) { mutableStateOf(live) }
+    val handoffWeftSweep = remember(item.id) { Animatable(0f) }
+    LaunchedEffect(phase, live, reducedMotion) {
+        if (live) sawLive = true
+        val settledNow = sawLive && phase == ProtocolConstants.COLLAB_PHASE_REPORTED
+        if (settledNow && !reducedMotion) {
+            sawLive = false
+            handoffWeftSweep.snapTo(0f)
+            handoffWeftSweep.animateTo(1f, SkeinMotion.shuttleSweepSpec(reducedMotion))
+            handoffWeftSweep.snapTo(0f)
+        } else if (reducedMotion || phase != ProtocolConstants.COLLAB_PHASE_REPORTED) {
+            handoffWeftSweep.snapTo(0f)
+        }
+    }
+    val cardBg by animateColorAsState(
+        targetValue = lerp(SkeinTheme.cardBg, tone, if (selected) 0.11f else 0.05f),
+        animationSpec = SkeinMotion.microEffectsSpec(reducedMotion),
+        label = "collab-compact-bg",
+    )
+    val cardBorderColor by animateColorAsState(
+        targetValue = tone.copy(alpha = if (selected) 0.55f else 0.28f),
+        animationSpec = SkeinMotion.microEffectsSpec(reducedMotion),
+        label = "collab-compact-border",
     )
 
     Surface(
         modifier = modifier.defaultMinSize(minHeight = 112.dp),
         shape = RoundedCornerShape(14.dp),
-        color = lerp(SkeinTheme.cardBg, tone, if (selected) 0.11f else 0.05f),
+        color = cardBg,
         border = BorderStroke(
             width = if (selected) 1.dp else 0.5.dp,
-            color = tone.copy(alpha = if (selected) 0.55f else 0.28f),
+            color = cardBorderColor,
         ),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight()
+                .drawBehind {
+                    val p = handoffWeftSweep.value
+                    if (!reducedMotion && p in 0.001f..0.999f) {
+                        val fade = (1f - p).coerceIn(0f, 1f)
+                        drawLine(
+                            color = tokens.statusDone.copy(alpha = fade * 0.65f),
+                            start = Offset(0f, 1.dp.toPx()),
+                            end = Offset(size.width * p, 1.dp.toPx()),
+                            strokeWidth = 1.5.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
                 .skeinPressScale(interaction, pressedScale = 0.985f)
                 .semantics { this.selected = selected }
                 .clickable(
@@ -956,6 +992,7 @@ private fun ColleagueCompactCard(
                     phase = phase,
                     live = live,
                     size = 28.dp,
+                    settleKey = item.id,
                 )
                 Spacer(modifier = Modifier.weight(1f))
                 Text(
@@ -1065,10 +1102,33 @@ private fun ColleagueWideCard(
     }
     val phaseColor = phaseSemanticColor(phase, live, tone, colors, tokens)
     val durationLabel = remember(item.durationMs) { formatActivityDuration(item.durationMs) }
-    val chevronDeg by animateFloatAsState(
-        targetValue = if (selected) 180f else 0f,
-        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+    val chevronDeg = SkeinMotion.rememberChevronRotation(
+        expanded = selected,
         label = "collab-wide-chevron",
+    )
+    var sawLive by remember(item.id) { mutableStateOf(live) }
+    val handoffWeftSweep = remember(item.id) { Animatable(0f) }
+    LaunchedEffect(phase, live, reducedMotion) {
+        if (live) sawLive = true
+        val settledNow = sawLive && phase == ProtocolConstants.COLLAB_PHASE_REPORTED
+        if (settledNow && !reducedMotion) {
+            sawLive = false
+            handoffWeftSweep.snapTo(0f)
+            handoffWeftSweep.animateTo(1f, SkeinMotion.shuttleSweepSpec(reducedMotion))
+            handoffWeftSweep.snapTo(0f)
+        } else if (reducedMotion || phase != ProtocolConstants.COLLAB_PHASE_REPORTED) {
+            handoffWeftSweep.snapTo(0f)
+        }
+    }
+    val cardBg by animateColorAsState(
+        targetValue = lerp(SkeinTheme.cardBg, tone, if (selected) 0.11f else 0.05f),
+        animationSpec = SkeinMotion.microEffectsSpec(reducedMotion),
+        label = "collab-wide-bg",
+    )
+    val cardBorderColor by animateColorAsState(
+        targetValue = tone.copy(alpha = if (selected) 0.55f else 0.28f),
+        animationSpec = SkeinMotion.microEffectsSpec(reducedMotion),
+        label = "collab-wide-border",
     )
 
     Surface(
@@ -1076,15 +1136,28 @@ private fun ColleagueWideCard(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 64.dp),
         shape = RoundedCornerShape(14.dp),
-        color = lerp(SkeinTheme.cardBg, tone, if (selected) 0.11f else 0.05f),
+        color = cardBg,
         border = BorderStroke(
             width = if (selected) 1.dp else 0.5.dp,
-            color = tone.copy(alpha = if (selected) 0.55f else 0.28f),
+            color = cardBorderColor,
         ),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .drawBehind {
+                    val p = handoffWeftSweep.value
+                    if (!reducedMotion && p in 0.001f..0.999f) {
+                        val fade = (1f - p).coerceIn(0f, 1f)
+                        drawLine(
+                            color = tokens.statusDone.copy(alpha = fade * 0.65f),
+                            start = Offset(0f, 1.dp.toPx()),
+                            end = Offset(size.width * p, 1.dp.toPx()),
+                            strokeWidth = 1.5.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
                 .skeinPressScale(interaction, pressedScale = 0.99f)
                 .semantics { this.selected = selected }
                 .clickable(
@@ -1103,6 +1176,7 @@ private fun ColleagueWideCard(
                 phase = phase,
                 live = live,
                 size = 30.dp,
+                settleKey = item.id,
             )
 
             Column(
@@ -1218,10 +1292,39 @@ private fun ColleagueAvatarRing(
     phase: String,
     live: Boolean,
     size: Dp,
+    settleKey: String = "",
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
+
+    // Track whether this item was ever live in this composition so historical settled
+    // records mounted while scrolling do NOT replay the settle sweep.
+    var sawLive by remember(settleKey) { mutableStateOf(live) }
+    val reportSettleAnim = remember(settleKey) {
+        Animatable(if (phase == ProtocolConstants.COLLAB_PHASE_REPORTED && !live) 1f else 0f)
+    }
+    LaunchedEffect(settleKey, phase, live, reducedMotion) {
+        if (live) {
+            sawLive = true
+            if (reportSettleAnim.value != 0f) {
+                reportSettleAnim.snapTo(0f)
+            }
+        } else if (phase == ProtocolConstants.COLLAB_PHASE_REPORTED) {
+            if (reducedMotion || !sawLive) {
+                if (reportSettleAnim.value != 1f) {
+                    reportSettleAnim.snapTo(1f)
+                }
+            } else if (reportSettleAnim.value < 1f) {
+                reportSettleAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = SkeinMotion.shuttleSweepSpec(reducedMotion = false),
+                )
+            }
+        } else if (reportSettleAnim.value != 0f) {
+            reportSettleAnim.snapTo(0f)
+        }
+    }
 
     val orbitAngle = if (live && !reducedMotion) {
         val transition = rememberInfiniteTransition(label = "collab-presence-ring")
@@ -1290,31 +1393,67 @@ private fun ColleagueAvatarRing(
                 }
 
                 phase == ProtocolConstants.COLLAB_PHASE_REPORTED -> {
-                    drawCircle(
-                        color = tokens.statusDone.copy(alpha = 0.78f),
-                        radius = outerR,
-                        center = Offset(cx, cy),
-                        style = Stroke(width = strokePx),
-                    )
-                    // Subtle corner completion badge with crisp check glyph
-                    val pipR = 4.dp.toPx()
-                    val pipCenter = Offset(cx + outerR * 0.68f, cy + outerR * 0.68f)
-                    drawCircle(color = tokens.cardBg, radius = pipR + 1.dp.toPx(), center = pipCenter)
-                    drawCircle(color = tokens.statusDone, radius = pipR, center = pipCenter)
-                    val checkPath = Path().apply {
-                        moveTo(pipCenter.x - 1.8.dp.toPx(), pipCenter.y)
-                        lineTo(pipCenter.x - 0.3.dp.toPx(), pipCenter.y + 1.5.dp.toPx())
-                        lineTo(pipCenter.x + 2.0.dp.toPx(), pipCenter.y - 1.4.dp.toPx())
+                    val settleP = reportSettleAnim.value.coerceIn(0f, 1f)
+                    if (settleP >= 0.999f) {
+                        drawCircle(
+                            color = tokens.statusDone.copy(alpha = 0.78f),
+                            radius = outerR,
+                            center = Offset(cx, cy),
+                            style = Stroke(width = strokePx),
+                        )
+                    } else {
+                        drawCircle(
+                            color = tokens.statusDone.copy(alpha = 0.18f),
+                            radius = outerR,
+                            center = Offset(cx, cy),
+                            style = Stroke(width = strokePx),
+                        )
+                        drawArc(
+                            color = tokens.statusDone.copy(alpha = 0.86f),
+                            startAngle = -90f,
+                            sweepAngle = 360f * settleP,
+                            useCenter = false,
+                            topLeft = Offset(cx - outerR, cy - outerR),
+                            size = Size(outerR * 2f, outerR * 2f),
+                            style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                        )
                     }
-                    drawPath(
-                        path = checkPath,
-                        color = colors.background,
-                        style = Stroke(
-                            width = 1.1.dp.toPx(),
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round,
-                        ),
-                    )
+                    // Subtle corner completion badge with crisp check glyph settling cleanly
+                    val pipScale = ((settleP - 0.52f) / 0.48f).coerceIn(0f, 1f)
+                    if (pipScale > 0.01f) {
+                        val pipR = 4.dp.toPx() * pipScale
+                        val pipCenter = Offset(cx + outerR * 0.68f, cy + outerR * 0.68f)
+                        drawCircle(
+                            color = tokens.cardBg.copy(alpha = pipScale),
+                            radius = pipR + 1.dp.toPx() * pipScale,
+                            center = pipCenter,
+                        )
+                        drawCircle(
+                            color = tokens.statusDone.copy(alpha = pipScale),
+                            radius = pipR,
+                            center = pipCenter,
+                        )
+                        val checkPath = Path().apply {
+                            moveTo(pipCenter.x - 1.8.dp.toPx() * pipScale, pipCenter.y)
+                            lineTo(
+                                pipCenter.x - 0.3.dp.toPx() * pipScale,
+                                pipCenter.y + 1.5.dp.toPx() * pipScale,
+                            )
+                            lineTo(
+                                pipCenter.x + 2.0.dp.toPx() * pipScale,
+                                pipCenter.y - 1.4.dp.toPx() * pipScale,
+                            )
+                        }
+                        drawPath(
+                            path = checkPath,
+                            color = colors.background.copy(alpha = pipScale),
+                            style = Stroke(
+                                width = 1.1.dp.toPx() * pipScale,
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round,
+                            ),
+                        )
+                    }
                 }
 
                 live -> {
@@ -1414,6 +1553,7 @@ private fun CollabShuttleArrow(
     lineColor: Color,
     arrowColor: Color,
     modifier: Modifier = Modifier,
+    shuttleProgress: Float = 1f,
 ) {
     Canvas(
         modifier = modifier
@@ -1421,29 +1561,40 @@ private fun CollabShuttleArrow(
             .clearAndSetSemantics {},
     ) {
         if (size.width <= 4f || size.height <= 4f) return@Canvas
+        val p = shuttleProgress.coerceIn(0f, 1f)
+        if (p <= 0.01f) return@Canvas
         val y = size.height * 0.5f
         val startX = 1.dp.toPx()
         val endX = size.width - 1.dp.toPx()
         val headW = 4.5.dp.toPx()
         val headH = 3.2.dp.toPx()
-        drawLine(
-            color = lineColor,
-            start = Offset(startX, y),
-            end = Offset((endX - headW).coerceAtLeast(startX), y),
-            strokeWidth = 1.15.dp.toPx(),
-            cap = StrokeCap.Round,
-            pathEffect = PathEffect.dashPathEffect(
-                intervals = floatArrayOf(3.dp.toPx(), 2.5.dp.toPx()),
-                phase = 0f,
-            ),
-        )
-        val arrowPath = Path().apply {
-            moveTo(endX - headW, y - headH)
-            lineTo(endX, y)
-            lineTo(endX - headW, y + headH)
-            close()
+        val maxLineEnd = (endX - headW).coerceAtLeast(startX)
+        val lineSweep = (p / 0.85f).coerceIn(0f, 1f)
+        val currentEndX = startX + (maxLineEnd - startX) * lineSweep
+        if (currentEndX > startX) {
+            drawLine(
+                color = lineColor,
+                start = Offset(startX, y),
+                end = Offset(currentEndX, y),
+                strokeWidth = 1.15.dp.toPx(),
+                cap = StrokeCap.Round,
+                pathEffect = PathEffect.dashPathEffect(
+                    intervals = floatArrayOf(3.dp.toPx(), 2.5.dp.toPx()),
+                    phase = 0f,
+                ),
+            )
         }
-        drawPath(path = arrowPath, color = arrowColor)
+        val headAlpha = ((p - 0.55f) / 0.45f).coerceIn(0f, 1f)
+        if (headAlpha > 0.01f) {
+            val headTipX = maxLineEnd + headW * headAlpha
+            val arrowPath = Path().apply {
+                moveTo(headTipX - headW, y - headH)
+                lineTo(headTipX, y)
+                lineTo(headTipX - headW, y + headH)
+                close()
+            }
+            drawPath(path = arrowPath, color = arrowColor.copy(alpha = arrowColor.alpha * headAlpha))
+        }
     }
 }
 
@@ -1558,6 +1709,21 @@ internal fun ColleagueLedgerDrawer(
 
     var rulesExpanded by remember(item.id) { mutableStateOf(false) }
     var rawExpanded by remember(item.id) { mutableStateOf(false) }
+    val shuttleAnim = remember(item.id) {
+        Animatable(if (reducedMotion) 1f else 0f)
+    }
+    LaunchedEffect(item.id, reducedMotion) {
+        if (reducedMotion) {
+            if (shuttleAnim.value != 1f) {
+                shuttleAnim.snapTo(1f)
+            }
+        } else if (shuttleAnim.value < 1f) {
+            shuttleAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = SkeinMotion.shuttleSweepSpec(reducedMotion = false),
+            )
+        }
+    }
 
     val detailFiles = remember(item.locations, item.filePaths) {
         buildActivityDetailFileLines(item)
@@ -1599,6 +1765,7 @@ internal fun ColleagueLedgerDrawer(
                     CollabShuttleArrow(
                         lineColor = stitchColor,
                         arrowColor = tone,
+                        shuttleProgress = shuttleAnim.value,
                     )
                     ColleagueMiniMonogram(monogram = monogram, tint = tone)
                     Spacer(modifier = Modifier.weight(1f))
@@ -1902,9 +2069,8 @@ internal fun ColleagueLedgerDrawer(
                         // Collapsible Ground Rules (folded by default)
                         if (rulesSections.isNotEmpty()) {
                             val ruleCount = remember(rulesSections) { countCollabRuleItems(rulesSections) }
-                            val rulesChevronDeg by animateFloatAsState(
-                                targetValue = if (rulesExpanded) 180f else 0f,
-                                animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+                            val rulesChevronDeg = SkeinMotion.rememberChevronRotation(
+                                expanded = rulesExpanded,
                                 label = "collab-rules-chevron",
                             )
                             Column(
@@ -2159,9 +2325,8 @@ internal fun ColleagueLedgerDrawer(
                     .height(0.5.dp)
                     .background(dividerColor),
             )
-            val rawChevronDeg by animateFloatAsState(
-                targetValue = if (rawExpanded) 180f else 0f,
-                animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+            val rawChevronDeg = SkeinMotion.rememberChevronRotation(
+                expanded = rawExpanded,
                 label = "collab-raw-chevron",
             )
             Row(
@@ -2346,9 +2511,8 @@ internal fun CollabFollowUpDetailPanel(
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
     var rawExpanded by remember(item.id) { mutableStateOf(false) }
-    val rawChevronDeg by animateFloatAsState(
-        targetValue = if (rawExpanded) 180f else 0f,
-        animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
+    val rawChevronDeg = SkeinMotion.rememberChevronRotation(
+        expanded = rawExpanded,
         label = "collab-followup-raw-chevron",
     )
 

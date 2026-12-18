@@ -368,30 +368,47 @@ func peerCapsulePath(r ui.Rect, inset float32) *ui.Path {
 // drawPeerRouteBridge paints the 36x12 expanded docket route bridge: muted weft
 // line, lens-shaped shuttle in kindFg, and destination chevron or broadcast fan.
 func drawPeerRouteBridge(p *ui.Painter, r ui.Rect, line, shuttle style.Color, broadcast bool) {
+	drawPeerRouteBridgeProgress(p, r, line, shuttle, broadcast, 1.0)
+}
+
+// drawPeerRouteBridgeProgress paints the 36x12 route bridge at finite settle
+// progress [0..1] for the 340ms Selvedge & Shuttle sweep.
+func drawPeerRouteBridgeProgress(p *ui.Painter, r ui.Rect, line, shuttle style.Color, broadcast bool, progress float32) {
 	if r.W < 14 || r.H < 6 {
 		return
 	}
+	progress = clamp01f(progress)
 	line = resolvePainterColor(p, line)
 	shuttle = resolvePainterColor(p, shuttle)
 	y := r.Y + r.H/2
+	start := r.X + 1
 	end := r.X + r.W - 1
-	p.Line(r.X+1, y, end-3, y, 1, line)
 
-	c := r.X + r.W*0.45
+	linePull := min(float32(1), progress*1.30)
+	lineEnd := start + (end-3-start)*linePull
+	if lineEnd > start {
+		p.Line(start, y, lineEnd, y, 1, line)
+	}
+
+	cStart := r.X + 5
+	cRest := r.X + r.W*0.45
+	c := cStart + (cRest-cStart)*progress
+	halfLen := 3.5 + 1.5*progress
 	var lens ui.Path
-	lens.MoveTo(c-5, y).QuadTo(c, y-3, c+5, y).QuadTo(c, y+3, c-5, y).Close()
-	p.FillPath(&lens, shuttle)
+	lens.MoveTo(c-halfLen, y).QuadTo(c, y-3, c+halfLen, y).QuadTo(c, y+3, c-halfLen, y).Close()
+	p.FillPath(&lens, shuttle.Alpha(0.65+0.35*progress))
 
+	destAlpha := 0.35 + 0.65*progress
 	if broadcast { // fan out to "all threads"
 		var fan ui.Path
 		fan.MoveTo(end-7, y).LineTo(end, y-4)
 		fan.MoveTo(end-7, y).LineTo(end, y)
 		fan.MoveTo(end-7, y).LineTo(end, y+4)
-		p.StrokePath(&fan, 1, line)
+		p.StrokePath(&fan, 1, line.Alpha(destAlpha))
 	} else {
 		var ch ui.Path
 		ch.MoveTo(end-4, y-2.5).LineTo(end-0.5, y).LineTo(end-4, y+2.5)
-		p.StrokePath(&ch, 1, line)
+		p.StrokePath(&ch, 1, line.Alpha(destAlpha))
 	}
 }
 

@@ -94,6 +94,33 @@ type GeneratedToastMetrics struct {
 	DurationDangerMs  int
 }
 
+// GeneratedMotionMetrics holds single-source taut-loom animation timings, curves, and critical springs from design/tokens.json.
+type GeneratedMotionMetrics struct {
+	MicroMs              int
+	FastMs               int
+	ContentMs            int
+	ModalMs              int
+	ExitFastMs           int
+	ExitModalMs          int
+	RouteEnterMs         int
+	RouteExitMs          int
+	TabEnterMs           int
+	TabExitMs            int
+	ToastEnterMs         int
+	ToastExitMs          int
+	ShuttleSweepMs       int
+	StaggerStepMs        int
+	StaggerMaxItems      int
+	EaseOutQuart         [4]float32
+	EaseOutQuint         [4]float32
+	EaseOutExpo          [4]float32
+	SpringBounce         float32
+	SpringDampingTaut    float32
+	SpringStiffnessCrisp float32
+	SpringStiffnessLead  float32
+	SpringStiffnessTrail float32
+}
+
 // GeneratedTokenMetrics aggregates all non-color design tokens from design/tokens.json.
 type GeneratedTokenMetrics struct {
 	Spacing    GeneratedSpacingMetrics
@@ -104,6 +131,7 @@ type GeneratedTokenMetrics struct {
 	Buttons    GeneratedButtonMetrics
 	Typography GeneratedTypographyMetrics
 	Toast      GeneratedToastMetrics
+	Motion     GeneratedMotionMetrics
 }
 
 // GeneratedThemePalette holds the canonical 30 hex color tokens for one built-in theme.
@@ -226,6 +254,31 @@ var generatedTokenMetrics = GeneratedTokenMetrics{
 		DurationSuccessMs: 4000,
 		DurationWarningMs: 7000,
 		DurationDangerMs:  0,
+	},
+	Motion: GeneratedMotionMetrics{
+		MicroMs:              110,
+		FastMs:               150,
+		ContentMs:            140,
+		ModalMs:              180,
+		ExitFastMs:           100,
+		ExitModalMs:          125,
+		RouteEnterMs:         200,
+		RouteExitMs:          145,
+		TabEnterMs:           160,
+		TabExitMs:            115,
+		ToastEnterMs:         190,
+		ToastExitMs:          135,
+		ShuttleSweepMs:       340,
+		StaggerStepMs:        24,
+		StaggerMaxItems:      8,
+		EaseOutQuart:         [4]float32{0.25, 1, 0.5, 1},
+		EaseOutQuint:         [4]float32{0.22, 1, 0.36, 1},
+		EaseOutExpo:          [4]float32{0.16, 1, 0.3, 1},
+		SpringBounce:         0,
+		SpringDampingTaut:    0.98,
+		SpringStiffnessCrisp: 760,
+		SpringStiffnessLead:  920,
+		SpringStiffnessTrail: 560,
 	},
 }
 

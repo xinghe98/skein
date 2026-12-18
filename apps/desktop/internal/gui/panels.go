@@ -204,6 +204,8 @@ func (app *App) rightPanelTabsForActiveWorkspace() []int {
 	return []int{rightTabDiff, rightTabFiles, rightTabPlan, rightTabArtifacts, rightTabOutline}
 }
 
+type rightTabMatchKey struct{}
+
 func (app *App) renderTabButton(idx int, labelFn func() string) {
 	selectedFn := func() bool {
 		app.diffRev.Get()
@@ -212,22 +214,66 @@ func (app *App) renderTabButton(idx int, labelFn func() string) {
 		app.shellRev.Get()
 		return app.rightTab == idx
 	}
-	btn := ui.Button(labelFn).Key(fmt.Sprintf("right-tab-%d", idx)).
+	btn := ui.ButtonBase().Key(fmt.Sprintf("right-tab-%d", idx)).
 		Role(ui.RoleTab).
 		Checked(selectedFn).
+		Label(labelFn).
 		KeepFocus().
 		Style(
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.NoShrink(true),
 			s.Padding(4, 7),
-			s.FontSize(12),
-			s.SingleLine(true),
+			s.Radius(RadiusMD),
+			s.BorderWidth(1),
+			s.Cursor(s.CursorPointer),
+			s.Background(s.Palette.Surface),
+			s.BorderColor(s.Palette.Border),
+			s.Hover(s.Background(s.Palette.SurfaceHover)),
+			s.Pressed(s.Background(s.Palette.SurfacePressed)),
+			s.When(selectedFn,
+				s.Background(s.Palette.SurfaceHover),
+				s.BorderColor(s.Palette.Accent.Alpha(0.35)),
+				s.ZIndex(1),
+			),
 			transitionInteractiveColors().attr(),
-			s.Dynamic(func() s.Attr {
-				if selectedFn() {
-					return s.Of(s.Background(s.Palette.SurfaceHover), s.BorderWidth(1), s.BorderColor(s.Palette.Accent))
-				}
-				return s.Hover(s.Background(s.Palette.SurfaceHover))
-			}),
 		)
+	btn.Children(func() {
+		ui.Show(selectedFn, func() {
+			ui.Box().Key(fmt.Sprintf("right-tab-ind-%d", idx)).
+				AccessHidden(true).
+				Style(
+					s.Position(s.Absolute),
+					s.Top(-1),
+					s.Right(-1),
+					s.Bottom(-1),
+					s.Left(-1),
+					s.ZIndex(-1),
+					s.Radius(RadiusMD),
+					s.BorderWidth(1),
+					s.BorderColor(s.Palette.Accent),
+					transitionMatchIndicator(rightTabMatchKey{}).attr(),
+				).
+				Children(func() {
+					ui.Box().AccessHidden(true).Style(
+						s.Position(s.Absolute),
+						s.Left(SpaceTight),
+						s.Right(SpaceTight),
+						s.Bottom(0),
+						s.Height(2),
+						s.Radius(1),
+						s.Background(s.Palette.Accent),
+					)
+				})
+		})
+		ui.Text(labelFn).Style(
+			s.FontSize(12),
+			s.FontWeight(s.Medium),
+			s.SingleLine(true),
+			s.TextColor(s.Palette.TextMuted),
+			s.When(selectedFn, s.TextColor(s.Palette.Text)),
+		)
+	})
 	btn.OnClick(func() {
 		if app.rightTab == rightTabPlan && idx != rightTabPlan {
 			app.planInputWasFocused = false
@@ -1457,6 +1503,7 @@ func (app *App) renderPlanTab() {
 								s.Radius(RadiusLG),
 								s.BorderWidth(1),
 								s.Align(s.Center),
+								transitionDisclosureBody().attr(),
 								s.Dynamic(func() s.Attr {
 									app.themeRev.Get()
 									spec := app.currentTheme()

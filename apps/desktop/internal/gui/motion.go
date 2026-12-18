@@ -7,39 +7,80 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Motion timing tokens for skein's MyGo Native UI transitions.
-//
-// Design principles:
-//   - Restrained, tactile desktop timing (100ms–180ms), never sluggish or bouncy.
+// Motion timing and easing tokens for skein's MyGo Native UI transitions,
+// derived single-source from design/tokens.json (generatedTokenMetrics.Motion)
+// under the "张力织机·精密克制" (Taut Loom / Precision Restraint) aesthetic:
+//   - Crisp exponential deceleration (EaseOutQuart / Quint / Expo), zero bounce.
+//   - Interactive surfaces avoid Collapse: true so hit-testing and 920×580
+//     layout bounds stay immediately responsive from frame 0; collapsible
+//     disclosures use Collapse + Opacity so height unrolls cleanly and
+//     automatically snaps under OS ReduceMotion.
 //   - Every transition respects OS Preferences.ReduceMotion natively (spatial
 //     motion disables while color and opacity fades remain smooth).
-//   - Interactive surfaces avoid Collapse: true so hit-testing and 920×580
-//     layout bounds stay immediately responsive from frame 0.
-const (
-	MotionDurationMicro     = 120 * time.Millisecond
-	MotionDurationFast      = 150 * time.Millisecond
-	MotionDurationModal     = 180 * time.Millisecond
-	MotionDurationExitFast  = 100 * time.Millisecond
-	MotionDurationExitModal = 120 * time.Millisecond
-	MotionDurationContent   = 140 * time.Millisecond
+var (
+	MotionDurationMicro        = motionMs(generatedTokenMetrics.Motion.MicroMs)
+	MotionDurationFast         = motionMs(generatedTokenMetrics.Motion.FastMs)
+	MotionDurationContent      = motionMs(generatedTokenMetrics.Motion.ContentMs)
+	MotionDurationModal        = motionMs(generatedTokenMetrics.Motion.ModalMs)
+	MotionDurationExitFast     = motionMs(generatedTokenMetrics.Motion.ExitFastMs)
+	MotionDurationExitModal    = motionMs(generatedTokenMetrics.Motion.ExitModalMs)
+	MotionDurationRouteEnter   = motionMs(generatedTokenMetrics.Motion.RouteEnterMs)
+	MotionDurationRouteExit    = motionMs(generatedTokenMetrics.Motion.RouteExitMs)
+	MotionDurationTabEnter     = motionMs(generatedTokenMetrics.Motion.TabEnterMs)
+	MotionDurationTabExit      = motionMs(generatedTokenMetrics.Motion.TabExitMs)
+	MotionDurationToastEnter   = motionMs(generatedTokenMetrics.Motion.ToastEnterMs)
+	MotionDurationToastExit    = motionMs(generatedTokenMetrics.Motion.ToastExitMs)
+	MotionDurationShuttleSweep = motionMs(generatedTokenMetrics.Motion.ShuttleSweepMs)
+	MotionStaggerStep          = motionMs(generatedTokenMetrics.Motion.StaggerStepMs)
+	MotionStaggerMaxItems      = generatedTokenMetrics.Motion.StaggerMaxItems
+
+	easeOutQuartFn = cubicBezierFromToken(generatedTokenMetrics.Motion.EaseOutQuart)
+	easeOutQuintFn = cubicBezierFromToken(generatedTokenMetrics.Motion.EaseOutQuint)
+	easeOutExpoFn  = cubicBezierFromToken(generatedTokenMetrics.Motion.EaseOutExpo)
 )
 
-// motionTransition is the 1.0 form of the old ElementTransition: an
-// ui.Animate plus optional enter and exit poses. Attach it with attr().
+func motionMs(ms int) time.Duration {
+	if ms <= 0 {
+		return 0
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+func cubicBezierFromToken(pts [4]float32) ui.Easing {
+	return ui.CubicBezier(pts[0], pts[1], pts[2], pts[3])
+}
+
+func motionEaseOutQuart() ui.Easing { return easeOutQuartFn }
+func motionEaseOutQuint() ui.Easing { return easeOutQuintFn }
+func motionEaseOutExpo() ui.Easing  { return easeOutExpoFn }
+
+// surfaceTokens returns the current theme's semantic SurfaceTokens.
+func (app *App) surfaceTokens() SurfaceTokens {
+	return app.currentTheme().Tokens
+}
+
+// motionTransition is the 1.0 form of an ui.Transition plus optional enter and
+// exit poses. Attach it with attr().
 type motionTransition struct {
-	Colors, Opacity, Pose, Flip bool
-	Animation                   ui.Animation
-	ExitDuration                time.Duration
-	ExitEase                    ui.Easing
-	Enter, Exit                 []s.Attr
+	Colors, Opacity, Radius, Pose, ClipInset, Position, Flip, ScaleContent bool
+	Match                                                                  any
+	Animation                                                              ui.Animation
+	ExitDuration                                                           time.Duration
+	ExitEase                                                               ui.Easing
+	Enter, Exit                                                            []s.Attr
 }
 
 func (m motionTransition) attr() s.Attr {
 	attrs := []s.Attr{ui.Animate(&ui.Transition{
 		Colors:       m.Colors,
 		Opacity:      m.Opacity,
+		Radius:       m.Radius,
 		Pose:         m.Pose,
+		ClipInset:    m.ClipInset,
+		Position:     m.Position,
 		Flip:         m.Flip,
+		ScaleContent: m.ScaleContent,
+		Match:        m.Match,
 		Animation:    m.Animation,
 		ExitDuration: m.ExitDuration,
 		ExitEase:     m.ExitEase,
@@ -71,7 +112,21 @@ func transitionInteractiveColors() motionTransition {
 		Colors: true,
 		Animation: ui.Animation{
 			Duration: MotionDurationMicro,
-			Ease:     ui.EaseOut,
+			Ease:     motionEaseOutQuart(),
+			Oklab:    true,
+		},
+	}
+}
+
+// transitionInteractiveColorsOpacity smoothly interpolates both Oklab colors
+// and hover-revealed control opacity (e.g. quiet toast dismiss buttons).
+func transitionInteractiveColorsOpacity() motionTransition {
+	return motionTransition{
+		Colors:  true,
+		Opacity: true,
+		Animation: ui.Animation{
+			Duration: MotionDurationMicro,
+			Ease:     motionEaseOutQuart(),
 			Oklab:    true,
 		},
 	}
@@ -84,22 +139,22 @@ func transitionOpacityFast() motionTransition {
 		Opacity: true,
 		Animation: ui.Animation{
 			Duration: MotionDurationMicro,
-			Ease:     ui.EaseOut,
+			Ease:     motionEaseOutQuart(),
 		},
 	}
 }
 
 // transitionCardInteractive smoothly interpolates card background/border colors
 // in Oklab space alongside paint-only GPU pose transforms (such as tactile press
-// scale detents). MyGo automatically disables spatial pose under OS ReduceMotion
-// while keeping Oklab color fades intact.
+// scale detents and disclosure chevron rotation). MyGo automatically disables
+// spatial pose under OS ReduceMotion while keeping Oklab color fades intact.
 func transitionCardInteractive() motionTransition {
 	return motionTransition{
 		Colors: true,
 		Pose:   true,
 		Animation: ui.Animation{
 			Duration: MotionDurationMicro,
-			Ease:     ui.EaseOut,
+			Ease:     motionEaseOutQuart(),
 			Oklab:    true,
 		},
 	}
@@ -111,9 +166,9 @@ func transitionModalBackdrop() motionTransition {
 	return motionTransition{
 		Colors:       true,
 		Opacity:      true,
-		Animation:    ui.Animation{Duration: MotionDurationModal, Ease: ui.EaseOut},
+		Animation:    ui.Animation{Duration: MotionDurationModal, Ease: motionEaseOutQuint(), Oklab: true},
 		ExitDuration: MotionDurationExitModal,
-		ExitEase:     ui.EaseIn,
+		ExitEase:     motionEaseOutQuart(),
 		Enter:        fadePose(0, 0),
 		Exit:         fadePose(0, 0),
 	}
@@ -134,7 +189,7 @@ func motionModalSpring() ui.Animation {
 	return ui.Animation{
 		Spring: ui.SpringOptions{
 			Duration: MotionDurationModal,
-			Bounce:   0,
+			Bounce:   float64(generatedTokenMetrics.Motion.SpringBounce),
 		},
 	}
 }
@@ -214,7 +269,7 @@ func animatePanelSlideEnter(enabled bool, el ui.Element, dx, dy float32) ui.Elem
 	}
 	return animateEnterPose(el, s.Transform{X: dx, Y: dy}, ui.Animation{
 		Duration: MotionDurationFast,
-		Ease:     ui.EaseOut,
+		Ease:     motionEaseOutQuint(),
 	})
 }
 
@@ -226,11 +281,11 @@ func transitionPopover() motionTransition {
 		Opacity:      true,
 		Pose:         true,
 		Flip:         true,
-		Animation:    ui.Animation{Duration: MotionDurationFast, Ease: ui.EaseOut},
+		Animation:    ui.Animation{Duration: MotionDurationFast, Ease: motionEaseOutQuint(), Oklab: true},
 		ExitDuration: MotionDurationExitFast,
-		ExitEase:     ui.EaseIn,
-		Enter:        fadePose(-6, 0.98),
-		Exit:         fadePose(-4, 0.98),
+		ExitEase:     motionEaseOutQuart(),
+		Enter:        fadePose(-5, 0.985),
+		Exit:         fadePose(-3, 0.985),
 	}
 }
 
@@ -241,11 +296,11 @@ func transitionToast() motionTransition {
 		Colors:       true,
 		Opacity:      true,
 		Pose:         true,
-		Animation:    ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut},
-		ExitDuration: MotionDurationExitModal,
-		ExitEase:     ui.EaseIn,
-		Enter:        fadePose(-12, 0),
-		Exit:         fadePose(0, 0.96),
+		Animation:    ui.Animation{Duration: MotionDurationToastEnter, Ease: motionEaseOutExpo(), Oklab: true},
+		ExitDuration: MotionDurationToastExit,
+		ExitEase:     motionEaseOutQuart(),
+		Enter:        fadePose(-8, 0.985),
+		Exit:         fadePose(-4, 0.97),
 	}
 }
 
@@ -256,11 +311,11 @@ func transitionOverlayBar() motionTransition {
 		Colors:       true,
 		Opacity:      true,
 		Pose:         true,
-		Animation:    ui.Animation{Duration: MotionDurationFast, Ease: ui.EaseOut},
+		Animation:    ui.Animation{Duration: MotionDurationFast, Ease: motionEaseOutQuint(), Oklab: true},
 		ExitDuration: MotionDurationExitFast,
-		ExitEase:     ui.EaseIn,
-		Enter:        fadePose(6, 0),
-		Exit:         fadePose(4, 0),
+		ExitEase:     motionEaseOutQuart(),
+		Enter:        fadePose(5, 0),
+		Exit:         fadePose(3, 0),
 	}
 }
 
@@ -271,11 +326,11 @@ func transitionInlineBanner() motionTransition {
 		Colors:       true,
 		Opacity:      true,
 		Pose:         true,
-		Animation:    ui.Animation{Duration: MotionDurationFast, Ease: ui.EaseOut},
+		Animation:    ui.Animation{Duration: MotionDurationFast, Ease: motionEaseOutQuint(), Oklab: true},
 		ExitDuration: MotionDurationExitFast,
-		ExitEase:     ui.EaseIn,
+		ExitEase:     motionEaseOutQuart(),
 		Enter:        fadePose(-4, 0),
-		Exit:         fadePose(-4, 0),
+		Exit:         fadePose(-3, 0),
 	}
 }
 
@@ -287,26 +342,30 @@ func transitionInlineTray() motionTransition {
 		Colors:       true,
 		Opacity:      true,
 		Pose:         true,
-		Animation:    ui.Animation{Duration: MotionDurationFast, Ease: ui.EaseOut},
+		Animation:    ui.Animation{Duration: MotionDurationFast, Ease: motionEaseOutQuint(), Oklab: true},
 		ExitDuration: MotionDurationExitFast,
-		ExitEase:     ui.EaseIn,
-		Enter:        fadePose(5, 0),
-		Exit:         fadePose(4, 0),
+		ExitEase:     motionEaseOutQuart(),
+		Enter:        fadePose(4, 0),
+		Exit:         fadePose(3, 0),
 	}
 }
 
 // transitionDisclosureBody animates collapsible inline bodies (thought folds,
-// tool/worklog lists, expanded plan steps, and project thread lists).
+// tool/worklog lists, expanded plan steps, ledger drawers, and project lists)
+// with smooth height/clip collapse + opacity reveal. Under OS ReduceMotion,
+// MyGo automatically disables Collapse and spatial Y travel while preserving
+// clean opacity fades and immediate layout bounds.
 func transitionDisclosureBody() motionTransition {
 	return motionTransition{
 		Colors:       true,
 		Opacity:      true,
 		Pose:         true,
-		Animation:    ui.Animation{Duration: MotionDurationFast, Ease: ui.EaseOut},
-		ExitDuration: MotionDurationExitFast,
-		ExitEase:     ui.EaseIn,
-		Enter:        fadePose(-4, 0),
-		Exit:         fadePose(-3, 0),
+		ClipInset:    true,
+		Animation:    ui.Animation{Duration: MotionDurationTabEnter, Ease: motionEaseOutQuint(), Oklab: true},
+		ExitDuration: MotionDurationTabExit,
+		ExitEase:     motionEaseOutQuart(),
+		Enter:        []s.Attr{s.Collapse(true), s.Opacity(0), s.Y(-2)},
+		Exit:         []s.Attr{s.Collapse(true), s.Opacity(0), s.Y(-2)},
 	}
 }
 
@@ -317,10 +376,10 @@ func transitionViewCrossfade() motionTransition {
 		Colors:       true,
 		Opacity:      true,
 		Pose:         true,
-		Animation:    ui.Animation{Duration: MotionDurationFast, Ease: ui.EaseOut},
-		ExitDuration: MotionDurationExitFast,
-		ExitEase:     ui.EaseIn,
-		Enter:        fadePose(4, 0),
+		Animation:    ui.Animation{Duration: MotionDurationTabEnter, Ease: motionEaseOutQuint(), Oklab: true},
+		ExitDuration: MotionDurationTabExit,
+		ExitEase:     motionEaseOutQuart(),
+		Enter:        fadePose(3, 0),
 		Exit:         fadePose(0, 0),
 	}
 }
@@ -331,11 +390,109 @@ func transitionShellFade() motionTransition {
 	return motionTransition{
 		Colors:       true,
 		Opacity:      true,
-		Animation:    ui.Animation{Duration: MotionDurationFast, Ease: ui.EaseOut},
-		ExitDuration: MotionDurationExitFast,
-		ExitEase:     ui.EaseIn,
+		Animation:    ui.Animation{Duration: MotionDurationRouteEnter, Ease: motionEaseOutQuint(), Oklab: true},
+		ExitDuration: MotionDurationRouteExit,
+		ExitEase:     motionEaseOutQuart(),
 		Enter:        fadePose(0, 0),
 		Exit:         fadePose(0, 0),
+	}
+}
+
+// transitionMatchIndicator animates a sliding Match indicator highlight or rail
+// across segmented controls, tab strips, and navigation lists. MyGo skips
+// Match spatial travel automatically under OS ReduceMotion.
+func transitionMatchIndicator(matchKey any) motionTransition {
+	return motionTransition{
+		Colors:   true,
+		Opacity:  true,
+		Radius:   true,
+		Position: true,
+		Match:    matchKey,
+		Animation: ui.Animation{
+			Duration: MotionDurationTabEnter,
+			Ease:     motionEaseOutQuint(),
+			Oklab:    true,
+		},
+	}
+}
+
+// transitionSidebarRow animates sidebar thread rows smoothly when reordering
+// within or transitioning across Attention / Projects / Recent groups, while
+// preserving interactive Oklab color & press scale detents.
+func transitionSidebarRow() motionTransition {
+	return motionTransition{
+		Colors:       true,
+		Opacity:      true,
+		Pose:         true,
+		Position:     true,
+		Animation:    ui.Animation{Duration: MotionDurationFast, Ease: motionEaseOutQuint(), Oklab: true},
+		ExitDuration: MotionDurationExitFast,
+		ExitEase:     motionEaseOutQuart(),
+		Enter:        fadePose(-3, 0),
+		Exit:         fadePose(0, 0),
+	}
+}
+
+// transitionTimelineEntry animates newly appended timeline messages and thread
+// switches with a subtle fade and Y settle. ui.List automatically suppresses
+// Enter on rows scrolled into view, and omitting Exit prevents stale ghosts on
+// thread switch.
+func transitionTimelineEntry() motionTransition {
+	return motionTransition{
+		Colors:    true,
+		Opacity:   true,
+		Pose:      true,
+		Animation: ui.Animation{Duration: MotionDurationFast, Ease: motionEaseOutQuint(), Oklab: true},
+		Enter:     fadePose(4, 0),
+	}
+}
+
+// transitionComposerActionPrimary morphs the primary composer CTA cleanly
+// between Send <-> Stop <-> Steer <-> Queue using Match geometry + ScaleContent.
+func transitionComposerActionPrimary(matchKey any) motionTransition {
+	return motionTransition{
+		Colors:       true,
+		Opacity:      true,
+		Radius:       true,
+		Pose:         true,
+		Position:     true,
+		ScaleContent: true,
+		Match:        matchKey,
+		Animation: ui.Animation{
+			Duration: MotionDurationTabEnter,
+			Ease:     motionEaseOutQuint(),
+			Oklab:    true,
+		},
+	}
+}
+
+// transitionComposerActionSecondary animates secondary composer actions
+// (auxiliary Stop circle / Queue pill) entering or leaving beside the primary CTA.
+func transitionComposerActionSecondary() motionTransition {
+	return motionTransition{
+		Colors:       true,
+		Opacity:      true,
+		Pose:         true,
+		Animation:    ui.Animation{Duration: MotionDurationFast, Ease: motionEaseOutQuint(), Oklab: true},
+		ExitDuration: MotionDurationExitFast,
+		ExitEase:     motionEaseOutQuart(),
+		Enter:        fadePose(0, 0.92),
+		Exit:         fadePose(0, 0.92),
+	}
+}
+
+// transitionComposerGlyph crossfades the inner icon/glyph inside the primary
+// composer action circle (Send arrow <-> Stop square).
+func transitionComposerGlyph() motionTransition {
+	return motionTransition{
+		Colors:       true,
+		Opacity:      true,
+		Pose:         true,
+		Animation:    ui.Animation{Duration: MotionDurationMicro, Ease: motionEaseOutQuart(), Oklab: true},
+		ExitDuration: MotionDurationExitFast,
+		ExitEase:     motionEaseOutQuart(),
+		Enter:        fadePose(0, 0.85),
+		Exit:         fadePose(0, 0.85),
 	}
 }
 
@@ -345,7 +502,7 @@ func contentTransitionText() ui.ContentTransition {
 	return ui.ContentTransition{
 		Animation: ui.Animation{
 			Duration: MotionDurationContent,
-			Ease:     ui.EaseOut,
+			Ease:     motionEaseOutQuint(),
 		},
 	}
 }
@@ -357,7 +514,120 @@ func contentTransitionNumeric() ui.ContentTransition {
 		Numeric: true,
 		Animation: ui.Animation{
 			Duration: MotionDurationContent,
-			Ease:     ui.EaseOut,
+			Ease:     motionEaseOutQuint(),
 		},
 	}
+}
+
+// renderDisclosureChevron paints a crisp vector disclosure chevron that rotates
+// cleanly from 0° (collapsed) to 90° (expanded) under normal motion and snaps
+// immediately under OS ReduceMotion.
+func (app *App) renderDisclosureChevron(expandedFn func() bool) ui.Element {
+	box := ui.Box().
+		AccessHidden(true).
+		Style(
+			s.Width(12),
+			s.Height(12),
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			transitionCardInteractive().attr(),
+			s.When(expandedFn, s.Rotate(90)),
+		)
+	col := s.Palette.TextMuted
+	strokeW := GlyphStrokeDark
+	ui.Effect(func() {
+		app.themeRev.Get()
+		spec := app.currentTheme()
+		nextCol := s.Palette.TextMuted
+		if spec.UI != nil && spec.UI.TextMuted.IsSet() {
+			nextCol = spec.UI.TextMuted
+		}
+		nextStroke := GlyphStrokeWeight(spec.Dark)
+		if nextCol != col || nextStroke != strokeW {
+			col = nextCol
+			strokeW = nextStroke
+			box.Repaint()
+		}
+	})
+	box.Draw(func(p *ui.Painter, r ui.Rect) {
+		drawDisclosureChevron(p, r, col, strokeW)
+	})
+	return box
+}
+
+func drawDisclosureChevron(p *ui.Painter, r ui.Rect, col s.Color, strokeW float32) {
+	if r.W < 4 || r.H < 4 {
+		return
+	}
+	col = resolvePainterColor(p, col)
+	cx := r.X + r.W*0.5
+	cy := r.Y + r.H*0.5
+	var path ui.Path
+	path.MoveTo(cx-1.8, cy-3.2).LineTo(cx+1.8, cy).LineTo(cx-1.8, cy+3.2)
+	p.StrokePath(&path, max(float32(1.0), strokeW*0.95), col)
+}
+
+// shuttleSweepAnimation returns the restrained 340ms exponential-out
+// animation for Selvedge & Shuttle vector micro-motion settles.
+func shuttleSweepAnimation() ui.Animation {
+	return ui.Animation{
+		Duration: MotionDurationShuttleSweep,
+		Ease:     motionEaseOutExpo(),
+	}
+}
+
+// bindShuttleMountSweep runs a finite 0->1 shuttle sweep when an element mounts
+// (e.g., Collaboration Ledger handoff bridge or Peer Route bridge), settling idle
+// after MotionDurationShuttleSweep (340ms) and jumping immediately to 1 under OS
+// ReduceMotion, Instant, or disabled motion.
+func (app *App) bindShuttleMountSweep(c *ui.Context, el ui.Element, progressOut *float32) {
+	if c == nil || !app.motionEnabled || c.Instant() || c.Preferences().ReduceMotion {
+		*progressOut = 1
+		return
+	}
+	anim := ui.NewAnimated(0, shuttleSweepAnimation())
+	*progressOut = 0
+	ui.Effect(func() {
+		v := anim.Get()
+		if v != *progressOut {
+			*progressOut = v
+			el.Repaint()
+		}
+	})
+	alive := true
+	ui.OnCleanup(func() { alive = false })
+	c.Post(func() {
+		if alive {
+			anim.Set(1)
+		}
+	})
+}
+
+// bindShuttleTransitionSweep runs a single finite 0->1 shuttle settle sweep
+// whenever activeFn transitions from active (true) to settled (false). Already-
+// settled historical items start at 1.0 with zero animation spin.
+func (app *App) bindShuttleTransitionSweep(c *ui.Context, el ui.Element, activeFn func() bool, progressOut *float32) {
+	*progressOut = 1
+	if c == nil || !app.motionEnabled || c.Instant() {
+		return
+	}
+	anim := ui.NewAnimated(1, shuttleSweepAnimation())
+	ui.Effect(func() {
+		v := anim.Get()
+		if v != *progressOut {
+			*progressOut = v
+			el.Repaint()
+		}
+	})
+	ui.Watch(activeFn, func(curActive, prevActive bool) {
+		if prevActive && !curActive {
+			if c.Preferences().ReduceMotion || c.Instant() || !app.motionEnabled {
+				anim.Jump(1)
+				return
+			}
+			anim.Jump(0)
+			anim.Set(1)
+		}
+	})
 }

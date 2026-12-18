@@ -28,7 +28,7 @@ const (
 	settingsPageUsage      = "usage"
 	settingsPageAbout      = "about"
 
-	desktopAppVersion = "0.1.10"
+	desktopAppVersion = "0.1.11"
 )
 
 type segmentedOption struct {
@@ -296,6 +296,12 @@ func renderSettingsRow(key, title, desc string, control func()) {
 		})
 }
 
+type segmentedMatchKey struct {
+	group string
+}
+
+type settingsNavMatchKey struct{}
+
 func renderSegmentedControl(keyPrefix string, options []segmentedOption, selectedFn func() string, onSelect func(string)) {
 	ui.Row().Key("seg-"+keyPrefix).
 		Role(ui.RoleRadioGroup).
@@ -306,22 +312,66 @@ func renderSegmentedControl(keyPrefix string, options []segmentedOption, selecte
 				isActive := func() bool {
 					return selectedFn() == opt.ID
 				}
-				btn := ui.Button(opt.Label).Key("seg-" + keyPrefix + "-" + opt.ID).
+				btn := ui.ButtonBase().Key("seg-" + keyPrefix + "-" + opt.ID).
 					Role(ui.RoleRadio).
 					Checked(isActive).
+					Label(opt.Label).
 					KeepFocus().
 					Style(
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.NoShrink(true),
 						s.Padding(4, 10),
+						s.Radius(RadiusMD),
+						s.BorderWidth(1),
+						s.Cursor(s.CursorPointer),
+						s.Background(s.Palette.Surface),
+						s.BorderColor(s.Palette.Border),
 						s.Hover(s.Background(s.Palette.SurfaceHover)),
 						s.Pressed(s.Background(s.Palette.SurfacePressed)),
 						s.When(isActive,
 							s.Background(s.Palette.SurfaceHover),
-							s.BorderWidth(1),
-							s.BorderColor(s.Palette.Accent),
+							s.BorderColor(s.Palette.Accent.Alpha(0.35)),
 							s.TextColor(s.Palette.Text),
+							s.ZIndex(1),
 						),
 						transitionInteractiveColors().attr(),
 					)
+				btn.Children(func() {
+					ui.Show(isActive, func() {
+						ui.Box().Key("seg-ind-" + keyPrefix + "-" + opt.ID).
+							AccessHidden(true).
+							Style(
+								s.Position(s.Absolute),
+								s.Top(-1),
+								s.Right(-1),
+								s.Bottom(-1),
+								s.Left(-1),
+								s.ZIndex(-1),
+								s.Radius(RadiusMD),
+								s.BorderWidth(1),
+								s.BorderColor(s.Palette.Accent),
+								transitionMatchIndicator(segmentedMatchKey{group: keyPrefix}).attr(),
+							).
+							Children(func() {
+								ui.Box().AccessHidden(true).Style(
+									s.Position(s.Absolute),
+									s.Left(Space2),
+									s.Right(Space2),
+									s.Bottom(0),
+									s.Height(2),
+									s.Radius(1),
+									s.Background(s.Palette.Accent),
+								)
+							})
+					})
+					ui.Text(opt.Label).Style(
+						s.SingleLine(true),
+						s.FontWeight(s.Medium),
+						s.TextColor(s.Palette.TextMuted),
+						s.When(isActive, s.TextColor(s.Palette.Text)),
+					)
+				})
 				btn.OnClick(func() {
 					if !ui.Untrack(isActive) {
 						onSelect(opt.ID)
@@ -666,6 +716,20 @@ func (app *App) renderSettingsNavGroup(headingFn func() string, items []settings
 				app.selectSettingsPage(it.id)
 			})
 			row.Children(func() {
+				ui.Show(isActive, func() {
+					ui.Box().Key("settings-nav-ind-"+it.id).
+						AccessHidden(true).
+						Style(
+							s.Position(s.Absolute),
+							s.Left(2),
+							s.Top(6),
+							s.Bottom(6),
+							s.Width(2.5),
+							s.Radius(1.25),
+							s.Background(s.Palette.Accent),
+							transitionMatchIndicator(settingsNavMatchKey{}).attr(),
+						)
+				})
 				if it.svgIcon != nil {
 					ui.Icon(it.svgIcon).Style(
 						s.Width(13),
