@@ -158,6 +158,7 @@ private actor LiveActivityCoordinator {
     private var lastSyncedState: SkeinAgentActivityAttributes.ContentState?
     private var pushToStartTask: Task<Void, Never>?
     private var activityPushTokenTask: Task<Void, Never>?
+    private var activityStateTask: Task<Void, Never>?
     private var observedActivityId: String?
     private var latestActivityTokenHex: String?
     private var latestStartTokenHex: String?
@@ -181,6 +182,7 @@ private actor LiveActivityCoordinator {
     deinit {
         pushToStartTask?.cancel()
         activityPushTokenTask?.cancel()
+        activityStateTask?.cancel()
     }
 
     func setPushTokenSink(_ sinkBox: UncheckedPushTokenSinkBox?) {
@@ -290,6 +292,7 @@ private actor LiveActivityCoordinator {
     func endAll() async {
         stopActivityPushTokenObserver()
         lastSyncedState = nil
+        clearActivityTokenIfNeeded()
         let activities = Activity<SkeinAgentActivityAttributes>.activities
         for activity in activities {
             await activity.end(nil, dismissalPolicy: .immediate)
@@ -299,6 +302,7 @@ private actor LiveActivityCoordinator {
     func endWithTerminal(payload: SkeinLiveActivityPayload) async {
         stopActivityPushTokenObserver()
         lastSyncedState = nil
+        clearActivityTokenIfNeeded()
 
         let activities = Activity<SkeinAgentActivityAttributes>.activities
         guard let primary = activities.first else {
@@ -315,11 +319,14 @@ private actor LiveActivityCoordinator {
     }
 
     private func observePushTokenUpdates(for activity: Activity<SkeinAgentActivityAttributes>) {
-        if observedActivityId == activity.id, activityPushTokenTask != nil {
+        if observedActivityId == activity.id,
+           activityPushTokenTask != nil,
+           activityStateTask != nil {
             return
         }
         stopActivityPushTokenObserver()
-        observedActivityId = activity.id
+        let activityId = activity.id
+        observedActivityId = activityId
 
         if let existingToken = activity.pushToken {
             let hex = hexEncodeDeviceToken(existingToken)
@@ -339,28 +346,63 @@ private actor LiveActivityCoordinator {
                 }
             }
         }
+        activityStateTask = Task { [weak self] in
+            for await state in box.activity.activityStateUpdates {
+                if Task.isCancelled { return }
+                guard let self else { return }
+                if state == .ended || state == .dismissed {
+                    await self.handleActivityTerminated(activityId: activityId)
+                    return
+                }
+            }
+        }
+    }
+
+    private func handleActivityTerminated(activityId: String) {
+        guard observedActivityId == activityId else {
+            return
+        }
+        stopActivityPushTokenObserver()
+        lastSyncedState = nil
+        clearActivityTokenIfNeeded()
     }
 
     private func stopActivityPushTokenObserver() {
         activityPushTokenTask?.cancel()
         activityPushTokenTask = nil
+        activityStateTask?.cancel()
+        activityStateTask = nil
         observedActivityId = nil
     }
 
+    private func clearActivityTokenIfNeeded() {
+        guard let previous = latestActivityTokenHex, !previous.isEmpty else {
+            latestActivityTokenHex = nil
+            return
+        }
+        emitActivityToken("")
+    }
+
     private func emitActivityToken(_ tokenHex: String) {
-        latestActivityTokenHex = tokenHex
+        latestActivityTokenHex = tokenHex.isEmpty ? nil : tokenHex
         let env = currentApnsEnvironment()
         let topic = currentBundleTopic()
-        onLiveActivityToken?(tokenHex, env, topic)
-        tokenSinkBox?.sink.onLiveActivityToken(tokenHex: tokenHex, environment: env, topic: topic)
+        if let sink = tokenSinkBox?.sink {
+            sink.onLiveActivityToken(tokenHex: tokenHex, environment: env, topic: topic)
+        } else {
+            onLiveActivityToken?(tokenHex, env, topic)
+        }
     }
 
     private func emitStartToken(_ tokenHex: String) {
         latestStartTokenHex = tokenHex
         let env = currentApnsEnvironment()
         let topic = currentBundleTopic()
-        onLiveActivityStartToken?(tokenHex, env, topic)
-        tokenSinkBox?.sink.onLiveActivityStartToken(tokenHex: tokenHex, environment: env, topic: topic)
+        if let sink = tokenSinkBox?.sink {
+            sink.onLiveActivityStartToken(tokenHex: tokenHex, environment: env, topic: topic)
+        } else {
+            onLiveActivityStartToken?(tokenHex, env, topic)
+        }
     }
 }
 #endif

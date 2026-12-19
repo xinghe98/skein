@@ -11,6 +11,12 @@ import Mobile
 import SkeinCore
 #endif
 
+#if canImport(Mobile) || canImport(SkeinCore)
+private struct UncheckedBridgeBox: @unchecked Sendable {
+    let bridge: MobileBridge
+}
+#endif
+
 // MARK: - Bridge Dispatch Errors & Auth Classification
 
 private enum BridgeDispatchError: Error, LocalizedError {
@@ -175,15 +181,16 @@ final class SkeinSyncProgressListenerAdapter: NSObject, @unchecked Sendable {
 
 /// Adapter for Go `SnapshotListener` (`OnSnapshotUpdated`).
 final class SkeinSnapshotListenerAdapter: NSObject, @unchecked Sendable {
-    private let onUpdate: @Sendable (Int64, Bool) -> Void
+    private let sinkProvider: @Sendable () -> IosNativeEventSink?
 
-    init(onUpdate: @escaping @Sendable (Int64, Bool) -> Void) {
-        self.onUpdate = onUpdate
+    init(sinkProvider: @escaping @Sendable () -> IosNativeEventSink?) {
+        self.sinkProvider = sinkProvider
         super.init()
     }
 
     @objc func onSnapshotUpdated(_ revision: Int64, immediate: Bool) {
-        onUpdate(revision, immediate)
+        guard let sink = sinkProvider() else { return }
+        sink.onSnapshotJSON(snapshotJson: "")
     }
 }
 
@@ -376,12 +383,6 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
     private let lock = NSLock()
     private var eventSink: IosNativeEventSink?
-    private let snapshotQueue = DispatchQueue(
-        label: "io.github.xinghe98.skein.bridge.snapshot",
-        qos: .userInitiated
-    )
-    private var snapshotFetchInFlight = false
-    private var snapshotFetchPending = false
 
     private var eventAdapter: SkeinEventListenerAdapter!
     private var phaseAdapter: SkeinPhaseEventListenerAdapter!
@@ -392,6 +393,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
     #if canImport(Mobile) || canImport(SkeinCore)
     private var bridge: MobileBridge?
+    private var nativeBridgeAvailable: Bool = false
     #endif
 
     public override init() {
@@ -405,50 +407,78 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         self.tokenAdapter = SkeinTokenListenerAdapter(sinkProvider: sinkProvider)
         self.syncAdapter = SkeinSyncProgressListenerAdapter(sinkProvider: sinkProvider)
         self.ptyAdapter = SkeinPTYListenerAdapter(sinkProvider: sinkProvider)
-        self.snapshotAdapter = SkeinSnapshotListenerAdapter { [weak self] _, _ in
-            self?.scheduleSnapshotForward()
-        }
+        self.snapshotAdapter = SkeinSnapshotListenerAdapter(sinkProvider: sinkProvider)
 
         #if canImport(Mobile) || canImport(SkeinCore)
-        if let created = MobileNewBridge(eventAdapter) {
-            created.setEventStreamEnabled(false)
-            created.setPhaseListener(phaseAdapter)
-            created.setTokenListener(tokenAdapter)
-            created.setSyncProgressListener(syncAdapter)
-            created.setSnapshotListener(snapshotAdapter)
-            created.setPTYListener(ptyAdapter)
-            self.bridge = created
-        }
+        lock.lock()
+        let created = ensureBridgeLocked()
+        nativeBridgeAvailable = (created != nil)
+        lock.unlock()
         #endif
     }
 
     public var isLinked: Bool {
         #if canImport(Mobile) || canImport(SkeinCore)
-        return bridge != nil
+        lock.lock()
+        let available = nativeBridgeAvailable
+        lock.unlock()
+        return available
         #else
         return false
         #endif
     }
 
-    public func registerListeners(sink: IosNativeEventSink) {
+    public func registerListeners(sink: IosNativeEventSink?) {
+        #if canImport(Mobile) || canImport(SkeinCore)
+        var closingBridge: MobileBridge?
+        #endif
+
         lock.lock()
         eventSink = sink
+        #if canImport(Mobile) || canImport(SkeinCore)
+        if sink != nil {
+            if let activeBridge = ensureBridgeLocked() {
+                attachListeners(to: activeBridge)
+            }
+        } else {
+            closingBridge = bridge
+            bridge = nil
+        }
+        #endif
         lock.unlock()
 
         #if canImport(Mobile) || canImport(SkeinCore)
-        if let bridge {
-            bridge.setPhaseListener(phaseAdapter)
-            bridge.setTokenListener(tokenAdapter)
-            bridge.setSyncProgressListener(syncAdapter)
-            bridge.setSnapshotListener(snapshotAdapter)
-            bridge.setPTYListener(ptyAdapter)
+        if let closingBridge {
+            let box = UncheckedBridgeBox(bridge: closingBridge)
+            DispatchQueue.global(qos: .utility).async {
+                box.bridge.setSnapshotListener(nil)
+                box.bridge.setPhaseListener(nil)
+                box.bridge.setPTYListener(nil)
+                box.bridge.setSyncProgressListener(nil)
+                box.bridge.setTokenListener(nil)
+                _ = try? box.bridge.close()
+            }
         }
         #endif
     }
 
     public func invoke(method: String, argsJson: String) -> String {
         #if canImport(Mobile) || canImport(SkeinCore)
-        guard let bridge else {
+        switch method {
+        case "Close":
+            if let closingBridge = detachBridgeIfIdle() {
+                do {
+                    try closingBridge.close()
+                } catch {
+                    return encodeError(error.localizedDescription)
+                }
+            }
+            return encodeVoid()
+        default:
+            break
+        }
+
+        guard let bridge = currentOrEnsureBridge() else {
             return encodeError("ERR_BRIDGE_UNLINKED")
         }
 
@@ -547,10 +577,6 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                         workspaceRoot: stringArg(args, 1)
                     )
                 )
-
-            case "Close":
-                try bridge.close()
-                return encodeVoid()
 
             case "ClosePTY":
                 try bridge.closePTY(stringArg(args, 0))
@@ -1426,7 +1452,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         #endif
     }
 
-    // MARK: - Snapshot Coalescing Delivery
+    // MARK: - Bridge Lifecycle & Event Sink Helpers
 
     private func currentSink() -> IosNativeEventSink? {
         lock.lock()
@@ -1435,41 +1461,44 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         return sink
     }
 
-    private func scheduleSnapshotForward() {
-        #if canImport(Mobile) || canImport(SkeinCore)
-        lock.lock()
-        if snapshotFetchInFlight {
-            snapshotFetchPending = true
-            lock.unlock()
-            return
+    #if canImport(Mobile) || canImport(SkeinCore)
+    private func ensureBridgeLocked() -> MobileBridge? {
+        if let existing = bridge {
+            return existing
         }
-        snapshotFetchInFlight = true
-        snapshotFetchPending = false
-        lock.unlock()
-
-        snapshotQueue.async { [weak self] in
-            self?.drainSnapshotFetches()
+        guard let created = MobileNewBridge(eventAdapter) else {
+            return nil
         }
-        #endif
+        created.setEventStreamEnabled(false)
+        attachListeners(to: created)
+        bridge = created
+        nativeBridgeAvailable = true
+        return created
     }
 
-    #if canImport(Mobile) || canImport(SkeinCore)
-    private func drainSnapshotFetches() {
-        while true {
-            if let bridge, let sink = currentSink(), let snapshotJson = try? bridge.snapshotJSON() {
-                sink.onSnapshotJSON(snapshotJson: snapshotJson)
-            }
+    private func attachListeners(to target: MobileBridge) {
+        target.setPhaseListener(phaseAdapter)
+        target.setTokenListener(tokenAdapter)
+        target.setSyncProgressListener(syncAdapter)
+        target.setSnapshotListener(snapshotAdapter)
+        target.setPTYListener(ptyAdapter)
+    }
 
-            lock.lock()
-            if snapshotFetchPending {
-                snapshotFetchPending = false
-                lock.unlock()
-                continue
-            }
-            snapshotFetchInFlight = false
-            lock.unlock()
-            return
+    private func currentOrEnsureBridge() -> MobileBridge? {
+        lock.lock()
+        defer { lock.unlock() }
+        return ensureBridgeLocked()
+    }
+
+    private func detachBridgeIfIdle() -> MobileBridge? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard eventSink == nil else {
+            return nil
         }
+        let current = bridge
+        bridge = nil
+        return current
     }
     #endif
 

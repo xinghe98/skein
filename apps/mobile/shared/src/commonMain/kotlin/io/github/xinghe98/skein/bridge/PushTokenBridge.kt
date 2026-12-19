@@ -13,6 +13,7 @@ data class PlatformPushTokens(
     val liveActivityStartToken: String = "",
     val environment: String = ProtocolConstants.PUSH_ENV_PRODUCTION,
     val topic: String = "",
+    val liveActivityTokenCleared: Boolean = false,
 ) {
     val hasAnyToken: Boolean
         get() = alertToken.isNotBlank() || liveActivityToken.isNotBlank() || liveActivityStartToken.isNotBlank()
@@ -74,8 +75,22 @@ class MutablePushTokenSource(
                 liveActivityToken = normalizedToken,
                 environment = normalizedEnv.ifEmpty { cur.environment },
                 topic = normalizedTopic.ifEmpty { cur.topic },
+                liveActivityTokenCleared = normalizedToken.isEmpty(),
             )
         }
+    }
+
+    fun clearLiveActivityToken(
+        platform: String = ProtocolConstants.PUSH_PLATFORM_APNS,
+        environment: String = "",
+        topic: String = "",
+    ) {
+        updateLiveActivityToken(
+            token = "",
+            platform = platform,
+            environment = environment,
+            topic = topic,
+        )
     }
 
     fun updateLiveActivityStartToken(

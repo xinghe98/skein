@@ -6,7 +6,7 @@ package io.github.xinghe98.skein
 interface IosNativeBridgeDelegate {
     val isLinked: Boolean
     fun invoke(method: String, argsJson: String): String
-    fun registerListeners(sink: IosNativeEventSink)
+    fun registerListeners(sink: IosNativeEventSink?)
 }
 
 interface IosNativeEventSink {
@@ -57,4 +57,10 @@ interface IosNotificationDriver {
     fun requestAuthorization(callback: IosNotificationAuthCallback)
     fun queryAuthorizationStatus(callback: IosNotificationStatusCallback)
     fun openSystemSettings()
+    fun requestAuthorizationIfNotDetermined(callback: IosNotificationAuthCallback)
+    fun updateForegroundPolicy(onlyWhenBackground: Boolean, activeSessionId: String)
+}
+
+interface IosAppearanceCallback {
+    fun onThemeDarkChanged(isDark: Boolean)
 }

@@ -1292,6 +1292,7 @@ class SkeinAppViewModel(
         runCatching { liveActivityBridge.setEnabled(preferences.isLiveUpdatesEnabled()) }
         runCatching { liveActivityBridge.setAppInForeground(appInForeground) }
         runCatching { notificationBridge.setAppInForeground(appInForeground) }
+        syncNotificationForegroundPolicy()
         attachClient(demoMode = preferences.isDemoMode(), restorePersisted = true)
         pushTokenJob = vmScope.launch {
             pushTokenSource.tokens.collect { tokens ->
@@ -1386,6 +1387,7 @@ class SkeinAppViewModel(
                 usageQuotasDrawerOpen = false,
             )
         }
+        syncNotificationForegroundPolicy()
         if (tab == MainTab.USAGE) {
             refreshUsage()
             syncUsageAutoRefreshTicker(reset = true)
@@ -1404,6 +1406,7 @@ class SkeinAppViewModel(
                 usageQuotasDrawerOpen = false,
             )
         }
+        syncNotificationForegroundPolicy()
         syncUsageAutoRefreshTicker()
         runCatching { notificationBridge.cancelForSession(sessionId) }
         val state = _uiState.value
@@ -1435,6 +1438,7 @@ class SkeinAppViewModel(
                 usageQuotasDrawerOpen = false,
             )
         }
+        syncNotificationForegroundPolicy()
         syncUsageAutoRefreshTicker()
     }
 
@@ -1461,6 +1465,7 @@ class SkeinAppViewModel(
                 usageQuotasDrawerOpen = false,
             )
         }
+        syncNotificationForegroundPolicy()
         syncUsageAutoRefreshTicker()
         runCatching { notificationBridge.cancelApprovals() }
     }
@@ -1475,6 +1480,7 @@ class SkeinAppViewModel(
                 usageQuotasDrawerOpen = false,
             )
         }
+        syncNotificationForegroundPolicy()
         syncUsageAutoRefreshTicker()
         refreshArchivedSessions()
     }
@@ -1491,6 +1497,7 @@ class SkeinAppViewModel(
                 usageQuotasDrawerOpen = false,
             )
         }
+        syncNotificationForegroundPolicy()
         syncUsageAutoRefreshTicker()
         if (category == SettingsCategory.ABOUT) {
             checkAppUpdate(manual = false)
@@ -1867,6 +1874,7 @@ class SkeinAppViewModel(
                 draftSession = null,
             )
         }
+        syncNotificationForegroundPolicy()
         if (isUsageScreenVisible()) {
             val elapsed = nowMsProvider() - lastUsageRefreshAtMs
             if (prevRoute is DetailRoute.ThreadTimeline ||
@@ -1921,6 +1929,7 @@ class SkeinAppViewModel(
                             usageQuotasDrawerOpen = false,
                         )
                     }
+                    syncNotificationForegroundPolicy()
                     syncUsageAutoRefreshTicker()
                     runCatching { notificationBridge.cancelForSession(sid) }
                     val state = _uiState.value
@@ -2021,6 +2030,7 @@ class SkeinAppViewModel(
                 projectDirBrowser = ProjectDirBrowserState(),
             )
         }
+        syncNotificationForegroundPolicy()
         attachClient(demoMode = enabled, restorePersisted = !enabled)
         if (isUsageScreenVisible()) {
             refreshUsage()
@@ -2948,6 +2958,7 @@ class SkeinAppViewModel(
                             usageQuotasDrawerOpen = false,
                         )
                     }
+                    syncNotificationForegroundPolicy()
                 }.onFailure { err ->
                     updateStateWithToast(
                         title = SkeinErrorLocalizer.fromThrowable(err),
@@ -2990,6 +3001,7 @@ class SkeinAppViewModel(
                         usageQuotasDrawerOpen = false,
                     )
                 }
+                syncNotificationForegroundPolicy()
             }.onFailure { err ->
                 if (!_uiState.value.demoMode) {
                     val issuedMatch = candidateHostIds.firstNotNullOfOrNull { hid ->
@@ -3522,6 +3534,7 @@ class SkeinAppViewModel(
         val prevRemote = _uiState.value.notificationPrefs.remotePushEnabled
         preferences.setNotificationPrefs(prefs)
         _uiState.update { it.copy(notificationPrefs = prefs) }
+        syncNotificationForegroundPolicy()
         syncPushRegistrationAllHosts(unregisterWhenDisabled = prevRemote && !prefs.remotePushEnabled)
     }
 
@@ -4411,6 +4424,7 @@ class SkeinAppViewModel(
                 draftSession = nextDraft,
             )
         }
+        syncNotificationForegroundPolicy()
         syncUsageAutoRefreshTicker()
         val refreshHostId = activatedDraft.hostId.ifBlank { resolvedHostId }
         val refreshProjectId = activatedDraft.projectId.ifBlank { resolvedProjectId }
@@ -4447,6 +4461,7 @@ class SkeinAppViewModel(
             persistComposerDrafts(_uiState.value)
         }
         val resumed = resumedDraft ?: return
+        syncNotificationForegroundPolicy()
         syncUsageAutoRefreshTicker()
         val resolvedProject = _uiState.value.projects.firstOrNull { it.id == resumed.projectId }
         val hostId = resumed.hostId.ifBlank { resolvedProject?.hostId.orEmpty() }
@@ -4753,6 +4768,7 @@ class SkeinAppViewModel(
             if (removedAfterSuccess) {
                 persistComposerDrafts(_uiState.value)
             }
+            syncNotificationForegroundPolicy()
             refreshSessionCommands(created.id)
             if (created.worktreeId.isNotBlank()) {
                 refreshWorktreeFiles(created.hostId.ifBlank { draftSnapshot.hostId }, created.worktreeId)
@@ -4947,6 +4963,7 @@ class SkeinAppViewModel(
                                 ),
                             )
                         }
+                        syncNotificationForegroundPolicy()
                         syncUsageAutoRefreshTicker()
                     } else {
                         completePendingReactivationSuccess(
@@ -5133,6 +5150,7 @@ class SkeinAppViewModel(
         if (draftRemoved) {
             persistComposerDrafts(_uiState.value)
         }
+        syncNotificationForegroundPolicy()
         syncUsageAutoRefreshTicker()
         vmScope.launch {
             client.deleteSession(session.hostId, sessionId).onFailure { err ->
@@ -6866,6 +6884,7 @@ class SkeinAppViewModel(
                 usageQuotasDrawerOpen = false,
             )
         }
+        syncNotificationForegroundPolicy()
         syncUsageAutoRefreshTicker()
     }
 
@@ -8291,6 +8310,7 @@ class SkeinAppViewModel(
             refreshArchivedSessions()
         }
         if (detailRouteClearedByRemoval) {
+            syncNotificationForegroundPolicy()
             syncUsageAutoRefreshTicker()
         }
         if (enteredLiveHostIds.isNotEmpty()) {
@@ -8304,6 +8324,17 @@ class SkeinAppViewModel(
             }
         }
         forwardLiveActivity(liveSnap)
+    }
+
+    private fun syncNotificationForegroundPolicy() {
+        val state = _uiState.value
+        val activeSid = (state.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId.orEmpty()
+        runCatching {
+            notificationBridge.updateForegroundPolicy(
+                onlyWhenBackground = state.notificationPrefs.onlyWhenBackground,
+                activeSessionId = activeSid,
+            )
+        }
     }
 
     private fun dispatchSystemNotification(
@@ -8389,11 +8420,16 @@ class SkeinAppViewModel(
         }
 
         val effectiveLocale = resolveEffectiveLocaleTag(state.language.tag)
+        val resolvedLiveActivityToken = when {
+            tokens.liveActivityToken.isNotBlank() -> tokens.liveActivityToken.trim()
+            platform == ProtocolConstants.PUSH_PLATFORM_APNS && tokens.liveActivityTokenCleared -> "-"
+            else -> ""
+        }
         val params = RegisterPushDeviceParamsDto(
             deviceId = preferences.getOrCreateDeviceId(),
             platform = platform,
             token = tokens.alertToken.trim(),
-            liveActivityToken = tokens.liveActivityToken.trim(),
+            liveActivityToken = resolvedLiveActivityToken,
             liveActivityStartToken = tokens.liveActivityStartToken.trim(),
             environment = tokens.environment.trim().lowercase().ifEmpty { ProtocolConstants.PUSH_ENV_PRODUCTION },
             topic = tokens.topic.trim(),

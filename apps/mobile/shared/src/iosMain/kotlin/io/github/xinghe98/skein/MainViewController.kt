@@ -2,7 +2,11 @@ package io.github.xinghe98.skein
 
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.ComposeUIViewController
 import io.github.xinghe98.skein.audio.SkeinSoundPlayer
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
@@ -14,14 +18,20 @@ import io.github.xinghe98.skein.bridge.PlatformPushTokens
 import io.github.xinghe98.skein.platform.IosNotificationDriverHolder
 import io.github.xinghe98.skein.platform.IosRuntimeBridgeHolder
 import io.github.xinghe98.skein.platform.PlatformLock
+import io.github.xinghe98.skein.platform.ProjectIconBitmapCache
+import io.github.xinghe98.skein.platform.WorkspaceImageBitmapCache
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.security.IosTokenStore
 import io.github.xinghe98.skein.state.IosAppPreferences
 import io.github.xinghe98.skein.state.SkeinAppViewModel
 import io.github.xinghe98.skein.ui.SkeinAppRoot
+import io.github.xinghe98.skein.ui.theme.skeinColorsFor
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import platform.Foundation.NSNotificationCenter
+import platform.Foundation.NSOperationQueue
+import platform.UIKit.UIApplicationDidReceiveMemoryWarningNotification
 import platform.UIKit.UIViewController
 
 private val iosDeepLinkEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -79,12 +89,20 @@ fun updateSkeinLiveActivityToken(
     environment: String,
     topic: String,
 ) {
-    iosPushTokenSource.updateLiveActivityToken(
-        token = tokenHex,
-        platform = ProtocolConstants.PUSH_PLATFORM_APNS,
-        environment = environment,
-        topic = topic,
-    )
+    if (tokenHex.isBlank()) {
+        iosPushTokenSource.clearLiveActivityToken(
+            platform = ProtocolConstants.PUSH_PLATFORM_APNS,
+            environment = environment,
+            topic = topic,
+        )
+    } else {
+        iosPushTokenSource.updateLiveActivityToken(
+            token = tokenHex,
+            platform = ProtocolConstants.PUSH_PLATFORM_APNS,
+            environment = environment,
+            topic = topic,
+        )
+    }
 }
 
 fun updateSkeinLiveActivityStartToken(
@@ -106,6 +124,7 @@ fun SkeinRootViewController(
     liveActivityDriver: IosLiveActivityDriver? = null,
     notificationDriver: IosNotificationDriver? = null,
     initialDeepLink: String? = null,
+    appearanceCallback: IosAppearanceCallback? = null,
 ): UIViewController = ComposeUIViewController {
     val viewModel = remember(bridgeDelegate, tokenStoreDriver, liveActivityDriver, notificationDriver) {
         IosRuntimeBridgeHolder.delegate = bridgeDelegate
@@ -149,6 +168,51 @@ fun SkeinRootViewController(
         )
     }
 
+    val uiState by viewModel.uiState.collectAsState()
+    val isDarkTheme = skeinColorsFor(uiState.theme).isDark
+    var notificationPrompted by remember(viewModel) { mutableStateOf(false) }
+    var lastDispatchedInitialDeepLink by remember(viewModel) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(isDarkTheme, appearanceCallback) {
+        appearanceCallback?.onThemeDarkChanged(isDarkTheme)
+    }
+
+    LaunchedEffect(uiState.liveUpdatesEnabled, uiState.notificationPrefs.enabled, notificationDriver) {
+        if (!notificationPrompted &&
+            (uiState.liveUpdatesEnabled || uiState.notificationPrefs.enabled) &&
+            notificationDriver != null
+        ) {
+            notificationPrompted = true
+            runCatching {
+                notificationDriver.requestAuthorizationIfNotDetermined(
+                    object : IosNotificationAuthCallback {
+                        override fun onResult(granted: Boolean) {
+                            if (granted) {
+                                runCatching { viewModel.refreshPushStatus() }
+                            }
+                        }
+                    },
+                )
+            }.onFailure {
+                notificationPrompted = false
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        val observer = NSNotificationCenter.defaultCenter.addObserverForName(
+            UIApplicationDidReceiveMemoryWarningNotification,
+            `object` = null,
+            queue = NSOperationQueue.mainQueue,
+        ) { _ ->
+            WorkspaceImageBitmapCache.clear()
+            ProjectIconBitmapCache.clear()
+        }
+        onDispose {
+            NSNotificationCenter.defaultCenter.removeObserver(observer)
+        }
+    }
+
     DisposableEffect(viewModel, liveActivityDriver) {
         onDispose {
             liveActivityDriver?.setPushTokenSink(null)
@@ -157,8 +221,15 @@ fun SkeinRootViewController(
     }
 
     LaunchedEffect(viewModel, initialDeepLink) {
-        if (!initialDeepLink.isNullOrBlank()) {
-            viewModel.handleDeepLink(initialDeepLink)
+        val normalized = initialDeepLink?.trim().orEmpty()
+        if (normalized.isNotEmpty() && normalized != lastDispatchedInitialDeepLink) {
+            lastDispatchedInitialDeepLink = normalized
+            coldStartDeepLinkLock.withLock {
+                if (pendingColdStartDeepLink == normalized) {
+                    pendingColdStartDeepLink = null
+                }
+            }
+            viewModel.handleDeepLink(normalized)
         }
     }
 
@@ -168,7 +239,8 @@ fun SkeinRootViewController(
             pendingColdStartDeepLink = null
             value
         }
-        if (!pending.isNullOrBlank()) {
+        if (!pending.isNullOrBlank() && pending != lastDispatchedInitialDeepLink) {
+            lastDispatchedInitialDeepLink = pending
             viewModel.handleDeepLink(pending)
         }
         iosDeepLinkEvents.collect { url ->

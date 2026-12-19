@@ -646,9 +646,12 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_LIVE_UPDATES_BATTERY_OPT("settings_live_updates_battery_opt"),
     SETTINGS_LIVE_UPDATES_BATTERY_OPT_DESC("settings_live_updates_battery_opt_desc"),
     SETTINGS_LIVE_UPDATES_DESC("settings_live_updates_desc"),
+    SETTINGS_LIVE_UPDATES_LA_OFF_DESC("settings_live_updates_la_off_desc"),
     SETTINGS_LIVE_UPDATES_LABEL("settings_live_updates_label"),
+    SETTINGS_LIVE_UPDATES_OPEN_IOS_SETTINGS("settings_live_updates_open_ios_settings"),
     SETTINGS_LIVE_UPDATES_OPEN_SETTINGS("settings_live_updates_open_settings"),
     SETTINGS_LIVE_UPDATES_OPEN_SETTINGS_DESC("settings_live_updates_open_settings_desc"),
+    SETTINGS_LIVE_UPDATES_STATUS_LA_OFF("settings_live_updates_status_la_off"),
     SETTINGS_LIVE_UPDATES_STATUS_NOTIF_OFF("settings_live_updates_status_notif_off"),
     SETTINGS_LIVE_UPDATES_STATUS_PROMO_OFF("settings_live_updates_status_promo_off"),
     SETTINGS_LIVE_UPDATES_STATUS_READY("settings_live_updates_status_ready"),
@@ -1830,9 +1833,12 @@ object SkeinStr {
     const val settings_live_updates_battery_opt: String = "settings_live_updates_battery_opt"
     const val settings_live_updates_battery_opt_desc: String = "settings_live_updates_battery_opt_desc"
     const val settings_live_updates_desc: String = "settings_live_updates_desc"
+    const val settings_live_updates_la_off_desc: String = "settings_live_updates_la_off_desc"
     const val settings_live_updates_label: String = "settings_live_updates_label"
+    const val settings_live_updates_open_ios_settings: String = "settings_live_updates_open_ios_settings"
     const val settings_live_updates_open_settings: String = "settings_live_updates_open_settings"
     const val settings_live_updates_open_settings_desc: String = "settings_live_updates_open_settings_desc"
+    const val settings_live_updates_status_la_off: String = "settings_live_updates_status_la_off"
     const val settings_live_updates_status_notif_off: String = "settings_live_updates_status_notif_off"
     const val settings_live_updates_status_promo_off: String = "settings_live_updates_status_promo_off"
     const val settings_live_updates_status_ready: String = "settings_live_updates_status_ready"
@@ -2450,7 +2456,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1172) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1175) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -3093,9 +3099,12 @@ object SkeinStringCatalog {
         put("settings_live_updates_battery_opt", "Allow Background Running")
         put("settings_live_updates_battery_opt_desc", "Disable battery restrictions so live session updates and notifications stay reliable in the background.")
         put("settings_live_updates_desc", "Show active working sessions and approval alerts in the status bar capsule and lock screen.")
+        put("settings_live_updates_la_off_desc", "Enable Live Activities for skein in iOS Settings so active sessions and approval alerts appear on the Dynamic Island and Lock Screen.")
         put("settings_live_updates_label", "Agent Live Updates")
+        put("settings_live_updates_open_ios_settings", "Open System Settings")
         put("settings_live_updates_open_settings", "Live Update Settings")
         put("settings_live_updates_open_settings_desc", "Enable Live Updates / Fluid Cloud in system notification settings so working sessions pin to the status bar capsule.")
+        put("settings_live_updates_status_la_off", "Live Activities off")
         put("settings_live_updates_status_notif_off", "Notifications off")
         put("settings_live_updates_status_promo_off", "Live updates off")
         put("settings_live_updates_status_ready", "Active")
@@ -3625,7 +3634,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1172) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1175) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -4268,9 +4277,12 @@ object SkeinStringCatalog {
         put("settings_live_updates_battery_opt", "允许后台持续运行")
         put("settings_live_updates_battery_opt_desc", "关闭电池优化限制，确保后台实时状态胶囊与事件通知稳定送达。")
         put("settings_live_updates_desc", "在状态栏胶囊（流体云 / 灵动岛）与锁屏实时监测运行中的会话与待审批提醒。")
+        put("settings_live_updates_la_off_desc", "前往 iOS 系统设置开启 skein 的「实时活动」权限，使运行中的会话与待审批提醒显示在灵动岛和锁屏。")
         put("settings_live_updates_label", "灵动岛 / 流体云实时状态")
+        put("settings_live_updates_open_ios_settings", "前往系统设置")
         put("settings_live_updates_open_settings", "流体云 / 实时通知设置")
         put("settings_live_updates_open_settings_desc", "前往系统通知设置开启「流体云 / 实时通知」权限，使运行中的会话常驻状态栏胶囊。")
+        put("settings_live_updates_status_la_off", "灵动岛 / 实时活动未开启")
         put("settings_live_updates_status_notif_off", "通知权限未开启")
         put("settings_live_updates_status_promo_off", "流体云 / 实时通知未开启")
         put("settings_live_updates_status_ready", "已就绪")

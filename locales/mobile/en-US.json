@@ -1170,5 +1170,8 @@
   "settings_harnesses_models_count": "%1$d models",
   "settings_harnesses_active_sessions": "%1$d active",
   "settings_harnesses_version_unknown": "Version unknown",
-  "settings_harnesses_method_external_hint": "Managed externally on the host."
+  "settings_harnesses_method_external_hint": "Managed externally on the host.",
+  "settings_live_updates_status_la_off": "Live Activities off",
+  "settings_live_updates_la_off_desc": "Enable Live Activities for skein in iOS Settings so active sessions and approval alerts appear on the Dynamic Island and Lock Screen.",
+  "settings_live_updates_open_ios_settings": "Open System Settings"
 }

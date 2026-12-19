@@ -1,16 +1,5 @@
 package io.github.xinghe98.skein.platform
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CameraAlt
-import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -20,7 +9,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -31,9 +19,6 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import io.github.xinghe98.skein.IosNativeBridgeDelegate
 import io.github.xinghe98.skein.IosNotificationAuthCallback
 import io.github.xinghe98.skein.IosNotificationDriver
@@ -47,32 +32,69 @@ import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.ProtocolConstants
-import io.github.xinghe98.skein.ui.components.SkeinOutlinedCard
-import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
-import io.github.xinghe98.skein.ui.theme.SkeinTheme
+import kotlin.coroutines.resume
+import kotlin.math.max
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.useContents
 import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import platform.AVFAudio.AVAudioPlayer
 import platform.AVFAudio.AVAudioPlayerDelegateProtocol
 import platform.AVFAudio.AVAudioSession
 import platform.AVFAudio.AVAudioSessionCategoryAmbient
 import platform.AVFAudio.AVAudioSessionCategoryOptionMixWithOthers
+import platform.CoreFoundation.CFDataRef
+import platform.CoreFoundation.CFDictionaryCreateMutable
+import platform.CoreFoundation.CFDictionaryGetValue
+import platform.CoreFoundation.CFDictionaryRef
+import platform.CoreFoundation.CFDictionarySetValue
+import platform.CoreFoundation.CFMutableDictionaryRef
+import platform.CoreFoundation.CFRelease
+import platform.CoreFoundation.CFRetain
+import platform.CoreFoundation.CFTypeRef
+import platform.CoreFoundation.kCFAllocatorDefault
+import platform.CoreFoundation.kCFBooleanTrue
+import platform.CoreFoundation.kCFTypeDictionaryKeyCallBacks
+import platform.CoreFoundation.kCFTypeDictionaryValueCallBacks
+import platform.CoreGraphics.CGBitmapContextCreate
+import platform.CoreGraphics.CGColorSpaceCreateDeviceGray
+import platform.CoreGraphics.CGColorSpaceRef
+import platform.CoreGraphics.CGColorSpaceRelease
+import platform.CoreGraphics.CGContextDrawImage
+import platform.CoreGraphics.CGContextRef
+import platform.CoreGraphics.CGContextRelease
+import platform.CoreGraphics.CGContextSetInterpolationQuality
+import platform.CoreGraphics.CGImageRef
+import platform.CoreGraphics.CGImageRelease
 import platform.CoreGraphics.CGRectMake
+import platform.CoreGraphics.CGSizeMake
+import platform.CoreGraphics.kCGInterpolationNone
+import platform.CoreImage.*
+import platform.Foundation.CFBridgingRelease
+import platform.Foundation.CFBridgingRetain
+import platform.Foundation.NSBundle
 import platform.Foundation.NSData
 import platform.Foundation.NSDate
 import platform.Foundation.NSError
 import platform.Foundation.NSFileManager
+import platform.Foundation.NSFileModificationDate
 import platform.Foundation.NSLocale
 import platform.Foundation.NSLock
 import platform.Foundation.NSNotificationCenter
+import platform.Foundation.NSNumber
 import platform.Foundation.NSOperationQueue
 import platform.Foundation.NSTemporaryDirectory
+import platform.Foundation.NSThread
 import platform.Foundation.NSURL
 import platform.Foundation.NSUUID
 import platform.Foundation.base64EncodedStringWithOptions
@@ -80,15 +102,36 @@ import platform.Foundation.currentLocale
 import platform.Foundation.dataWithBytes
 import platform.Foundation.dataWithContentsOfURL
 import platform.Foundation.languageCode
+import platform.Foundation.lastPathComponent
+import platform.Foundation.setValue
 import platform.Foundation.timeIntervalSince1970
 import platform.Foundation.writeToURL
+import platform.ImageIO.CGImageSourceCopyPropertiesAtIndex
+import platform.ImageIO.CGImageSourceCreateThumbnailAtIndex
+import platform.ImageIO.CGImageSourceCreateWithData
+import platform.ImageIO.CGImageSourceRef
+import platform.ImageIO.kCGImagePropertyPixelHeight
+import platform.ImageIO.kCGImagePropertyPixelWidth
+import platform.ImageIO.kCGImageSourceCreateThumbnailFromImageAlways
+import platform.ImageIO.kCGImageSourceCreateThumbnailWithTransform
+import platform.ImageIO.kCGImageSourceShouldCacheImmediately
+import platform.ImageIO.kCGImageSourceThumbnailMaxPixelSize
+import platform.PhotosUI.PHPickerConfiguration
+import platform.PhotosUI.PHPickerConfigurationAssetRepresentationModeCurrent
+import platform.PhotosUI.PHPickerFilter
+import platform.PhotosUI.PHPickerResult
+import platform.PhotosUI.PHPickerViewController
+import platform.PhotosUI.PHPickerViewControllerDelegateProtocol
 import platform.UIKit.UIAccessibilityIsReduceMotionEnabled
+import platform.UIKit.UIAccessibilityReduceMotionStatusDidChangeNotification
 import platform.UIKit.UIActivityViewController
 import platform.UIKit.UIApplication
 import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIApplicationOpenSettingsURLString
 import platform.UIKit.UIDocumentPickerDelegateProtocol
 import platform.UIKit.UIDocumentPickerViewController
+import platform.UIKit.UIGraphicsImageRenderer
+import platform.UIKit.UIGraphicsImageRendererFormat
 import platform.UIKit.UIImage
 import platform.UIKit.UIImageJPEGRepresentation
 import platform.UIKit.UIImagePNGRepresentation
@@ -141,20 +184,42 @@ actual fun currentIsoTimestamp(): String = IsoTimeParser.formatEpochMillis(curre
 actual fun randomUuidString(): String = NSUUID().UUIDString()
 
 actual fun platformDefaultLocale(): String {
-    val lang = NSLocale.currentLocale.languageCode
+    val preferred = (NSLocale.preferredLanguages.firstOrNull() as? String)?.trim().orEmpty()
+    val lang = preferred.ifEmpty { NSLocale.currentLocale.languageCode }
     return if (lang.startsWith("zh", ignoreCase = true)) "zh-CN" else "en-US"
 }
 
-actual fun platformIoDispatcher(): CoroutineDispatcher = Dispatchers.Default
+actual fun platformIoDispatcher(): CoroutineDispatcher = Dispatchers.IO
 
 actual object PlatformBuildInfo {
-    actual val versionCode: Long = 1L
-    actual val versionName: String = "0.1.11"
+    actual val versionCode: Long =
+        (NSBundle.mainBundle.infoDictionary?.get("CFBundleVersion") as? String)
+            ?.trim()
+            ?.toLongOrNull()
+            ?.takeIf { it > 0L }
+            ?: 1L
+    actual val versionName: String =
+        (NSBundle.mainBundle.infoDictionary?.get("CFBundleShortVersionString") as? String)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: "0.1.12"
     actual val targetPlatform: String = ProtocolConstants.UPDATE_TARGET_IOS
     actual val hasNativeGoCore: Boolean
         get() = IosRuntimeBridgeHolder.delegate?.isLinked == true
 }
 
+@OptIn(ExperimentalForeignApi::class)
+private inline fun runOnIosMainThread(crossinline block: () -> Unit) {
+    if (NSThread.isMainThread) {
+        block()
+    } else {
+        dispatch_async(dispatch_get_main_queue()) {
+            block()
+        }
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
 @Composable
 actual fun rememberPlatformAppUpdater(
     onInstallPermissionRefreshed: (Boolean) -> Unit,
@@ -181,15 +246,18 @@ actual fun rememberPlatformAppUpdater(
             ) { "Unsupported iOS update URL scheme" }
             val nsUrl = NSURL.URLWithString(trimmed)
                 ?: error("Invalid update URL")
-            UIApplication.sharedApplication.openURL(
-                url = nsUrl,
-                options = emptyMap<Any?, Any>(),
-                completionHandler = null,
-            )
+            runOnIosMainThread {
+                UIApplication.sharedApplication.openURL(
+                    url = nsUrl,
+                    options = emptyMap<Any?, Any>(),
+                    completionHandler = null,
+                )
+            }
         }
     }
 }
 
+@OptIn(ExperimentalForeignApi::class)
 @Composable
 actual fun rememberPlatformClipboard(): PlatformClipboard = remember {
     object : PlatformClipboard {
@@ -210,7 +278,7 @@ actual fun rememberPlatformClipboard(): PlatformClipboard = remember {
             if (images.isEmpty()) {
                 return@runCatching ClipboardPasteResult(text = pb.string)
             }
-            val (picked, firstError) = withContext(Dispatchers.Default) {
+            val (picked, firstError) = withContext(Dispatchers.IO) {
                 val collected = ArrayList<ContextAttachment>(images.size)
                 var errMsg: String? = null
                 images.forEachIndexed { idx, img ->
@@ -246,13 +314,30 @@ actual fun PlatformBackHandler(
     // iOS navigation uses header back controls and native interactive swipe-back gestures.
 }
 
+@OptIn(ExperimentalForeignApi::class)
 @Composable
-actual fun rememberPlatformReduceMotion(): Boolean = remember {
-    UIAccessibilityIsReduceMotionEnabled()
+actual fun rememberPlatformReduceMotion(): Boolean {
+    var reduceMotion by remember {
+        mutableStateOf(UIAccessibilityIsReduceMotionEnabled())
+    }
+    DisposableEffect(Unit) {
+        reduceMotion = UIAccessibilityIsReduceMotionEnabled()
+        val observer = NSNotificationCenter.defaultCenter.addObserverForName(
+            UIAccessibilityReduceMotionStatusDidChangeNotification,
+            `object` = null,
+            queue = NSOperationQueue.mainQueue,
+        ) { _ ->
+            reduceMotion = UIAccessibilityIsReduceMotionEnabled()
+        }
+        onDispose {
+            NSNotificationCenter.defaultCenter.removeObserver(observer)
+        }
+    }
+    return reduceMotion
 }
 
 @OptIn(ExperimentalForeignApi::class)
-private fun openIosAppSettings() {
+internal fun openIosAppSettings() {
     dispatch_async(dispatch_get_main_queue()) {
         runCatching {
             val url = NSURL.URLWithString(UIApplicationOpenSettingsURLString) ?: return@runCatching
@@ -291,7 +376,7 @@ private fun queryIosAuthorizationStatus(
                 authStatus == UNAuthorizationStatusProvisional ||
                 authStatus == UNAuthorizationStatusEphemeral
             dispatch_async(dispatch_get_main_queue()) {
-                onResult(notificationsEnabled, true)
+                onResult(notificationsEnabled, false)
             }
         }
     }
@@ -422,86 +507,73 @@ actual fun rememberPlatformLiveUpdatesController(
     }
 }
 
+@OptIn(ExperimentalForeignApi::class)
 actual fun encodeQrMatrix(content: String, quietZone: Int): QrMatrix? {
-    // Minimal deterministic placeholder matrix fallback when CoreImage CGContext bitmap extraction
-    // is unavailable; keeps pairing share UI resilient without third-party native dependencies.
     if (content.isBlank()) return null
-    val dim = 21 + quietZone.coerceAtLeast(0) * 2
-    val bits = BooleanArray(dim * dim)
-    val q = quietZone.coerceAtLeast(0)
-    fun drawFinder(ox: Int, oy: Int) {
-        for (y in 0 until 7) {
-            for (x in 0 until 7) {
-                val border = x == 0 || y == 0 || x == 6 || y == 6
-                val center = x in 2..4 && y in 2..4
-                if (border || center) {
-                    bits[(oy + y) * dim + (ox + x)] = true
+    return runCatching {
+        val payloadData = content.encodeToByteArray().toIosNSData()
+        val filter = CIFilter.filterWithName("CIQRCodeGenerator") ?: return@runCatching null
+        filter.setValue(payloadData, forKey = "inputMessage")
+        filter.setValue("M", forKey = "inputCorrectionLevel")
+
+        val outputImage = filter.outputImage ?: return@runCatching null
+        val extent = outputImage.extent
+        val (w, h) = extent.useContents {
+            size.width.toInt() to size.height.toInt()
+        }
+        if (w <= 0 || h <= 0) return@runCatching null
+
+        val cgImage: CGImageRef = CIContext.context().createCGImage(outputImage, fromRect = extent)
+            ?: return@runCatching null
+
+        val rawBytes = ByteArray(w * h)
+        var colorSpace: CGColorSpaceRef? = null
+        try {
+            colorSpace = CGColorSpaceCreateDeviceGray() ?: return@runCatching null
+            val drawn = rawBytes.usePinned { pinned ->
+                var ctx: CGContextRef? = null
+                try {
+                    ctx = CGBitmapContextCreate(
+                        data = pinned.addressOf(0),
+                        width = w.toULong(),
+                        height = h.toULong(),
+                        bitsPerComponent = 8UL,
+                        bytesPerRow = w.toULong(),
+                        space = colorSpace,
+                        bitmapInfo = 0u,
+                    )
+                    val bitmapCtx = ctx ?: return@usePinned false
+                    CGContextSetInterpolationQuality(bitmapCtx, kCGInterpolationNone)
+                    CGContextDrawImage(
+                        bitmapCtx,
+                        CGRectMake(0.0, 0.0, w.toDouble(), h.toDouble()),
+                        cgImage,
+                    )
+                    true
+                } finally {
+                    if (ctx != null) CGContextRelease(ctx)
                 }
             }
+            if (!drawn) return@runCatching null
+        } finally {
+            if (colorSpace != null) CGColorSpaceRelease(colorSpace)
+            CGImageRelease(cgImage)
         }
-    }
-    drawFinder(q, q)
-    drawFinder(q + 14, q)
-    drawFinder(q, q + 14)
-    val hash = content.hashCode()
-    for (y in q until q + 21) {
-        for (x in q until q + 21) {
-            val inFinder = (x < q + 8 && y < q + 8) || (x >= q + 13 && y < q + 8) || (x < q + 8 && y >= q + 13)
-            if (!inFinder) {
-                val v = ((x * 31 + y * 17) xor hash)
-                bits[y * dim + x] = (v and 1) == 0
+
+        val q = quietZone.coerceAtLeast(0)
+        val outW = w + q * 2
+        val outH = h + q * 2
+        val bits = BooleanArray(outW * outH)
+        for (y in 0 until h) {
+            val srcRow = y * w
+            val dstRow = (y + q) * outW + q
+            for (x in 0 until w) {
+                val luminance = rawBytes[srcRow + x].toInt() and 0xFF
+                bits[dstRow + x] = luminance < 128
             }
         }
-    }
-    return QrMatrix(width = dim, height = dim, modules = bits)
-}
-
-@Composable
-actual fun PlatformQrScannerView(
-    onDetected: (String) -> Unit,
-    onSwitchToPaste: () -> Unit,
-    modifier: Modifier,
-) {
-    val colors = SkeinTheme.colors
-    SkeinOutlinedCard(modifier = modifier.fillMaxWidth()) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.CameraAlt,
-                contentDescription = null,
-                tint = colors.accent,
-            )
-            Text(
-                text = skeinString(SkeinStr.pairing_camera_title),
-                color = colors.text,
-                style = MaterialTheme.typography.titleMedium,
-            )
-        }
-        Text(
-            text = skeinString(SkeinStr.platform_camera_ios_hint),
-            color = colors.textMuted,
-            style = MaterialTheme.typography.bodySmall,
-        )
-        Button(
-            onClick = onSwitchToPaste,
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp),
-            shape = RoundedCornerShape(8.dp),
-            colors = skeinPrimaryButtonColors(),
-        ) {
-            Text(
-                text = skeinString(SkeinStr.pairing_switch_to_paste),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
+        QrMatrix(width = outW, height = outH, modules = bits)
+    }.getOrNull()
 }
 
 private fun encodePcm16MonoWavBytes(samples: ShortArray, sampleRate: Int): ByteArray {
@@ -662,17 +734,128 @@ private fun formatIosAttachmentError(locale: String, err: Throwable): String =
         skeinString(locale, SkeinStr.composer_attachment_read_failed)
     }
 
-private fun encodeIosUiImageAttachment(
+private fun computeScaledDimensions(width: Int, height: Int, maxDim: Int): Pair<Int, Int> {
+    if (width <= 0 || height <= 0) return width to height
+    val longest = max(width, height)
+    if (longest <= maxDim) return width to height
+    val scale = maxDim.toDouble() / longest.toDouble()
+    val targetW = (width * scale).toInt().coerceAtLeast(1)
+    val targetH = (height * scale).toInt().coerceAtLeast(1)
+    return targetW to targetH
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun scaleIosUiImageIfNeeded(
     image: UIImage,
-    fileName: String,
-): Result<ContextAttachment> {
-    val pngData = UIImagePNGRepresentation(image)
-    val finalNsData: NSData
-    val finalMime: String
-    if (pngData != null && pngData.length > 0UL && pngData.length <= IMAGE_REENCODE_THRESHOLD_BYTES.toULong()) {
-        finalNsData = pngData
-        finalMime = "image/png"
+    maxDimensionPx: Int = IMAGE_MAX_DIMENSION_PX,
+): UIImage {
+    val (pixelW, pixelH) = image.size.useContents {
+        val imgScale = image.scale.takeIf { it > 0.0 } ?: 1.0
+        (width * imgScale).toInt() to (height * imgScale).toInt()
+    }
+    if (pixelW <= 0 || pixelH <= 0) return image
+    val (targetW, targetH) = computeScaledDimensions(pixelW, pixelH, maxDimensionPx)
+    if (targetW == pixelW && targetH == pixelH) return image
+    val format = UIGraphicsImageRendererFormat.defaultFormat().apply {
+        scale = 1.0
+        opaque = false
+    }
+    val renderer = UIGraphicsImageRenderer(
+        size = CGSizeMake(targetW.toDouble(), targetH.toDouble()),
+        format = format,
+    )
+    return renderer.imageWithActions { _ ->
+        image.drawInRect(CGRectMake(0.0, 0.0, targetW.toDouble(), targetH.toDouble()))
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun readIosImagePixelDimensions(nsData: NSData): Pair<Int, Int>? {
+    val cfDataRaw = CFBridgingRetain(nsData) ?: return null
+    val cfData: CFDataRef = cfDataRaw.reinterpret()
+    var imageSource: CGImageSourceRef? = null
+    var propsRef: CFDictionaryRef? = null
+    try {
+        imageSource = CGImageSourceCreateWithData(cfData, null) ?: return null
+        propsRef = CGImageSourceCopyPropertiesAtIndex(imageSource, 0UL, null) ?: return null
+        val widthRaw = CFDictionaryGetValue(propsRef, kCGImagePropertyPixelWidth)
+        val heightRaw = CFDictionaryGetValue(propsRef, kCGImagePropertyPixelHeight)
+        val widthObj = widthRaw?.let { CFBridgingRelease(CFRetain(it)) }
+        val heightObj = heightRaw?.let { CFBridgingRelease(CFRetain(it)) }
+        val width = (widthObj as? Number)?.toInt() ?: (widthObj as? NSNumber)?.intValue ?: 0
+        val height = (heightObj as? Number)?.toInt() ?: (heightObj as? NSNumber)?.intValue ?: 0
+        return if (width > 0 && height > 0) width to height else null
+    } finally {
+        if (propsRef != null) CFRelease(propsRef)
+        if (imageSource != null) CFRelease(imageSource)
+        CFRelease(cfData)
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun decodeDownscaledIosImage(
+    nsData: NSData,
+    maxDimensionPx: Int = IMAGE_MAX_DIMENSION_PX,
+): UIImage? {
+    val origDims = readIosImagePixelDimensions(nsData)
+    val effectiveMaxDim = if (origDims != null) {
+        minOf(max(origDims.first, origDims.second), maxDimensionPx).coerceAtLeast(1)
     } else {
+        maxDimensionPx
+    }
+
+    val cfDataRaw = CFBridgingRetain(nsData)
+    if (cfDataRaw != null) {
+        val cfData: CFDataRef = cfDataRaw.reinterpret()
+        var imageSource: CGImageSourceRef? = null
+        var options: CFMutableDictionaryRef? = null
+        var cfMaxPixel: CFTypeRef? = null
+        var thumbnail: CGImageRef? = null
+        try {
+            imageSource = CGImageSourceCreateWithData(cfData, null)
+            if (imageSource != null) {
+                options = CFDictionaryCreateMutable(
+                    kCFAllocatorDefault,
+                    4L,
+                    kCFTypeDictionaryKeyCallBacks.ptr,
+                    kCFTypeDictionaryValueCallBacks.ptr,
+                )
+                if (options != null) {
+                    cfMaxPixel = CFBridgingRetain(NSNumber(int = effectiveMaxDim))
+                    CFDictionarySetValue(options, kCGImageSourceCreateThumbnailFromImageAlways, kCFBooleanTrue)
+                    CFDictionarySetValue(options, kCGImageSourceCreateThumbnailWithTransform, kCFBooleanTrue)
+                    CFDictionarySetValue(options, kCGImageSourceShouldCacheImmediately, kCFBooleanTrue)
+                    if (cfMaxPixel != null) {
+                        CFDictionarySetValue(options, kCGImageSourceThumbnailMaxPixelSize, cfMaxPixel)
+                    }
+                    thumbnail = CGImageSourceCreateThumbnailAtIndex(imageSource, 0UL, options)
+                    if (thumbnail != null) {
+                        return UIImage.imageWithCGImage(thumbnail)
+                    }
+                }
+            }
+        } finally {
+            if (thumbnail != null) CGImageRelease(thumbnail)
+            if (cfMaxPixel != null) CFRelease(cfMaxPixel)
+            if (options != null) CFRelease(options)
+            if (imageSource != null) CFRelease(imageSource)
+            CFRelease(cfData)
+        }
+    }
+
+    return UIImage.imageWithData(nsData)?.let { scaleIosUiImageIfNeeded(it, maxDimensionPx) }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun encodeIosNormalizedImage(
+    image: UIImage,
+    preferPng: Boolean,
+): Pair<NSData, String>? {
+    if (preferPng) {
+        val pngData = UIImagePNGRepresentation(image)
+        if (pngData != null && pngData.length > 0UL && pngData.length <= IMAGE_REENCODE_THRESHOLD_BYTES.toULong()) {
+            return pngData to "image/png"
+        }
         val jpgData = UIImageJPEGRepresentation(image, 0.88)?.let { candidate ->
             if (candidate.length > IMAGE_REENCODE_THRESHOLD_BYTES.toULong()) {
                 UIImageJPEGRepresentation(image, 0.75) ?: candidate
@@ -681,15 +864,32 @@ private fun encodeIosUiImageAttachment(
             }
         }
         if (jpgData != null && jpgData.length > 0UL) {
-            finalNsData = jpgData
-            finalMime = "image/jpeg"
-        } else if (pngData != null && pngData.length > 0UL) {
-            finalNsData = pngData
-            finalMime = "image/png"
+            return jpgData to "image/jpeg"
+        }
+        if (pngData != null && pngData.length > 0UL) {
+            return pngData to "image/png"
+        }
+        return null
+    }
+
+    val jpgData = UIImageJPEGRepresentation(image, 0.88)?.let { candidate ->
+        if (candidate.length > IMAGE_REENCODE_THRESHOLD_BYTES.toULong()) {
+            UIImageJPEGRepresentation(image, 0.75) ?: candidate
         } else {
-            return Result.failure(IllegalArgumentException("Unable to encode clipboard image"))
+            candidate
         }
     }
+    return if (jpgData != null && jpgData.length > 0UL) jpgData to "image/jpeg" else null
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun encodeIosUiImageAttachment(
+    image: UIImage,
+    fileName: String,
+): Result<ContextAttachment> {
+    val normalized = scaleIosUiImageIfNeeded(image, IMAGE_MAX_DIMENSION_PX)
+    val (finalNsData, finalMime) = encodeIosNormalizedImage(normalized, preferPng = true)
+        ?: return Result.failure(IllegalArgumentException("Unable to encode clipboard image"))
     if (finalNsData.length > ATTACHMENT_MAX_BYTES.toULong()) {
         return Result.failure(AttachmentTooLargeException(ATTACHMENT_MAX_MB))
     }
@@ -702,6 +902,87 @@ private fun encodeIosUiImageAttachment(
     )
 }
 
+@OptIn(ExperimentalForeignApi::class)
+private fun readIosAttachmentFromData(
+    nsData: NSData,
+    fileName: String,
+    preferredMimeType: String?,
+    isImagePick: Boolean,
+): Result<ContextAttachment> {
+    if (nsData.length == 0UL) {
+        return Result.failure(IllegalStateException("Unable to read selected file"))
+    }
+    val ext = if (fileName.contains('.')) fileName.substringAfterLast('.', "").lowercase() else ""
+    val mimeType = preferredMimeType?.takeIf { it.isNotBlank() } ?: if (ext.isNotEmpty()) {
+        UTType.typeWithFilenameExtension(ext)?.preferredMIMEType
+    } else {
+        null
+    }
+    val likelyImage = isImagePick ||
+        mimeType?.startsWith("image/", ignoreCase = true) == true ||
+        ext in IMAGE_INPUT_EXTENSIONS
+    if (nsData.length > ATTACHMENT_MAX_BYTES.toULong() && !likelyImage) {
+        return Result.failure(AttachmentTooLargeException(ATTACHMENT_MAX_MB))
+    }
+
+    if (nsData.length > ATTACHMENT_MAX_BYTES.toULong()) {
+        val decoded = decodeDownscaledIosImage(nsData, IMAGE_MAX_DIMENSION_PX)
+            ?: return Result.failure(AttachmentTooLargeException(ATTACHMENT_MAX_MB))
+        val (encoded, encodedMime) = encodeIosNormalizedImage(decoded, preferPng = false)
+            ?: return Result.failure(IllegalArgumentException("Unable to encode image attachment"))
+        if (encoded.length > ATTACHMENT_MAX_BYTES.toULong()) {
+            return Result.failure(AttachmentTooLargeException(ATTACHMENT_MAX_MB))
+        }
+        return buildUploadedContextAttachment(
+            fileName = fileName,
+            mimeType = encodedMime,
+            bytes = encoded.toByteArray(),
+            base64Encoder = { encoded.base64EncodedStringWithOptions(0UL) },
+            forceImage = true,
+        )
+    }
+
+    var finalNsData: NSData = nsData
+    var finalBytes: ByteArray = nsData.toByteArray()
+    var finalMime: String? = mimeType
+    val isImage = likelyImage || isImageAttachmentCandidate(fileName, mimeType, finalBytes, forceImage = isImagePick)
+
+    if (isImage) {
+        val detectedMime = detectSupportedImageMime(finalBytes)
+        val dims = readIosImagePixelDimensions(nsData)
+        val maxDim = dims?.let { max(it.first, it.second) } ?: -1
+        val needsTranscode = detectedMime == null ||
+            dims == null ||
+            maxDim > IMAGE_MAX_DIMENSION_PX ||
+            nsData.length > IMAGE_REENCODE_THRESHOLD_BYTES.toULong()
+        if (needsTranscode) {
+            val decoded = decodeDownscaledIosImage(nsData, IMAGE_MAX_DIMENSION_PX)
+                ?: return Result.failure(IllegalArgumentException("Unable to decode image attachment"))
+            val (encoded, encodedMime) = encodeIosNormalizedImage(
+                image = decoded,
+                preferPng = detectedMime == "image/png",
+            ) ?: return Result.failure(IllegalArgumentException("Unable to encode image attachment"))
+            if (encoded.length > ATTACHMENT_MAX_BYTES.toULong()) {
+                return Result.failure(AttachmentTooLargeException(ATTACHMENT_MAX_MB))
+            }
+            finalNsData = encoded
+            finalBytes = encoded.toByteArray()
+            finalMime = encodedMime
+        } else {
+            finalMime = detectedMime
+        }
+    }
+
+    return buildUploadedContextAttachment(
+        fileName = fileName,
+        mimeType = finalMime,
+        bytes = finalBytes,
+        base64Encoder = { finalNsData.base64EncodedStringWithOptions(0UL) },
+        forceImage = isImage,
+    )
+}
+
+@OptIn(ExperimentalForeignApi::class)
 private fun readIosAttachmentFromUrl(
     url: NSURL,
     isImagePick: Boolean,
@@ -718,159 +999,256 @@ private fun readIosAttachmentFromUrl(
         return Result.failure(IllegalStateException("Unable to read selected file"))
     }
     val fileName = url.lastPathComponent ?: if (isImagePick) "image" else "attachment"
-    val ext = if (fileName.contains('.')) fileName.substringAfterLast('.', "").lowercase() else ""
-    val mimeType = if (ext.isNotEmpty()) {
-        UTType.typeWithFilenameExtension(ext)?.preferredMIMEType
-    } else {
-        null
-    }
-    val likelyImage = isImagePick ||
-        mimeType?.startsWith("image/", ignoreCase = true) == true ||
-        ext in IMAGE_INPUT_EXTENSIONS
-    if (nsData.length > ATTACHMENT_MAX_BYTES.toULong() && !likelyImage) {
-        return Result.failure(AttachmentTooLargeException(ATTACHMENT_MAX_MB))
-    }
-
-    var finalNsData: NSData = nsData
-    var finalBytes: ByteArray = if (nsData.length <= ATTACHMENT_MAX_BYTES.toULong()) {
-        nsData.toByteArray()
-    } else {
-        ByteArray(0)
-    }
-    var finalMime: String? = mimeType
-    val isImage = likelyImage || isImageAttachmentCandidate(fileName, mimeType, finalBytes, forceImage = isImagePick)
-
-    if (isImage) {
-        val detectedMime = detectSupportedImageMime(finalBytes)
-        val needsTranscode = detectedMime == null ||
-            nsData.length > IMAGE_REENCODE_THRESHOLD_BYTES.toULong()
-        if (needsTranscode) {
-            val decoded = UIImage.imageWithData(nsData)
-                ?: return Result.failure(IllegalArgumentException("Unable to decode image attachment"))
-            val encoded = UIImageJPEGRepresentation(decoded, 0.88)?.let { candidate ->
-                if (candidate.length > IMAGE_REENCODE_THRESHOLD_BYTES.toULong()) {
-                    UIImageJPEGRepresentation(decoded, 0.75) ?: candidate
-                } else {
-                    candidate
-                }
-            }
-            if (encoded == null || encoded.length == 0UL) {
-                return Result.failure(IllegalArgumentException("Unable to encode image attachment"))
-            }
-            if (encoded.length > ATTACHMENT_MAX_BYTES.toULong()) {
-                return Result.failure(AttachmentTooLargeException(ATTACHMENT_MAX_MB))
-            }
-            finalNsData = encoded
-            finalBytes = encoded.toByteArray()
-            finalMime = "image/jpeg"
-        } else {
-            finalMime = detectedMime
-        }
-    }
-
-    return buildUploadedContextAttachment(
+    return readIosAttachmentFromData(
+        nsData = nsData,
         fileName = fileName,
-        mimeType = finalMime,
-        bytes = finalBytes,
-        base64Encoder = { finalNsData.base64EncodedStringWithOptions(0UL) },
-        forceImage = isImage,
+        preferredMimeType = null,
+        isImagePick = isImagePick,
     )
 }
 
-private class IosDocumentPickerDelegate(
-    private val isImagePick: Boolean,
+@OptIn(ExperimentalForeignApi::class)
+private suspend fun loadPhotoPickerResultData(
+    result: PHPickerResult,
+): Result<Pair<NSData, String>> = suspendCancellableCoroutine { cont ->
+    val provider = result.itemProvider
+    val typeId = if (provider.hasItemConformingToTypeIdentifier(UTTypeImage.identifier)) {
+        UTTypeImage.identifier
+    } else {
+        (provider.registeredTypeIdentifiers.firstOrNull() as? String) ?: UTTypeImage.identifier
+    }
+    val progress = provider.loadFileRepresentationForTypeIdentifier(typeId) { url, error ->
+        val outcome: Result<Pair<NSData, String>> = if (error != null || url == null) {
+            Result.failure(
+                IllegalStateException(error?.localizedDescription ?: "Unable to load selected photo"),
+            )
+        } else {
+            // Copy temp file bytes synchronously BEFORE returning from Apple's completion block,
+            // because iOS deletes the temporary representation as soon as this callback returns.
+            val copiedData = NSData.dataWithContentsOfURL(url)
+            if (copiedData == null || copiedData.length == 0UL) {
+                Result.failure(IllegalStateException("Unable to read selected photo"))
+            } else {
+                val suggested = provider.suggestedName?.trim()?.takeIf { it.isNotEmpty() }
+                val leaf = url.lastPathComponent?.trim()?.takeIf { it.isNotEmpty() }
+                val leafExt = leaf
+                    ?.takeIf { it.contains('.') }
+                    ?.substringAfterLast('.', "")
+                    ?.takeIf { it.isNotEmpty() }
+                val resolvedName = when {
+                    suggested != null && suggested.contains('.') -> suggested
+                    suggested != null && leafExt != null -> "$suggested.$leafExt"
+                    suggested != null -> suggested
+                    leaf != null -> leaf
+                    else -> "image"
+                }
+                Result.success(copiedData to resolvedName)
+            }
+        }
+        if (cont.isActive) {
+            cont.resume(outcome)
+        }
+    }
+    cont.invokeOnCancellation {
+        runCatching { progress.cancel() }
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private class IosPhotoPickerDelegate(
+    private val coroutineScope: CoroutineScope,
     private val getLocale: () -> String,
     private val onPicked: (List<ContextAttachment>) -> Unit,
     private val onError: (String) -> Unit,
-    private val onComplete: () -> Unit,
+    private val onComplete: (NSObject) -> Unit,
+) : NSObject(), PHPickerViewControllerDelegateProtocol {
+
+    override fun picker(
+        picker: PHPickerViewController,
+        didFinishPicking: List<*>,
+    ) {
+        picker.dismissViewControllerAnimated(true, completion = null)
+        val results = didFinishPicking.mapNotNull { it as? PHPickerResult }
+        if (results.isEmpty()) {
+            onComplete(this)
+            return
+        }
+        val locale = getLocale()
+        val self = this
+        coroutineScope.launch(Dispatchers.IO) {
+            try {
+                val picked = ArrayList<ContextAttachment>(results.size)
+                var firstError: String? = null
+                for (result in results) {
+                    loadPhotoPickerResultData(result).fold(
+                        onSuccess = { (nsData, fileName) ->
+                            readIosAttachmentFromData(
+                                nsData = nsData,
+                                fileName = fileName,
+                                preferredMimeType = null,
+                                isImagePick = true,
+                            )
+                                .onSuccess { picked.add(it) }
+                                .onFailure { err ->
+                                    if (firstError == null) {
+                                        firstError = formatIosAttachmentError(locale, err)
+                                    }
+                                }
+                        },
+                        onFailure = { err ->
+                            if (firstError == null) {
+                                firstError = formatIosAttachmentError(locale, err)
+                            }
+                        },
+                    )
+                }
+                withContext(Dispatchers.Main) {
+                    if (picked.isNotEmpty()) {
+                        onPicked(picked)
+                    }
+                    if (firstError != null) {
+                        onError(firstError)
+                    }
+                }
+            } finally {
+                withContext(NonCancellable + Dispatchers.Main) {
+                    onComplete(self)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private class IosDocumentPickerDelegate(
+    private val isImagePick: Boolean,
+    private val coroutineScope: CoroutineScope,
+    private val getLocale: () -> String,
+    private val onPicked: (List<ContextAttachment>) -> Unit,
+    private val onError: (String) -> Unit,
+    private val onComplete: (NSObject) -> Unit,
 ) : NSObject(), UIDocumentPickerDelegateProtocol {
 
     override fun documentPicker(
         controller: UIDocumentPickerViewController,
         didPickDocumentsAtURLs: List<*>,
     ) {
-        try {
-            val urls = didPickDocumentsAtURLs.mapNotNull { it as? NSURL }
-            if (urls.isEmpty()) return
-            val locale = getLocale()
-            val picked = ArrayList<ContextAttachment>(urls.size)
-            var firstError: String? = null
-            for (url in urls) {
-                readIosAttachmentFromUrl(url = url, isImagePick = isImagePick)
-                    .onSuccess { picked.add(it) }
-                    .onFailure { err ->
-                        if (firstError == null) {
-                            firstError = formatIosAttachmentError(locale, err)
+        val urls = didPickDocumentsAtURLs.mapNotNull { it as? NSURL }
+        if (urls.isEmpty()) {
+            onComplete(this)
+            return
+        }
+        val locale = getLocale()
+        val self = this
+        coroutineScope.launch(Dispatchers.IO) {
+            try {
+                val picked = ArrayList<ContextAttachment>(urls.size)
+                var firstError: String? = null
+                for (url in urls) {
+                    readIosAttachmentFromUrl(url = url, isImagePick = isImagePick)
+                        .onSuccess { picked.add(it) }
+                        .onFailure { err ->
+                            if (firstError == null) {
+                                firstError = formatIosAttachmentError(locale, err)
+                            }
                         }
+                }
+                withContext(Dispatchers.Main) {
+                    if (picked.isNotEmpty()) {
+                        onPicked(picked)
                     }
+                    if (firstError != null) {
+                        onError(firstError)
+                    }
+                }
+            } finally {
+                withContext(NonCancellable + Dispatchers.Main) {
+                    onComplete(self)
+                }
             }
-            if (picked.isNotEmpty()) {
-                onPicked(picked)
-            }
-            if (firstError != null) {
-                onError(firstError)
-            }
-        } finally {
-            onComplete()
         }
     }
 
     override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) {
-        onComplete()
+        onComplete(this)
     }
 }
 
+@OptIn(ExperimentalForeignApi::class)
 @Composable
 actual fun rememberPlatformAttachmentPicker(
     onPicked: (List<ContextAttachment>) -> Unit,
     onError: (String) -> Unit,
 ): PlatformAttachmentPicker {
     val locale = LocalSkeinLocale.current
+    val coroutineScope = rememberCoroutineScope()
     val currentOnPicked by rememberUpdatedState(onPicked)
     val currentOnError by rememberUpdatedState(onError)
     val currentLocale by rememberUpdatedState(locale)
 
-    val holder = remember {
+    val holder = remember(coroutineScope) {
         object : PlatformAttachmentPicker {
-            var activeDelegate: IosDocumentPickerDelegate? = null
-
-            private fun present(contentTypes: List<UTType>, isImagePick: Boolean) {
-                val presenter = findTopIosViewController()
-                if (presenter == null) {
-                    currentOnError(skeinString(currentLocale, SkeinStr.composer_attachment_read_failed))
-                    return
-                }
-                val delegate = IosDocumentPickerDelegate(
-                    isImagePick = isImagePick,
-                    getLocale = { currentLocale },
-                    onPicked = { currentOnPicked(it) },
-                    onError = { currentOnError(it) },
-                    onComplete = { activeDelegate = null },
-                )
-                activeDelegate = delegate
-                val picker = UIDocumentPickerViewController(
-                    forOpeningContentTypes = contentTypes,
-                    asCopy = true,
-                ).apply {
-                    allowsMultipleSelection = true
-                    this.delegate = delegate
-                }
-                presenter.presentViewController(picker, animated = true, completion = null)
-            }
+            val activeDelegates = mutableSetOf<NSObject>()
 
             override fun launchImagePicker() {
-                present(listOf(UTTypeImage), isImagePick = true)
+                runOnIosMainThread {
+                    val presenter = findTopIosViewController()
+                    if (presenter == null) {
+                        currentOnError(skeinString(currentLocale, SkeinStr.composer_attachment_read_failed))
+                        return@runOnIosMainThread
+                    }
+                    val config = PHPickerConfiguration().apply {
+                        filter = PHPickerFilter.imagesFilter
+                        selectionLimit = 0L
+                        preferredAssetRepresentationMode = PHPickerConfigurationAssetRepresentationModeCurrent
+                    }
+                    val delegate = IosPhotoPickerDelegate(
+                        coroutineScope = coroutineScope,
+                        getLocale = { currentLocale },
+                        onPicked = { currentOnPicked(it) },
+                        onError = { currentOnError(it) },
+                        onComplete = { activeDelegates.remove(it) },
+                    )
+                    activeDelegates.add(delegate)
+                    val picker = PHPickerViewController(configuration = config).apply {
+                        this.delegate = delegate
+                    }
+                    presenter.presentViewController(picker, animated = true, completion = null)
+                }
             }
 
             override fun launchFilePicker() {
-                present(listOf(UTTypeItem), isImagePick = false)
+                runOnIosMainThread {
+                    val presenter = findTopIosViewController()
+                    if (presenter == null) {
+                        currentOnError(skeinString(currentLocale, SkeinStr.composer_attachment_read_failed))
+                        return@runOnIosMainThread
+                    }
+                    val delegate = IosDocumentPickerDelegate(
+                        isImagePick = false,
+                        coroutineScope = coroutineScope,
+                        getLocale = { currentLocale },
+                        onPicked = { currentOnPicked(it) },
+                        onError = { currentOnError(it) },
+                        onComplete = { activeDelegates.remove(it) },
+                    )
+                    activeDelegates.add(delegate)
+                    val picker = UIDocumentPickerViewController(
+                        forOpeningContentTypes = listOf(UTTypeItem),
+                        asCopy = true,
+                    ).apply {
+                        allowsMultipleSelection = true
+                        this.delegate = delegate
+                    }
+                    presenter.presentViewController(picker, animated = true, completion = null)
+                }
             }
         }
     }
 
     DisposableEffect(holder) {
         onDispose {
-            holder.activeDelegate = null
+            holder.activeDelegates.clear()
         }
     }
 
@@ -890,13 +1268,12 @@ actual fun Modifier.platformImagePasteReceiver(
     val currentLocale by rememberUpdatedState(locale)
 
     return this.onPreviewKeyEvent { keyEvent ->
-        val isCmdV = keyEvent.type == KeyEventType.KeyDown &&
+        val isPasteShortcut = keyEvent.type == KeyEventType.KeyDown &&
             keyEvent.key == Key.V &&
-            keyEvent.isMetaPressed &&
-            !keyEvent.isCtrlPressed &&
+            (keyEvent.isMetaPressed || keyEvent.isCtrlPressed) &&
             !keyEvent.isAltPressed &&
             !keyEvent.isShiftPressed
-        if (!isCmdV) return@onPreviewKeyEvent false
+        if (!isPasteShortcut) return@onPreviewKeyEvent false
 
         val hasImages = runCatching { UIPasteboard.generalPasteboard.hasImages }.getOrDefault(false)
         if (!hasImages) return@onPreviewKeyEvent false
@@ -922,6 +1299,45 @@ private fun ByteArray.toIosNSData(): NSData {
     }
 }
 
+private const val IOS_ARTIFACT_STALE_AGE_SECONDS: Double = 3600.0
+
+@OptIn(ExperimentalForeignApi::class)
+private fun pruneStaleIosArtifacts(dirPath: String) {
+    runCatching {
+        val fm = NSFileManager.defaultManager
+        val entries = fm.contentsOfDirectoryAtPath(dirPath, error = null) ?: return@runCatching
+        val nowSeconds = NSDate().timeIntervalSince1970
+        for (rawEntry in entries) {
+            val name = rawEntry as? String ?: continue
+            val entryPath = "$dirPath/$name"
+            val attrs = fm.attributesOfItemAtPath(entryPath, error = null) ?: continue
+            val modDate = attrs[NSFileModificationDate] as? NSDate ?: continue
+            if ((nowSeconds - modDate.timeIntervalSince1970) > IOS_ARTIFACT_STALE_AGE_SECONDS) {
+                fm.removeItemAtPath(entryPath, error = null)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun presentIosShareSheet(fileUrl: NSURL) {
+    val presenter = findTopIosViewController()
+        ?: error("No active UIViewController available to present share sheet")
+    val activityVc = UIActivityViewController(
+        activityItems = listOf(fileUrl),
+        applicationActivities = null,
+    )
+    activityVc.popoverPresentationController?.let { popover ->
+        val view = presenter.view
+        popover.sourceView = view
+        popover.sourceRect = view.bounds.useContents {
+            CGRectMake(size.width / 2.0, size.height / 2.0, 1.0, 1.0)
+        }
+        popover.permittedArrowDirections = 0UL
+    }
+    presenter.presentViewController(activityVc, animated = true, completion = null)
+}
+
 @OptIn(ExperimentalForeignApi::class)
 @Composable
 actual fun rememberPlatformFileSharer(): PlatformFileSharer = remember {
@@ -941,24 +1357,17 @@ actual fun rememberPlatformFileSharer(): PlatformFileSharer = remember {
                 attributes = null,
                 error = null,
             )
+            pruneStaleIosArtifacts(dirPath)
             val fileUrl = NSURL.fileURLWithPath("$dirPath/$safeName")
             val wrote = bytes.toIosNSData().writeToURL(fileUrl, atomically = true)
             require(wrote) { "Failed to write temporary artifact file" }
-            val presenter = findTopIosViewController()
-                ?: error("No active UIViewController available to present share sheet")
-            val activityVc = UIActivityViewController(
-                activityItems = listOf(fileUrl),
-                applicationActivities = null,
-            )
-            activityVc.popoverPresentationController?.let { popover ->
-                val view = presenter.view
-                popover.sourceView = view
-                popover.sourceRect = view.bounds.useContents {
-                    CGRectMake(size.width / 2.0, size.height / 2.0, 1.0, 1.0)
+            if (NSThread.isMainThread) {
+                presentIosShareSheet(fileUrl)
+            } else {
+                dispatch_async(dispatch_get_main_queue()) {
+                    runCatching { presentIosShareSheet(fileUrl) }
                 }
-                popover.permittedArrowDirections = 0UL
             }
-            presenter.presentViewController(activityVc, animated = true, completion = null)
         }
     }
 }

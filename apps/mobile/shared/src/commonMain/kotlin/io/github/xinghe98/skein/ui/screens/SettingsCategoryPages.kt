@@ -802,6 +802,7 @@ private fun LazyListScope.notificationsCategoryItems(
         val liveStatus = liveUpdatesController.status
         val needsBatteryOpt = liveStatus.batteryOptimizationSupported &&
             !liveStatus.ignoringBatteryOptimizations
+        val needsLiveActivityAuth = liveStatus.supported && !liveStatus.liveActivityAuthorized
 
         SkeinSegmentedGroup(count = 1, outerRadius = 16.dp) { _, shape ->
             SkeinSegmentedRow(shape = shape) {
@@ -843,7 +844,10 @@ private fun LazyListScope.notificationsCategoryItems(
 
                     AnimatedVisibility(
                         visible = uiState.liveUpdatesEnabled &&
-                            (liveStatus.promotedUpdatesSupported || !liveStatus.notificationsEnabled || needsBatteryOpt),
+                            (liveStatus.promotedUpdatesSupported ||
+                                !liveStatus.notificationsEnabled ||
+                                needsLiveActivityAuth ||
+                                needsBatteryOpt),
                         enter = SkeinMotion.expandEnter(reducedMotion),
                         exit = SkeinMotion.collapseExit(reducedMotion),
                     ) {
@@ -852,6 +856,7 @@ private fun LazyListScope.notificationsCategoryItems(
                                 !liveStatus.notificationsEnabled -> tokens.statusFailed
                                 liveStatus.promotedUpdatesSupported && !liveStatus.promotedUpdatesEnabled ->
                                     tokens.statusApproval
+                                needsLiveActivityAuth -> tokens.statusApproval
                                 else -> colors.badgeSuccess
                             },
                             animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
@@ -862,6 +867,8 @@ private fun LazyListScope.notificationsCategoryItems(
                                 skeinString(SkeinStr.settings_live_updates_status_notif_off)
                             liveStatus.promotedUpdatesSupported && !liveStatus.promotedUpdatesEnabled ->
                                 skeinString(SkeinStr.settings_live_updates_status_promo_off)
+                            needsLiveActivityAuth ->
+                                skeinString(SkeinStr.settings_live_updates_status_la_off)
                             else -> skeinString(SkeinStr.settings_live_updates_status_ready)
                         }
 
@@ -908,6 +915,14 @@ private fun LazyListScope.notificationsCategoryItems(
                                 )
                             }
 
+                            if (needsLiveActivityAuth) {
+                                Text(
+                                    text = skeinString(SkeinStr.settings_live_updates_la_off_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textMuted,
+                                )
+                            }
+
                             if (needsBatteryOpt) {
                                 Text(
                                     text = skeinString(SkeinStr.settings_live_updates_battery_opt_desc),
@@ -916,7 +931,11 @@ private fun LazyListScope.notificationsCategoryItems(
                                 )
                             }
 
-                            if (!liveStatus.notificationsEnabled || liveStatus.promotedUpdatesSupported || needsBatteryOpt) {
+                            if (!liveStatus.notificationsEnabled ||
+                                liveStatus.promotedUpdatesSupported ||
+                                needsLiveActivityAuth ||
+                                needsBatteryOpt
+                            ) {
                                 FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -941,6 +960,23 @@ private fun LazyListScope.notificationsCategoryItems(
                                                 tokens.secondaryBtnBg
                                             },
                                             contentColor = if (emphasizeSettings) {
+                                                tokens.primaryBtnText
+                                            } else {
+                                                colors.text
+                                            },
+                                            onClick = { liveUpdatesController.openLiveUpdateSettings() },
+                                        )
+                                    }
+                                    if (needsLiveActivityAuth) {
+                                        val emphasizeIosSettings = liveStatus.notificationsEnabled
+                                        SettingsActionPill(
+                                            label = skeinString(SkeinStr.settings_live_updates_open_ios_settings),
+                                            containerColor = if (emphasizeIosSettings) {
+                                                tokens.primaryBtnBg
+                                            } else {
+                                                tokens.secondaryBtnBg
+                                            },
+                                            contentColor = if (emphasizeIosSettings) {
                                                 tokens.primaryBtnText
                                             } else {
                                                 colors.text

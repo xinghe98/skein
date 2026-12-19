@@ -13,13 +13,24 @@ settings:
     SWIFT_STRICT_CONCURRENCY: complete
     IPHONEOS_DEPLOYMENT_TARGET: "16.2"
     SUPPORTS_MACCATALYST: "NO"
-    ENABLE_USER_SCRIPT_SANDBOXING: "YES"
-    MARKETING_VERSION: "0.1.11"
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+    MARKETING_VERSION: "0.1.12"
     CURRENT_PROJECT_VERSION: "1"
     FRAMEWORK_SEARCH_PATHS:
       - "$(inherited)"
       - "$(PROJECT_DIR)/../libs"
-      - "$(PROJECT_DIR)/../shared/build/XCFrameworks/release"
+  configs:
+    Debug:
+      FRAMEWORK_SEARCH_PATHS:
+        - "$(inherited)"
+        - "$(PROJECT_DIR)/../libs"
+        - "$(PROJECT_DIR)/../shared/build/XCFrameworks/debug"
+        - "$(PROJECT_DIR)/../shared/build/XCFrameworks/release"
+    Release:
+      FRAMEWORK_SEARCH_PATHS:
+        - "$(inherited)"
+        - "$(PROJECT_DIR)/../libs"
+        - "$(PROJECT_DIR)/../shared/build/XCFrameworks/release"
 
 targets:
   Skein:
@@ -28,6 +39,10 @@ targets:
     deploymentTarget: "16.2"
     sources:
       - path: SkeinApp
+        excludes:
+          - "Skein.entitlements"
+      - path: SkeinApp/Skein.entitlements
+        buildPhase: none
       - path: SkeinLiveActivityWidget/SkeinAgentActivityAttributes.swift
       - path: SkeinLiveActivityWidget/SkeinWidgetColorsGen.swift
       # Single-source Geist variable font bundled ONLY in the main app target
@@ -42,6 +57,7 @@ targets:
         PRODUCT_MODULE_NAME: SkeinApp
         DEVELOPMENT_LANGUAGE: en
         INFOPLIST_FILE: SkeinApp/Info.plist
+        CODE_SIGN_ENTITLEMENTS: SkeinApp/Skein.entitlements
         SUPPORTS_LIVE_ACTIVITIES: YES
     dependencies:
       - target: SkeinLiveActivityWidget
@@ -49,20 +65,42 @@ targets:
       - sdk: UserNotifications.framework
       - sdk: AVFoundation.framework
       - sdk: Network.framework
+      - sdk: Security.framework
+      - sdk: PhotosUI.framework
+      - sdk: CoreImage.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: CFNetwork.framework
       # Go client core XCFramework built via:
-      #   gomobile bind -target=ios,iossimulator -o apps/mobile/libs/SkeinCore.xcframework ./pkg/mobile
+      #   gomobile bind -target=ios,iossimulator -iosversion 16.2 -o apps/mobile/libs/SkeinCore.xcframework ./pkg/mobile
       - framework: ../libs/SkeinCore.xcframework
-        optional: true
         embed: false
+        link: true
         implicit: false
-        weak: true
       # Kotlin Multiplatform shared UI & state XCFramework built via:
       #   ./gradlew :shared:assembleSkeinSharedReleaseXCFramework
       - framework: ../shared/build/XCFrameworks/release/SkeinShared.xcframework
-        optional: true
         embed: false
+        link: true
         implicit: false
-        weak: true
+    postCompileScripts:
+      - name: "Copy Compose Multiplatform Resources"
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          DEST="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/compose-resources"
+          STAGED="${PROJECT_DIR}/../shared/build/XCFrameworks/compose-resources"
+          FALLBACK_SRC="${PROJECT_DIR}/../shared/src/commonMain/composeResources"
+          rm -rf "${DEST}"
+          if [ -d "${STAGED}" ] && [ -n "$(ls -A "${STAGED}")" ]; then
+            mkdir -p "${DEST}"
+            cp -R "${STAGED}/." "${DEST}/"
+          elif [ -d "${FALLBACK_SRC}" ]; then
+            FALLBACK_DEST="${DEST}/composeResources/io.github.xinghe98.skein.resources"
+            mkdir -p "${FALLBACK_DEST}"
+            cp -R "${FALLBACK_SRC}/." "${FALLBACK_DEST}/"
+          else
+            echo "warning: Compose Multiplatform resources not found at '${STAGED}' or '${FALLBACK_SRC}'"
+          fi
 
   SkeinLiveActivityWidget:
     type: app-extension

@@ -1170,5 +1170,8 @@
   "settings_harnesses_models_count": "%1$d 个模型",
   "settings_harnesses_active_sessions": "%1$d 个活跃",
   "settings_harnesses_version_unknown": "版本未知",
-  "settings_harnesses_method_external_hint": "由主机外部工具管理更新。"
+  "settings_harnesses_method_external_hint": "由主机外部工具管理更新。",
+  "settings_live_updates_status_la_off": "灵动岛 / 实时活动未开启",
+  "settings_live_updates_la_off_desc": "前往 iOS 系统设置开启 skein 的「实时活动」权限，使运行中的会话与待审批提醒显示在灵动岛和锁屏。",
+  "settings_live_updates_open_ios_settings": "前往系统设置"
 }

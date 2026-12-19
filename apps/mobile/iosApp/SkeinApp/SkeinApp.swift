@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -24,7 +25,7 @@ public protocol IosNativeEventSink: AnyObject {
 public protocol IosNativeBridgeDelegate: AnyObject {
     var isLinked: Bool { get }
     func invoke(method: String, argsJson: String) -> String
-    func registerListeners(sink: IosNativeEventSink)
+    func registerListeners(sink: IosNativeEventSink?)
 }
 
 public protocol IosTokenStoreDriver: AnyObject {
@@ -61,10 +62,44 @@ public protocol IosNotificationDriver: AnyObject {
     func updateBadgeCount(count: Int32)
     func clearAll()
     func requestAuthorization(callback: IosNotificationAuthCallback)
+    func requestAuthorizationIfNotDetermined(callback: IosNotificationAuthCallback)
     func queryAuthorizationStatus(callback: IosNotificationStatusCallback)
     func openSystemSettings()
+    func updateForegroundPolicy(onlyWhenBackground: Bool, activeSessionId: String)
+}
+
+public protocol IosAppearanceCallback: AnyObject {
+    func onThemeDarkChanged(isDark: Bool)
 }
 #endif
+
+// MARK: - Theme Appearance Bridge (Status Bar Synchronization)
+
+private final class SwiftAppearanceBridge: NSObject, IosAppearanceCallback, @unchecked Sendable {
+    private let lock = NSLock()
+    private var latestIsDark: Bool?
+    let darkThemeSubject = CurrentValueSubject<Bool?, Never>(nil)
+
+    func onThemeDarkChanged(isDark: Bool) {
+        lock.lock()
+        latestIsDark = isDark
+        lock.unlock()
+
+        Task { @MainActor [weak self] in
+            guard let self, let current = self.currentLatestIsDark() else { return }
+            if self.darkThemeSubject.value != current {
+                self.darkThemeSubject.send(current)
+            }
+        }
+    }
+
+    private func currentLatestIsDark() -> Bool? {
+        lock.lock()
+        let current = latestIsDark
+        lock.unlock()
+        return current
+    }
+}
 
 // MARK: - iOS App Entrypoint
 
@@ -79,14 +114,19 @@ public struct SkeinApp: App {
     private let notificationDriver: SwiftNotificationDriver
     private let liveActivityDriver: SwiftLiveActivityDriver
     private let networkMonitor: SkeinNetworkMonitor
+    private let appearanceBridge: SwiftAppearanceBridge
 
     @Environment(\.scenePhase) private var scenePhase
+    @State private var preferredColorScheme: ColorScheme?
+    #if !(canImport(SkeinShared) && canImport(UIKit))
     @State private var latestDeepLink: String?
+    #endif
     @State private var wasBackgrounded: Bool = false
 
     public init() {
         self.bridge = GomobileSwiftBridge()
         self.tokenStore = KeychainTokenStore()
+        self.appearanceBridge = SwiftAppearanceBridge()
         self.notificationDriver = SwiftNotificationDriver { rawURL in
             #if canImport(SkeinShared)
             MainViewControllerKt.handleSkeinDeepLink(url: rawURL)
@@ -121,37 +161,61 @@ public struct SkeinApp: App {
         self.networkMonitor = monitor
     }
 
+    @MainActor
+    @ViewBuilder
+    private var rootContentView: some View {
+        #if canImport(SkeinShared) && canImport(UIKit)
+        ComposeRootView(
+            bridge: bridge,
+            tokenStore: tokenStore,
+            liveActivityDriver: liveActivityDriver,
+            notificationDriver: notificationDriver,
+            appearanceCallback: appearanceBridge
+        )
+        #else
+        ComposeRootView(
+            bridge: bridge,
+            tokenStore: tokenStore,
+            liveActivityDriver: liveActivityDriver,
+            notificationDriver: notificationDriver,
+            deepLink: latestDeepLink
+        )
+        #endif
+    }
+
     public var body: some Scene {
         WindowGroup {
-            ComposeRootView(
-                bridge: bridge,
-                tokenStore: tokenStore,
-                liveActivityDriver: liveActivityDriver,
-                notificationDriver: notificationDriver,
-                deepLink: latestDeepLink
-            )
-            .ignoresSafeArea()
-            .onOpenURL { url in
-                handleIncomingURL(url)
-            }
-            .onChange(of: scenePhase) { newPhase in
-                switch newPhase {
-                case .background:
-                    wasBackgrounded = true
-                    #if canImport(SkeinShared)
-                    MainViewControllerKt.notifySkeinAppBackground()
-                    #endif
-                case .active:
-                    if wasBackgrounded {
-                        wasBackgrounded = false
-                        #if canImport(SkeinShared)
-                        MainViewControllerKt.notifySkeinAppForeground()
-                        #endif
+            rootContentView
+                .ignoresSafeArea()
+                .preferredColorScheme(preferredColorScheme)
+                .onReceive(appearanceBridge.darkThemeSubject) { isDark in
+                    guard let isDark else { return }
+                    let target: ColorScheme = isDark ? .dark : .light
+                    if preferredColorScheme != target {
+                        preferredColorScheme = target
                     }
-                default:
-                    break
                 }
-            }
+                .onOpenURL { url in
+                    handleIncomingURL(url)
+                }
+                .onChange(of: scenePhase) { newPhase in
+                    switch newPhase {
+                    case .background:
+                        wasBackgrounded = true
+                        #if canImport(SkeinShared)
+                        MainViewControllerKt.notifySkeinAppBackground()
+                        #endif
+                    case .active:
+                        if wasBackgrounded {
+                            wasBackgrounded = false
+                            #if canImport(SkeinShared)
+                            MainViewControllerKt.notifySkeinAppForeground()
+                            #endif
+                        }
+                    default:
+                        break
+                    }
+                }
         }
     }
 
@@ -160,9 +224,11 @@ public struct SkeinApp: App {
             return
         }
         let rawURL = url.absoluteString
-        latestDeepLink = rawURL
         #if canImport(SkeinShared)
         MainViewControllerKt.handleSkeinDeepLink(url: rawURL)
+        #endif
+        #if !(canImport(SkeinShared) && canImport(UIKit))
+        latestDeepLink = rawURL
         #endif
     }
 }
@@ -175,36 +241,20 @@ private struct ComposeRootView: UIViewControllerRepresentable {
     let tokenStore: KeychainTokenStore
     let liveActivityDriver: SwiftLiveActivityDriver
     let notificationDriver: SwiftNotificationDriver
-    let deepLink: String?
-
-    final class Coordinator {
-        var lastForwardedDeepLink: String?
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator()
-    }
+    let appearanceCallback: IosAppearanceCallback
 
     func makeUIViewController(context: Context) -> UIViewController {
-        context.coordinator.lastForwardedDeepLink = deepLink
-        return MainViewControllerKt.SkeinRootViewController(
+        MainViewControllerKt.SkeinRootViewController(
             bridgeDelegate: bridge,
             tokenStoreDriver: tokenStore,
             liveActivityDriver: liveActivityDriver,
             notificationDriver: notificationDriver,
-            initialDeepLink: deepLink
+            initialDeepLink: nil,
+            appearanceCallback: appearanceCallback
         )
     }
 
-    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
-        guard let deepLink,
-              !deepLink.isEmpty,
-              context.coordinator.lastForwardedDeepLink != deepLink else {
-            return
-        }
-        context.coordinator.lastForwardedDeepLink = deepLink
-        MainViewControllerKt.handleSkeinDeepLink(url: deepLink)
-    }
+    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
 }
 #else
 private struct ComposeRootView: View {

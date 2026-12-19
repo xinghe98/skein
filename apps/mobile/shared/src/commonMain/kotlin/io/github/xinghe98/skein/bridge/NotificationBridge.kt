@@ -69,6 +69,7 @@ interface NotificationBridge {
     fun updateBadgeCount(count: Int) = Unit
     fun clearAll() = Unit
     fun setAppInForeground(inForeground: Boolean) = Unit
+    fun updateForegroundPolicy(onlyWhenBackground: Boolean, activeSessionId: String) = Unit
 }
 
 object NoOpNotificationBridge : NotificationBridge {

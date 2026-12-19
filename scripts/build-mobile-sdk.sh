@@ -277,8 +277,8 @@ EOF
   fi
 
   mkdir -p "$(dirname "${OUT_XCFRAMEWORK}")"
-  echo "==> Building iOS + Simulator XCFramework (${OUT_XCFRAMEWORK})..."
-  "${GOMOBILE_BIN}" bind -target=ios,iossimulator -o "${OUT_XCFRAMEWORK}" ./pkg/mobile
+  echo "==> Building iOS + Simulator XCFramework (${OUT_XCFRAMEWORK}, iOS 16.2+)..."
+  "${GOMOBILE_BIN}" bind -target=ios,iossimulator -iosversion 16.2 -o "${OUT_XCFRAMEWORK}" ./pkg/mobile
   echo "  [OK] ${OUT_XCFRAMEWORK}"
 }
 

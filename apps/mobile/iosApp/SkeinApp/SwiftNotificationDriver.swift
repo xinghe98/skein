@@ -90,6 +90,8 @@ private struct MobileNotificationEventPayload: Decodable, Sendable {
 public final class SwiftNotificationDriver: NSObject, IosNotificationDriver, @unchecked Sendable {
     private let lock = NSLock()
     private var deepLinkHandler: (@MainActor @Sendable (String) -> Void)?
+    private var onlyWhenBackground: Bool = true
+    private var activeSessionId: String = ""
 
     #if canImport(OSLog)
     private let logger = Logger(subsystem: "io.github.xinghe98.skein", category: "Notifications")
@@ -284,6 +286,53 @@ public final class SwiftNotificationDriver: NSObject, IosNotificationDriver, @un
         #endif
     }
 
+    public func requestAuthorizationIfNotDetermined(callback: IosNotificationAuthCallback) {
+        let callbackBox = UncheckedSendableBox(callback)
+        #if canImport(UserNotifications)
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                Task { @MainActor in
+                    #if canImport(UIKit)
+                    UIApplication.shared.registerForRemoteNotifications()
+                    #endif
+                    callbackBox.value.onResult(granted: true)
+                }
+            case .notDetermined:
+                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
+                    if let error {
+                        self?.logWarning("Notification authorization request failed: \(error.localizedDescription)")
+                    }
+                    Task { @MainActor in
+                        if granted {
+                            #if canImport(UIKit)
+                            UIApplication.shared.registerForRemoteNotifications()
+                            #endif
+                        }
+                        callbackBox.value.onResult(granted: granted)
+                    }
+                }
+            default:
+                Task { @MainActor in
+                    callbackBox.value.onResult(granted: false)
+                }
+            }
+        }
+        #else
+        Task { @MainActor in
+            callbackBox.value.onResult(granted: false)
+        }
+        #endif
+    }
+
+    public func updateForegroundPolicy(onlyWhenBackground: Bool, activeSessionId: String) {
+        let trimmedSessionId = activeSessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        lock.lock()
+        self.onlyWhenBackground = onlyWhenBackground
+        self.activeSessionId = trimmedSessionId
+        lock.unlock()
+    }
+
     public func queryAuthorizationStatus(callback: IosNotificationStatusCallback) {
         let callbackBox = UncheckedSendableBox(callback)
         let liveActivityAuthorized = Self.isLiveActivityAuthorized()
@@ -326,6 +375,13 @@ public final class SwiftNotificationDriver: NSObject, IosNotificationDriver, @un
         let handler = deepLinkHandler
         lock.unlock()
         return handler
+    }
+
+    private func currentForegroundPolicy() -> (onlyWhenBackground: Bool, activeSessionId: String) {
+        lock.lock()
+        let policy = (onlyWhenBackground, activeSessionId)
+        lock.unlock()
+        return policy
     }
 
     private func logWarning(_ message: String) {
@@ -394,6 +450,15 @@ extension SwiftNotificationDriver: UNUserNotificationCenterDelegate {
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
+        if notification.request.trigger is UNPushNotificationTrigger {
+            let policy = currentForegroundPolicy()
+            let incomingSessionId = (notification.request.content.userInfo["session_id"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if policy.onlyWhenBackground || (!policy.activeSessionId.isEmpty && incomingSessionId == policy.activeSessionId) {
+                completionHandler([])
+                return
+            }
+        }
         completionHandler([.banner, .list, .sound, .badge])
     }
 
