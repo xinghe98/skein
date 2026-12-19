@@ -342,12 +342,27 @@ func normalizePathEntryForCompareOS(goos, entry string) string {
 	return cleaned
 }
 
-// BuildHeadlessEnv merges os.Environ() with deterministic headless defaults and extra overrides.
+// BuildHeadlessEnv merges os.Environ() with deterministic headless defaults (NO_COLOR=1, TERM=dumb,
+// SKEIN_MANAGED=1) and extra overrides, stripping inherited external terminal-multiplexer and
+// host-IDE agent-bridge variables (HERDR_*, HC_TERMINAL_ID, TERN_*, ORCA_*, TERM_PROGRAM) from the
+// base environment while still honoring explicit keys passed via defaults or extra.
 // When extra contains a non-empty SKEIND_BIN path with a clean directory component, SKEIND_BIN is
 // preserved in the environment and its directory is prepended to PATH (preserving Windows Path casing
 // and avoiding duplicates).
 func BuildHeadlessEnv(defaults, extra map[string]string) []string {
 	return buildHeadlessEnvFrom(runtime.GOOS, os.PathListSeparator, os.Environ(), defaults, extra)
+}
+
+func isInheritedHostTerminalEnv(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	if upper == "" {
+		return false
+	}
+	return upper == "HC_TERMINAL_ID" ||
+		upper == "TERM_PROGRAM" ||
+		strings.HasPrefix(upper, "HERDR_") ||
+		strings.HasPrefix(upper, "TERN_") ||
+		strings.HasPrefix(upper, "ORCA_")
 }
 
 func buildHeadlessEnvFrom(goos string, pathListSep rune, baseEnviron []string, defaults, extra map[string]string) []string {
@@ -368,11 +383,15 @@ func buildHeadlessEnvFrom(goos string, pathListSep rune, baseEnviron []string, d
 	}
 	for _, entry := range baseEnviron {
 		if k, v, ok := strings.Cut(entry, "="); ok && k != "" {
+			if isInheritedHostTerminalEnv(k) {
+				continue
+			}
 			put(k, v)
 		}
 	}
 	put("NO_COLOR", "1")
 	put("TERM", "dumb")
+	put("SKEIN_MANAGED", "1")
 	for k, v := range defaults {
 		if k == "" {
 			continue

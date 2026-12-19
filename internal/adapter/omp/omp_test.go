@@ -210,6 +210,35 @@ func runHelperOMPSubprocess(args []string) int {
 		}()
 	}
 
+	if extSignal := strings.TrimSpace(os.Getenv("SKEIN_TEST_OMP_UNSOLICITED_SIGNAL_FILE")); extSignal != "" {
+		go func() {
+			for {
+				if raw, err := os.ReadFile(extSignal); err == nil {
+					if strings.TrimSpace(string(raw)) == "partial" {
+						writeOut(map[string]any{
+							"type": "message_update",
+							"assistantMessageEvent": map[string]any{
+								"type":         "text_delta",
+								"contentIndex": 0,
+								"delta":        "Background extension update.",
+							},
+						})
+						writeOut(map[string]any{
+							"type": "message_end",
+							"message": map[string]any{
+								"role":       "assistant",
+								"stopReason": "stop",
+								"content":    []map[string]any{{"type": "text", "text": "Background extension update."}},
+							},
+						})
+					}
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}()
+	}
+
 	var turnWG sync.WaitGroup
 	reader := bufio.NewReaderSize(os.Stdin, 256*1024)
 
@@ -735,6 +764,62 @@ func runHelperPromptScenario(
 			"agentInvoked":   true,
 			"status":         "completed",
 			"sessionSettled": true,
+		})
+
+	case strings.Contains(promptText, "[SCENARIO:AGENT_END_BEFORE_PROMPT_RESULT]"):
+		writeOut(map[string]any{
+			"type":      "message_update",
+			"messageId": "msg-rpc-agent-end",
+			"assistantMessageEvent": map[string]any{
+				"type":         "text_delta",
+				"contentIndex": 0,
+				"delta":        "RPC turn reply",
+			},
+		})
+		writeOut(map[string]any{
+			"type":      "message_end",
+			"messageId": "msg-rpc-agent-end",
+			"message": map[string]any{
+				"role":       "assistant",
+				"stopReason": "stop",
+				"content":    []map[string]any{{"type": "text", "text": "RPC turn reply"}},
+			},
+		})
+		writeOut(map[string]any{
+			"type":         "agent_end",
+			"willContinue": false,
+		})
+		writeOut(map[string]any{
+			"type":   "extension_ui_request",
+			"id":     "ui-marker-after-agent-end",
+			"method": "setTitle",
+			"title":  "after-agent-end",
+		})
+		select {
+		case <-steerCh:
+		case <-time.After(5 * time.Second):
+			return
+		}
+		writeOut(map[string]any{
+			"type":           "prompt_result",
+			"id":             turnID,
+			"agentInvoked":   true,
+			"status":         "completed",
+			"sessionSettled": false,
+		})
+		writeOut(map[string]any{
+			"type":   "extension_ui_request",
+			"id":     "ui-marker-after-prompt-result",
+			"method": "setTitle",
+			"title":  "after-prompt-result",
+		})
+		select {
+		case <-steerCh:
+		case <-time.After(5 * time.Second):
+			return
+		}
+		writeOut(map[string]any{
+			"type": "session_settled",
 		})
 
 	case strings.Contains(promptText, "[SCENARIO:SIMPLE]"):
@@ -3309,5 +3394,622 @@ func TestOMPIdleSubprocessExitTransitionsToStoppedWithoutError(t *testing.T) {
 		if donePayload.StopReason != "error" || donePayload.TurnID != "turn-omp-crash" {
 			t.Fatalf("expected error TurnCompletedPayload for turn-omp-crash, got %+v", donePayload)
 		}
+	})
+}
+
+func TestOMPUnsolicitedExtensionTurns(t *testing.T) {
+	mustDispatch := func(t *testing.T, p *ompProc, frame any) {
+		t.Helper()
+		raw, err := json.Marshal(frame)
+		if err != nil {
+			t.Fatalf("marshal frame: %v", err)
+		}
+		p.dispatchFrame(raw)
+	}
+
+	t.Run("agent_end_will_continue_and_trailing_session_settled", func(t *testing.T) {
+		sink := newRecordingSink()
+		h := newSessionHandle("mock-omp", adapter.SessionConfig{
+			SessionID:    "sess-unsolicited-a",
+			WorktreePath: t.TempDir(),
+			Model:        "openai/gpt-5",
+			Sink:         sink,
+		}, protocol.AccessAsk)
+		h.discoveredModels = []protocol.ModelInfo{
+			{ID: "anthropic/claude-sonnet-4-5", ContextWindow: 200000},
+		}
+		p := &ompProc{parent: h}
+
+		// Phase 1: message_update + tool_execution_start/end + message_end (usage & empty messageId) + agent_end(willContinue: true).
+		mustDispatch(t, p, map[string]any{
+			"type": "message_update",
+			"assistantMessageEvent": map[string]any{
+				"type":         "text_delta",
+				"contentIndex": 0,
+				"delta":        "Checking background task...",
+			},
+		})
+		mustDispatch(t, p, map[string]any{
+			"type":       "tool_execution_start",
+			"toolCallId": "tc-ext-1",
+			"toolName":   "bash",
+			"args":       map[string]any{"command": "git status"},
+			"intent":     "Inspect status",
+		})
+		mustDispatch(t, p, map[string]any{
+			"type":       "tool_execution_end",
+			"toolCallId": "tc-ext-1",
+			"toolName":   "bash",
+			"result": map[string]any{
+				"content": []map[string]any{{"type": "text", "text": "clean\n"}},
+			},
+			"isError": false,
+		})
+		mustDispatch(t, p, map[string]any{
+			"type": "message_end",
+			"message": map[string]any{
+				"role":       "assistant",
+				"provider":   "anthropic",
+				"model":      "claude-sonnet-4-5",
+				"stopReason": "toolUse",
+				"content":    []map[string]any{{"type": "text", "text": "Checking background task..."}},
+				"usage": map[string]any{
+					"input":      400,
+					"output":     80,
+					"cacheRead":  100,
+					"cacheWrite": 20,
+					"reasoning":  10,
+					"cost":       map[string]any{"total": 0.0020},
+				},
+			},
+		})
+		mustDispatch(t, p, map[string]any{
+			"type":         "agent_end",
+			"willContinue": true,
+		})
+
+		// Must NOT complete yet on willContinue: true.
+		if got := h.sessionSnapshot().Status; got != protocol.SessionRunning {
+			t.Fatalf("status after agent_end(willContinue=true) = %q, want %q", got, protocol.SessionRunning)
+		}
+		for _, ev := range sink.snapshot() {
+			if ev.Type == protocol.EventTurnCompleted {
+				t.Fatalf("unexpected EventTurnCompleted after agent_end(willContinue=true): %+v", ev)
+			}
+		}
+
+		// Phase 2: second assistant message + agent_end(willContinue: false) + trailing session_settled.
+		mustDispatch(t, p, map[string]any{
+			"type": "message_update",
+			"assistantMessageEvent": map[string]any{
+				"type":         "text_delta",
+				"contentIndex": 0,
+				"delta":        "All done.",
+			},
+		})
+		mustDispatch(t, p, map[string]any{
+			"type": "message_end",
+			"message": map[string]any{
+				"role":       "assistant",
+				"provider":   "anthropic",
+				"model":      "claude-sonnet-4-5",
+				"stopReason": "stop",
+				"content":    []map[string]any{{"type": "text", "text": "All done."}},
+				"usage": map[string]any{
+					"input":      600,
+					"output":     120,
+					"cacheRead":  200,
+					"cacheWrite": 30,
+					"reasoning":  15,
+					"cost":       map[string]any{"total": 0.0030},
+				},
+			},
+		})
+		mustDispatch(t, p, map[string]any{
+			"type":         "agent_end",
+			"willContinue": false,
+		})
+		mustDispatch(t, p, map[string]any{
+			"type": "session_settled",
+		})
+
+		events := sink.snapshot()
+		var (
+			extTurnID        string
+			turnStartedCount int
+			completedTurns   []protocol.TurnCompletedPayload
+			completedMsgIDs  []string
+			sawToolDoneTitle string
+		)
+		for _, ev := range events {
+			switch ev.Type {
+			case protocol.EventTurnStarted:
+				turnStartedCount++
+			case protocol.EventMessageDelta:
+				pl := ev.Payload.(protocol.MessageDeltaPayload)
+				if pl.MessageID == "msg-default" {
+					t.Fatalf("unsolicited turn emitted static msg-default: %+v", ev)
+				}
+				if extTurnID == "" {
+					extTurnID = ev.TurnID
+				} else if ev.TurnID != extTurnID {
+					t.Fatalf("EventMessageDelta TurnID = %q, want %q", ev.TurnID, extTurnID)
+				}
+			case protocol.EventMessageCompleted:
+				pl := ev.Payload.(protocol.MessageCompletedPayload)
+				if pl.MessageID == "msg-default" {
+					t.Fatalf("unsolicited turn completed with static msg-default: %+v", ev)
+				}
+				completedMsgIDs = append(completedMsgIDs, pl.MessageID)
+				if ev.TurnID != extTurnID {
+					t.Fatalf("EventMessageCompleted TurnID = %q, want %q", ev.TurnID, extTurnID)
+				}
+			case protocol.EventToolCallStarted, protocol.EventToolCallUpdated:
+				if ev.TurnID != extTurnID {
+					t.Fatalf("tool event %q TurnID = %q, want %q", ev.Type, ev.TurnID, extTurnID)
+				}
+			case protocol.EventWorkLogEntry:
+				if ev.TurnID != extTurnID {
+					t.Fatalf("EventWorkLogEntry TurnID = %q, want %q", ev.TurnID, extTurnID)
+				}
+				wl := ev.Payload.(protocol.WorkLogPayload)
+				if wl.EntryID == "tc-ext-1" && wl.Status == "done" {
+					sawToolDoneTitle = wl.Title
+				}
+			case protocol.EventTurnCompleted:
+				pl := ev.Payload.(protocol.TurnCompletedPayload)
+				if ev.TurnID != extTurnID || pl.TurnID != extTurnID {
+					t.Fatalf("EventTurnCompleted TurnID mismatch: ev=%q payload=%q want=%q", ev.TurnID, pl.TurnID, extTurnID)
+				}
+				completedTurns = append(completedTurns, pl)
+			}
+		}
+
+		if turnStartedCount != 0 {
+			t.Fatalf("expected 0 EventTurnStarted for unsolicited turn, got %d", turnStartedCount)
+		}
+		if !strings.HasPrefix(extTurnID, "ext-turn-") {
+			t.Fatalf("expected ext-turn-* TurnID, got %q", extTurnID)
+		}
+		if len(completedMsgIDs) != 2 || completedMsgIDs[0] == completedMsgIDs[1] {
+			t.Fatalf("expected 2 distinct assistant message IDs, got %v", completedMsgIDs)
+		}
+		if sawToolDoneTitle != "Inspect status" {
+			t.Fatalf("expected completed worklog entry to preserve tool intent %q (matched activeTools), got %q", "Inspect status", sawToolDoneTitle)
+		}
+		if len(completedTurns) != 1 {
+			t.Fatalf("expected exactly 1 EventTurnCompleted across agent_end + session_settled, got %d: %+v", len(completedTurns), completedTurns)
+		}
+		done := completedTurns[0]
+		if done.StopReason != "end_turn" || done.Harness != protocol.HarnessOMP || done.Model != "anthropic/claude-sonnet-4-5" {
+			t.Fatalf("unexpected TurnCompletedPayload metadata: %+v", done)
+		}
+		if done.Usage == nil {
+			t.Fatal("expected non-nil Usage on unsolicited EventTurnCompleted")
+		}
+		wantCtxToks := protocol.EffectiveTotalTokens(protocol.HarnessOMP, protocol.TokenUsage{
+			InputTokens:      600,
+			OutputTokens:     120,
+			CachedTokens:     200,
+			CacheWriteTokens: 30,
+			ReasoningTokens:  15,
+		})
+		if done.Usage.InputTokens != 1000 ||
+			done.Usage.OutputTokens != 200 ||
+			done.Usage.CachedTokens != 300 ||
+			done.Usage.CacheWriteTokens != 50 ||
+			done.Usage.ReasoningTokens != 25 ||
+			done.Usage.ContextWindow != 200000 ||
+			done.Usage.ContextTokens != wantCtxToks ||
+			math.Abs(done.Usage.CostUSD-0.0050) > 1e-9 ||
+			done.Usage.CostSource != protocol.UsageCostSourceReported {
+			t.Fatalf("unexpected accumulated unsolicited Usage: %+v (want ContextTokens=%d)", *done.Usage, wantCtxToks)
+		}
+		if got := h.sessionSnapshot().Status; got != protocol.SessionIdle {
+			t.Fatalf("final handle status = %q, want %q", got, protocol.SessionIdle)
+		}
+	})
+
+	t.Run("session_settled_alone_completes_unsolicited_turn", func(t *testing.T) {
+		sink := newRecordingSink()
+		h := newSessionHandle("mock-omp", adapter.SessionConfig{
+			SessionID:    "sess-unsolicited-b",
+			WorktreePath: t.TempDir(),
+			Model:        "openai/gpt-5",
+			Sink:         sink,
+		}, protocol.AccessAsk)
+		p := &ompProc{parent: h}
+
+		mustDispatch(t, p, map[string]any{
+			"type": "message_update",
+			"assistantMessageEvent": map[string]any{
+				"type":         "text_delta",
+				"contentIndex": 0,
+				"delta":        "Settled without agent_end.",
+			},
+		})
+		mustDispatch(t, p, map[string]any{
+			"type": "message_end",
+			"message": map[string]any{
+				"role":       "assistant",
+				"stopReason": "stop",
+				"content":    []map[string]any{{"type": "text", "text": "Settled without agent_end."}},
+			},
+		})
+		if got := h.sessionSnapshot().Status; got != protocol.SessionRunning {
+			t.Fatalf("status before session_settled = %q, want %q", got, protocol.SessionRunning)
+		}
+		mustDispatch(t, p, map[string]any{
+			"type": "session_settled",
+		})
+
+		var completed []protocol.TurnCompletedPayload
+		for _, ev := range sink.snapshot() {
+			if ev.Type == protocol.EventTurnStarted {
+				t.Fatalf("unexpected EventTurnStarted: %+v", ev)
+			}
+			if ev.Type == protocol.EventTurnCompleted {
+				completed = append(completed, ev.Payload.(protocol.TurnCompletedPayload))
+			}
+		}
+		if len(completed) != 1 || !strings.HasPrefix(completed[0].TurnID, "ext-turn-") || completed[0].StopReason != "end_turn" {
+			t.Fatalf("expected single ext-turn-* end_turn completion, got %+v", completed)
+		}
+		if got := h.sessionSnapshot().Status; got != protocol.SessionIdle {
+			t.Fatalf("status after session_settled = %q, want %q", got, protocol.SessionIdle)
+		}
+	})
+
+	t.Run("non_assistant_and_ignored_frames_never_spawn_ghost_turn", func(t *testing.T) {
+		sink := newRecordingSink()
+		h := newSessionHandle("mock-omp", adapter.SessionConfig{
+			SessionID:    "sess-unsolicited-c",
+			WorktreePath: t.TempDir(),
+			Sink:         sink,
+		}, protocol.AccessAsk)
+		p := &ompProc{parent: h}
+
+		mustDispatch(t, p, map[string]any{
+			"type": "message_end",
+			"message": map[string]any{
+				"role": "custom",
+				"text": "extension notification",
+			},
+		})
+		mustDispatch(t, p, map[string]any{
+			"type": "message_end",
+			"message": map[string]any{
+				"role": "user",
+				"text": "injected user message",
+			},
+		})
+		mustDispatch(t, p, map[string]any{
+			"type": "message_update",
+			"assistantMessageEvent": map[string]any{
+				"type":         "text_start",
+				"contentIndex": 0,
+			},
+		})
+		mustDispatch(t, p, map[string]any{
+			"type": "message_update",
+			"assistantMessageEvent": map[string]any{
+				"type":         "text_delta",
+				"contentIndex": 0,
+				"delta":        "",
+			},
+		})
+		mustDispatch(t, p, map[string]any{
+			"type": "message_update",
+			"assistantMessageEvent": map[string]any{
+				"type":         "text_end",
+				"contentIndex": 0,
+				"content":      "",
+			},
+		})
+		mustDispatch(t, p, map[string]any{
+			"type": "message_update",
+			"assistantMessageEvent": map[string]any{
+				"type": "done",
+			},
+		})
+		mustDispatch(t, p, map[string]any{
+			"type":         "agent_end",
+			"willContinue": false,
+		})
+		mustDispatch(t, p, map[string]any{
+			"type": "session_settled",
+		})
+
+		if events := sink.snapshot(); len(events) != 0 {
+			t.Fatalf("expected 0 events for ignored/non-assistant frames on idle session, got %+v", events)
+		}
+		h.mu.Lock()
+		unsolicited := h.unsolicitedTurn
+		status := h.status
+		h.mu.Unlock()
+		if unsolicited != nil {
+			t.Fatalf("expected nil unsolicitedTurn, got %+v", unsolicited)
+		}
+		if status != protocol.SessionIdle {
+			t.Fatalf("status = %q, want %q", status, protocol.SessionIdle)
+		}
+	})
+
+	t.Run("active_rpc_turn_ignores_agent_end_before_prompt_result", func(t *testing.T) {
+		t.Setenv(envHelperMode, "1")
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		sink := newRecordingSink()
+		drv := NewDriver(helperExecutablePath(t))
+		handle, err := drv.StartSession(ctx, adapter.SessionConfig{
+			SessionID:    "sess-unsolicited-d",
+			WorktreePath: t.TempDir(),
+			AccessMode:   protocol.AccessAsk,
+			Sink:         sink,
+		})
+		if err != nil {
+			t.Fatalf("StartSession failed: %v", err)
+		}
+		defer func() { _ = handle.Close() }()
+
+		waitForTitle := func(wantTitle string) {
+			t.Helper()
+			deadline := time.After(5 * time.Second)
+			for {
+				select {
+				case ev := <-sink.notify:
+					if ev.Type == protocol.EventSessionUpdated {
+						if sess, ok := ev.Payload.(protocol.Session); ok && sess.Title == wantTitle {
+							return
+						}
+					}
+				case <-deadline:
+					t.Fatalf("timed out waiting for marker title %q; events=%+v", wantTitle, sink.snapshot())
+				}
+			}
+		}
+
+		if err := handle.StartTurn(ctx, adapter.TurnRequest{
+			TurnID: "turn-rpc-agent-end",
+			Prompt: "[SCENARIO:AGENT_END_BEFORE_PROMPT_RESULT]",
+		}); err != nil {
+			t.Fatalf("StartTurn failed: %v", err)
+		}
+
+		// Wait until agent_end{willContinue: false} has been processed.
+		waitForTitle("after-agent-end")
+		for _, ev := range sink.snapshot() {
+			if ev.Type == protocol.EventTurnCompleted {
+				t.Fatalf("agent_end prematurely completed active RPC turn: %+v", ev)
+			}
+		}
+		if got := handle.(*sessionHandle).sessionSnapshot().Status; got != protocol.SessionRunning {
+			t.Fatalf("status after agent_end during active RPC turn = %q, want %q", got, protocol.SessionRunning)
+		}
+
+		// Unblock prompt_result(sessionSettled: false); SteerTurn also confirms activeTurn is still live.
+		if err := handle.SteerTurn(ctx, adapter.SteerRequest{
+			TurnID:      "turn-rpc-agent-end",
+			Instruction: "proceed-to-prompt-result",
+		}); err != nil {
+			t.Fatalf("SteerTurn #1 failed: %v", err)
+		}
+
+		// Wait until prompt_result(sessionSettled: false) has been processed.
+		waitForTitle("after-prompt-result")
+		for _, ev := range sink.snapshot() {
+			if ev.Type == protocol.EventTurnCompleted {
+				t.Fatalf("prompt_result(sessionSettled=false) completed before session_settled: %+v", ev)
+			}
+		}
+
+		// Unblock session_settled.
+		if err := handle.SteerTurn(ctx, adapter.SteerRequest{
+			TurnID:      "turn-rpc-agent-end",
+			Instruction: "proceed-to-session-settled",
+		}); err != nil {
+			t.Fatalf("SteerTurn #2 failed: %v", err)
+		}
+
+		doneEv := sink.waitForEvent(t, protocol.EventTurnCompleted, 5*time.Second)
+		done := doneEv.Payload.(protocol.TurnCompletedPayload)
+		if done.TurnID != "turn-rpc-agent-end" || done.StopReason != "end_turn" {
+			t.Fatalf("unexpected TurnCompletedPayload: %+v", done)
+		}
+		if got := handle.(*sessionHandle).sessionSnapshot().Status; got != protocol.SessionIdle {
+			t.Fatalf("final status = %q, want %q", got, protocol.SessionIdle)
+		}
+	})
+
+	t.Run("start_turn_flushes_in_progress_unsolicited_turn_first", func(t *testing.T) {
+		t.Setenv(envHelperMode, "1")
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		signalPath := filepath.Join(t.TempDir(), "unsolicited-trigger")
+		sink := newRecordingSink()
+		drv := NewDriver(helperExecutablePath(t))
+		handle, err := drv.StartSession(ctx, adapter.SessionConfig{
+			SessionID:    "sess-unsolicited-e",
+			WorktreePath: t.TempDir(),
+			AccessMode:   protocol.AccessAsk,
+			Sink:         sink,
+			ExtraEnv: map[string]string{
+				"SKEIN_TEST_OMP_UNSOLICITED_SIGNAL_FILE": signalPath,
+			},
+		})
+		if err != nil {
+			t.Fatalf("StartSession failed: %v", err)
+		}
+		defer func() { _ = handle.Close() }()
+
+		// Trigger an unsolicited turn that does NOT emit agent_end or session_settled.
+		if err := os.WriteFile(signalPath, []byte("partial"), 0o600); err != nil {
+			t.Fatalf("write unsolicited trigger: %v", err)
+		}
+
+		extMsgEv := sink.waitForEvent(t, protocol.EventMessageCompleted, 5*time.Second)
+		extTurnID := extMsgEv.TurnID
+		if !strings.HasPrefix(extTurnID, "ext-turn-") {
+			t.Fatalf("expected unsolicited ext-turn-* TurnID, got %q", extTurnID)
+		}
+		if got := handle.(*sessionHandle).sessionSnapshot().Status; got != protocol.SessionRunning {
+			t.Fatalf("status while unsolicited turn open = %q, want %q", got, protocol.SessionRunning)
+		}
+		for _, ev := range sink.snapshot() {
+			if ev.Type == protocol.EventTurnCompleted {
+				t.Fatalf("unexpected early EventTurnCompleted before StartTurn: %+v", ev)
+			}
+		}
+
+		// Calling StartTurn must flush EventTurnCompleted for extTurnID BEFORE EventTurnStarted for the new turn.
+		if err := handle.StartTurn(ctx, adapter.TurnRequest{
+			TurnID: "turn-after-unsolicited",
+			Prompt: "[SCENARIO:SIMPLE]",
+		}); err != nil {
+			t.Fatalf("StartTurn failed: %v", err)
+		}
+
+		// Wait for the new turn's EventTurnCompleted.
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case ev := <-sink.notify:
+				if ev.Type == protocol.EventTurnCompleted && ev.TurnID == "turn-after-unsolicited" {
+					goto verifyOrder
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for turn-after-unsolicited completion; events=%+v", sink.snapshot())
+			}
+		}
+
+	verifyOrder:
+		events := sink.snapshot()
+		extCompletedIdx := -1
+		newStartedIdx := -1
+		newCompletedIdx := -1
+		for idx, ev := range events {
+			switch {
+			case ev.Type == protocol.EventTurnStarted && ev.TurnID == extTurnID:
+				t.Fatalf("unsolicited turn must never emit EventTurnStarted: %+v", ev)
+			case ev.Type == protocol.EventTurnCompleted && ev.TurnID == extTurnID:
+				if extCompletedIdx >= 0 {
+					t.Fatalf("duplicate EventTurnCompleted for unsolicited turn %q", extTurnID)
+				}
+				extCompletedIdx = idx
+			case ev.Type == protocol.EventTurnStarted && ev.TurnID == "turn-after-unsolicited":
+				newStartedIdx = idx
+			case ev.Type == protocol.EventTurnCompleted && ev.TurnID == "turn-after-unsolicited":
+				newCompletedIdx = idx
+			}
+		}
+		if extCompletedIdx < 0 || newStartedIdx < 0 || newCompletedIdx < 0 {
+			t.Fatalf("missing expected lifecycle events: extCompleted=%d newStarted=%d newCompleted=%d", extCompletedIdx, newStartedIdx, newCompletedIdx)
+		}
+		if !(extCompletedIdx < newStartedIdx && newStartedIdx < newCompletedIdx) {
+			t.Fatalf("expected EventTurnCompleted(%s)@%d < EventTurnStarted(turn-after-unsolicited)@%d < EventTurnCompleted(turn-after-unsolicited)@%d",
+				extTurnID, extCompletedIdx, newStartedIdx, newCompletedIdx)
+		}
+		if got := handle.(*sessionHandle).sessionSnapshot().Status; got != protocol.SessionIdle {
+			t.Fatalf("final status = %q, want %q", got, protocol.SessionIdle)
+		}
+	})
+
+	t.Run("unsolicited_stop_reasons_and_disconnect", func(t *testing.T) {
+		for _, tc := range []struct {
+			name           string
+			msgStopReason  string
+			wantStopReason string
+		}{
+			{name: "length_maps_to_max_tokens", msgStopReason: "length", wantStopReason: "max_tokens"},
+			{name: "error_maps_to_error", msgStopReason: "error", wantStopReason: "error"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				sink := newRecordingSink()
+				h := newSessionHandle("mock-omp", adapter.SessionConfig{
+					SessionID:    "sess-unsolicited-stop-" + tc.name,
+					WorktreePath: t.TempDir(),
+					Sink:         sink,
+				}, protocol.AccessAsk)
+				p := &ompProc{parent: h}
+
+				mustDispatch(t, p, map[string]any{
+					"type": "message_end",
+					"message": map[string]any{
+						"role":       "assistant",
+						"stopReason": tc.msgStopReason,
+						"content":    []map[string]any{{"type": "text", "text": "partial"}},
+					},
+				})
+				mustDispatch(t, p, map[string]any{
+					"type":         "agent_end",
+					"willContinue": false,
+				})
+
+				var completed []protocol.TurnCompletedPayload
+				for _, ev := range sink.snapshot() {
+					if ev.Type == protocol.EventTurnCompleted {
+						completed = append(completed, ev.Payload.(protocol.TurnCompletedPayload))
+					}
+				}
+				if len(completed) != 1 || completed[0].StopReason != tc.wantStopReason {
+					t.Fatalf("completed = %+v, want single StopReason=%q", completed, tc.wantStopReason)
+				}
+				if got := h.sessionSnapshot().Status; got != protocol.SessionIdle {
+					t.Fatalf("status = %q, want %q", got, protocol.SessionIdle)
+				}
+			})
+		}
+
+		// Unexpected crash mid-unsolicited-turn emits EventSessionError + EventTurnCompleted(error).
+		t.Run("crash_mid_unsolicited_turn_emits_error_and_completion", func(t *testing.T) {
+			t.Setenv(envHelperMode, "1")
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+
+			extSig := filepath.Join(t.TempDir(), "unsolicited-crash-trigger")
+			exitSig := filepath.Join(t.TempDir(), "unsolicited-crash-exit")
+			sink := newRecordingSink()
+			drv := NewDriver(helperExecutablePath(t))
+			handle, err := drv.StartSession(ctx, adapter.SessionConfig{
+				SessionID:    "sess-unsolicited-crash",
+				WorktreePath: t.TempDir(),
+				AccessMode:   protocol.AccessAsk,
+				Sink:         sink,
+				ExtraEnv: map[string]string{
+					"SKEIN_TEST_OMP_UNSOLICITED_SIGNAL_FILE": extSig,
+					"SKEIN_TEST_OMP_EXIT_SIGNAL_FILE":        exitSig,
+				},
+			})
+			if err != nil {
+				t.Fatalf("StartSession failed: %v", err)
+			}
+			defer func() { _ = handle.Close() }()
+
+			if err := os.WriteFile(extSig, []byte("partial"), 0o600); err != nil {
+				t.Fatalf("write unsolicited trigger: %v", err)
+			}
+			msgEv := sink.waitForEvent(t, protocol.EventMessageCompleted, 5*time.Second)
+			extTurnID := msgEv.TurnID
+			if !strings.HasPrefix(extTurnID, "ext-turn-") {
+				t.Fatalf("expected ext-turn-* TurnID, got %q", extTurnID)
+			}
+
+			if err := os.WriteFile(exitSig, []byte("crash"), 0o600); err != nil {
+				t.Fatalf("write exit trigger: %v", err)
+			}
+
+			errEv := sink.waitForEvent(t, protocol.EventSessionError, 5*time.Second)
+			errPayload := errEv.Payload.(protocol.SessionErrorPayload)
+			if errPayload.Recoverable || errEv.TurnID != extTurnID {
+				t.Fatalf("unexpected crash EventSessionError: ev=%+v", errEv)
+			}
+			doneEv := sink.waitForEvent(t, protocol.EventTurnCompleted, 5*time.Second)
+			done := doneEv.Payload.(protocol.TurnCompletedPayload)
+			if done.TurnID != extTurnID || done.StopReason != "error" {
+				t.Fatalf("unexpected crash EventTurnCompleted: %+v", done)
+			}
+		})
 	})
 }

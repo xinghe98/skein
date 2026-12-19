@@ -508,6 +508,11 @@ type promptResultFrame struct {
 	Error          *ompFlexibleError `json:"error,omitempty"`
 }
 
+type agentEndFrame struct {
+	Type         string `json:"type"`
+	WillContinue bool   `json:"willContinue,omitempty"`
+}
+
 type extensionErrorFrame struct {
 	Type          string            `json:"type"`
 	ExtensionPath string            `json:"extensionPath"`

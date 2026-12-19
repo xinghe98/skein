@@ -104,6 +104,7 @@ type sessionHandle struct {
 	capabilities     protocol.Capabilities
 	closed           bool
 	activeTurn       *activeTurnState
+	unsolicitedTurn  *activeTurnState
 	pendingApprovals map[string]*pendingApproval
 	discoveredModels []protocol.ModelInfo
 	onModelsChanged  func([]protocol.ModelInfo)
@@ -463,6 +464,30 @@ func (h *sessionHandle) StartTurn(ctx context.Context, req adapter.TurnRequest) 
 			"an omp turn is already in progress",
 			map[string]any{"turn_id": busyTurn},
 		)
+	}
+	if h.unsolicitedTurn != nil {
+		h.mu.Unlock()
+		h.completeUnsolicitedTurn()
+		h.mu.Lock()
+		if h.closed || h.activeProc == nil {
+			h.mu.Unlock()
+			return protocol.NewRPCError(
+				protocol.CodeInvalidRequest,
+				protocol.ErrSessionNotFound,
+				"omp session is closed",
+				nil,
+			)
+		}
+		if h.activeTurn != nil {
+			busyTurn := h.activeTurn.turnID
+			h.mu.Unlock()
+			return protocol.NewRPCError(
+				protocol.CodeConflict,
+				protocol.ErrSessionBusy,
+				"an omp turn is already in progress",
+				map[string]any{"turn_id": busyTurn},
+			)
+		}
 	}
 
 	p := h.activeProc
@@ -1234,6 +1259,12 @@ func (p *ompProc) dispatchFrame(frame []byte) {
 				p.parent.onPromptResult(f)
 			}
 
+		case "agent_end":
+			var f agentEndFrame
+			if err := json.Unmarshal(frame, &f); err == nil {
+				p.parent.onAgentEnd(f)
+			}
+
 		case "session_settled":
 			p.parent.onSessionSettled()
 
@@ -1298,6 +1329,40 @@ func (h *sessionHandle) currentTurnAndEnsureStarted() (*activeTurnState, string)
 	return ts, ts.turnID
 }
 
+func (h *sessionHandle) ensureUnsolicitedTurnLocked() *activeTurnState {
+	if h.unsolicitedTurn == nil {
+		h.unsolicitedTurn = &activeTurnState{
+			turnID:        h.nextID("ext-turn"),
+			startedAt:     time.Now(),
+			msgBuffers:    make(map[string]*strings.Builder),
+			thoughtStarts: make(map[string]time.Time),
+		}
+	}
+	if !h.closed && h.status != protocol.SessionWaitingApproval {
+		h.status = protocol.SessionRunning
+	}
+	return h.unsolicitedTurn
+}
+
+func (h *sessionHandle) currentOrUnsolicitedTurn() (*activeTurnState, string) {
+	h.mu.Lock()
+	if ts := h.activeTurn; ts != nil {
+		h.mu.Unlock()
+		ts.startedOnce.Do(func() {
+			h.emit(context.Background(), protocol.EventTurnStarted, ts.turnID, protocol.TurnStartedPayload{
+				TurnID:      ts.turnID,
+				Prompt:      ts.prompt,
+				Attachments: ts.attachments,
+			})
+		})
+		return ts, ts.turnID
+	}
+	ts := h.ensureUnsolicitedTurnLocked()
+	turnID := ts.turnID
+	h.mu.Unlock()
+	return ts, turnID
+}
+
 func (h *sessionHandle) resolveMessageID(ts *activeTurnState, rawID string, finalize bool) string {
 	if trimmed := strings.TrimSpace(rawID); trimmed != "" {
 		return trimmed
@@ -1319,9 +1384,23 @@ func (h *sessionHandle) resolveMessageID(ts *activeTurnState, rawID string, fina
 }
 
 func (h *sessionHandle) onMessageUpdate(f messageUpdateFrame) {
-	ts, turnID := h.currentTurnAndEnsureStarted()
-	msgID := h.resolveMessageID(ts, f.MessageID, false)
 	ev := f.AssistantMessageEvent
+	producesEvent := false
+	switch ev.Type {
+	case "text_delta":
+		producesEvent = ev.Delta != ""
+	case "text_end":
+		producesEvent = ev.Content != ""
+	case "thinking_delta", "thinking_end":
+		producesEvent = true
+	}
+	if !producesEvent {
+		h.currentTurnAndEnsureStarted()
+		return
+	}
+
+	ts, turnID := h.currentOrUnsolicitedTurn()
+	msgID := h.resolveMessageID(ts, f.MessageID, false)
 
 	switch ev.Type {
 	case "text_delta":
@@ -1405,11 +1484,11 @@ func (h *sessionHandle) onMessageUpdate(f messageUpdateFrame) {
 }
 
 func (h *sessionHandle) onMessageEnd(f messageEndFrame) {
-	ts, turnID := h.currentTurnAndEnsureStarted()
 	role := strings.ToLower(strings.TrimSpace(f.Message.Role))
 	if role != "" && role != "assistant" {
 		return
 	}
+	ts, turnID := h.currentOrUnsolicitedTurn()
 
 	msgID := h.resolveMessageID(ts, f.MessageID, true)
 
@@ -1477,7 +1556,7 @@ func (h *sessionHandle) onMessageEnd(f messageEndFrame) {
 }
 
 func (h *sessionHandle) onToolExecutionStart(f toolExecutionStartFrame) {
-	ts, turnID := h.currentTurnAndEnsureStarted()
+	ts, turnID := h.currentOrUnsolicitedTurn()
 	locs, filePaths, cmd, cwd := extractToolArgsMeta(f.Args)
 
 	var inputRaw json.RawMessage
@@ -1525,7 +1604,7 @@ func (h *sessionHandle) onToolExecutionStart(f toolExecutionStartFrame) {
 }
 
 func (h *sessionHandle) onToolExecutionUpdate(f toolExecutionUpdateFrame) {
-	ts, turnID := h.currentTurnAndEnsureStarted()
+	ts, turnID := h.currentOrUnsolicitedTurn()
 	text := f.PartialResult.extractText()
 	delta := text
 
@@ -1558,7 +1637,7 @@ func (h *sessionHandle) onToolExecutionUpdate(f toolExecutionUpdateFrame) {
 }
 
 func (h *sessionHandle) onToolStreamUpdate(f toolStreamUpdateFrame) {
-	ts, turnID := h.currentTurnAndEnsureStarted()
+	ts, turnID := h.currentOrUnsolicitedTurn()
 	delta := f.Delta
 	if delta == "" {
 		delta = f.Text
@@ -1601,7 +1680,7 @@ func (h *sessionHandle) onToolStreamUpdate(f toolStreamUpdateFrame) {
 }
 
 func (h *sessionHandle) onToolExecutionEnd(f toolExecutionEndFrame) {
-	ts, turnID := h.currentTurnAndEnsureStarted()
+	ts, turnID := h.currentOrUnsolicitedTurn()
 
 	var matched *activeToolCall
 	if ts != nil {
@@ -1708,7 +1787,7 @@ func (h *sessionHandle) onToolExecutionEnd(f toolExecutionEndFrame) {
 }
 
 func (h *sessionHandle) onSubagentLifecycle(f subagentLifecycleFrame) {
-	_, turnID := h.currentTurnAndEnsureStarted()
+	_, turnID := h.currentOrUnsolicitedTurn()
 	id := f.SubagentID
 	if id == "" {
 		id = f.ID
@@ -1756,9 +1835,17 @@ func (h *sessionHandle) onPromptResult(f promptResultFrame) {
 	h.completeTurn(f)
 }
 
+func (h *sessionHandle) onAgentEnd(f agentEndFrame) {
+	if f.WillContinue {
+		return
+	}
+	h.completeUnsolicitedTurn()
+}
+
 func (h *sessionHandle) onSessionSettled() {
 	h.mu.Lock()
 	var deferred *promptResultFrame
+	completeUnsolicited := false
 	if h.activeTurn != nil {
 		if h.activeTurn.deferredResult != nil {
 			deferred = h.activeTurn.deferredResult
@@ -1766,51 +1853,92 @@ func (h *sessionHandle) onSessionSettled() {
 		} else {
 			h.activeTurn.settledBeforeResult = true
 		}
+	} else if h.unsolicitedTurn != nil {
+		completeUnsolicited = true
 	}
 	h.mu.Unlock()
 
 	if deferred != nil {
 		h.completeTurn(*deferred)
+		return
 	}
+	if completeUnsolicited {
+		h.completeUnsolicitedTurn()
+	}
+}
+
+func (h *sessionHandle) resolveTurnCompletionLocked(ts *activeTurnState) (durMs int64, resolvedModel string, usagePtr *protocol.TokenUsage, lastStop string) {
+	resolvedModel = strings.TrimSpace(h.model)
+	if ts == nil {
+		return 0, resolvedModel, nil, ""
+	}
+	durMs = max(int64(0), time.Since(ts.startedAt).Milliseconds())
+	lastStop = ts.lastStopReason
+	if m := strings.TrimSpace(ts.model); m != "" {
+		resolvedModel = m
+	}
+	if ts.hasUsage {
+		uCopy := ts.usage
+		if ts.lastMsgContextToks > 0 {
+			uCopy.ContextTokens = ts.lastMsgContextToks
+		}
+		if resolvedModel != "" {
+			for _, dm := range h.discoveredModels {
+				if dm.ContextWindow > 0 && strings.EqualFold(strings.TrimSpace(dm.ID), resolvedModel) {
+					uCopy.ContextWindow = dm.ContextWindow
+					break
+				}
+			}
+		}
+		usagePtr = &uCopy
+	}
+	return durMs, resolvedModel, usagePtr, lastStop
+}
+
+func (h *sessionHandle) completeUnsolicitedTurn() {
+	h.mu.Lock()
+	if h.activeTurn != nil || h.unsolicitedTurn == nil {
+		h.mu.Unlock()
+		return
+	}
+	ts := h.unsolicitedTurn
+	h.unsolicitedTurn = nil
+	if !h.closed && len(h.pendingApprovals) == 0 {
+		h.status = protocol.SessionIdle
+	}
+	durMs, resolvedModel, usagePtr, lastStop := h.resolveTurnCompletionLocked(ts)
+	h.mu.Unlock()
+
+	stopReason := "end_turn"
+	if lastStop == "length" {
+		stopReason = "max_tokens"
+	} else if strings.EqualFold(lastStop, "error") {
+		stopReason = "error"
+	}
+
+	h.emit(context.Background(), protocol.EventTurnCompleted, ts.turnID, protocol.TurnCompletedPayload{
+		TurnID:     ts.turnID,
+		StopReason: stopReason,
+		DurationMs: durMs,
+		Harness:    protocol.HarnessOMP,
+		Model:      resolvedModel,
+		Usage:      usagePtr,
+	})
 }
 
 func (h *sessionHandle) completeTurn(f promptResultFrame) {
 	h.mu.Lock()
 	ts := h.activeTurn
 	h.activeTurn = nil
-	h.status = protocol.SessionIdle
+	if !h.closed {
+		h.status = protocol.SessionIdle
+	}
 
-	var turnID string
-	var durMs int64
-	var usagePtr *protocol.TokenUsage
-	var lastStop string
-	resolvedModel := strings.TrimSpace(h.model)
-
+	turnID := f.ID
 	if ts != nil {
 		turnID = ts.turnID
-		durMs = max(int64(0), time.Since(ts.startedAt).Milliseconds())
-		lastStop = ts.lastStopReason
-		if m := strings.TrimSpace(ts.model); m != "" {
-			resolvedModel = m
-		}
-		if ts.hasUsage {
-			uCopy := ts.usage
-			if ts.lastMsgContextToks > 0 {
-				uCopy.ContextTokens = ts.lastMsgContextToks
-			}
-			if resolvedModel != "" {
-				for _, dm := range h.discoveredModels {
-					if dm.ContextWindow > 0 && strings.EqualFold(strings.TrimSpace(dm.ID), resolvedModel) {
-						uCopy.ContextWindow = dm.ContextWindow
-						break
-					}
-				}
-			}
-			usagePtr = &uCopy
-		}
-	} else {
-		turnID = f.ID
 	}
+	durMs, resolvedModel, usagePtr, lastStop := h.resolveTurnCompletionLocked(ts)
 	h.mu.Unlock()
 
 	if ts != nil {
@@ -1885,7 +2013,7 @@ func (h *sessionHandle) onExtensionUIRequest(p *ompProc, f extensionUIRequestFra
 		if ok {
 			delete(h.pendingApprovals, targetID)
 		}
-		if len(h.pendingApprovals) == 0 && h.activeTurn != nil && h.status == protocol.SessionWaitingApproval {
+		if len(h.pendingApprovals) == 0 && (h.activeTurn != nil || h.unsolicitedTurn != nil) && h.status == protocol.SessionWaitingApproval {
 			h.status = protocol.SessionRunning
 		}
 		h.mu.Unlock()
@@ -1945,7 +2073,7 @@ func (h *sessionHandle) onExtensionUIRequest(p *ompProc, f extensionUIRequestFra
 			})
 			return
 		}
-		_, turnID := h.currentTurnAndEnsureStarted()
+		_, turnID := h.currentOrUnsolicitedTurn()
 		questionReq := buildOMPQuestionPrompt(f, h.cfg.SessionID, turnID)
 		reqCtx, cancel := context.WithCancel(context.Background())
 		pa := &pendingApproval{
@@ -1973,7 +2101,7 @@ func (h *sessionHandle) onExtensionUIRequest(p *ompProc, f extensionUIRequestFra
 		}()
 
 	case "select", "confirm":
-		ts, turnID := h.currentTurnAndEnsureStarted()
+		ts, turnID := h.currentOrUnsolicitedTurn()
 
 		// Non-approval `select` dialogs are interactive user questions.
 		if f.Method == "select" && !isOMPApprovalSelectPrompt(f) {
@@ -2116,7 +2244,7 @@ func (h *sessionHandle) runApprovalDialog(
 
 	h.mu.Lock()
 	delete(h.pendingApprovals, pa.approvalID)
-	if len(h.pendingApprovals) == 0 && h.activeTurn != nil && h.status == protocol.SessionWaitingApproval {
+	if len(h.pendingApprovals) == 0 && (h.activeTurn != nil || h.unsolicitedTurn != nil) && h.status == protocol.SessionWaitingApproval {
 		h.status = protocol.SessionRunning
 	}
 	h.mu.Unlock()
@@ -2202,6 +2330,8 @@ func (h *sessionHandle) emitProtocolError(err error, recoverable bool) {
 	var turnID string
 	if h.activeTurn != nil {
 		turnID = h.activeTurn.turnID
+	} else if h.unsolicitedTurn != nil {
+		turnID = h.unsolicitedTurn.turnID
 	}
 	h.mu.Unlock()
 
@@ -2219,17 +2349,11 @@ func (h *sessionHandle) handleUnexpectedDisconnect(p *ompProc, eofErr error, has
 	}
 	ts := h.activeTurn
 	h.activeTurn = nil
-	resolvedModel := strings.TrimSpace(h.model)
-	var disconnectUsage *protocol.TokenUsage
-	if ts != nil {
-		if m := strings.TrimSpace(ts.model); m != "" {
-			resolvedModel = m
-		}
-		if ts.hasUsage {
-			uCopy := ts.usage
-			disconnectUsage = &uCopy
-		}
+	if ts == nil && h.unsolicitedTurn != nil {
+		ts = h.unsolicitedTurn
 	}
+	h.unsolicitedTurn = nil
+	durMs, resolvedModel, disconnectUsage, _ := h.resolveTurnCompletionLocked(ts)
 
 	var approvals []*pendingApproval
 	for id, pa := range h.pendingApprovals {
@@ -2297,7 +2421,6 @@ func (h *sessionHandle) handleUnexpectedDisconnect(p *ompProc, eofErr error, has
 	})
 
 	if ts != nil {
-		durMs := max(int64(0), time.Since(ts.startedAt).Milliseconds())
 		h.emit(context.Background(), protocol.EventTurnCompleted, ts.turnID, protocol.TurnCompletedPayload{
 			TurnID:     ts.turnID,
 			StopReason: "error",

@@ -318,3 +318,179 @@ func TestBuildHeadlessEnvSkeindBinPathPropagation(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildHeadlessEnvHostTerminalStrippingAndSkeinManaged(t *testing.T) {
+	toMap := func(env []string) map[string]string {
+		out := make(map[string]string, len(env))
+		for _, entry := range env {
+			if k, v, ok := strings.Cut(entry, "="); ok {
+				out[k] = v
+			}
+		}
+		return out
+	}
+
+	osCases := []struct {
+		goos    string
+		sep     rune
+		pathKey string
+		pathVal string
+	}{
+		{goos: "windows", sep: ';', pathKey: "Path", pathVal: `C:\Windows\System32;C:\Tools`},
+		{goos: "linux", sep: ':', pathKey: "PATH", pathVal: "/usr/local/bin:/usr/bin"},
+	}
+
+	t.Run("strips_inherited_host_terminal_vars_and_keeps_unrelated", func(t *testing.T) {
+		strippedKeys := []string{
+			"HERDR_ENV",
+			"HERDR_PANE_ID",
+			"HERDR_WORKSPACE_ID",
+			"HERDR_SOCKET_PATH",
+			"HERDR_BIN_PATH",
+			"HC_TERMINAL_ID",
+			"TERN_PANE",
+			"TERM_PROGRAM",
+			"ORCA_PANE_KEY",
+			"ORCA_AGENT_HOOK_PORT",
+			"ORCA_AGENT_HOOK_TOKEN",
+			"ORCA_PI_STATUS_OWNED",
+			"Herdr_Env",
+			"Orca_Pane_Key",
+			"hc_terminal_id",
+			"Tern_Pane",
+			"term_program",
+		}
+
+		for _, tc := range osCases {
+			t.Run(tc.goos, func(t *testing.T) {
+				base := []string{
+					"HOME=/home/skein",
+					tc.pathKey + "=" + tc.pathVal,
+					"OPENAI_API_KEY=sk-test-123",
+					"TERM_COLOR=truecolor",
+					"MY_ORCA_NOTE=keep-me",
+					"SKEIN_MANAGED=0",
+				}
+				for _, k := range strippedKeys {
+					base = append(base, k+"=inherited-val")
+				}
+
+				got := toMap(buildHeadlessEnvFrom(tc.goos, tc.sep, base, nil, nil))
+
+				for k := range got {
+					if isInheritedHostTerminalEnv(k) {
+						t.Fatalf("[%s] expected inherited host terminal var %q to be stripped; env=%v", tc.goos, k, got)
+					}
+				}
+				if got["SKEIN_MANAGED"] != "1" {
+					t.Fatalf("[%s] expected SKEIN_MANAGED=1 by default, got %q", tc.goos, got["SKEIN_MANAGED"])
+				}
+				if got["NO_COLOR"] != "1" || got["TERM"] != "dumb" {
+					t.Fatalf("[%s] expected NO_COLOR=1 and TERM=dumb, got NO_COLOR=%q TERM=%q", tc.goos, got["NO_COLOR"], got["TERM"])
+				}
+				if got["HOME"] != "/home/skein" {
+					t.Fatalf("[%s] expected HOME preserved, got %q", tc.goos, got["HOME"])
+				}
+				if got[tc.pathKey] != tc.pathVal {
+					t.Fatalf("[%s] expected %s=%q preserved, got %q", tc.goos, tc.pathKey, tc.pathVal, got[tc.pathKey])
+				}
+				if got["OPENAI_API_KEY"] != "sk-test-123" {
+					t.Fatalf("[%s] expected OPENAI_API_KEY preserved, got %q", tc.goos, got["OPENAI_API_KEY"])
+				}
+				if got["TERM_COLOR"] != "truecolor" {
+					t.Fatalf("[%s] expected non-TERM_PROGRAM var TERM_COLOR preserved, got %q", tc.goos, got["TERM_COLOR"])
+				}
+				if got["MY_ORCA_NOTE"] != "keep-me" {
+					t.Fatalf("[%s] expected non-ORCA_-prefixed var MY_ORCA_NOTE preserved, got %q", tc.goos, got["MY_ORCA_NOTE"])
+				}
+			})
+		}
+	})
+
+	t.Run("SKEIN_MANAGED_overridable_via_defaults_or_extra", func(t *testing.T) {
+		for _, tc := range osCases {
+			t.Run(tc.goos, func(t *testing.T) {
+				gotDefault := toMap(buildHeadlessEnvFrom(
+					tc.goos,
+					tc.sep,
+					nil,
+					map[string]string{"SKEIN_MANAGED": "0"},
+					nil,
+				))
+				if gotDefault["SKEIN_MANAGED"] != "0" {
+					t.Fatalf("[%s] expected defaults to override SKEIN_MANAGED, got %q", tc.goos, gotDefault["SKEIN_MANAGED"])
+				}
+
+				gotExtra := toMap(buildHeadlessEnvFrom(
+					tc.goos,
+					tc.sep,
+					nil,
+					map[string]string{"SKEIN_MANAGED": "0"},
+					map[string]string{"SKEIN_MANAGED": "custom"},
+				))
+				if gotExtra["SKEIN_MANAGED"] != "custom" {
+					t.Fatalf("[%s] expected extra to override SKEIN_MANAGED, got %q", tc.goos, gotExtra["SKEIN_MANAGED"])
+				}
+			})
+		}
+	})
+
+	t.Run("explicit_defaults_and_extra_for_stripped_keys_are_preserved", func(t *testing.T) {
+		for _, tc := range osCases {
+			t.Run(tc.goos, func(t *testing.T) {
+				base := []string{
+					"HERDR_ENV=from-base",
+					"TERM_PROGRAM=from-base",
+					"ORCA_PANE_KEY=from-base",
+					"HC_TERMINAL_ID=from-base",
+					"TERN_PANE=from-base",
+				}
+				defaults := map[string]string{
+					"HERDR_ENV":    "from-default",
+					"TERM_PROGRAM": "from-default",
+				}
+				extra := map[string]string{
+					"TERM_PROGRAM":  "from-extra",
+					"ORCA_PANE_KEY": "from-extra",
+				}
+
+				got := toMap(buildHeadlessEnvFrom(tc.goos, tc.sep, base, defaults, extra))
+				if got["HERDR_ENV"] != "from-default" {
+					t.Fatalf("[%s] expected explicit defaults HERDR_ENV preserved, got %q", tc.goos, got["HERDR_ENV"])
+				}
+				if got["TERM_PROGRAM"] != "from-extra" {
+					t.Fatalf("[%s] expected explicit extra TERM_PROGRAM preserved, got %q", tc.goos, got["TERM_PROGRAM"])
+				}
+				if got["ORCA_PANE_KEY"] != "from-extra" {
+					t.Fatalf("[%s] expected explicit extra ORCA_PANE_KEY preserved, got %q", tc.goos, got["ORCA_PANE_KEY"])
+				}
+				if _, exists := got["HC_TERMINAL_ID"]; exists {
+					t.Fatalf("[%s] expected un-overridden HC_TERMINAL_ID to remain stripped", tc.goos)
+				}
+				if _, exists := got["TERN_PANE"]; exists {
+					t.Fatalf("[%s] expected un-overridden TERN_PANE to remain stripped", tc.goos)
+				}
+			})
+		}
+	})
+
+	t.Run("live_BuildHeadlessEnv_strips_host_and_sets_SKEIN_MANAGED", func(t *testing.T) {
+		t.Setenv("HERDR_ENV", "1")
+		t.Setenv("HERDR_PANE_ID", "pane-live")
+		t.Setenv("HC_TERMINAL_ID", "hc-live")
+		t.Setenv("TERN_PANE", "tern-live")
+		t.Setenv("TERM_PROGRAM", "WezTerm")
+		t.Setenv("ORCA_PANE_KEY", "orca-live")
+		t.Setenv("ORCA_AGENT_HOOK_PORT", "12345")
+
+		got := toMap(BuildHeadlessEnv(nil, nil))
+		for k := range got {
+			if isInheritedHostTerminalEnv(k) {
+				t.Fatalf("live BuildHeadlessEnv leaked host terminal var %q", k)
+			}
+		}
+		if got["SKEIN_MANAGED"] != "1" {
+			t.Fatalf("live BuildHeadlessEnv expected SKEIN_MANAGED=1, got %q", got["SKEIN_MANAGED"])
+		}
+	})
+}
