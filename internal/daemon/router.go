@@ -853,6 +853,13 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		}
 		return s.handleProjectRemove(ctx, params.ProjectID)
 
+	case protocol.MethodProjectReorder:
+		var params protocol.ProjectReorderParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.handleProjectReorder(ctx, params)
+
 	case protocol.MethodProjectBrowseDirs:
 		var params protocol.BrowseProjectDirsParams
 		if err := decodeParams(rawParams, &params, false); err != nil {
@@ -1546,18 +1553,28 @@ func (s *Server) handleProjectOpen(ctx context.Context, params ProjectOpenParams
 	projID := deterministicProjectID(rootPath)
 	var createdAt time.Time
 	var iconPNGBase64, iconHash, iconSource string
+	var sortOrder int
+	var maxSortOrder int
+	foundExisting := false
 	existingList, err := s.store.ListProjects(ctx)
 	if err == nil {
 		for _, p := range existingList {
-			if normalizeComparePath(p.RootPath) == normalizeComparePath(rootPath) {
+			if p.SortOrder > maxSortOrder {
+				maxSortOrder = p.SortOrder
+			}
+			if !foundExisting && normalizeComparePath(p.RootPath) == normalizeComparePath(rootPath) {
 				projID = p.ID
 				createdAt = p.CreatedAt
 				iconPNGBase64 = p.IconPNGBase64
 				iconHash = p.IconHash
 				iconSource = p.IconSource
-				break
+				sortOrder = p.SortOrder
+				foundExisting = true
 			}
 		}
+	}
+	if !foundExisting && maxSortOrder > 0 {
+		sortOrder = maxSortOrder + 1
 	}
 
 	now := time.Now().UTC()
@@ -1579,6 +1596,7 @@ func (s *Server) handleProjectOpen(ctx context.Context, params ProjectOpenParams
 		IconPNGBase64: iconPNGBase64,
 		IconHash:      iconHash,
 		IconSource:    iconSource,
+		SortOrder:     sortOrder,
 		CreatedAt:     createdAt,
 		UpdatedAt:     now,
 	}
@@ -1673,6 +1691,18 @@ func (s *Server) handleProjectRemove(ctx context.Context, projectID string) (any
 	}
 	s.clearFolderBaseline(proj.RootPath)
 	return map[string]bool{"ok": true}, nil
+}
+
+func (s *Server) handleProjectReorder(ctx context.Context, params protocol.ProjectReorderParams) ([]protocol.Project, error) {
+	if len(params.ProjectIDs) == 0 {
+		return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "project_ids is required", nil)
+	}
+	projects, err := s.store.ReorderProjects(ctx, params.ProjectIDs)
+	if err != nil {
+		return nil, err
+	}
+	s.broadcastProjectsReordered(projects)
+	return projects, nil
 }
 
 func (s *Server) handleWorktreeList(ctx context.Context, projectID string) ([]protocol.WorktreeInfo, error) {

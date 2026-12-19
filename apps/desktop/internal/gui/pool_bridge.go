@@ -378,6 +378,8 @@ func (app *App) drainPendingAsyncStateCore() bool {
 	app.pendingActionErrs = nil
 	pinReverts := app.pendingPinReverts
 	app.pendingPinReverts = nil
+	projectReorderReverts := app.pendingProjectReorderReverts
+	app.pendingProjectReorderReverts = nil
 	hooks := app.pendingHookEvents
 	app.pendingHookEvents = nil
 	acFilesDone := app.pendingACFilesDone
@@ -426,6 +428,7 @@ func (app *App) drainPendingAsyncStateCore() bool {
 		len(planResults) > 0 ||
 		len(errs) > 0 ||
 		len(pinReverts) > 0 ||
+		len(projectReorderReverts) > 0 ||
 		len(hooks) > 0 ||
 		len(acFilesDone) > 0 ||
 		len(acCommandsDone) > 0 ||
@@ -754,6 +757,28 @@ func (app *App) drainPendingAsyncStateCore() bool {
 			app.rebuildFlatThreads()
 		}
 	}
+	if len(projectReorderReverts) > 0 {
+		reverted := false
+		for _, rev := range projectReorderReverts {
+			if curSeq := app.projectReorderSeqByHost[rev.hostID]; curSeq != 0 && rev.seq != curSeq {
+				continue
+			}
+			for _, pg := range app.projects {
+				if pg == nil || normalizeSidebarHostID(pg.HostID) != rev.hostID {
+					continue
+				}
+				if prevOrder, ok := rev.prevOrders[pg.ID]; ok {
+					pg.SortOrder = prevOrder
+					reverted = true
+				}
+			}
+		}
+		if reverted {
+			sortProjectGroupsForDisplay(app.projects)
+			app.syncSelectedProjectIndex()
+			app.rebuildFlatThreads()
+		}
+	}
 	for _, item := range toasts {
 		tone := item.Tone
 		if item.IsError {
@@ -1064,6 +1089,7 @@ type sidebarThreadMeta struct {
 	sharedWorktreeCount int
 	title               string
 	age                 string
+	lastCompletedMs     int64
 	status              protocol.SessionStatus
 	running             bool
 	unread              bool
@@ -1176,6 +1202,7 @@ func captureSidebarThreadMeta(th *threadItem) sidebarThreadMeta {
 		sharedWorktreeCount: th.SharedWorktreeCount,
 		title:               th.Title,
 		age:                 th.Age,
+		lastCompletedMs:     timeUnixMilliOrZero(th.effectiveCompletedAt()),
 		status:              th.Status,
 		running:             isThreadRunningItem(th),
 		unread:              th.Unread,
@@ -1455,6 +1482,7 @@ func projectsListChanged(prev, next []*projectGroup) bool {
 			a.DefaultBranch != b.DefaultBranch ||
 			a.WorkspaceKind != b.WorkspaceKind ||
 			a.IconHash != b.IconHash ||
+			a.SortOrder != b.SortOrder ||
 			len(a.Worktrees) != len(b.Worktrees) ||
 			len(a.Branches) != len(b.Branches) {
 			return true
@@ -1870,6 +1898,7 @@ func (app *App) syncFromPool() {
 			WorkspaceKind: proj.WorkspaceKind,
 			IconPNGBase64: proj.IconPNGBase64,
 			IconHash:      proj.IconHash,
+			SortOrder:     proj.SortOrder,
 			Worktrees:     append([]protocol.WorktreeInfo(nil), snap.Worktrees[proj.ID]...),
 			Branches:      append([]protocol.BranchRef(nil), snap.Branches[proj.ID]...),
 		}
@@ -2117,6 +2146,7 @@ func (app *App) syncFromPool() {
 			prevTh.Age = formatRelativeAge(sess.UpdatedAt)
 			prevTh.CreatedAt = sess.CreatedAt
 			prevTh.UpdatedAt = sess.UpdatedAt
+			prevTh.LastCompletedAt = cloneTimePtr(sess.LastCompletedAt)
 			prevTh.Harness = sess.Harness
 			prevTh.LastTurnHarness = sess.LastTurnHarness
 			prevTh.UsedHarnesses = usedHarnesses
@@ -2254,6 +2284,7 @@ func (app *App) syncFromPool() {
 			Age:                 formatRelativeAge(sess.UpdatedAt),
 			CreatedAt:           sess.CreatedAt,
 			UpdatedAt:           sess.UpdatedAt,
+			LastCompletedAt:     cloneTimePtr(sess.LastCompletedAt),
 			Harness:             sess.Harness,
 			LastTurnHarness:     sess.LastTurnHarness,
 			UsedHarnesses:       usedHarnesses,
@@ -2328,12 +2359,7 @@ func (app *App) syncFromPool() {
 		}
 	}
 
-	sort.Slice(groups, func(i, j int) bool {
-		if groups[i].HostID != groups[j].HostID {
-			return groups[i].HostID < groups[j].HostID
-		}
-		return groups[i].ID < groups[j].ID
-	})
+	sortProjectGroupsForDisplay(groups)
 
 	projectsChanged := projectsListChanged(prevProjects, groups)
 	app.projects = groups
@@ -2680,6 +2706,7 @@ func (app *App) syncViewingArchivedThreadFromSnapshot(
 		Title:           th.Title,
 		CreatedAt:       th.CreatedAt,
 		UpdatedAt:       th.UpdatedAt,
+		LastCompletedAt: cloneTimePtr(th.LastCompletedAt),
 		Harness:         th.Harness,
 		LastTurnHarness: th.LastTurnHarness,
 		UsedHarnesses:   th.UsedHarnesses,
@@ -2902,6 +2929,7 @@ func (app *App) syncEphemeralThreadsFromSnapshot(
 			prevTh.Age = formatRelativeAge(sess.UpdatedAt)
 			prevTh.CreatedAt = sess.CreatedAt
 			prevTh.UpdatedAt = sess.UpdatedAt
+			prevTh.LastCompletedAt = cloneTimePtr(sess.LastCompletedAt)
 			prevTh.Harness = sess.Harness
 			prevTh.LastTurnHarness = sess.LastTurnHarness
 			prevTh.UsedHarnesses = usedHarnesses
@@ -3028,6 +3056,7 @@ func (app *App) syncEphemeralThreadsFromSnapshot(
 			Age:                 formatRelativeAge(sess.UpdatedAt),
 			CreatedAt:           sess.CreatedAt,
 			UpdatedAt:           sess.UpdatedAt,
+			LastCompletedAt:     cloneTimePtr(sess.LastCompletedAt),
 			Harness:             sess.Harness,
 			LastTurnHarness:     sess.LastTurnHarness,
 			UsedHarnesses:       usedHarnesses,
@@ -5399,6 +5428,61 @@ func formatRelativeAge(ts time.Time) string {
 		return fmt.Sprintf("%dh", int(d.Hours()))
 	}
 	return fmt.Sprintf("%dd", int(d.Hours()/24))
+}
+
+func cloneTimePtr(ts *time.Time) *time.Time {
+	if ts == nil || ts.IsZero() {
+		return nil
+	}
+	cp := ts.UTC()
+	return &cp
+}
+
+func timeUnixMilliOrZero(ts time.Time) int64 {
+	if ts.IsZero() {
+		return 0
+	}
+	return ts.UTC().UnixMilli()
+}
+
+func (app *App) threadTrailingKind(th *threadItem) client.SidebarTrailingKind {
+	if th == nil {
+		return client.SidebarTrailingNone
+	}
+	rollup := app.parentSubagentRollup(th)
+	return client.ResolveSessionTrailingKind(
+		th.Status,
+		app.isThreadRunning(th),
+		th.PendingApproval != nil,
+		isQuestionApproval(th.PendingApproval),
+		rollup.WaitingApproval,
+		rollup.Count,
+		th.Unread,
+		th.Archived,
+	)
+}
+
+func (app *App) formatSidebarCompletedAge(th *threadItem, now time.Time) string {
+	if th == nil {
+		return ""
+	}
+	ts := th.effectiveCompletedAt()
+	unit, count := client.ComputeRelativeAgeBucket(ts, now)
+	m := app.msgs()
+	switch unit {
+	case client.RelativeAgeJustNow:
+		return m.SidebarCompletedAgeJustNow()
+	case client.RelativeAgeSeconds:
+		return m.SidebarCompletedAgeSeconds(count)
+	case client.RelativeAgeMinutes:
+		return m.SidebarCompletedAgeMinutes(count)
+	case client.RelativeAgeHours:
+		return m.SidebarCompletedAgeHours(count)
+	case client.RelativeAgeDays:
+		return m.SidebarCompletedAgeDays(count)
+	default:
+		return ""
+	}
 }
 
 func (app *App) runPoolSubmitPrompt(th *threadItem, text string, attachments []protocol.ContextAttachment) {

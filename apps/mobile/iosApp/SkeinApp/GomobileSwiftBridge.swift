@@ -224,7 +224,7 @@ extension SkeinSnapshotListenerAdapter: MobileSnapshotListenerProtocol {}
 extension SkeinPTYListenerAdapter: MobilePTYListenerProtocol {}
 #endif
 
-// MARK: - GomobileSwiftBridge (138/138 Bridge Methods + 6/6 Callback Interfaces)
+// MARK: - GomobileSwiftBridge (139/139 Bridge Methods + 6/6 Callback Interfaces)
 
 /// Native Swift bridge binding `pkg/mobile` (`SkeinCore.xcframework` / `Mobile`) to KMP's
 /// `IosNativeBridgeDelegate` JSON RPC dispatch surface.
@@ -239,7 +239,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "TokenListener"
     ]
 
-    /// Complete registry of all 138 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
+    /// Complete registry of all 139 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
     public static let supportedBridgeMethods: Set<String> = [
         "AddLocalOrSSHHostJSON",
         "AllApprovalsJSON",
@@ -334,6 +334,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "RemoveProject",
         "RemoveWorktree",
         "RenameSessionJSON",
+        "ReorderProjectsJSON",
         "ResizePTY",
         "RespondApproval",
         "RespondQuestionJSON",
@@ -1264,6 +1265,17 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                             stringArg(args, 0),
                             sessionID: stringArg(args, 1),
                             title: stringArg(args, 2),
+                            error: $0
+                        )
+                    }
+                )
+
+            case "ReorderProjectsJSON":
+                return encodeResult(
+                    try callGoString {
+                        try bridge.reorderProjectsJSON(
+                            stringArg(args, 0),
+                            projectIDsJSON: stringArg(args, 1),
                             error: $0
                         )
                     }

@@ -2443,6 +2443,29 @@
       "throws": true
     },
     {
+      "go_name": "ReorderProjectsJSON",
+      "kotlin_name": "reorderProjectsJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "hostID",
+          "go_type": "string",
+          "kotlin_type": "String"
+        },
+        {
+          "name": "projectIDsJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
       "go_name": "ResizePTY",
       "kotlin_name": "resizePTY",
       "source_file": "pkg/mobile/pty.go",

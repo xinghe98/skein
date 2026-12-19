@@ -76,6 +76,7 @@ func (app *App) initSignals() {
 	app.overlayRev = ui.NewSignal(uint64(0))
 	app.terminalRev = ui.NewSignal(uint64(0))
 	app.pairingTickRev = ui.NewSignal(uint64(0))
+	app.sidebarAgeTickRev = ui.NewSignal(uint64(0))
 	app.usageRev = ui.NewSignal(uint64(0))
 	app.archivedRev = ui.NewSignal(uint64(0))
 	app.officeRev = ui.NewSignal(uint64(0))
@@ -123,8 +124,9 @@ func (app *App) notifyPlan()        { app.bumpDomainRev(app.planRev) }
 func (app *App) notifySettings()    { app.bumpDomainRev(app.settingsRev) }
 func (app *App) notifyOverlay()     { app.bumpDomainRev(app.overlayRev) }
 func (app *App) notifyTerminal()    { app.bumpDomainRev(app.terminalRev) }
-func (app *App) notifyPairingTick() { app.bumpDomainRev(app.pairingTickRev) }
-func (app *App) notifyUsage()       { app.bumpDomainRev(app.usageRev) }
+func (app *App) notifyPairingTick()    { app.bumpDomainRev(app.pairingTickRev) }
+func (app *App) notifySidebarAgeTick() { app.bumpDomainRev(app.sidebarAgeTickRev) }
+func (app *App) notifyUsage()          { app.bumpDomainRev(app.usageRev) }
 func (app *App) notifyArchived()    { app.bumpDomainRev(app.archivedRev) }
 func (app *App) notifyOffice()      { app.bumpDomainRev(app.officeRev) }
 
@@ -182,6 +184,7 @@ func (app *App) notifyAll() {
 	bumpRev(app.overlayRev)
 	bumpRev(app.terminalRev)
 	bumpRev(app.pairingTickRev)
+	bumpRev(app.sidebarAgeTickRev)
 	bumpRev(app.usageRev)
 	bumpRev(app.archivedRev)
 	bumpRev(app.officeRev)

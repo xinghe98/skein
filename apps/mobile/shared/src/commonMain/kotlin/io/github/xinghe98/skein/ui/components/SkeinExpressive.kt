@@ -2317,7 +2317,7 @@ fun SkeinNestedTreeConnector(
 }
 
 /**
- * Compact circular outline with an inner checkmark (`○✓`) indicating a settled/done session.
+ * Compact circular outline with an inner checkmark (`○✓`) indicating a settled/done unread session.
  */
 @Composable
 fun SkeinDoneCheckCircle(
@@ -2359,6 +2359,76 @@ fun SkeinDoneCheckCircle(
                 cap = StrokeCap.Round,
                 join = StrokeJoin.Round,
             ),
+        )
+    }
+}
+
+/**
+ * Compact circular outline with an inner question mark (`○?`) matching [SkeinDoneCheckCircle]'s
+ * geometry and stroke weight for sessions awaiting approval or user input.
+ */
+@Composable
+fun SkeinApprovalQuestionCircle(
+    size: Dp = 16.dp,
+    color: Color = SkeinTheme.tokens.statusApproval,
+    contentDescription: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    val semanticsMod = if (!contentDescription.isNullOrBlank()) {
+        Modifier.semantics { this.contentDescription = contentDescription }
+    } else {
+        Modifier
+    }
+    Canvas(
+        modifier = modifier
+            .size(size)
+            .then(semanticsMod),
+    ) {
+        val strokePx = 1.3.dp.toPx()
+        val radius = (this.size.minDimension - strokePx) / 2f
+        if (radius <= 0f) return@Canvas
+        val cx = this.size.width / 2f
+        val cy = this.size.height / 2f
+        drawCircle(
+            color = color,
+            radius = radius,
+            center = Offset(cx, cy),
+            style = Stroke(width = strokePx),
+        )
+        val hookPath = Path().apply {
+            moveTo(cx - radius * 0.26f, cy - radius * 0.24f)
+            cubicTo(
+                cx - radius * 0.22f,
+                cy - radius * 0.54f,
+                cx + radius * 0.28f,
+                cy - radius * 0.52f,
+                cx + radius * 0.26f,
+                cy - radius * 0.20f,
+            )
+            cubicTo(
+                cx + radius * 0.25f,
+                cy - radius * 0.02f,
+                cx,
+                cy - radius * 0.02f,
+                cx,
+                cy + radius * 0.10f,
+            )
+            lineTo(cx, cy + radius * 0.18f)
+        }
+        drawPath(
+            path = hookPath,
+            color = color,
+            style = Stroke(
+                width = strokePx,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            ),
+        )
+        val dotRadius = maxOf(0.85.dp.toPx(), radius * 0.135f)
+        drawCircle(
+            color = color,
+            radius = dotRadius,
+            center = Offset(cx, cy + radius * 0.44f),
         )
     }
 }

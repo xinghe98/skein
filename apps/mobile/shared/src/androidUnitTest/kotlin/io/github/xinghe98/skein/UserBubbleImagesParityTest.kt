@@ -238,6 +238,7 @@ class UserBubbleImagesParityTest {
         ).readText(Charsets.UTF_8)
         assertTrue("SkeinExpressive.kt must define SkeinTreeConnector", expressiveSrc.contains("fun SkeinTreeConnector("))
         assertTrue("SkeinExpressive.kt must define SkeinDoneCheckCircle", expressiveSrc.contains("fun SkeinDoneCheckCircle("))
+        assertTrue("SkeinExpressive.kt must define SkeinApprovalQuestionCircle", expressiveSrc.contains("fun SkeinApprovalQuestionCircle("))
         assertFalse("SkeinExpressive.kt must contain zero raw Color literals", rawColorRegex.containsMatchIn(expressiveSrc))
         assertFalse("SkeinExpressive.kt must contain zero android/java imports", forbiddenImportRegex.containsMatchIn(expressiveSrc))
 
@@ -246,6 +247,7 @@ class UserBubbleImagesParityTest {
         ).readText(Charsets.UTF_8)
         assertTrue("SessionsScreen.kt must wire SkeinTreeConnector", sessionsSrc.contains("SkeinTreeConnector("))
         assertTrue("SessionsScreen.kt must wire SkeinDoneCheckCircle", sessionsSrc.contains("SkeinDoneCheckCircle("))
+        assertTrue("SessionsScreen.kt must wire SkeinApprovalQuestionCircle", sessionsSrc.contains("SkeinApprovalQuestionCircle("))
         assertTrue("SessionsScreen.kt must preserve branch/worktree line", sessionsSrc.contains("Icons.Outlined.AccountTree"))
         assertFalse("SessionsScreen.kt must contain zero raw Color literals", rawColorRegex.containsMatchIn(sessionsSrc))
         assertFalse("SessionsScreen.kt must contain zero android/java imports", forbiddenImportRegex.containsMatchIn(sessionsSrc))

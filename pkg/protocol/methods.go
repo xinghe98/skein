@@ -16,6 +16,7 @@ const (
 	MethodProjectList       = "project.list"
 	MethodProjectOpen       = "project.open"
 	MethodProjectRemove     = "project.remove"
+	MethodProjectReorder    = "project.reorder"
 	MethodProjectBrowseDirs = "project.browse_dirs"
 
 	MethodWorkspaceArtifacts       = "workspace.artifacts"
@@ -113,6 +114,7 @@ const (
 	NotifyHarnessUpgradeUpdated = "harnesses.upgrade_updated"
 	NotifyRolesUpdated       = "roles.updated"
 	NotifyProjectUpdated     = "project.updated"
+	NotifyProjectsReordered  = "projects.reordered"
 	NotifyAppUpdateAvailable = "app.update_available"
 	NotifyUsageQuotasUpdated = "usage.quotas_updated"
 )
@@ -241,6 +243,18 @@ type HarnessesUpdatedPayload struct {
 // (e.g. when lazy background project logo detection populates or refreshes a project's icon).
 type ProjectUpdatedPayload struct {
 	Project Project `json:"project"`
+}
+
+// ProjectReorderParams carries the desired manual ordering of project IDs on a host.
+type ProjectReorderParams struct {
+	ProjectIDs []string `json:"project_ids"`
+}
+
+// ProjectsReorderedPayload carries the authoritative ordered project records pushed via
+// NotifyProjectsReordered after a manual project reorder completes on the host daemon.
+type ProjectsReorderedPayload struct {
+	HostID   string    `json:"host_id,omitempty"`
+	Projects []Project `json:"projects"`
 }
 
 // MemoryListParams lists user/agent structured memories for a project (excluding internal runtime keys).

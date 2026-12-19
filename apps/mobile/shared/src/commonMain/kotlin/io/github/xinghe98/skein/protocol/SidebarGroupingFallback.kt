@@ -46,6 +46,172 @@ fun resolveSessionCardStatusDot(
 }
 
 /**
+ * Semantic right-edge status indicator rendered on a session row across desktop and mobile
+ * clients. Mirrors Go `internal/client/sidebar_group.go` (`SidebarTrailingKind`).
+ */
+enum class SidebarTrailingKind {
+    NONE,
+    APPROVAL,
+    APPROVAL_QUESTION,
+    ERROR,
+    WORKING,
+    SUBAGENT_WORKING,
+    SLEEPING,
+    UNREAD_DONE,
+    COMPLETED_AGE,
+}
+
+/**
+ * Resolves the right-edge indicator for a session card using deterministic cross-platform
+ * priority matching Go `client.ResolveSessionTrailingKind`:
+ *  1. Archived -> NONE
+ *  2. Pending approval on self -> APPROVAL_QUESTION (StatusPlan) or APPROVAL (StatusApproval)
+ *  3. Active child subagent awaiting approval -> APPROVAL (StatusApproval)
+ *  4. Errored -> ERROR
+ *  5. Actively running -> WORKING
+ *  6. Active child subagent running -> SUBAGENT_WORKING
+ *  7. Stopped/sleeping -> SLEEPING
+ *  8. Completed & unread -> UNREAD_DONE (circular checkmark)
+ *  9. Completed & read (no pending action) -> COMPLETED_AGE (elapsed time since completion, no icon)
+ */
+fun resolveSessionTrailingKind(
+    status: String,
+    isRunning: Boolean,
+    hasPendingApproval: Boolean,
+    isQuestionApproval: Boolean,
+    subagentNeedsApproval: Boolean,
+    activeSubagentCount: Int,
+    unread: Boolean,
+    archived: Boolean,
+): SidebarTrailingKind {
+    if (archived) return SidebarTrailingKind.NONE
+    val normalized = status.trim().lowercase()
+    if (hasPendingApproval || normalized == ProtocolConstants.SESSION_WAITING_APPROVAL) {
+        return if (isQuestionApproval) {
+            SidebarTrailingKind.APPROVAL_QUESTION
+        } else {
+            SidebarTrailingKind.APPROVAL
+        }
+    }
+    if (subagentNeedsApproval) {
+        return SidebarTrailingKind.APPROVAL
+    }
+    if (normalized == ProtocolConstants.SESSION_ERROR) {
+        return SidebarTrailingKind.ERROR
+    }
+    if (isRunning || normalized == ProtocolConstants.SESSION_RUNNING) {
+        return SidebarTrailingKind.WORKING
+    }
+    if (activeSubagentCount > 0) {
+        return SidebarTrailingKind.SUBAGENT_WORKING
+    }
+    if (normalized == ProtocolConstants.SESSION_STOPPED) {
+        return SidebarTrailingKind.SLEEPING
+    }
+    if (unread) {
+        return SidebarTrailingKind.UNREAD_DONE
+    }
+    return SidebarTrailingKind.COMPLETED_AGE
+}
+
+private fun isUsableIsoTimestamp(raw: String?): Boolean {
+    val trimmed = raw?.trim().orEmpty()
+    return trimmed.isNotEmpty() && !trimmed.startsWith(GO_ZERO_TIMESTAMP_PREFIX)
+}
+
+/**
+ * Returns the authoritative ISO-8601 timestamp of [session]'s last completed turn
+ * (`session.lastCompletedAt` / `digest?.lastCompletedAt`), falling back cleanly to
+ * `updatedAt` then `createdAt` for legacy daemons or brand-new sessions.
+ * Mirrors Go `client.EffectiveSessionCompletedAt`.
+ */
+fun effectiveSessionCompletedAtIso(
+    session: Session,
+    digest: SessionDigest? = null,
+): String {
+    val candidates = listOf(
+        session.lastCompletedAt,
+        digest?.lastCompletedAt,
+        session.updatedAt,
+        digest?.updatedAt,
+        session.createdAt,
+    )
+    for (raw in candidates) {
+        if (isUsableIsoTimestamp(raw)) {
+            return raw!!.trim()
+        }
+    }
+    return ""
+}
+
+fun effectiveSessionCompletedAtEpochMillis(
+    session: Session,
+    digest: SessionDigest? = null,
+): Long? {
+    val iso = effectiveSessionCompletedAtIso(session, digest)
+    if (iso.isEmpty()) return null
+    return IsoTimeParser.parseEpochMillis(iso)
+}
+
+/**
+ * Canonical display bucket for elapsed time since a session's last completion.
+ * Mirrors Go `client.RelativeAgeUnit`.
+ */
+enum class RelativeAgeUnit {
+    NONE,
+    JUST_NOW,
+    SECONDS,
+    MINUTES,
+    HOURS,
+    DAYS,
+}
+
+data class RelativeAgeBucket(
+    val unit: RelativeAgeUnit,
+    val count: Int,
+)
+
+/**
+ * Decomposes `(nowEpochMs - completedAtIso)` into a deterministic bucket matching Go
+ * `client.ComputeRelativeAgeBucket`:
+ *  - blank/invalid timestamp -> (NONE, 0)
+ *  - elapsed < 1s (including clock skew) -> (JUST_NOW, 0)
+ *  - 1s <= elapsed < 60s -> (SECONDS, seconds)
+ *  - 1m <= elapsed < 60m -> (MINUTES, minutes)
+ *  - 1h <= elapsed < 24h -> (HOURS, hours)
+ *  - elapsed >= 24h -> (DAYS, days)
+ */
+fun computeRelativeAgeBucket(
+    completedAtIso: String?,
+    nowEpochMs: Long,
+): RelativeAgeBucket {
+    val trimmed = completedAtIso?.trim().orEmpty()
+    if (trimmed.isEmpty() || trimmed.startsWith(GO_ZERO_TIMESTAMP_PREFIX)) {
+        return RelativeAgeBucket(RelativeAgeUnit.NONE, 0)
+    }
+    val tsMs = IsoTimeParser.parseEpochMillis(trimmed)
+        ?: return RelativeAgeBucket(RelativeAgeUnit.NONE, 0)
+    val diffMs = nowEpochMs - tsMs
+    if (diffMs < 1_000L) {
+        return RelativeAgeBucket(RelativeAgeUnit.JUST_NOW, 0)
+    }
+    val secs = (diffMs / 1_000L).toInt()
+    if (secs < 60) {
+        return RelativeAgeBucket(RelativeAgeUnit.SECONDS, secs)
+    }
+    val mins = secs / 60
+    if (mins < 60) {
+        return RelativeAgeBucket(RelativeAgeUnit.MINUTES, mins)
+    }
+    val hours = mins / 60
+    if (hours < 24) {
+        return RelativeAgeBucket(RelativeAgeUnit.HOURS, hours)
+    }
+    val days = hours / 24
+    return RelativeAgeBucket(RelativeAgeUnit.DAYS, days)
+}
+
+/**
  * Reports whether [session] should be presented as actively working across desktop and mobile
  * session cards, status dots, filters, and composers. Mirrors Go `client.IsSessionEffectivelyRunning`:
  * archived, waiting-approval, errored, and stopped sessions never report as running; otherwise
@@ -488,6 +654,128 @@ object SidebarGroupingFallback {
     fun normalizeSortOrder(raw: String?): SessionSortOrder =
         SessionSortOrder.fromWireValue(raw)
 
+    /**
+     * Canonical cross-platform project display comparator mirroring Go
+     * `client.CompareProjectsForDisplay`:
+     *  1. `hostId` ascending (host partitioning)
+     *  2. Manually ordered projects (`sortOrder > 0`) before unordered (`sortOrder <= 0`)
+     *  3. Ascending positive `sortOrder`
+     *  4. Deterministic tie-break by project `id` ascending
+     */
+    fun compareProjectsForDisplay(a: Project, b: Project): Int {
+        val hostCmp = a.hostId.compareTo(b.hostId)
+        if (hostCmp != 0) return hostCmp
+        val aManual = a.sortOrder > 0
+        val bManual = b.sortOrder > 0
+        if (aManual != bManual) return if (aManual) -1 else 1
+        if (aManual && a.sortOrder != b.sortOrder) return a.sortOrder.compareTo(b.sortOrder)
+        return a.id.compareTo(b.id)
+    }
+
+    /**
+     * Returns a new list of [projects] sorted using [compareProjectsForDisplay].
+     * Mirrors Go `client.SortProjectsForDisplay`.
+     */
+    fun sortProjectsForDisplay(projects: List<Project>): List<Project> {
+        if (projects.size <= 1) return projects.toList()
+        return projects.sortedWith(Comparator(::compareProjectsForDisplay))
+    }
+
+    /**
+     * Stably orders projects with a positive manual `sortOrder` ahead of unordered
+     * (`sortOrder <= 0`) projects while preserving input order among equal or unordered entries.
+     * Mirrors Go `client.SortProjectsByManualOrderStable`.
+     */
+    fun sortProjectsByManualOrderStable(projects: List<Project>): List<Project> {
+        if (projects.size <= 1 || projects.none { it.sortOrder > 0 }) {
+            return projects
+        }
+        return projects.sortedWith(
+            Comparator { a, b ->
+                val aManual = a.sortOrder > 0
+                val bManual = b.sortOrder > 0
+                when {
+                    aManual != bManual -> if (aManual) -1 else 1
+                    aManual && a.sortOrder != b.sortOrder -> a.sortOrder.compareTo(b.sortOrder)
+                    else -> 0
+                }
+            },
+        )
+    }
+
+    /**
+     * Returns a new deduplicated list with the element at [fromIndex] moved to [toIndex]
+     * (clamped to valid bounds), or `null` when [currentIds] has fewer than 2 entries or
+     * the move is a no-op. Mirrors Go `client.ReorderProjectIDs`.
+     */
+    fun reorderProjectIds(
+        currentIds: List<String>,
+        fromIndex: Int,
+        toIndex: Int,
+    ): List<String>? {
+        val clean = ArrayList<String>(currentIds.size)
+        val seen = HashSet<String>(currentIds.size)
+        for (raw in currentIds) {
+            val id = raw.trim()
+            if (id.isEmpty() || !seen.add(id)) continue
+            clean.add(id)
+        }
+        if (clean.size < 2 || fromIndex !in clean.indices) return null
+        val clampedTo = toIndex.coerceIn(0, clean.lastIndex)
+        if (fromIndex == clampedTo) return null
+        val moved = clean.removeAt(fromIndex)
+        clean.add(clampedTo, moved)
+        return clean
+    }
+
+    /**
+     * Maps a reorder gesture performed over a filtered subset of visible project IDs back onto
+     * [allHostIds] so filtered-out projects retain their relative positions and are never lost.
+     * Returns `null` when the move is invalid or a no-op.
+     * Mirrors Go `client.ReorderVisibleProjectIDs`.
+     */
+    fun reorderVisibleProjectIds(
+        allHostIds: List<String>,
+        visibleIds: List<String>,
+        draggedId: String,
+        targetId: String,
+        insertAfter: Boolean,
+    ): List<String>? {
+        val dragged = draggedId.trim()
+        val target = targetId.trim()
+        if (dragged.isEmpty() || target.isEmpty() || dragged == target) return null
+        val full = ArrayList<String>(allHostIds.size)
+        val seen = HashSet<String>(allHostIds.size)
+        for (raw in allHostIds) {
+            val id = raw.trim()
+            if (id.isEmpty() || !seen.add(id)) continue
+            full.add(id)
+        }
+        if (full.size < 2) return null
+        val dragIdx = full.indexOf(dragged)
+        val targetIdx = full.indexOf(target)
+        if (dragIdx < 0 || targetIdx < 0) return null
+
+        val without = ArrayList<String>(full.size - 1).apply {
+            for (i in full.indices) {
+                if (i != dragIdx) add(full[i])
+            }
+        }
+        val targetPosInWithout = without.indexOf(target)
+        if (targetPosInWithout < 0) return null
+        val insertPos = if (insertAfter) targetPosInWithout + 1 else targetPosInWithout
+
+        val out = ArrayList<String>(full.size).apply {
+            addAll(without.subList(0, insertPos))
+            add(dragged)
+            addAll(without.subList(insertPos, without.size))
+        }
+        if (out == full) return null
+        @Suppress("UNUSED_EXPRESSION")
+        visibleIds
+        return out
+    }
+
     fun normalizeHarnessKey(raw: String): String {
         val norm = HarnessRegistry.normalizeKind(raw)
         return if (norm == ProtocolConstants.HARNESS_AGY) CANONICAL_HARNESS_ANTIGRAVITY else norm
@@ -711,10 +999,11 @@ object SidebarGroupingFallback {
             byProj.getOrPut(pid) { mutableListOf() }.add(sess)
         }
 
-        val out = ArrayList<SidebarGroup>(snap.projects.size)
-        val seen = HashSet<String>(snap.projects.size)
+        val orderedProjects = sortProjectsByManualOrderStable(snap.projects)
+        val out = ArrayList<SidebarGroup>(orderedProjects.size)
+        val seen = HashSet<String>(orderedProjects.size)
 
-        for (proj in snap.projects) {
+        for (proj in orderedProjects) {
             val projId = proj.id.trim()
             if (projId.isEmpty() || !seen.add(projId)) {
                 continue

@@ -195,6 +195,134 @@ func ResolveSessionCardStatusDot(
 	return SessionCardDotNone
 }
 
+// SidebarTrailingKind identifies the semantic right-edge status indicator rendered
+// on a sidebar session row across Desktop and Mobile clients.
+type SidebarTrailingKind string
+
+const (
+	SidebarTrailingNone             SidebarTrailingKind = ""
+	SidebarTrailingApproval         SidebarTrailingKind = "approval"
+	SidebarTrailingApprovalQuestion SidebarTrailingKind = "approval_question"
+	SidebarTrailingError            SidebarTrailingKind = "error"
+	SidebarTrailingWorking          SidebarTrailingKind = "working"
+	SidebarTrailingSubagentWorking  SidebarTrailingKind = "subagent_working"
+	SidebarTrailingSleeping         SidebarTrailingKind = "sleeping"
+	SidebarTrailingUnreadDone       SidebarTrailingKind = "unread_done"
+	SidebarTrailingCompletedAge     SidebarTrailingKind = "completed_age"
+)
+
+// ResolveSessionTrailingKind resolves the right-edge indicator for a session card
+// using deterministic cross-platform priority:
+//  1. Archived -> none
+//  2. Pending approval on self -> circular "?" in StatusPlan (question) or StatusApproval (approval)
+//  3. Active child subagent awaiting approval -> circular "?" in StatusApproval
+//  4. Errored -> error badge
+//  5. Actively running -> working indicator
+//  6. Active child subagent running -> subagent working indicator
+//  7. Stopped/sleeping -> sleeping indicator
+//  8. Completed & unread -> circular "✓" in StatusDone (unchanged)
+//  9. Completed & read (no pending action) -> elapsed time since last completion (no icon)
+func ResolveSessionTrailingKind(
+	status protocol.SessionStatus,
+	isRunning bool,
+	hasPendingApproval bool,
+	isQuestionApproval bool,
+	subagentNeedsApproval bool,
+	activeSubagentCount int,
+	unread bool,
+	archived bool,
+) SidebarTrailingKind {
+	if archived {
+		return SidebarTrailingNone
+	}
+	if hasPendingApproval || status == protocol.SessionWaitingApproval {
+		if isQuestionApproval {
+			return SidebarTrailingApprovalQuestion
+		}
+		return SidebarTrailingApproval
+	}
+	if subagentNeedsApproval {
+		return SidebarTrailingApproval
+	}
+	if status == protocol.SessionError {
+		return SidebarTrailingError
+	}
+	if isRunning || status == protocol.SessionRunning {
+		return SidebarTrailingWorking
+	}
+	if activeSubagentCount > 0 {
+		return SidebarTrailingSubagentWorking
+	}
+	if status == protocol.SessionStopped {
+		return SidebarTrailingSleeping
+	}
+	if unread {
+		return SidebarTrailingUnreadDone
+	}
+	return SidebarTrailingCompletedAge
+}
+
+// EffectiveSessionCompletedAt returns the authoritative timestamp of a session's
+// last completed turn (LastCompletedAt), falling back cleanly to UpdatedAt then
+// CreatedAt for legacy daemons or brand-new sessions that have not completed a turn yet.
+func EffectiveSessionCompletedAt(lastCompletedAt *time.Time, updatedAt, createdAt time.Time) time.Time {
+	if lastCompletedAt != nil && !lastCompletedAt.IsZero() {
+		return lastCompletedAt.UTC()
+	}
+	if !updatedAt.IsZero() {
+		return updatedAt.UTC()
+	}
+	if !createdAt.IsZero() {
+		return createdAt.UTC()
+	}
+	return time.Time{}
+}
+
+// RelativeAgeUnit identifies the canonical display bucket for elapsed time since
+// a session's last completion across Desktop and Mobile clients.
+type RelativeAgeUnit string
+
+const (
+	RelativeAgeNone    RelativeAgeUnit = ""
+	RelativeAgeJustNow RelativeAgeUnit = "now"
+	RelativeAgeSeconds RelativeAgeUnit = "s"
+	RelativeAgeMinutes RelativeAgeUnit = "m"
+	RelativeAgeHours   RelativeAgeUnit = "h"
+	RelativeAgeDays    RelativeAgeUnit = "d"
+)
+
+// ComputeRelativeAgeBucket decomposes (now - ts) into a deterministic bucket shared
+// by Desktop and Mobile:
+//   - ts.IsZero(): ("", 0)
+//   - elapsed < 1s (including remote clock skew): ("now", 0)
+//   - 1s <= elapsed < 60s: ("s", seconds)
+//   - 1m <= elapsed < 60m: ("m", minutes)
+//   - 1h <= elapsed < 24h: ("h", hours)
+//   - elapsed >= 24h:      ("d", days)
+func ComputeRelativeAgeBucket(ts, now time.Time) (RelativeAgeUnit, int) {
+	if ts.IsZero() {
+		return RelativeAgeNone, 0
+	}
+	d := now.Sub(ts)
+	if d < time.Second {
+		return RelativeAgeJustNow, 0
+	}
+	secs := int(d / time.Second)
+	if secs < 60 {
+		return RelativeAgeSeconds, secs
+	}
+	mins := secs / 60
+	if mins < 60 {
+		return RelativeAgeMinutes, mins
+	}
+	hours := mins / 60
+	if hours < 24 {
+		return RelativeAgeHours, hours
+	}
+	days := hours / 24
+	return RelativeAgeDays, days
+}
+
 // SidebarGroupKindPinned is the canonical SidebarGroup.Kind / Key for the top-most
 // pinned sessions section prepended across grouped sidebar modes.
 const SidebarGroupKindPinned = "pinned"
@@ -387,9 +515,13 @@ func groupSessionsByProject(
 		byProj[pid] = append(byProj[pid], sess)
 	}
 
+	orderedProjects := make([]protocol.Project, len(snap.Projects))
+	copy(orderedProjects, snap.Projects)
+	SortProjectsByManualOrderStable(orderedProjects)
+
 	var out []SidebarGroup
-	seen := make(map[string]bool, len(snap.Projects))
-	for _, proj := range snap.Projects {
+	seen := make(map[string]bool, len(orderedProjects))
+	for _, proj := range orderedProjects {
 		if seen[proj.ID] {
 			continue
 		}
@@ -1063,4 +1195,178 @@ func nonEmptyString(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// CompareProjectsForDisplay defines the canonical cross-platform project display
+// order within and across hosts:
+//  1. HostID ascending (host partitioning)
+//  2. Manually ordered projects (SortOrder > 0) before unordered projects (SortOrder == 0)
+//  3. Ascending positive SortOrder
+//  4. Deterministic tie-break by project ID ascending
+func CompareProjectsForDisplay(a, b protocol.Project) bool {
+	if a.HostID != b.HostID {
+		return a.HostID < b.HostID
+	}
+	aManual := a.SortOrder > 0
+	bManual := b.SortOrder > 0
+	if aManual != bManual {
+		return aManual
+	}
+	if aManual && a.SortOrder != b.SortOrder {
+		return a.SortOrder < b.SortOrder
+	}
+	return a.ID < b.ID
+}
+
+// SortProjectsForDisplay sorts projects in-place using CompareProjectsForDisplay.
+func SortProjectsForDisplay(projects []protocol.Project) {
+	sort.Slice(projects, func(i, j int) bool {
+		return CompareProjectsForDisplay(projects[i], projects[j])
+	})
+}
+
+// SortProjectsByManualOrderStable stably orders projects that carry a positive
+// manual SortOrder ahead of unordered (SortOrder == 0) projects while preserving
+// the caller's relative order among equal or unordered entries.
+func SortProjectsByManualOrderStable(projects []protocol.Project) {
+	hasManual := false
+	for _, p := range projects {
+		if p.SortOrder > 0 {
+			hasManual = true
+			break
+		}
+	}
+	if !hasManual {
+		return
+	}
+	sort.SliceStable(projects, func(i, j int) bool {
+		ai := projects[i].SortOrder
+		aj := projects[j].SortOrder
+		if (ai > 0) != (aj > 0) {
+			return ai > 0
+		}
+		if ai > 0 && ai != aj {
+			return ai < aj
+		}
+		return false
+	})
+}
+
+// ReorderProjectIDs returns a new deduplicated slice with the element at fromIdx
+// moved to toIdx (clamped to valid bounds). Returns nil when currentIDs is empty
+// or the move is a no-op.
+func ReorderProjectIDs(currentIDs []string, fromIdx, toIdx int) []string {
+	clean := make([]string, 0, len(currentIDs))
+	seen := make(map[string]struct{}, len(currentIDs))
+	for _, raw := range currentIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		clean = append(clean, id)
+	}
+	if len(clean) < 2 || fromIdx < 0 || fromIdx >= len(clean) {
+		return nil
+	}
+	if toIdx < 0 {
+		toIdx = 0
+	}
+	if toIdx >= len(clean) {
+		toIdx = len(clean) - 1
+	}
+	if fromIdx == toIdx {
+		return nil
+	}
+	moved := clean[fromIdx]
+	without := make([]string, 0, len(clean)-1)
+	without = append(without, clean[:fromIdx]...)
+	without = append(without, clean[fromIdx+1:]...)
+
+	out := make([]string, 0, len(clean))
+	out = append(out, without[:toIdx]...)
+	out = append(out, moved)
+	out = append(out, without[toIdx:]...)
+	return out
+}
+
+// ReorderVisibleProjectIDs maps a reorder gesture performed over a filtered subset
+// of visible project IDs back onto the full ordered list of projects on the same
+// host so filtered-out projects retain their relative positions and are never lost.
+func ReorderVisibleProjectIDs(allHostIDs, visibleIDs []string, draggedID, targetID string, insertAfter bool) []string {
+	dragged := strings.TrimSpace(draggedID)
+	target := strings.TrimSpace(targetID)
+	if dragged == "" || target == "" || dragged == target {
+		return nil
+	}
+	full := make([]string, 0, len(allHostIDs))
+	seen := make(map[string]struct{}, len(allHostIDs))
+	for _, raw := range allHostIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		full = append(full, id)
+	}
+	if len(full) < 2 {
+		return nil
+	}
+	dragIdx := -1
+	targetIdx := -1
+	for i, id := range full {
+		if id == dragged {
+			dragIdx = i
+		}
+		if id == target {
+			targetIdx = i
+		}
+	}
+	if dragIdx < 0 || targetIdx < 0 {
+		return nil
+	}
+
+	without := make([]string, 0, len(full)-1)
+	without = append(without, full[:dragIdx]...)
+	without = append(without, full[dragIdx+1:]...)
+
+	insertPos := -1
+	for i, id := range without {
+		if id == target {
+			if insertAfter {
+				insertPos = i + 1
+			} else {
+				insertPos = i
+			}
+			break
+		}
+	}
+	if insertPos < 0 {
+		return nil
+	}
+
+	out := make([]string, 0, len(full))
+	out = append(out, without[:insertPos]...)
+	out = append(out, dragged)
+	out = append(out, without[insertPos:]...)
+
+	// Guard against no-op moves (e.g. dropping immediately before next item or after previous item).
+	changed := false
+	for i := range full {
+		if full[i] != out[i] {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return nil
+	}
+	_ = visibleIDs
+	return out
 }

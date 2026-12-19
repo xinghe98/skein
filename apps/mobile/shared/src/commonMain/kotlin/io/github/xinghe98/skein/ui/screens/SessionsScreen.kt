@@ -8,7 +8,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -50,6 +54,8 @@ import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -70,6 +76,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Unarchive
+import androidx.compose.material.icons.outlined.VerticalAlignTop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -87,8 +94,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -97,18 +106,26 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
@@ -140,6 +157,7 @@ import io.github.xinghe98.skein.protocol.HarnessRegistry
 import io.github.xinghe98.skein.protocol.HostState
 import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.RelativeAgeUnit
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionCardStatusDot
 import io.github.xinghe98.skein.protocol.SessionDigest
@@ -148,22 +166,28 @@ import io.github.xinghe98.skein.protocol.SessionSortOrder
 import io.github.xinghe98.skein.protocol.SidebarGroup
 import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.SidebarHostScopeEntry
+import io.github.xinghe98.skein.protocol.SidebarTrailingKind
 import io.github.xinghe98.skein.protocol.SidebarTreeNode
 import io.github.xinghe98.skein.protocol.SidebarTreeRowMeta
 import io.github.xinghe98.skein.protocol.buildActiveSubagentsByParent
 import io.github.xinghe98.skein.protocol.buildSidebarTreeRows
 import io.github.xinghe98.skein.protocol.canonicalHarnessKind
+import io.github.xinghe98.skein.protocol.computeRelativeAgeBucket
 import io.github.xinghe98.skein.protocol.draftProjectStorageKey
 import io.github.xinghe98.skein.protocol.effectiveLastTurnHarness
+import io.github.xinghe98.skein.protocol.effectiveSessionCompletedAtEpochMillis
+import io.github.xinghe98.skein.protocol.effectiveSessionCompletedAtIso
 import io.github.xinghe98.skein.protocol.formatComposerDraftSnippet
 import io.github.xinghe98.skein.protocol.hasComposerDraftContent
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
 import io.github.xinghe98.skein.protocol.resolveSessionCardStatusDot
+import io.github.xinghe98.skein.protocol.resolveSessionTrailingKind
 import io.github.xinghe98.skein.protocol.rollupParentActiveSubagents
 import io.github.xinghe98.skein.protocol.sessionDisplayHarnesses
 import io.github.xinghe98.skein.state.DraftSessionState
 import io.github.xinghe98.skein.state.MainTab
 import io.github.xinghe98.skein.state.SessionFilter
+import io.github.xinghe98.skein.state.SessionsScrollPosition
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
@@ -175,6 +199,7 @@ import io.github.xinghe98.skein.ui.components.SidebarMascotWithHarnessOverlap
 import io.github.xinghe98.skein.ui.components.SidebarUnreadCornerBadge
 import io.github.xinghe98.skein.ui.components.sidebarMascotCompositeWidth
 import io.github.xinghe98.skein.ui.components.SkeinActionPill
+import io.github.xinghe98.skein.ui.components.SkeinApprovalQuestionCircle
 import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
 import io.github.xinghe98.skein.ui.components.SkeinDoneCheckCircle
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
@@ -215,10 +240,21 @@ import io.github.xinghe98.skein.ui.theme.SpaceHair
 import io.github.xinghe98.skein.ui.theme.SpaceSnug
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import io.github.xinghe98.skein.ui.theme.skeinPressScale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.ui.tooling.preview.Preview
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+internal class SessionAgeClockState(initialMs: Long = currentEpochMillis()) {
+    var nowEpochMs by mutableStateOf(initialMs)
+}
+
+internal val LocalSessionAgeClock = compositionLocalOf { SessionAgeClockState() }
 
 private val SearchActionBarHeight = 44.dp
 
@@ -311,6 +347,14 @@ internal class DeleteSessionConfirmState {
     }
 }
 
+private data class ProjectReorderPartition(
+    val hostId: String,
+    val keyNamespace: String,
+    val visibleOrder: List<String>,
+    val sessionCountByProjectId: Map<String, Int>,
+    val groupKeyByProjectId: Map<String, String>,
+)
+
 internal fun expectedSidebarGroupKind(mode: SessionGroupMode): String = when (mode) {
     SessionGroupMode.PROJECTS,
     SessionGroupMode.HOST,
@@ -365,11 +409,12 @@ fun SessionsScreen(
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
     var hostDetailsExpanded by rememberSaveable { mutableStateOf(false) }
-    var pinnedExpanded by rememberSaveable { mutableStateOf(true) }
-    var workingExpanded by rememberSaveable { mutableStateOf(true) }
-    var readyExpanded by rememberSaveable { mutableStateOf(true) }
+    val pinnedExpanded = "attention:pinned" !in uiState.collapsedGroupKeys
+    val workingExpanded = "attention:working" !in uiState.collapsedGroupKeys
+    val readyExpanded = "attention:ready" !in uiState.collapsedGroupKeys
     var renamingSession by remember { mutableStateOf<Session?>(null) }
     var openSwipeSessionId by remember { mutableStateOf<String?>(null) }
+    var activeProjectDrag by remember { mutableStateOf<ActiveProjectDragState?>(null) }
     val deleteConfirmState = remember { DeleteSessionConfirmState() }
 
     val hostNames = remember(uiState.hosts) {
@@ -573,7 +618,80 @@ fun SessionsScreen(
     }
     val horizontalPad = if (compactPane) 12.dp else 16.dp
 
-    val listState = rememberLazyListState()
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = uiState.sessionsScrollPosition.firstVisibleItemIndex.coerceAtLeast(0),
+        initialFirstVisibleItemScrollOffset = uiState.sessionsScrollPosition.firstVisibleItemScrollOffset.coerceAtLeast(0),
+    )
+    val latestOnSaveScrollPosition by rememberUpdatedState(actions.onSaveSessionsScrollPosition)
+    val captureScrollPosition: () -> Unit = {
+        latestOnSaveScrollPosition(
+            SessionsScrollPosition(
+                firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+            ),
+        )
+    }
+    val latestCaptureScrollPosition by rememberUpdatedState(captureScrollPosition)
+    val scrollSavingActions = remember(actions, listState) {
+        actions.copy(
+            onOpenThread = { sessionId ->
+                latestCaptureScrollPosition()
+                actions.onOpenThread(sessionId)
+            },
+            onResumeNewSessionDraft = { projectKey ->
+                latestCaptureScrollPosition()
+                actions.onResumeNewSessionDraft(projectKey)
+            },
+            onStartDraftSession = { hostId, projectId, worktreeId ->
+                latestCaptureScrollPosition()
+                actions.onStartDraftSession(hostId, projectId, worktreeId)
+            },
+            onOpenArchivedSessions = {
+                latestCaptureScrollPosition()
+                actions.onOpenArchivedSessions()
+            },
+            onOpenApprovals = {
+                latestCaptureScrollPosition()
+                actions.onOpenApprovals()
+            },
+            onOpenPairing = {
+                latestCaptureScrollPosition()
+                actions.onOpenPairing()
+            },
+            onOpenNewSessionProjectPicker = {
+                latestCaptureScrollPosition()
+                actions.onOpenNewSessionProjectPicker()
+            },
+        )
+    }
+
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .drop(1)
+            .filter { !it }
+            .collect {
+                latestCaptureScrollPosition()
+            }
+    }
+    DisposableEffect(listState) {
+        onDispose {
+            if (listState.layoutInfo.totalItemsCount > 0) {
+                latestCaptureScrollPosition()
+            }
+        }
+    }
+    var lastScrollScope by remember {
+        mutableStateOf(Triple(effectiveGroupMode, uiState.sessionFilter, effectiveHostFilter))
+    }
+    LaunchedEffect(effectiveGroupMode, uiState.sessionFilter, effectiveHostFilter) {
+        val currentScope = Triple(effectiveGroupMode, uiState.sessionFilter, effectiveHostFilter)
+        if (lastScrollScope != currentScope) {
+            lastScrollScope = currentScope
+            listState.scrollToItem(0)
+        }
+    }
+
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
@@ -583,7 +701,7 @@ fun SessionsScreen(
 
     val onNewThreadClick: () -> Unit = {
         openSwipeSessionId = null
-        actions.onOpenNewSessionProjectPicker()
+        scrollSavingActions.onOpenNewSessionProjectPicker()
     }
 
     val isAppLocked = uiState.isAppConnectionLocked
@@ -594,6 +712,214 @@ fun SessionsScreen(
         SkeinFloatingChromeBottomPadding + 50.dp + navBarBottom
     }
 
+    LaunchedEffect(effectiveGroupMode, isAppLocked, uiState.sessionFilter, effectiveHostFilter) {
+        if (activeProjectDrag != null) {
+            activeProjectDrag = null
+        }
+    }
+
+    val projectDisplayGroups = if (effectiveGroupMode == SessionGroupMode.PROJECTS) {
+        rawGroups.mapNotNull { group ->
+            val sessionsInGroup = resolveGroupSessions(group)
+            val isPinnedGroup = group.kind == ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED
+            val registeredProject = if (isPinnedGroup) null else projectMap[group.projectId]
+            if (!isPinnedGroup) {
+                val groupHostId = registeredProject?.hostId?.ifBlank { group.hostId }
+                    ?: group.hostId.ifBlank { sessionsInGroup.firstOrNull()?.hostId.orEmpty() }
+                if (!matchesHostScope(groupHostId)) {
+                    return@mapNotNull null
+                }
+            }
+            val retainEmptyProject = registeredProject != null && uiState.sessionFilter == SessionFilter.ALL
+            if (sessionsInGroup.isNotEmpty() || retainEmptyProject) {
+                group to sessionsInGroup
+            } else {
+                null
+            }
+        }.distinctBy { it.first.key }
+    } else {
+        emptyList()
+    }
+    val isPartitionedAllHosts = effectiveGroupMode == SessionGroupMode.PROJECTS &&
+        isMultiHost &&
+        effectiveHostFilter.isEmpty()
+    val pinnedProjectGroup = if (isPartitionedAllHosts) {
+        projectDisplayGroups.firstOrNull {
+            it.first.kind == ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED
+        }
+    } else {
+        null
+    }
+    val visibleHostPartitions = if (isPartitionedAllHosts) {
+        val nonPinnedGroups = projectDisplayGroups.filterNot {
+            it.first.kind == ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED
+        }
+        hostScopeEntries.mapNotNull { entry ->
+            val groupsForHost = nonPinnedGroups.mapNotNull { (group, groupSessions) ->
+                val regProj = projectMap[group.projectId]
+                if (regProj != null) {
+                    val projHost = regProj.hostId.trim().ifEmpty { "host-local" }
+                    if (projHost == entry.hostId) group to groupSessions else null
+                } else if (group.hostId.isNotBlank()) {
+                    if (group.hostId.trim() == entry.hostId) group to groupSessions else null
+                } else {
+                    val matchingSessions = groupSessions.filter {
+                        it.hostId.trim().ifEmpty { "host-local" } == entry.hostId
+                    }
+                    if (matchingSessions.isNotEmpty()) group to matchingSessions else null
+                }
+            }
+            if (uiState.sessionFilter == SessionFilter.ALL || groupsForHost.isNotEmpty()) {
+                entry to groupsForHost
+            } else {
+                null
+            }
+        }
+    } else {
+        emptyList()
+    }
+    val reorderablePartitions = buildMap<Pair<String, String>, ProjectReorderPartition> {
+        fun registerGroups(keyNamespace: String, groups: List<Pair<SidebarGroup, List<Session>>>) {
+            val byHost = LinkedHashMap<String, MutableList<Pair<SidebarGroup, List<Session>>>>()
+            for (pair in groups) {
+                val g = pair.first
+                if (g.kind == ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED) continue
+                val proj = projectMap[g.projectId] ?: continue
+                val normHostId = proj.hostId.trim().ifEmpty { "host-local" }
+                byHost.getOrPut(normHostId) { mutableListOf() }.add(pair)
+            }
+            byHost.forEach { (normHostId, hostGroups) ->
+                val order = hostGroups.map { it.first.projectId }
+                if (order.size >= 2) {
+                    val countMap = HashMap<String, Int>(hostGroups.size)
+                    val groupKeyMap = HashMap<String, String>(hostGroups.size)
+                    hostGroups.forEach { (g, sessList) ->
+                        val draftKey = draftProjectStorageKey(g.projectId)
+                        val hasDraft = uiState.sessionFilter == SessionFilter.ALL &&
+                            uiState.newSessionDrafts[draftKey]?.let {
+                                hasComposerDraftContent(it.prompt, it.attachments)
+                            } == true
+                        countMap[g.projectId] = sessList.size + if (hasDraft) 1 else 0
+                        groupKeyMap[g.projectId] = g.key
+                    }
+                    val partition = ProjectReorderPartition(
+                        hostId = normHostId,
+                        keyNamespace = keyNamespace,
+                        visibleOrder = order,
+                        sessionCountByProjectId = countMap,
+                        groupKeyByProjectId = groupKeyMap,
+                    )
+                    order.forEach { pid ->
+                        put(keyNamespace to pid, partition)
+                    }
+                }
+            }
+        }
+        if (effectiveGroupMode == SessionGroupMode.PROJECTS) {
+            if (isPartitionedAllHosts) {
+                visibleHostPartitions.forEach { (entry, groupsForHost) ->
+                    registerGroups("hp:${entry.hostId}", groupsForHost)
+                }
+            } else {
+                registerGroups("pj", projectDisplayGroups)
+            }
+        }
+    }
+
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val trailingButtonsWidthPx = with(density) { (88.dp + horizontalPad).toPx() }
+    val edgeZonePx = with(density) { 64.dp.toPx() }
+    val maxAutoScrollStepPx = with(density) { 14.dp.toPx() }
+
+    val latestReorderPartitions by rememberUpdatedState(reorderablePartitions)
+    val latestProjectMap by rememberUpdatedState(projectMap)
+    val latestProjects by rememberUpdatedState(uiState.projects)
+    val latestCollapsedKeys by rememberUpdatedState(uiState.collapsedGroupKeys)
+    val latestOnReorderProjects by rememberUpdatedState(actions.onReorderProjects)
+    val latestTrailingButtonsWidthPx by rememberUpdatedState(trailingButtonsWidthPx)
+
+    fun trySwapDraggedProject(drag: ActiveProjectDragState): ActiveProjectDragState {
+        val layoutInfo = listState.layoutInfo
+        val viewportStart = layoutInfo.viewportStartOffset
+        val visibleHeaders = HashMap<String, ProjectHeaderGeometry>()
+        for (info in layoutInfo.visibleItemsInfo) {
+            val parsed = parseProjectHeaderKey(info.key) ?: continue
+            if (parsed.first == drag.keyNamespace) {
+                visibleHeaders[parsed.second] = ProjectHeaderGeometry(
+                    projectId = parsed.second,
+                    topPx = (info.offset - viewportStart).toFloat(),
+                    heightPx = info.size.toFloat(),
+                )
+            }
+        }
+        val draggedTop = drag.pointerY - drag.grabOffsetY
+        val draggedCenterY = draggedTop + drag.cardHeightPx * 0.5f
+        val targetIdx = resolveProjectDragSwapTargetIndex(
+            orderedIds = drag.currentVisibleOrder,
+            draggedId = drag.projectId,
+            draggedCenterY = draggedCenterY,
+            visibleHeaders = visibleHeaders,
+        ) ?: return drag
+        val curIdx = drag.currentVisibleOrder.indexOf(drag.projectId)
+        if (curIdx < 0 || targetIdx !in drag.currentVisibleOrder.indices || curIdx == targetIdx) {
+            return drag
+        }
+        val swapped = SidebarGroupingFallback.reorderProjectIds(
+            currentIds = drag.currentVisibleOrder,
+            fromIndex = curIdx,
+            toIndex = targetIdx,
+        ) ?: return drag
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        return drag.copy(currentVisibleOrder = swapped)
+    }
+
+    val isDraggingProject = activeProjectDrag != null
+    LaunchedEffect(isDraggingProject) {
+        if (!isDraggingProject) return@LaunchedEffect
+        var lastFrameMs = withFrameMillis { it }
+        while (true) {
+            val frameMs = withFrameMillis { it }
+            val dtScale = ((frameMs - lastFrameMs).coerceIn(1L, 48L) / 16f)
+            lastFrameMs = frameMs
+            val curDrag = activeProjectDrag ?: break
+            val viewportHeight = listState.layoutInfo.viewportSize.height.toFloat()
+            val delta = computeEdgeAutoScrollDeltaPx(
+                pointerY = curDrag.pointerY,
+                viewportHeight = viewportHeight,
+                edgeZonePx = edgeZonePx,
+                maxStepPx = maxAutoScrollStepPx * dtScale,
+            )
+            if (abs(delta) > 0.5f) {
+                val consumed = listState.scrollBy(delta)
+                if (abs(consumed) > 0.1f) {
+                    val refreshed = activeProjectDrag ?: break
+                    val updated = trySwapDraggedProject(refreshed)
+                    if (updated !== refreshed) {
+                        activeProjectDrag = updated
+                    }
+                }
+            }
+        }
+    }
+
+    val sessionAgeClock = remember { SessionAgeClockState(currentEpochMillis()) }
+    LaunchedEffect(allUnarchived, uiState.digests) {
+        sessionAgeClock.nowEpochMs = currentEpochMillis()
+        while (true) {
+            val now = currentEpochMillis()
+            val hasSubMinuteReadIdle = allUnarchived.any { s ->
+                !s.unread && s.status == ProtocolConstants.SESSION_IDLE && run {
+                    val tsMs = effectiveSessionCompletedAtEpochMillis(s, uiState.digests[s.id])
+                    tsMs != null && (now - tsMs) < 60_000L
+                }
+            }
+            delay(if (hasSubMinuteReadIdle) 1_000L else 30_000L)
+            sessionAgeClock.nowEpochMs = currentEpochMillis()
+        }
+    }
+
+    CompositionLocalProvider(LocalSessionAgeClock provides sessionAgeClock) {
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -622,7 +948,7 @@ fun SessionsScreen(
                     activeFilterLabel = activeFilterHostLabel,
                     onClick = {
                         if (!canExpandHosts) {
-                            actions.onOpenPairing()
+                            scrollSavingActions.onOpenPairing()
                         } else {
                             hostDetailsExpanded = !hostDetailsExpanded
                         }
@@ -633,14 +959,14 @@ fun SessionsScreen(
                 SkeinTonalCircleButton(
                     icon = Icons.Outlined.Archive,
                     contentDescription = skeinString(SkeinStr.archived_sessions_open_cd),
-                    onClick = actions.onOpenArchivedSessions,
+                    onClick = scrollSavingActions.onOpenArchivedSessions,
                     size = 32.dp,
                     iconSize = 16.dp,
                 )
                 SkeinTonalCircleButton(
                     icon = Icons.Outlined.CheckCircle,
                     contentDescription = skeinString(SkeinStr.approvals_action_open_cd),
-                    onClick = actions.onOpenApprovals,
+                    onClick = scrollSavingActions.onOpenApprovals,
                     badgeCount = uiState.approvals.size,
                     size = 32.dp,
                     iconSize = 16.dp,
@@ -665,23 +991,130 @@ fun SessionsScreen(
                     onReconnectHost = { hostId -> actions.onConnectHost(hostId) },
                     onManageHosts = {
                         hostDetailsExpanded = false
+                        latestCaptureScrollPosition()
                         actions.onSelectTab(MainTab.HOSTS)
                     },
                 )
             }
 
-            LazyColumn(
-                state = listState,
-                userScrollEnabled = !isAppLocked,
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .skeinDisabledGrayscale(disabled = isAppLocked),
-                contentPadding = PaddingValues(
-                    top = 0.dp,
-                    bottom = bottomContentPadding,
-                ),
+                    .pointerInput(effectiveGroupMode, isAppLocked) {
+                        if (effectiveGroupMode != SessionGroupMode.PROJECTS || isAppLocked) return@pointerInput
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val viewportWidth = size.width.toFloat()
+                            if (down.position.x >= viewportWidth - latestTrailingButtonsWidthPx) {
+                                return@awaitEachGesture
+                            }
+                            val layoutInfo = listState.layoutInfo
+                            val viewportStart = layoutInfo.viewportStartOffset
+                            val hitItem = layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                val top = (info.offset - viewportStart).toFloat()
+                                val bottom = top + info.size.toFloat()
+                                down.position.y in top..bottom
+                            } ?: return@awaitEachGesture
+                            val parsedKey = parseProjectHeaderKey(hitItem.key) ?: return@awaitEachGesture
+                            val partition = latestReorderPartitions[parsedKey] ?: return@awaitEachGesture
+                            if (partition.visibleOrder.size < 2) return@awaitEachGesture
+                            val project = latestProjectMap[parsedKey.second] ?: return@awaitEachGesture
+
+                            val longPress = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                            if ((longPress.position - down.position).getDistance() > viewConfiguration.touchSlop * 2f) {
+                                return@awaitEachGesture
+                            }
+                            val latestLayout = listState.layoutInfo
+                            val latestViewportStart = latestLayout.viewportStartOffset
+                            val refreshedHit = latestLayout.visibleItemsInfo.firstOrNull { it.key == hitItem.key } ?: hitItem
+                            val hitTop = (refreshedHit.offset - latestViewportStart).toFloat()
+                            val hitHeight = refreshedHit.size.toFloat().coerceAtLeast(1f)
+                            val grabOffsetY = (longPress.position.y - hitTop).coerceIn(0f, hitHeight)
+
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            openSwipeSessionId = null
+
+                            val groupKey = partition.groupKeyByProjectId[project.id] ?: "project:${project.id}"
+                            activeProjectDrag = ActiveProjectDragState(
+                                hostId = partition.hostId,
+                                keyNamespace = partition.keyNamespace,
+                                projectId = project.id,
+                                project = project,
+                                sessionCount = partition.sessionCountByProjectId[project.id] ?: 0,
+                                collapsed = groupKey in latestCollapsedKeys,
+                                initialVisibleOrder = partition.visibleOrder,
+                                currentVisibleOrder = partition.visibleOrder,
+                                pointerY = longPress.position.y,
+                                grabOffsetY = grabOffsetY,
+                                cardHeightPx = hitHeight,
+                            )
+
+                            var cancelled = false
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                    if (change == null) {
+                                        cancelled = true
+                                        break
+                                    }
+                                    val wasCancelled = !change.pressed &&
+                                        (change.isConsumed || event.type != PointerEventType.Release)
+                                    change.consume()
+                                    if (wasCancelled) {
+                                        cancelled = true
+                                        break
+                                    }
+                                    if (!change.pressed) {
+                                        break
+                                    }
+                                    val curDrag = activeProjectDrag ?: break
+                                    val movedDrag = curDrag.copy(pointerY = change.position.y)
+                                    activeProjectDrag = trySwapDraggedProject(movedDrag)
+                                }
+                            } catch (ce: CancellationException) {
+                                cancelled = true
+                                throw ce
+                            } finally {
+                                val finalDrag = activeProjectDrag
+                                activeProjectDrag = null
+                                if (!cancelled &&
+                                    finalDrag != null &&
+                                    finalDrag.currentVisibleOrder != finalDrag.initialVisibleOrder
+                                ) {
+                                    val allHostIds = SidebarGroupingFallback
+                                        .sortProjectsByManualOrderStable(latestProjects)
+                                        .filter { it.hostId.trim().ifEmpty { "host-local" } == finalDrag.hostId }
+                                        .map { it.id }
+                                    val nextFullOrder = resolveFinalHostProjectOrderAfterDrag(
+                                        allHostIds = allHostIds,
+                                        initialVisibleOrder = finalDrag.initialVisibleOrder,
+                                        currentVisibleOrder = finalDrag.currentVisibleOrder,
+                                        draggedId = finalDrag.projectId,
+                                    )
+                                    if (nextFullOrder != null) {
+                                        latestOnReorderProjects(
+                                            finalDrag.project.hostId.ifBlank { finalDrag.hostId },
+                                            nextFullOrder,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    },
             ) {
+                LazyColumn(
+                    state = listState,
+                    userScrollEnabled = !isAppLocked && activeProjectDrag == null,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .skeinDisabledGrayscale(disabled = isAppLocked),
+                    contentPadding = PaddingValues(
+                        top = 0.dp,
+                        bottom = bottomContentPadding,
+                    ),
+                ) {
                 // Compact single-row toolbar: Group/Sort dropdown pill + status filter pills
                 item(key = "toolbar-filters") {
                 Row(
@@ -784,7 +1217,7 @@ fun SessionsScreen(
                                 drafts = visibleNewSessionDrafts,
                                 activeDraftProjectKey = activeDraftProjectKey,
                                 selectedSessionId = selectedSessionId,
-                                actions = actions,
+                                actions = scrollSavingActions,
                                 projectMap = projectMap,
                                 hostNames = hostNames,
                                 horizontalPad = horizontalPad,
@@ -801,7 +1234,7 @@ fun SessionsScreen(
                                     count = pinnedList.size,
                                     accentColor = colors.activeControlTint,
                                     collapsed = !pinnedExpanded,
-                                    onToggle = { pinnedExpanded = !pinnedExpanded },
+                                    onToggle = { actions.onToggleGroupCollapsed("attention:pinned") },
                                     leadingIcon = {
                                         Icon(
                                             imageVector = Icons.Filled.PushPin,
@@ -818,7 +1251,7 @@ fun SessionsScreen(
                                     keyPrefix = "pin",
                                     sessions = pinnedList,
                                     uiState = uiState,
-                                    actions = actions,
+                                    actions = scrollSavingActions,
                                     projectMap = projectMap,
                                     hostNames = hostNames,
                                     approvalsBySession = approvalsBySession,
@@ -859,7 +1292,7 @@ fun SessionsScreen(
                                                 openSwipeSessionId = null
                                                 val curIdx = needsYouList.indexOfFirst { it.id == selectedSessionId }
                                                 val nextIdx = if (curIdx >= 0) (curIdx + 1) % needsYouList.size else 0
-                                                actions.onOpenThread(needsYouList[nextIdx].id)
+                                                scrollSavingActions.onOpenThread(needsYouList[nextIdx].id)
                                             },
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                                             modifier = Modifier.defaultMinSize(minHeight = 32.dp),
@@ -878,7 +1311,7 @@ fun SessionsScreen(
                                 keyPrefix = "ny",
                                 sessions = needsYouList,
                                 uiState = uiState,
-                                actions = actions,
+                                actions = scrollSavingActions,
                                 projectMap = projectMap,
                                 hostNames = hostNames,
                                 approvalsBySession = approvalsBySession,
@@ -911,7 +1344,7 @@ fun SessionsScreen(
                                     count = workingList.size,
                                     accentColor = tokens.statusWorking,
                                     collapsed = !workingExpanded,
-                                    onToggle = { workingExpanded = !workingExpanded },
+                                    onToggle = { actions.onToggleGroupCollapsed("attention:working") },
                                     modifier = Modifier.animateItem(),
                                 )
                             }
@@ -920,7 +1353,7 @@ fun SessionsScreen(
                                     keyPrefix = "wk",
                                     sessions = workingList,
                                     uiState = uiState,
-                                    actions = actions,
+                                    actions = scrollSavingActions,
                                     projectMap = projectMap,
                                     hostNames = hostNames,
                                     approvalsBySession = approvalsBySession,
@@ -954,7 +1387,7 @@ fun SessionsScreen(
                                     count = readyList.size,
                                     accentColor = colors.textMuted,
                                     collapsed = !readyExpanded,
-                                    onToggle = { readyExpanded = !readyExpanded },
+                                    onToggle = { actions.onToggleGroupCollapsed("attention:ready") },
                                     modifier = Modifier.animateItem(),
                                 )
                             }
@@ -963,7 +1396,7 @@ fun SessionsScreen(
                                     keyPrefix = "rd",
                                     sessions = readyList,
                                     uiState = uiState,
-                                    actions = actions,
+                                    actions = scrollSavingActions,
                                     projectMap = projectMap,
                                     hostNames = hostNames,
                                     approvalsBySession = approvalsBySession,
@@ -1014,7 +1447,7 @@ fun SessionsScreen(
                                     keyPrefix = "ar",
                                     sessions = archivedSessions,
                                     uiState = uiState,
-                                    actions = actions,
+                                    actions = scrollSavingActions,
                                     projectMap = projectMap,
                                     hostNames = hostNames,
                                     approvalsBySession = approvalsBySession,
@@ -1043,61 +1476,7 @@ fun SessionsScreen(
                 SessionGroupMode.PROJECTS,
                 SessionGroupMode.HOST,
                 -> {
-                    val projectDisplayGroups = rawGroups.mapNotNull { group ->
-                        val sessionsInGroup = resolveGroupSessions(group)
-                        val isPinnedGroup = group.kind == ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED
-                        val registeredProject = if (isPinnedGroup) null else projectMap[group.projectId]
-                        if (!isPinnedGroup) {
-                            val groupHostId = registeredProject?.hostId?.ifBlank { group.hostId }
-                                ?: group.hostId.ifBlank { sessionsInGroup.firstOrNull()?.hostId.orEmpty() }
-                            if (!matchesHostScope(groupHostId)) {
-                                return@mapNotNull null
-                            }
-                        }
-                        val retainEmptyProject = registeredProject != null && uiState.sessionFilter == SessionFilter.ALL
-                        if (sessionsInGroup.isNotEmpty() || retainEmptyProject) {
-                            group to sessionsInGroup
-                        } else {
-                            null
-                        }
-                    }.distinctBy { it.first.key }
-
-                    val isPartitionedAllHosts = isMultiHost && effectiveHostFilter.isEmpty()
-                    val pinnedGroup = if (isPartitionedAllHosts) {
-                        projectDisplayGroups.firstOrNull {
-                            it.first.kind == ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED
-                        }
-                    } else {
-                        null
-                    }
-                    val visibleHostPartitions = if (isPartitionedAllHosts) {
-                        val nonPinnedGroups = projectDisplayGroups.filterNot {
-                            it.first.kind == ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED
-                        }
-                        hostScopeEntries.mapNotNull { entry ->
-                            val groupsForHost = nonPinnedGroups.mapNotNull { (group, groupSessions) ->
-                                val regProj = projectMap[group.projectId]
-                                if (regProj != null) {
-                                    val projHost = regProj.hostId.trim().ifEmpty { "host-local" }
-                                    if (projHost == entry.hostId) group to groupSessions else null
-                                } else if (group.hostId.isNotBlank()) {
-                                    if (group.hostId.trim() == entry.hostId) group to groupSessions else null
-                                } else {
-                                    val matchingSessions = groupSessions.filter {
-                                        it.hostId.trim().ifEmpty { "host-local" } == entry.hostId
-                                    }
-                                    if (matchingSessions.isNotEmpty()) group to matchingSessions else null
-                                }
-                            }
-                            if (uiState.sessionFilter == SessionFilter.ALL || groupsForHost.isNotEmpty()) {
-                                entry to groupsForHost
-                            } else {
-                                null
-                            }
-                        }
-                    } else {
-                        emptyList()
-                    }
+                    val pinnedGroup = pinnedProjectGroup
                     val renderedProjectDraftKeys = projectDisplayGroups.mapNotNull { (group, _) ->
                         if (group.kind != ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED && group.projectId in projectMap) {
                             draftProjectStorageKey(group.projectId)
@@ -1178,7 +1557,7 @@ fun SessionsScreen(
                                 drafts = orphanProjectDrafts,
                                 activeDraftProjectKey = activeDraftProjectKey,
                                 selectedSessionId = selectedSessionId,
-                                actions = actions,
+                                actions = scrollSavingActions,
                                 projectMap = projectMap,
                                 hostNames = hostNames,
                                 horizontalPad = horizontalPad,
@@ -1192,7 +1571,7 @@ fun SessionsScreen(
                                 groups = listOf(pinnedGroup),
                                 keyNamespace = "pj",
                                 uiState = uiState,
-                                actions = actions,
+                                actions = scrollSavingActions,
                                 projectMap = projectMap,
                                 hostNames = hostNames,
                                 approvalsBySession = approvalsBySession,
@@ -1211,6 +1590,8 @@ fun SessionsScreen(
                                     openSwipeSessionId = null
                                     deleteConfirmState.request(it)
                                 },
+                                activeProjectDrag = activeProjectDrag,
+                                reorderablePartitions = reorderablePartitions,
                             )
                         }
 
@@ -1272,7 +1653,7 @@ fun SessionsScreen(
                                         groups = groupsForHost,
                                         keyNamespace = "hp:${entry.hostId}",
                                         uiState = uiState,
-                                        actions = actions,
+                                        actions = scrollSavingActions,
                                         projectMap = projectMap,
                                         hostNames = hostNames,
                                         approvalsBySession = approvalsBySession,
@@ -1291,6 +1672,8 @@ fun SessionsScreen(
                                             openSwipeSessionId = null
                                             deleteConfirmState.request(it)
                                         },
+                                        activeProjectDrag = activeProjectDrag,
+                                        reorderablePartitions = reorderablePartitions,
                                     )
                                 }
                             }
@@ -1302,7 +1685,7 @@ fun SessionsScreen(
                                 drafts = orphanProjectDrafts,
                                 activeDraftProjectKey = activeDraftProjectKey,
                                 selectedSessionId = selectedSessionId,
-                                actions = actions,
+                                actions = scrollSavingActions,
                                 projectMap = projectMap,
                                 hostNames = hostNames,
                                 horizontalPad = horizontalPad,
@@ -1314,7 +1697,7 @@ fun SessionsScreen(
                             groups = projectDisplayGroups,
                             keyNamespace = "pj",
                             uiState = uiState,
-                            actions = actions,
+                            actions = scrollSavingActions,
                             projectMap = projectMap,
                             hostNames = hostNames,
                             approvalsBySession = approvalsBySession,
@@ -1333,6 +1716,8 @@ fun SessionsScreen(
                                 openSwipeSessionId = null
                                 deleteConfirmState.request(it)
                             },
+                            activeProjectDrag = activeProjectDrag,
+                            reorderablePartitions = reorderablePartitions,
                         )
                     }
                 }
@@ -1371,7 +1756,7 @@ fun SessionsScreen(
                                 drafts = visibleNewSessionDrafts,
                                 activeDraftProjectKey = activeDraftProjectKey,
                                 selectedSessionId = selectedSessionId,
-                                actions = actions,
+                                actions = scrollSavingActions,
                                 projectMap = projectMap,
                                 hostNames = hostNames,
                                 horizontalPad = horizontalPad,
@@ -1454,7 +1839,7 @@ fun SessionsScreen(
                                     keyPrefix = "grp:$groupKey",
                                     sessions = groupSessions,
                                     uiState = uiState,
-                                    actions = actions,
+                                    actions = scrollSavingActions,
                                     projectMap = projectMap,
                                     hostNames = hostNames,
                                     approvalsBySession = approvalsBySession,
@@ -1510,7 +1895,7 @@ fun SessionsScreen(
                                 drafts = visibleNewSessionDrafts,
                                 activeDraftProjectKey = activeDraftProjectKey,
                                 selectedSessionId = selectedSessionId,
-                                actions = actions,
+                                actions = scrollSavingActions,
                                 projectMap = projectMap,
                                 hostNames = hostNames,
                                 horizontalPad = horizontalPad,
@@ -1526,7 +1911,7 @@ fun SessionsScreen(
                                 keyPrefix = "recent",
                                 sessions = recentSessions,
                                 uiState = uiState,
-                                actions = actions,
+                                actions = scrollSavingActions,
                                 projectMap = projectMap,
                                 hostNames = hostNames,
                                 approvalsBySession = approvalsBySession,
@@ -1551,7 +1936,21 @@ fun SessionsScreen(
                     }
                 }
             }
-        }
+                }
+
+                activeProjectDrag?.let { drag ->
+                    val viewportHeightPx = listState.layoutInfo.viewportSize.height.toFloat()
+                    val maxTopPx = (viewportHeightPx - drag.cardHeightPx).coerceAtLeast(0f)
+                    val cardTopPx = (drag.pointerY - drag.grabOffsetY).coerceIn(0f, maxTopPx)
+                    FloatingDraggedProjectCard(
+                        dragState = drag,
+                        horizontalPad = horizontalPad,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .offset { IntOffset(0, cardTopPx.roundToInt()) },
+                    )
+                }
+            }
         }
 
         // Status bar fade scrim as list scrolls cleanly under status bar
@@ -1673,6 +2072,7 @@ fun SessionsScreen(
             }
         }
     }
+    }
 
     // Rename Thread Dialog (triggered from long-press context menu)
     renamingSession?.let { target ->
@@ -1775,13 +2175,32 @@ private fun LazyListScope.skeinProjectGroupItems(
     onOpenSwipeSessionChange: (String?) -> Unit,
     onRequestRename: (Session) -> Unit,
     onRequestDelete: (Session) -> Unit,
+    activeProjectDrag: ActiveProjectDragState? = null,
+    reorderablePartitions: Map<Pair<String, String>, ProjectReorderPartition> = emptyMap(),
 ) {
-    groups.forEachIndexed { groupIdx, (group, groupSessions) ->
+    val effectiveGroups = if (activeProjectDrag != null && activeProjectDrag.keyNamespace == keyNamespace) {
+        applyVisibleProjectOrderToGroups(groups, activeProjectDrag.currentVisibleOrder)
+    } else {
+        groups
+    }
+    val allHostProjectIdsCache = HashMap<String, List<String>>()
+    fun fullHostProjectIds(normHostId: String): List<String> =
+        allHostProjectIdsCache.getOrPut(normHostId) {
+            SidebarGroupingFallback.sortProjectsByManualOrderStable(uiState.projects)
+                .filter { it.hostId.trim().ifEmpty { "host-local" } == normHostId }
+                .map { it.id }
+        }
+
+    effectiveGroups.forEachIndexed { groupIdx, (group, groupSessions) ->
         val groupKey = group.key.ifBlank { "idx-$groupIdx" }
         val namespacedKey = "$keyNamespace:$groupKey"
         val isCollapsed = group.key in uiState.collapsedGroupKeys
         val isPinnedGroup = group.kind == ProtocolConstants.SIDEBAR_GROUP_KIND_PINNED
         val registeredProject = if (isPinnedGroup) null else projectMap[group.projectId]
+        val isBeingDragged = registeredProject != null &&
+            activeProjectDrag != null &&
+            activeProjectDrag.keyNamespace == keyNamespace &&
+            activeProjectDrag.projectId == registeredProject.id
         val projectDraftKey = registeredProject?.let { draftProjectStorageKey(it.id) }
         val projectDraft = if (registeredProject != null && projectDraftKey != null && uiState.sessionFilter == SessionFilter.ALL) {
             uiState.newSessionDrafts[projectDraftKey]?.takeIf { hasComposerDraftContent(it.prompt, it.attachments) }
@@ -1812,6 +2231,13 @@ private fun LazyListScope.skeinProjectGroupItems(
                 )
             }
         } else if (registeredProject != null) {
+            val partition = reorderablePartitions[keyNamespace to registeredProject.id]
+            val visibleOrder = partition?.visibleOrder.orEmpty()
+            val visibleIdx = if (visibleOrder.size >= 2) visibleOrder.indexOf(registeredProject.id) else -1
+            val canMoveUp = visibleIdx > 0
+            val canMoveDown = visibleIdx in 0 until (visibleOrder.size - 1)
+            val normHostId = partition?.hostId ?: registeredProject.hostId.trim().ifEmpty { "host-local" }
+            val targetHostId = registeredProject.hostId.ifBlank { normHostId }
             item(key = "proj-hdr:$namespacedKey") {
                 ProjectSectionHeader(
                     project = registeredProject,
@@ -1839,6 +2265,51 @@ private fun LazyListScope.skeinProjectGroupItems(
                     onRemoveProject = {
                         actions.onRemoveProject(registeredProject.hostId, registeredProject.id)
                     },
+                    isBeingDragged = isBeingDragged,
+                    canMoveUp = canMoveUp,
+                    canMoveDown = canMoveDown,
+                    onMoveUp = if (canMoveUp) {
+                        {
+                            resolveProjectMenuMoveOrder(
+                                allHostIds = fullHostProjectIds(normHostId),
+                                visibleOrder = visibleOrder,
+                                projectId = registeredProject.id,
+                                targetVisibleIndex = visibleIdx - 1,
+                            )?.let { nextOrder ->
+                                actions.onReorderProjects(targetHostId, nextOrder)
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    onMoveDown = if (canMoveDown) {
+                        {
+                            resolveProjectMenuMoveOrder(
+                                allHostIds = fullHostProjectIds(normHostId),
+                                visibleOrder = visibleOrder,
+                                projectId = registeredProject.id,
+                                targetVisibleIndex = visibleIdx + 1,
+                            )?.let { nextOrder ->
+                                actions.onReorderProjects(targetHostId, nextOrder)
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    onMoveToTop = if (canMoveUp) {
+                        {
+                            resolveProjectMenuMoveOrder(
+                                allHostIds = fullHostProjectIds(normHostId),
+                                visibleOrder = visibleOrder,
+                                projectId = registeredProject.id,
+                                targetVisibleIndex = 0,
+                            )?.let { nextOrder ->
+                                actions.onReorderProjects(targetHostId, nextOrder)
+                            }
+                        }
+                    } else {
+                        null
+                    },
                     modifier = Modifier.animateItem(),
                 )
             }
@@ -1861,7 +2332,7 @@ private fun LazyListScope.skeinProjectGroupItems(
             }
         }
 
-        if (!isCollapsed) {
+        if (!isCollapsed && !isBeingDragged) {
             if (registeredProject != null && projectDraftKey != null && projectDraft != null) {
                 item(key = "proj-draft:$namespacedKey:$projectDraftKey") {
                     val isSelectedDraft = selectedSessionId == null && activeDraftKey == projectDraftKey
@@ -3656,11 +4127,25 @@ internal fun SkeinSessionRow(
         unread = session.unread,
         archived = session.archived,
     )
-    val showsDoneCheckCircle = !effectiveNeedsApproval &&
-        !isError &&
-        !effectiveWorking &&
-        !isSleeping &&
-        !session.archived
+    val trailingKind = resolveSessionTrailingKind(
+        status = session.status,
+        isRunning = isRunning,
+        hasPendingApproval = isNeedsApproval,
+        isQuestionApproval = isQuestionApproval,
+        subagentNeedsApproval = !session.archived && subagentNeedsApproval,
+        activeSubagentCount = visibleSubagentCount,
+        unread = session.unread,
+        archived = session.archived,
+    )
+    val completedAtIso = remember(
+        session.lastCompletedAt,
+        digest?.lastCompletedAt,
+        session.updatedAt,
+        digest?.updatedAt,
+        session.createdAt,
+    ) {
+        effectiveSessionCompletedAtIso(session, digest)
+    }
 
     val additions = digest?.additions ?: session.additions
     val deletions = digest?.deletions ?: session.deletions
@@ -3826,14 +4311,10 @@ internal fun SkeinSessionRow(
                             )
                         }
                         SessionStatusInline(
-                            isNeedsApproval = effectiveNeedsApproval,
-                            isQuestionApproval = isQuestionApproval,
+                            trailingKind = trailingKind,
                             pendingApprovalCount = effectivePendingApprovalCount,
-                            isError = isError,
-                            isRunning = isRunning,
                             activeSubagentCount = visibleSubagentCount,
-                            isSleeping = isSleeping,
-                            showsDoneCheckCircle = showsDoneCheckCircle,
+                            completedAtIso = completedAtIso,
                         )
                     }
 
@@ -4565,38 +5046,56 @@ private fun SessionHarnessIconStack(
 
 @Composable
 private fun SessionStatusInline(
-    isNeedsApproval: Boolean,
-    isQuestionApproval: Boolean = false,
+    trailingKind: SidebarTrailingKind,
     pendingApprovalCount: Int,
-    isError: Boolean,
-    isRunning: Boolean,
     activeSubagentCount: Int = 0,
-    isSleeping: Boolean = false,
-    showsDoneCheckCircle: Boolean = false,
+    completedAtIso: String = "",
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
-    when {
-        isNeedsApproval -> {
-            val glyph = if (isQuestionApproval) "?" else "⚠"
-            val badgeText = if (pendingApprovalCount > 1) "$glyph $pendingApprovalCount" else glyph
-            val badgeColor = if (isQuestionApproval) tokens.statusPlan else tokens.statusApproval
-            Text(
-                text = badgeText,
-                color = badgeColor,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
-                    fontSize = 12.sp,
-                    lineHeight = 15.sp,
-                    fontFeatureSettings = "tnum",
-                ),
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false,
+    when (trailingKind) {
+        SidebarTrailingKind.APPROVAL_QUESTION,
+        SidebarTrailingKind.APPROVAL,
+        -> {
+            val isQuestion = trailingKind == SidebarTrailingKind.APPROVAL_QUESTION
+            val badgeColor = if (isQuestion) tokens.statusPlan else tokens.statusApproval
+            val desc = skeinString(
+                if (isQuestion) SkeinStr.approval_boundary_question else SkeinStr.sidebar_badge_approval,
             )
+            if (pendingApprovalCount > 1) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    SkeinApprovalQuestionCircle(
+                        size = 16.dp,
+                        color = badgeColor,
+                        contentDescription = desc,
+                    )
+                    Text(
+                        text = pendingApprovalCount.toString(),
+                        color = badgeColor,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            } else {
+                SkeinApprovalQuestionCircle(
+                    size = 16.dp,
+                    color = badgeColor,
+                    contentDescription = desc,
+                )
+            }
         }
 
-        isError -> {
+        SidebarTrailingKind.ERROR -> {
             Text(
                 text = "✕",
                 color = tokens.statusFailed,
@@ -4611,14 +5110,14 @@ private fun SessionStatusInline(
             )
         }
 
-        isRunning -> {
+        SidebarTrailingKind.WORKING -> {
             BraidedThinkingIndicator(
                 color = tokens.statusWorking,
                 modifier = Modifier.size(width = 16.dp, height = 10.dp),
             )
         }
 
-        activeSubagentCount > 0 -> {
+        SidebarTrailingKind.SUBAGENT_WORKING -> {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -4646,14 +5145,39 @@ private fun SessionStatusInline(
             }
         }
 
-        showsDoneCheckCircle -> {
+        SidebarTrailingKind.UNREAD_DONE -> {
             SkeinDoneCheckCircle(
                 size = 16.dp,
                 color = tokens.statusDone,
+                contentDescription = skeinString(SkeinStr.sidebar_badge_done),
             )
         }
 
-        isSleeping -> {
+        SidebarTrailingKind.COMPLETED_AGE -> {
+            val nowEpochMs = LocalSessionAgeClock.current.nowEpochMs
+            val localeTag = LocalSkeinLocale.current
+            val ageText = formatSessionCompletedAge(
+                completedAtIso = completedAtIso,
+                nowEpochMs = nowEpochMs,
+                localeTag = localeTag,
+            )
+            if (ageText.isNotBlank()) {
+                Text(
+                    text = ageText,
+                    color = colors.textMuted,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+
+        SidebarTrailingKind.SLEEPING -> {
             Text(
                 text = "☾",
                 color = colors.textMuted,
@@ -4667,6 +5191,29 @@ private fun SessionStatusInline(
                 softWrap = false,
             )
         }
+
+        SidebarTrailingKind.NONE -> Unit
+    }
+}
+
+/**
+ * Formats elapsed time since a session's last completion relative to [nowEpochMs]
+ * in compact bilingual format (`en-US`: `now` / `5s ago` / `5m ago` / `5h ago` / `5d ago`;
+ * `zh-CN`: `刚刚` / `5s前` / `5m前` / `5h前` / `5d前`), matching Desktop 1:1.
+ */
+internal fun formatSessionCompletedAge(
+    completedAtIso: String?,
+    nowEpochMs: Long = currentEpochMillis(),
+    localeTag: String = "en-US",
+): String {
+    val bucket = computeRelativeAgeBucket(completedAtIso, nowEpochMs)
+    return when (bucket.unit) {
+        RelativeAgeUnit.JUST_NOW -> skeinString(localeTag, SkeinStr.sidebar_completed_age_just_now)
+        RelativeAgeUnit.SECONDS -> skeinString(localeTag, SkeinStr.sidebar_completed_age_seconds, bucket.count)
+        RelativeAgeUnit.MINUTES -> skeinString(localeTag, SkeinStr.sidebar_completed_age_minutes, bucket.count)
+        RelativeAgeUnit.HOURS -> skeinString(localeTag, SkeinStr.sidebar_completed_age_hours, bucket.count)
+        RelativeAgeUnit.DAYS -> skeinString(localeTag, SkeinStr.sidebar_completed_age_days, bucket.count)
+        RelativeAgeUnit.NONE -> ""
     }
 }
 
@@ -4680,10 +5227,44 @@ private fun ProjectSectionHeader(
     onNewDraft: () -> Unit,
     onRefreshWorktrees: () -> Unit,
     onRemoveProject: () -> Unit,
+    isBeingDragged: Boolean = false,
+    canMoveUp: Boolean = false,
+    canMoveDown: Boolean = false,
+    onMoveUp: (() -> Unit)? = null,
+    onMoveDown: (() -> Unit)? = null,
+    onMoveToTop: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    if (isBeingDragged) {
+        val slotFill = colors.activeControlTint.copy(alpha = 0.08f)
+        val slotStroke = colors.activeControlTint.copy(alpha = 0.45f)
+        val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f) }
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(
+                    start = horizontalPad,
+                    end = horizontalPad,
+                    top = 8.dp,
+                    bottom = 2.dp,
+                )
+                .height(44.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(slotFill)
+                .drawBehind {
+                    val strokePx = 1.25.dp.toPx()
+                    val cornerPx = 10.dp.toPx()
+                    drawRoundRect(
+                        color = slotStroke,
+                        cornerRadius = CornerRadius(cornerPx, cornerPx),
+                        style = Stroke(width = strokePx, pathEffect = dashEffect),
+                    )
+                },
+        )
+        return
+    }
     val reducedMotion = rememberReducedMotion()
     var menuExpanded by remember { mutableStateOf(false) }
     val displayName = project.name.ifBlank { project.id }
@@ -4811,6 +5392,72 @@ private fun ProjectSectionHeader(
                             onRefreshWorktrees()
                         },
                     )
+                    if (canMoveUp || canMoveDown) {
+                        HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
+                        DropdownMenuItem(
+                            enabled = canMoveUp && onMoveUp != null,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.ArrowUpward,
+                                    contentDescription = null,
+                                    tint = if (canMoveUp) colors.text else colors.textMuted,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            },
+                            text = {
+                                Text(
+                                    text = skeinString(SkeinStr.project_action_move_up),
+                                    color = if (canMoveUp) colors.text else colors.textMuted,
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onMoveUp?.invoke()
+                            },
+                        )
+                        DropdownMenuItem(
+                            enabled = canMoveDown && onMoveDown != null,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.ArrowDownward,
+                                    contentDescription = null,
+                                    tint = if (canMoveDown) colors.text else colors.textMuted,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            },
+                            text = {
+                                Text(
+                                    text = skeinString(SkeinStr.project_action_move_down),
+                                    color = if (canMoveDown) colors.text else colors.textMuted,
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onMoveDown?.invoke()
+                            },
+                        )
+                        DropdownMenuItem(
+                            enabled = canMoveUp && onMoveToTop != null,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.VerticalAlignTop,
+                                    contentDescription = null,
+                                    tint = if (canMoveUp) colors.text else colors.textMuted,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            },
+                            text = {
+                                Text(
+                                    text = skeinString(SkeinStr.project_action_move_top),
+                                    color = if (canMoveUp) colors.text else colors.textMuted,
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onMoveToTop?.invoke()
+                            },
+                        )
+                    }
                     HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
                     DropdownMenuItem(
                         leadingIcon = {

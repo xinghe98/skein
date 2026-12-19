@@ -484,6 +484,9 @@ interface SkeinMobileClient {
     suspend fun removeProject(hostId: String, projectId: String): Result<Unit> =
         Result.failure(UnsupportedOperationException("removeProject is not implemented"))
 
+    suspend fun reorderProjects(hostId: String, projectIds: List<String>): Result<List<Project>> =
+        Result.failure(UnsupportedOperationException("reorderProjects is not implemented"))
+
     suspend fun listBranches(hostId: String, projectId: String): Result<List<BranchRef>> =
         Result.failure(UnsupportedOperationException("listBranches is not implemented"))
 
@@ -941,6 +944,7 @@ internal fun buildDigestsFromSnapshot(snap: StateSnapshot): Map<String, SessionD
             ephemeral = sess.ephemeral,
             lastTurnHarness = sess.lastTurnHarness,
             usedHarnesses = sess.usedHarnesses,
+            lastCompletedAt = sess.lastCompletedAt,
         )
     }
 

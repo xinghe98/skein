@@ -93,6 +93,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -1097,6 +1099,20 @@ class GomobileBridgeClient(
             runCatching {
                 bridge.removeProject(hostId, projectId)
                 refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun reorderProjects(
+        hostId: String,
+        projectIds: List<String>,
+    ): Result<List<Project>> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val encoded = ProtocolJson.encodeToString(ListSerializer(String.serializer()), projectIds)
+                val raw = bridge.reorderProjectsJSON(hostId, encoded)
+                val ordered = ProtocolJson.decodeFromString<List<Project>>(raw)
+                refreshSnapshotInternal()
+                ordered
             }
         }
 

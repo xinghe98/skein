@@ -12,18 +12,19 @@ import (
 )
 
 type projectGroup struct {
-	ID               string
-	HostID           string
-	Name             string
-	HostCapsule      string
-	RootPath         string
-	DefaultBranch    string
-	WorkspaceKind    protocol.WorkspaceKind
-	IconPNGBase64    string
-	IconHash         string
-	Worktrees        []protocol.WorktreeInfo
-	Branches         []protocol.BranchRef
-	Threads          []*threadItem
+	ID            string
+	HostID        string
+	Name          string
+	HostCapsule   string
+	RootPath      string
+	DefaultBranch string
+	WorkspaceKind protocol.WorkspaceKind
+	IconPNGBase64 string
+	IconHash      string
+	SortOrder     int
+	Worktrees     []protocol.WorktreeInfo
+	Branches      []protocol.BranchRef
+	Threads       []*threadItem
 }
 
 func (pg *projectGroup) IsGit() bool {
@@ -60,6 +61,7 @@ type threadItem struct {
 	Age                 string
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
+	LastCompletedAt     *time.Time
 	Harness             protocol.HarnessKind
 	LastTurnHarness     protocol.HarnessKind
 	UsedHarnesses       []protocol.HarnessKind
@@ -97,6 +99,13 @@ func (th *threadItem) effectiveLastTurnHarness() protocol.HarnessKind {
 		return h
 	}
 	return protocol.HarnessKind(strings.TrimSpace(string(th.Harness)))
+}
+
+func (th *threadItem) effectiveCompletedAt() time.Time {
+	if th == nil {
+		return time.Time{}
+	}
+	return client.EffectiveSessionCompletedAt(th.LastCompletedAt, th.UpdatedAt, th.CreatedAt)
 }
 
 func (th *threadItem) displayHarnesses() []protocol.HarnessKind {
@@ -375,6 +384,7 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		},
 	}
 
+	skeinSmokeCompleted := smokeBaseTime.Add(-8 * time.Minute)
 	skeinSmoke := &threadItem{
 		ID:                  "sess-mygo-smoke",
 		ProjectID:           "proj-skein",
@@ -396,7 +406,8 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		Title:           "MyGo D3D11 120Hz smoke check",
 		Age:             "8m",
 		CreatedAt:       smokeBaseTime.Add(-20 * time.Minute),
-		UpdatedAt:       smokeBaseTime.Add(-8 * time.Minute),
+		UpdatedAt:       skeinSmokeCompleted,
+		LastCompletedAt: &skeinSmokeCompleted,
 		Harness:         protocol.HarnessCodex,
 		ModelLabel:      "gpt-5.3-codex",
 		ReasoningEffort: "medium",
@@ -438,6 +449,7 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		},
 	}
 
+	agyCompleted := smokeBaseTime.Add(-1 * time.Hour)
 	agyThread := &threadItem{
 		ID:                  "sess-agy-acp",
 		ProjectID:           "proj-trainer",
@@ -459,7 +471,8 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 		Title:           "Antigravity ACP stdio adapter",
 		Age:             "1h",
 		CreatedAt:       smokeBaseTime.Add(-2 * time.Hour),
-		UpdatedAt:       smokeBaseTime.Add(-1 * time.Hour),
+		UpdatedAt:       agyCompleted,
+		LastCompletedAt: &agyCompleted,
 		Harness:         protocol.HarnessAntigravity,
 		ModelLabel:      "gemini-4-neon",
 		ReasoningEffort: "high",

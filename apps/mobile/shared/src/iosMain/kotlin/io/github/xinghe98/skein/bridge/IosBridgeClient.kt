@@ -93,6 +93,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -840,6 +842,20 @@ class IosBridgeClient(
             runCatching {
                 invokeUnit("RemoveProject", arg(hostId), arg(projectId))
                 refreshSnapshotInternal()
+            }
+        }
+
+    override suspend fun reorderProjects(
+        hostId: String,
+        projectIds: List<String>,
+    ): Result<List<Project>> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val encoded = ProtocolJson.encodeToString(ListSerializer(String.serializer()), projectIds)
+                val raw = invokeString("ReorderProjectsJSON", arg(hostId), arg(encoded))
+                val ordered = ProtocolJson.decodeFromString<List<Project>>(raw)
+                refreshSnapshotInternal()
+                ordered
             }
         }
 

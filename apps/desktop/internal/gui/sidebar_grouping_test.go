@@ -31,7 +31,7 @@ func TestSidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 	}{
 		{
 			locale:          "en-US",
-			wantApproval:    "⚠ Approval",
+			wantApproval:    "Approval",
 			wantWorkingHdr:  "Working",
 			wantSettledHdr:  "Settled",
 			wantGroupMenu:   "Group & sort sessions",
@@ -46,7 +46,7 @@ func TestSidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 		},
 		{
 			locale:          "zh-CN",
-			wantApproval:    "⚠ 审批",
+			wantApproval:    "审批",
 			wantWorkingHdr:  "运行中",
 			wantSettledHdr:  "已就绪",
 			wantGroupMenu:   "会话分组与排序",
@@ -68,6 +68,9 @@ func TestSidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 				InitialLocale: tc.locale,
 			})
 			defer app.Close()
+			app.SetNowFuncForTest(func() time.Time {
+				return time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)
+			})
 
 			tt := ui.NewTester(app.View, 1380, 860)
 			texts := tt.Texts()
@@ -97,21 +100,34 @@ func TestSidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 			requireAccess(t, tt, ui.RoleButton, tc.wantSettings)
 			requireAccess(t, tt, ui.RoleButton, tc.wantHosts)
 
-			// 3. Default Projects view: collapsible project folders + clean 2-line child thread cards, no bottom Working/Settled drawers, and no relative age noise.
+			// 3. Default Projects view: collapsible project folders + clean 2-line child thread cards,
+			//    pure circular "?" approval badge (no legacy "⚠ Approval" text), and bilingual completed relative age on read-idle cards.
+			wantAge8m := "8m ago"
+			wantAge1h := "1h ago"
+			if tc.locale == "zh-CN" {
+				wantAge8m = "8m前"
+				wantAge1h = "1h前"
+			}
 			for _, want := range []string{
 				tc.wantProjectsLbl,
-				"SK", "skein", "MyGo D3D11 120Hz smoke check", "main", "+64",
-				"TR", "trainer", "Antigravity ACP stdio adapter", "feat/acp-driver", "+42", "-3",
+				"SK", "skein", "MyGo D3D11 120Hz smoke check", wantAge8m, "main", "+64",
+				"TR", "trainer", "Antigravity ACP stdio adapter", wantAge1h, "feat/acp-driver", "+42", "-3",
 				"AP", "api-srv", tc.wantApproval, "SSH keepalive & Ed25519 pinning", "feat/wss", "+138", "-7",
 			} {
 				if !tt.HasText(want) {
 					t.Fatalf("[%s] default Projects sidebar missing %q; texts=%v", tc.locale, want, texts)
 				}
 			}
-			for _, removedAge := range []string{"8m", "1h"} {
-				if tt.HasText(removedAge) {
-					t.Fatalf("[%s] sidebar must not render removed relative time %q; texts=%v", tc.locale, removedAge, texts)
+			for _, legacyApprovalText := range []string{"⚠ Approval", "⚠ 审批"} {
+				for _, txt := range texts {
+					if txt == legacyApprovalText {
+						t.Fatalf("[%s] approval badge must use pure circular ? icon without legacy %q text; texts=%v", tc.locale, legacyApprovalText, texts)
+					}
 				}
+			}
+			apprRect, okAppr := tt.Find(tc.wantApproval)
+			if !okAppr || apprRect.W != 15 || apprRect.H != 15 {
+				t.Fatalf("[%s] expected 15x15 circular approval status icon labeled %q, got ok=%v bounds=%+v", tc.locale, tc.wantApproval, okAppr, apprRect)
 			}
 			for _, brand := range []string{"Codex", "Antigravity", "OMP"} {
 				if !tt.HasText(brand) {
@@ -137,8 +153,8 @@ func TestSidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 			tt.Frame()
 			texts = tt.Texts()
 			for _, want := range []string{
-				"SK", "skein", "MyGo D3D11 120Hz smoke check", "main", "+64",
-				"TR", "trainer", "Antigravity ACP stdio adapter", "feat/acp-driver", "+42", "-3",
+				"SK", "skein", "MyGo D3D11 120Hz smoke check", wantAge8m, "main", "+64",
+				"TR", "trainer", "Antigravity ACP stdio adapter", wantAge1h, "feat/acp-driver", "+42", "-3",
 				"AP", "api-srv", tc.wantApproval, "SSH keepalive & Ed25519 pinning", "feat/wss", "+138", "-7",
 				tc.wantWorkingHdr,
 			} {

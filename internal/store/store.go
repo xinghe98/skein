@@ -189,6 +189,10 @@ func Open(ctx context.Context, dbPath string) (*Store, error) {
 			_ = db.Close()
 			return nil, err
 		}
+		if err := backfillLastCompletedAt(ctx, db); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
 		s := &Store{
 			writeDB: db,
 			readDB:  db,
@@ -240,6 +244,10 @@ func Open(ctx context.Context, dbPath string) (*Store, error) {
 		return nil, err
 	}
 	if err := backfillUsedHarnesses(ctx, writeDB); err != nil {
+		_ = writeDB.Close()
+		return nil, err
+	}
+	if err := backfillLastCompletedAt(ctx, writeDB); err != nil {
 		_ = writeDB.Close()
 		return nil, err
 	}
@@ -540,6 +548,88 @@ func isSupersededSnapshotEvent(typ protocol.EventType) bool {
 	}
 }
 
+// backfillLastCompletedAt populates sessions.last_completed_at_ms once for existing
+// sessions that already have recorded events (last_seq > 0) after upgrading to schema v15.
+func backfillLastCompletedAt(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, `
+		SELECT id
+		FROM sessions
+		WHERE last_completed_at_ms = 0 AND last_seq > 0
+	`)
+	if err != nil {
+		return fmt.Errorf("store: query sessions for last_completed_at backfill: %w", err)
+	}
+	var todo []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("store: scan session for last_completed_at backfill: %w", err)
+		}
+		todo = append(todo, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("store: iterate sessions for last_completed_at backfill: %w", err)
+	}
+	_ = rows.Close()
+	if len(todo) == 0 {
+		return nil
+	}
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin last_completed_at backfill tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, id := range todo {
+		evRows, qErr := tx.QueryContext(ctx, `
+			SELECT created_at_ms, payload_json
+			FROM session_events
+			WHERE session_id = ? AND event_type = ?
+			ORDER BY seq DESC
+		`, id, string(protocol.EventTurnCompleted))
+		if qErr != nil {
+			return fmt.Errorf("store: query turn.completed events for %q backfill: %w", id, qErr)
+		}
+		var completedMs int64
+		for evRows.Next() {
+			var tsMs int64
+			var payloadJSON string
+			if scanErr := evRows.Scan(&tsMs, &payloadJSON); scanErr != nil {
+				_ = evRows.Close()
+				return fmt.Errorf("store: scan turn.completed event for %q backfill: %w", id, scanErr)
+			}
+			var tc struct {
+				StopReason string `json:"stop_reason"`
+			}
+			if json.Unmarshal([]byte(payloadJSON), &tc) == nil && strings.EqualFold(strings.TrimSpace(tc.StopReason), "error") {
+				continue
+			}
+			if tsMs > 0 {
+				completedMs = tsMs
+				break
+			}
+		}
+		if iterErr := evRows.Err(); iterErr != nil {
+			_ = evRows.Close()
+			return fmt.Errorf("store: iterate turn.completed events for %q backfill: %w", id, iterErr)
+		}
+		_ = evRows.Close()
+		if completedMs > 0 {
+			if _, uErr := tx.ExecContext(ctx, `UPDATE sessions SET last_completed_at_ms = ? WHERE id = ?`, completedMs, id); uErr != nil {
+				return fmt.Errorf("store: backfill last_completed_at_ms for %q: %w", id, uErr)
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit last_completed_at backfill: %w", err)
+	}
+	return nil
+}
+
 // compactSupersededSnapshots removes older superseded pure latest-state snapshot rows
 // from session_events, keeping only the MAX(seq) row per (session_id, event_type).
 func (s *Store) compactSupersededSnapshots(ctx context.Context) error {
@@ -603,14 +693,20 @@ func (s *Store) UpsertProject(ctx context.Context, p protocol.Project) error {
 		branch = "main"
 	}
 
+	sortOrder := p.SortOrder
+	if sortOrder < 0 {
+		sortOrder = 0
+	}
+
 	_, err := s.writeDB.ExecContext(ctx, `
 		INSERT INTO projects (
 			id, host_id, name, root_path, default_branch,
 			workspace_kind,
 			icon_png_base64, icon_hash, icon_source,
+			sort_order,
 			created_at_ms, updated_at_ms
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			host_id         = excluded.host_id,
 			name            = excluded.name,
@@ -620,10 +716,11 @@ func (s *Store) UpsertProject(ctx context.Context, p protocol.Project) error {
 			icon_png_base64 = CASE WHEN excluded.icon_hash != '' THEN excluded.icon_png_base64 ELSE projects.icon_png_base64 END,
 			icon_hash       = CASE WHEN excluded.icon_hash != '' THEN excluded.icon_hash ELSE projects.icon_hash END,
 			icon_source     = CASE WHEN excluded.icon_hash != '' THEN excluded.icon_source ELSE projects.icon_source END,
+			sort_order      = CASE WHEN excluded.sort_order > 0 THEN excluded.sort_order ELSE projects.sort_order END,
 			updated_at_ms   = excluded.updated_at_ms
 	`, p.ID, p.HostID, p.Name, p.RootPath, branch,
 		string(kind),
-		p.IconPNGBase64, p.IconHash, p.IconSource, createdMs, updatedMs)
+		p.IconPNGBase64, p.IconHash, p.IconSource, sortOrder, createdMs, updatedMs)
 	if err != nil {
 		return fmt.Errorf("store: upsert project %q: %w", p.ID, err)
 	}
@@ -680,11 +777,11 @@ func (s *Store) GetProject(ctx context.Context, projectID string) (protocol.Proj
 	)
 	err := s.readDB.QueryRowContext(ctx, `
 		SELECT id, host_id, name, root_path, default_branch, workspace_kind,
-		       icon_png_base64, icon_hash, icon_source, created_at_ms, updated_at_ms
+		       icon_png_base64, icon_hash, icon_source, sort_order, created_at_ms, updated_at_ms
 		FROM projects WHERE id = ?
 	`, projectID).Scan(
 		&p.ID, &p.HostID, &p.Name, &p.RootPath, &p.DefaultBranch, &wsKind,
-		&p.IconPNGBase64, &p.IconHash, &p.IconSource, &createdMs, &updatedMs,
+		&p.IconPNGBase64, &p.IconHash, &p.IconSource, &p.SortOrder, &createdMs, &updatedMs,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrProjectNotFound, "project not found", map[string]any{"project_id": projectID})
@@ -698,13 +795,14 @@ func (s *Store) GetProject(ctx context.Context, projectID string) (protocol.Proj
 	return p, nil
 }
 
-// ListProjects lists all tracked projects ordered by most recently updated.
+// ListProjects lists all tracked projects ordered by manual sort_order when set,
+// falling back to most recently updated and name.
 func (s *Store) ListProjects(ctx context.Context) ([]protocol.Project, error) {
 	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT id, host_id, name, root_path, default_branch, workspace_kind,
-		       icon_png_base64, icon_hash, icon_source, created_at_ms, updated_at_ms
+		       icon_png_base64, icon_hash, icon_source, sort_order, created_at_ms, updated_at_ms
 		FROM projects
-		ORDER BY updated_at_ms DESC, name ASC
+		ORDER BY CASE WHEN sort_order > 0 THEN 0 ELSE 1 END ASC, sort_order ASC, updated_at_ms DESC, name ASC
 	`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list projects: %w", err)
@@ -720,7 +818,7 @@ func (s *Store) ListProjects(ctx context.Context) ([]protocol.Project, error) {
 		)
 		if err := rows.Scan(
 			&p.ID, &p.HostID, &p.Name, &p.RootPath, &p.DefaultBranch, &wsKind,
-			&p.IconPNGBase64, &p.IconHash, &p.IconSource, &createdMs, &updatedMs,
+			&p.IconPNGBase64, &p.IconHash, &p.IconSource, &p.SortOrder, &createdMs, &updatedMs,
 		); err != nil {
 			return nil, fmt.Errorf("store: scan project: %w", err)
 		}
@@ -733,6 +831,86 @@ func (s *Store) ListProjects(ctx context.Context) ([]protocol.Project, error) {
 		return nil, fmt.Errorf("store: iterate projects: %w", err)
 	}
 	return out, nil
+}
+
+// ReorderProjects atomically assigns contiguous 1-based sort_order values to all
+// tracked projects so explicit manual project order persists across restarts and
+// clients. Unknown/duplicate IDs in orderedIDs are ignored, and any existing
+// projects omitted from orderedIDs are appended in their previous order.
+// projects.updated_at_ms is intentionally left untouched.
+func (s *Store) ReorderProjects(ctx context.Context, orderedIDs []string) ([]protocol.Project, error) {
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("store: begin reorder projects tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id
+		FROM projects
+		ORDER BY CASE WHEN sort_order > 0 THEN 0 ELSE 1 END ASC, sort_order ASC, id ASC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list projects for reorder: %w", err)
+	}
+	existingOrder := make([]string, 0)
+	existingSet := make(map[string]struct{})
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("store: scan project id for reorder: %w", err)
+		}
+		existingOrder = append(existingOrder, id)
+		existingSet[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("store: iterate project ids for reorder: %w", err)
+	}
+	_ = rows.Close()
+
+	if len(existingOrder) == 0 {
+		if err := tx.Commit(); err != nil {
+			return nil, fmt.Errorf("store: commit empty reorder projects tx: %w", err)
+		}
+		return []protocol.Project{}, nil
+	}
+
+	finalOrder := make([]string, 0, len(existingOrder))
+	seen := make(map[string]struct{}, len(existingOrder))
+	for _, raw := range orderedIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, ok := existingSet[id]; !ok {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		finalOrder = append(finalOrder, id)
+	}
+	for _, id := range existingOrder {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		finalOrder = append(finalOrder, id)
+	}
+
+	for idx, id := range finalOrder {
+		if _, err := tx.ExecContext(ctx, `UPDATE projects SET sort_order = ? WHERE id = ?`, idx+1, id); err != nil {
+			return nil, fmt.Errorf("store: update project sort_order %q: %w", id, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("store: commit reorder projects tx: %w", err)
+	}
+	return s.ListProjects(ctx)
 }
 
 func normalizeStoredWorkspaceKind(raw string) protocol.WorkspaceKind {
@@ -887,6 +1065,10 @@ func (s *Store) CreateSession(ctx context.Context, sess protocol.Session) error 
 	if !sess.UpdatedAt.IsZero() {
 		updatedMs = sess.UpdatedAt.UTC().UnixMilli()
 	}
+	var lastCompletedMs int64
+	if sess.LastCompletedAt != nil && !sess.LastCompletedAt.IsZero() {
+		lastCompletedMs = sess.LastCompletedAt.UTC().UnixMilli()
+	}
 	accessMode := sess.AccessMode
 	if accessMode == "" {
 		accessMode = protocol.AccessFullAuto
@@ -906,14 +1088,14 @@ func (s *Store) CreateSession(ctx context.Context, sess protocol.Session) error 
 			title, harness, last_turn_harness, used_harnesses_json, model, reasoning_effort, access_mode, status, capabilities_json,
 			source_context_json,
 			last_seq, unread_approvals, unread, muted, pinned, additions, deletions,
-			created_at_ms, updated_at_ms
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			created_at_ms, updated_at_ms, last_completed_at_ms
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, sess.ID, sess.ProjectID, sess.WorktreeID, sess.HostID, parentSessionID,
 		protocol.NormalizeRoleName(sess.Role), boolToInt(sess.Ephemeral),
 		sess.Title, string(sess.Harness), strings.TrimSpace(string(sess.LastTurnHarness)), usedHarnessesJSON, sess.Model, sess.ReasoningEffort, string(accessMode), string(status), string(capsBytes),
 		sourceCtxJSON,
 		sess.LastSeq, sess.UnreadApprovals, boolToInt(sess.Unread), boolToInt(sess.Muted), boolToInt(sess.Pinned), sess.Additions, sess.Deletions,
-		createdMs, updatedMs)
+		createdMs, updatedMs, lastCompletedMs)
 	if err != nil {
 		return fmt.Errorf("store: create session %q: %w", sess.ID, err)
 	}
@@ -950,6 +1132,10 @@ func (s *Store) UpdateSession(ctx context.Context, sess protocol.Session) error 
 	if !sess.UpdatedAt.IsZero() {
 		updatedMs = sess.UpdatedAt.UTC().UnixMilli()
 	}
+	var lastCompletedMs int64
+	if sess.LastCompletedAt != nil && !sess.LastCompletedAt.IsZero() {
+		lastCompletedMs = sess.LastCompletedAt.UTC().UnixMilli()
+	}
 	parentSessionID := strings.TrimSpace(sess.ParentSessionID)
 	roleName := protocol.NormalizeRoleName(sess.Role)
 	ephemeralInt := boolToInt(sess.Ephemeral)
@@ -985,14 +1171,15 @@ func (s *Store) UpdateSession(ctx context.Context, sess protocol.Session) error 
 			deletions           = ?,
 			active_tool         = CASE WHEN ? IN ('idle', 'stopped', 'error') THEN '' ELSE active_tool END,
 			pending_approval_json = CASE WHEN ? = 0 THEN '' ELSE pending_approval_json END,
-			updated_at_ms       = ?
+			updated_at_ms       = ?,
+			last_completed_at_ms = CASE WHEN ? > 0 THEN ? ELSE last_completed_at_ms END
 		WHERE id = ?
 	`, sess.WorktreeID, parentSessionID, parentSessionID, roleName, roleName, ephemeralInt,
 		sess.Title, string(sess.Harness), lastTurnHarness, lastTurnHarness, usedHarnessesJSON, usedHarnessesJSON, sess.Model, sess.ReasoningEffort,
 		string(sess.AccessMode), string(sess.Status), string(capsBytes),
 		sourceCtxJSON,
 		sess.UnreadApprovals, boolToInt(sess.Unread), boolToInt(sess.Muted), boolToInt(sess.Pinned), sess.Additions, sess.Deletions,
-		string(sess.Status), sess.UnreadApprovals, updatedMs, sess.ID)
+		string(sess.Status), sess.UnreadApprovals, updatedMs, lastCompletedMs, lastCompletedMs, sess.ID)
 	if err != nil {
 		return fmt.Errorf("store: update session %q: %w", sess.ID, err)
 	}
@@ -1101,7 +1288,7 @@ func (s *Store) GetSession(ctx context.Context, sessionID string) (protocol.Sess
 	var sess protocol.Session
 	var harness, lastTurnHarness, usedHarnessesJSON, accessMode, status, capsJSON, sourceCtxJSON string
 	var ephemeralInt, unreadInt, mutedInt, pinnedInt, archivedInt int
-	var createdMs, updatedMs int64
+	var createdMs, updatedMs, lastCompletedMs int64
 
 	err := s.readDB.QueryRowContext(ctx, `
 		SELECT id, project_id, worktree_id, host_id, parent_session_id,
@@ -1109,7 +1296,7 @@ func (s *Store) GetSession(ctx context.Context, sessionID string) (protocol.Sess
 		       title, harness, last_turn_harness, used_harnesses_json, model, reasoning_effort, access_mode, status, capabilities_json,
 		       source_context_json,
 		       last_seq, unread_approvals, unread, muted, pinned, archived, additions, deletions,
-		       created_at_ms, updated_at_ms
+		       created_at_ms, updated_at_ms, last_completed_at_ms
 		FROM sessions WHERE id = ?
 	`, sessionID).Scan(
 		&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID, &sess.ParentSessionID,
@@ -1117,7 +1304,7 @@ func (s *Store) GetSession(ctx context.Context, sessionID string) (protocol.Sess
 		&sess.Title, &harness, &lastTurnHarness, &usedHarnessesJSON, &sess.Model, &sess.ReasoningEffort, &accessMode, &status, &capsJSON,
 		&sourceCtxJSON,
 		&sess.LastSeq, &sess.UnreadApprovals, &unreadInt, &mutedInt, &pinnedInt, &archivedInt, &sess.Additions, &sess.Deletions,
-		&createdMs, &updatedMs,
+		&createdMs, &updatedMs, &lastCompletedMs,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return sess, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrSessionNotFound, "session not found", map[string]any{"session_id": sessionID})
@@ -1142,6 +1329,10 @@ func (s *Store) GetSession(ctx context.Context, sessionID string) (protocol.Sess
 	sess.SourceContext = unmarshalSourceContext(sourceCtxJSON)
 	sess.CreatedAt = time.UnixMilli(createdMs).UTC()
 	sess.UpdatedAt = time.UnixMilli(updatedMs).UTC()
+	if lastCompletedMs > 0 {
+		t := time.UnixMilli(lastCompletedMs).UTC()
+		sess.LastCompletedAt = &t
+	}
 	return sess, nil
 }
 
@@ -1155,7 +1346,7 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 		       title, harness, last_turn_harness, used_harnesses_json, model, reasoning_effort, access_mode, status, capabilities_json,
 		       source_context_json,
 		       last_seq, unread_approvals, unread, muted, pinned, archived, additions, deletions,
-		       created_at_ms, updated_at_ms
+		       created_at_ms, updated_at_ms, last_completed_at_ms
 		FROM sessions
 		WHERE 1 = 1
 	`)
@@ -1179,14 +1370,14 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 		var sess protocol.Session
 		var harness, lastTurnHarness, usedHarnessesJSON, accessMode, status, capsJSON, sourceCtxJSON string
 		var ephemeralInt, unreadInt, mutedInt, pinnedInt, archivedInt int
-		var createdMs, updatedMs int64
+		var createdMs, updatedMs, lastCompletedMs int64
 		if err := rows.Scan(
 			&sess.ID, &sess.ProjectID, &sess.WorktreeID, &sess.HostID, &sess.ParentSessionID,
 			&sess.Role, &ephemeralInt,
 			&sess.Title, &harness, &lastTurnHarness, &usedHarnessesJSON, &sess.Model, &sess.ReasoningEffort, &accessMode, &status, &capsJSON,
 			&sourceCtxJSON,
 			&sess.LastSeq, &sess.UnreadApprovals, &unreadInt, &mutedInt, &pinnedInt, &archivedInt, &sess.Additions, &sess.Deletions,
-			&createdMs, &updatedMs,
+			&createdMs, &updatedMs, &lastCompletedMs,
 		); err != nil {
 			return nil, fmt.Errorf("store: scan session: %w", err)
 		}
@@ -1206,6 +1397,10 @@ func (s *Store) ListSessions(ctx context.Context, projectID string, includeArchi
 		sess.SourceContext = unmarshalSourceContext(sourceCtxJSON)
 		sess.CreatedAt = time.UnixMilli(createdMs).UTC()
 		sess.UpdatedAt = time.UnixMilli(updatedMs).UTC()
+		if lastCompletedMs > 0 {
+			t := time.UnixMilli(lastCompletedMs).UTC()
+			sess.LastCompletedAt = &t
+		}
 		out = append(out, sess)
 	}
 	if err := rows.Err(); err != nil {
@@ -1219,15 +1414,15 @@ func (s *Store) GetSessionDigest(ctx context.Context, sessionID string) (protoco
 	var d protocol.SessionDigest
 	var status, lastTurnHarness, usedHarnessesJSON, pendingApprovalJSON string
 	var ephemeralInt int
-	var updatedMs int64
+	var updatedMs, lastCompletedMs int64
 
 	err := s.readDB.QueryRowContext(ctx, `
 		SELECT id, last_seq, status, title, role, ephemeral, last_turn_harness, used_harnesses_json, summary, active_tool,
-		       pending_approval_json, additions, deletions, updated_at_ms
+		       pending_approval_json, additions, deletions, updated_at_ms, last_completed_at_ms
 		FROM sessions WHERE id = ?
 	`, sessionID).Scan(
 		&d.SessionID, &d.LastSeq, &status, &d.Title, &d.Role, &ephemeralInt, &lastTurnHarness, &usedHarnessesJSON, &d.Summary, &d.ActiveTool,
-		&pendingApprovalJSON, &d.Additions, &d.Deletions, &updatedMs,
+		&pendingApprovalJSON, &d.Additions, &d.Deletions, &updatedMs, &lastCompletedMs,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrSessionNotFound, "session not found", map[string]any{"session_id": sessionID})
@@ -1241,6 +1436,10 @@ func (s *Store) GetSessionDigest(ctx context.Context, sessionID string) (protoco
 	d.LastTurnHarness = protocol.HarnessKind(strings.TrimSpace(lastTurnHarness))
 	d.UsedHarnesses = unmarshalUsedHarnesses(usedHarnessesJSON)
 	d.UpdatedAt = time.UnixMilli(updatedMs).UTC()
+	if lastCompletedMs > 0 {
+		t := time.UnixMilli(lastCompletedMs).UTC()
+		d.LastCompletedAt = &t
+	}
 	if strings.TrimSpace(pendingApprovalJSON) != "" {
 		var req protocol.ApprovalRequest
 		if err := json.Unmarshal([]byte(pendingApprovalJSON), &req); err == nil {
@@ -1391,15 +1590,16 @@ func (s *Store) appendEvent(ctx context.Context, sessionID, turnID string, typ p
 		activeTool          string
 		pendingApprovalJSON string
 		curUpdatedMs        int64
+		lastCompletedMs     int64
 	)
 
 	err = tx.QueryRowContext(ctx, `
 		SELECT session_seq, harness, last_turn_harness, used_harnesses_json, status, unread_approvals, unread, additions, deletions,
-		       summary, active_tool, pending_approval_json, updated_at_ms
+		       summary, active_tool, pending_approval_json, updated_at_ms, last_completed_at_ms
 		FROM sessions WHERE id = ?
 	`, sessionID).Scan(
 		&curSessionSeq, &curHarness, &lastTurnHarness, &usedHarnessesJSON, &status, &unreadApprovals, &unread, &additions, &deletions,
-		&summary, &activeTool, &pendingApprovalJSON, &curUpdatedMs,
+		&summary, &activeTool, &pendingApprovalJSON, &curUpdatedMs, &lastCompletedMs,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return env, protocol.NewRPCError(protocol.CodeNotFound, protocol.ErrSessionNotFound, "session not found", map[string]any{"session_id": sessionID})
@@ -1478,13 +1678,17 @@ func (s *Store) appendEvent(ctx context.Context, sessionID, turnID string, typ p
 			sr := strings.ToLower(strings.TrimSpace(tc.StopReason))
 			if sr == "error" {
 				status = string(protocol.SessionError)
-			} else if sr != "cancelled" {
-				unread = 1
+			} else {
+				lastCompletedMs = nowMs
+				if sr != "cancelled" {
+					unread = 1
+				}
 			}
 		} else {
 			if strings.TrimSpace(curHarness) != "" {
 				lastTurnHarness = strings.TrimSpace(curHarness)
 			}
+			lastCompletedMs = nowMs
 			unread = 1
 		}
 		if lastTurnHarness != "" {
@@ -1565,10 +1769,11 @@ func (s *Store) appendEvent(ctx context.Context, sessionID, turnID string, typ p
 			summary               = ?,
 			active_tool           = ?,
 			pending_approval_json = ?,
-			updated_at_ms         = ?
+			updated_at_ms         = ?,
+			last_completed_at_ms  = ?
 		WHERE id = ?
 	`, status, lastTurnHarness, usedHarnessesJSON, seq, nextSessionSeq, unreadApprovals, unread, additions, deletions,
-		summary, activeTool, pendingApprovalJSON, updatedMs, sessionID); err != nil {
+		summary, activeTool, pendingApprovalJSON, updatedMs, lastCompletedMs, sessionID); err != nil {
 		return env, fmt.Errorf("store: update session digest %q: %w", sessionID, err)
 	}
 

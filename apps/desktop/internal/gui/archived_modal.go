@@ -251,6 +251,7 @@ func archivedThreadItemFromSession(
 		Age:             formatRelativeAge(sess.UpdatedAt),
 		CreatedAt:       sess.CreatedAt,
 		UpdatedAt:       sess.UpdatedAt,
+		LastCompletedAt: cloneTimePtr(sess.LastCompletedAt),
 		Harness:         sess.Harness,
 		LastTurnHarness: sess.LastTurnHarness,
 		Role:            sess.Role,

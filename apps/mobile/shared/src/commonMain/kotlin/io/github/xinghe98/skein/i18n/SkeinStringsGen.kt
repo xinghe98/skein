@@ -475,6 +475,9 @@ enum class SkeinStringKey(val id: String) {
     PLAN_UNSENT_BADGE("plan_unsent_badge"),
     PLATFORM_CAMERA_IOS_DENIED("platform_camera_ios_denied"),
     PLATFORM_CAMERA_IOS_HINT("platform_camera_ios_hint"),
+    PROJECT_ACTION_MOVE_DOWN("project_action_move_down"),
+    PROJECT_ACTION_MOVE_TOP("project_action_move_top"),
+    PROJECT_ACTION_MOVE_UP("project_action_move_up"),
     PROJECT_BROWSE_BTN("project_browse_btn"),
     PROJECT_BROWSE_EMPTY("project_browse_empty"),
     PROJECT_BROWSE_EMPTY_FILTERED("project_browse_empty_filtered"),
@@ -492,6 +495,8 @@ enum class SkeinStringKey(val id: String) {
     PROJECT_BROWSE_TITLE("project_browse_title"),
     PROJECT_BROWSE_TRUNCATED("project_browse_truncated"),
     PROJECT_BROWSE_UNSUPPORTED("project_browse_unsupported"),
+    PROJECT_DRAG_REORDER_HINT("project_drag_reorder_hint"),
+    PROJECT_DRAG_REORDERING_BADGE("project_drag_reordering_badge"),
     PROJECT_EMPTY_LANDING_BODY("project_empty_landing_body"),
     PROJECT_EMPTY_LANDING_TITLE("project_empty_landing_title"),
     PROJECT_ERR_EMPTY_PATH("project_err_empty_path"),
@@ -800,6 +805,11 @@ enum class SkeinStringKey(val id: String) {
     SIDEBAR_BUCKET_SETTLED("sidebar_bucket_settled"),
     SIDEBAR_BUCKET_WORKING("sidebar_bucket_working"),
     SIDEBAR_CHILD_BADGE("sidebar_child_badge"),
+    SIDEBAR_COMPLETED_AGE_DAYS("sidebar_completed_age_days"),
+    SIDEBAR_COMPLETED_AGE_HOURS("sidebar_completed_age_hours"),
+    SIDEBAR_COMPLETED_AGE_JUST_NOW("sidebar_completed_age_just_now"),
+    SIDEBAR_COMPLETED_AGE_MINUTES("sidebar_completed_age_minutes"),
+    SIDEBAR_COMPLETED_AGE_SECONDS("sidebar_completed_age_seconds"),
     SIDEBAR_DRAFT_ATTACHMENT("sidebar_draft_attachment"),
     SIDEBAR_DRAFT_ATTACHMENTS_COUNT("sidebar_draft_attachments_count"),
     SIDEBAR_DRAFT_DISCARD("sidebar_draft_discard"),
@@ -1662,6 +1672,9 @@ object SkeinStr {
     const val plan_unsent_badge: String = "plan_unsent_badge"
     const val platform_camera_ios_denied: String = "platform_camera_ios_denied"
     const val platform_camera_ios_hint: String = "platform_camera_ios_hint"
+    const val project_action_move_down: String = "project_action_move_down"
+    const val project_action_move_top: String = "project_action_move_top"
+    const val project_action_move_up: String = "project_action_move_up"
     const val project_browse_btn: String = "project_browse_btn"
     const val project_browse_empty: String = "project_browse_empty"
     const val project_browse_empty_filtered: String = "project_browse_empty_filtered"
@@ -1679,6 +1692,8 @@ object SkeinStr {
     const val project_browse_title: String = "project_browse_title"
     const val project_browse_truncated: String = "project_browse_truncated"
     const val project_browse_unsupported: String = "project_browse_unsupported"
+    const val project_drag_reorder_hint: String = "project_drag_reorder_hint"
+    const val project_drag_reordering_badge: String = "project_drag_reordering_badge"
     const val project_empty_landing_body: String = "project_empty_landing_body"
     const val project_empty_landing_title: String = "project_empty_landing_title"
     const val project_err_empty_path: String = "project_err_empty_path"
@@ -1987,6 +2002,11 @@ object SkeinStr {
     const val sidebar_bucket_settled: String = "sidebar_bucket_settled"
     const val sidebar_bucket_working: String = "sidebar_bucket_working"
     const val sidebar_child_badge: String = "sidebar_child_badge"
+    const val sidebar_completed_age_days: String = "sidebar_completed_age_days"
+    const val sidebar_completed_age_hours: String = "sidebar_completed_age_hours"
+    const val sidebar_completed_age_just_now: String = "sidebar_completed_age_just_now"
+    const val sidebar_completed_age_minutes: String = "sidebar_completed_age_minutes"
+    const val sidebar_completed_age_seconds: String = "sidebar_completed_age_seconds"
     const val sidebar_draft_attachment: String = "sidebar_draft_attachment"
     const val sidebar_draft_attachments_count: String = "sidebar_draft_attachments_count"
     const val sidebar_draft_discard: String = "sidebar_draft_discard"
@@ -2456,7 +2476,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1175) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1185) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2928,6 +2948,9 @@ object SkeinStringCatalog {
         put("plan_unsent_badge", "Unsent")
         put("platform_camera_ios_denied", "Camera access is denied. Enable Camera in iOS Settings or switch to Paste JSON.")
         put("platform_camera_ios_hint", "Point the camera at a PairingBundle QR code. Scanning stays completely on-device.")
+        put("project_action_move_down", "Move Down")
+        put("project_action_move_top", "Move to Top")
+        put("project_action_move_up", "Move Up")
         put("project_browse_btn", "Browse")
         put("project_browse_empty", "No subfolders in this directory.")
         put("project_browse_empty_filtered", "No folders match your filter.")
@@ -2945,6 +2968,8 @@ object SkeinStringCatalog {
         put("project_browse_title", "Select Folder")
         put("project_browse_truncated", "Showing first %1\$d folders. Use filter to narrow results.")
         put("project_browse_unsupported", "This host version does not support directory browsing yet. Update the host or enter the path manually.")
+        put("project_drag_reorder_hint", "Long press and drag to reorder")
+        put("project_drag_reordering_badge", "Reordering…")
         put("project_empty_landing_body", "Open any folder or Git repository on a connected host to start a workspace thread.")
         put("project_empty_landing_title", "No workspace open")
         put("project_err_empty_path", "Please enter a folder or repository path.")
@@ -3253,6 +3278,11 @@ object SkeinStringCatalog {
         put("sidebar_bucket_settled", "Settled (%1\$d)")
         put("sidebar_bucket_working", "Working (%1\$d)")
         put("sidebar_child_badge", "Child")
+        put("sidebar_completed_age_days", "%1\$dd ago")
+        put("sidebar_completed_age_hours", "%1\$dh ago")
+        put("sidebar_completed_age_just_now", "now")
+        put("sidebar_completed_age_minutes", "%1\$dm ago")
+        put("sidebar_completed_age_seconds", "%1\$ds ago")
         put("sidebar_draft_attachment", "[Attachment]")
         put("sidebar_draft_attachments_count", "[%1\$d attachments]")
         put("sidebar_draft_discard", "Discard draft")
@@ -3634,7 +3664,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1175) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1185) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -4106,6 +4136,9 @@ object SkeinStringCatalog {
         put("plan_unsent_badge", "未发送")
         put("platform_camera_ios_denied", "相机权限已被拒绝。请在 iOS 设置中开启相机权限，或切换至粘贴 JSON 配对。")
         put("platform_camera_ios_hint", "将相机对准配对二维码，扫码过程完全在设备本地完成。")
+        put("project_action_move_down", "下移")
+        put("project_action_move_top", "移到顶部")
+        put("project_action_move_up", "上移")
         put("project_browse_btn", "浏览目录")
         put("project_browse_empty", "当前目录下没有子文件夹。")
         put("project_browse_empty_filtered", "没有匹配筛选条件的文件夹。")
@@ -4123,6 +4156,8 @@ object SkeinStringCatalog {
         put("project_browse_title", "选择目录")
         put("project_browse_truncated", "仅显示前 %1\$d 个文件夹，可使用筛选缩小范围。")
         put("project_browse_unsupported", "当前主机版本暂不支持浏览目录，请升级主机端或手动输入路径。")
+        put("project_drag_reorder_hint", "长按并拖动排序")
+        put("project_drag_reordering_badge", "拖动排序中…")
         put("project_empty_landing_body", "在已连接主机上打开任意文件夹或 Git 仓库，即可开始多 Agent 编排会话。")
         put("project_empty_landing_title", "尚未打开工作区")
         put("project_err_empty_path", "请输入文件夹或仓库路径。")
@@ -4431,6 +4466,11 @@ object SkeinStringCatalog {
         put("sidebar_bucket_settled", "已就绪 (%1\$d)")
         put("sidebar_bucket_working", "运行中 (%1\$d)")
         put("sidebar_child_badge", "子会话")
+        put("sidebar_completed_age_days", "%1\$dd前")
+        put("sidebar_completed_age_hours", "%1\$dh前")
+        put("sidebar_completed_age_just_now", "刚刚")
+        put("sidebar_completed_age_minutes", "%1\$dm前")
+        put("sidebar_completed_age_seconds", "%1\$ds前")
         put("sidebar_draft_attachment", "[附件]")
         put("sidebar_draft_attachments_count", "[%1\$d 个附件]")
         put("sidebar_draft_discard", "丢弃草稿")

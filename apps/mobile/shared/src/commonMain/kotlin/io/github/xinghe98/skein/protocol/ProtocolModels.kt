@@ -948,6 +948,7 @@ data class Project(
     @SerialName("icon_hash") val iconHash: String = "",
     @SerialName("icon_source") val iconSource: String = "",
     @SerialName("workspace_kind") val workspaceKind: String = ProtocolConstants.WORKSPACE_KIND_GIT,
+    @SerialName("sort_order") val sortOrder: Int = 0,
 ) {
     val isGit: Boolean
         get() = workspaceKind.isBlank() || workspaceKind == ProtocolConstants.WORKSPACE_KIND_GIT
@@ -1024,6 +1025,7 @@ data class Session(
     val ephemeral: Boolean = false,
     @SerialName("last_turn_harness") val lastTurnHarness: String = "",
     @SerialName("used_harnesses") val usedHarnesses: List<String> = emptyList(),
+    @SerialName("last_completed_at") val lastCompletedAt: String? = null,
 )
 
 @Serializable
@@ -1044,6 +1046,7 @@ data class SessionDigest(
     val ephemeral: Boolean = false,
     @SerialName("last_turn_harness") val lastTurnHarness: String = "",
     @SerialName("used_harnesses") val usedHarnesses: List<String> = emptyList(),
+    @SerialName("last_completed_at") val lastCompletedAt: String? = null,
 )
 
 @Serializable

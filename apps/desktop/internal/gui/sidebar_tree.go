@@ -178,7 +178,7 @@ func drawSidebarParentDownStub(p *ui.Painter, r ui.Rect, innerCol s.Color, start
 }
 
 // drawSidebarDoneCheckCircle paints a 15x15 circular outline checkmark for idle/done
-// unselected session rows, stroked in the theme's semantic StatusDone token.
+// unread session rows, stroked in the theme's semantic StatusDone token.
 func drawSidebarDoneCheckCircle(p *ui.Painter, r ui.Rect, col s.Color) {
 	if r.W < 6 || r.H < 6 {
 		return
@@ -200,6 +200,36 @@ func drawSidebarDoneCheckCircle(p *ui.Painter, r ui.Rect, col s.Color) {
 		LineTo(cx-rad*0.10, cy+rad*0.36).
 		LineTo(cx+rad*0.46, cy-rad*0.28)
 	p.StrokePath(&chk, 1.3, resolved)
+}
+
+// drawSidebarApprovalQuestionCircle paints a 15x15 circular outline question mark
+// (`○?`) matching drawSidebarDoneCheckCircle's geometry and stroke weight for sessions
+// awaiting approval or user input, stroked in StatusApproval or StatusPlan.
+func drawSidebarApprovalQuestionCircle(p *ui.Painter, r ui.Rect, col s.Color) {
+	if r.W < 6 || r.H < 6 {
+		return
+	}
+	resolved := resolvePainterColor(p, col)
+	if resolved.A == 0 {
+		return
+	}
+	cx := r.X + r.W*0.5
+	cy := r.Y + r.H*0.5
+	rad := min(r.W, r.H)*0.5 - 1.25
+	if rad < 2 {
+		rad = 2
+	}
+	p.StrokePath(colleagueCirclePath(cx, cy, rad), 1.25, resolved)
+
+	var hook ui.Path
+	hook.MoveTo(cx-rad*0.26, cy-rad*0.24).
+		CubeTo(cx-rad*0.22, cy-rad*0.54, cx+rad*0.28, cy-rad*0.52, cx+rad*0.26, cy-rad*0.20).
+		CubeTo(cx+rad*0.25, cy-rad*0.02, cx, cy-rad*0.02, cx, cy+rad*0.10).
+		LineTo(cx, cy+rad*0.18)
+	p.StrokePath(&hook, 1.3, resolved)
+
+	dotR := max(float32(0.85), rad*0.135)
+	p.FillPath(colleagueCirclePath(cx, cy+rad*0.44, dotR), resolved)
 }
 
 // drawSidebarPlusIcon paints a crisp 15x15 '+' glyph for the New Thread nav row.

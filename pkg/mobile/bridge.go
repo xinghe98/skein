@@ -536,6 +536,40 @@ func (b *Bridge) RemoveProject(hostID, projectID string) error {
 	return b.pool.RemoveProject(ctx, hostID, projectID)
 }
 
+// ReorderProjectsJSON persists manual project ordering for hostID.
+// projectIDsJSON accepts either a JSON string array (`["proj-2","proj-1"]`) or a
+// JSON object (`{"project_ids":["proj-2","proj-1"]}`) and returns the serialized
+// ordered []protocol.Project JSON array.
+func (b *Bridge) ReorderProjectsJSON(hostID, projectIDsJSON string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ReorderProjectsJSON")
+	ctx, cancel := b.rpcContext()
+	defer cancel()
+	raw := strings.TrimSpace(projectIDsJSON)
+	if raw == "" {
+		return "", protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "project_ids is required", nil)
+	}
+	var ids []string
+	if strings.HasPrefix(raw, "[") {
+		if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+			return "", err
+		}
+	} else {
+		var p protocol.ProjectReorderParams
+		if err := json.Unmarshal([]byte(raw), &p); err != nil {
+			return "", err
+		}
+		ids = p.ProjectIDs
+	}
+	list, err := b.pool.ReorderProjects(ctx, hostID, ids)
+	if err != nil {
+		return "", err
+	}
+	if list == nil {
+		list = []protocol.Project{}
+	}
+	return marshalJSONString(list)
+}
+
 // BrowseProjectDirsJSON lists direct subdirectories on hostID from a JSON object
 // (`{"path":"...","include_hidden":false,"query":"...","limit":300}`) and returns
 // the serialized protocol.BrowseProjectDirsResult JSON.

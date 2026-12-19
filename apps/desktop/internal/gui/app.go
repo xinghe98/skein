@@ -48,6 +48,8 @@ const (
 	actionToggleEnvMode    = "session.toggle_env_mode"
 	actionRefreshModels    = "harness.refresh_models"
 	actionProjectOpenModal       = "app.open_project"
+	actionProjectMoveUp          = "project.move_up"
+	actionProjectMoveDown        = "project.move_down"
 	actionNewThreadProjectPicker = "thread.new_choose_project"
 	actionSettingsOpen           = "app.settings_open"
 	actionSettingsClose    = "app.settings_close"
@@ -92,6 +94,12 @@ type pendingPinRevert struct {
 	sessionID string
 	expected  bool
 	revertTo  bool
+}
+
+type pendingProjectReorderRevert struct {
+	hostID     string
+	seq        uint64
+	prevOrders map[string]int
 }
 
 type pendingACFetchDone struct {
@@ -204,7 +212,8 @@ type App struct {
 	pendingActionErrs           []string
 	pendingRemoteErr            string
 	pendingPlanResults          []pendingPlanResult
-	pendingPinReverts           []pendingPinRevert
+	pendingPinReverts            []pendingPinRevert
+	pendingProjectReorderReverts []pendingProjectReorderRevert
 	pendingHookEvents           []pendingHookEvent
 	pendingACFilesDone          []pendingACFetchDone
 	pendingACCommandsDone       []pendingACFetchDone
@@ -219,8 +228,11 @@ type App struct {
 	activePairQR     *qrMatrix
 	pairBundleErr    string
 	previewPairSeq   int
-	pairTickMu       sync.Mutex
-	pairTickCancel   context.CancelFunc
+	pairTickMu           sync.Mutex
+	pairTickCancel       context.CancelFunc
+	sidebarAgeTickMu     sync.Mutex
+	sidebarAgeTickCancel context.CancelFunc
+	nowFn                func() time.Time
 	pairCopyTarget   string
 	pairCopyUntil    time.Time
 	pairCopyTimer    *time.Timer
@@ -446,6 +458,7 @@ type App struct {
 	overlayRev         *ui.Signal[uint64]
 	terminalRev        *ui.Signal[uint64]
 	pairingTickRev     *ui.Signal[uint64]
+	sidebarAgeTickRev  *ui.Signal[uint64]
 	usageRev           *ui.Signal[uint64]
 	officeRev          *ui.Signal[uint64]
 
@@ -606,9 +619,13 @@ type App struct {
 	sidebarQuery      *ui.Signal[string]
 	collapsedProjects map[string]bool
 	collapsedGroups   map[string]bool
-	selectedProjIdx   int
-	selectedProjectID string
-	projects          []*projectGroup
+	selectedProjIdx         int
+	selectedProjectID       string
+	projects                []*projectGroup
+	projectReorderSeqByHost map[string]uint64
+	draggingProjectID       string
+	projectDropTargetID     string
+	projectDropAfter        bool
 	flatThreads       []*threadItem
 	activeIdx         int
 	activeThreadID    string
@@ -1123,6 +1140,7 @@ func (app *App) BindWindow(win *mygo.Window) {
 				app.windowFocused.Store(true)
 				app.clearAutoUnreadOnFocusedActiveThread()
 				app.refreshUsageIfStaleOnFocus()
+				app.notifySidebarAgeTick()
 				syncNativeWindowChrome(win, app.currentTheme(), true)
 			}),
 			win.OnBlur(func() {
@@ -1135,7 +1153,9 @@ func (app *App) BindWindow(win *mygo.Window) {
 		}
 		win.SetTitle(app.msgs().AppTitle())
 		app.scheduleAllPendingToastTimers()
+		app.startSidebarAgeTicker()
 	} else {
+		app.stopSidebarAgeTicker()
 		app.windowFocused.Store(false)
 	}
 }
@@ -1179,6 +1199,7 @@ func (app *App) Close() {
 	app.cancelWhichKeyTimer()
 	app.cancelTimeoutTimer()
 	app.stopPairingTicker()
+	app.stopSidebarAgeTicker()
 	app.stopUsageAutoRefreshTicker()
 	app.stopPairCopyTimer()
 	app.stopAllToastTimers()
@@ -1905,6 +1926,96 @@ func (app *App) stopPairingTicker() {
 	cancel := app.pairTickCancel
 	app.pairTickCancel = nil
 	app.pairTickMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (app *App) now() time.Time {
+	if app != nil && app.nowFn != nil {
+		return app.nowFn()
+	}
+	return time.Now()
+}
+
+// SetNowFuncForTest overrides the wall clock used for sidebar relative age
+// formatting so tests can verify second/minute/hour/day transitions deterministically.
+func (app *App) SetNowFuncForTest(fn func() time.Time) {
+	if app == nil {
+		return
+	}
+	app.nowFn = fn
+}
+
+// NotifySidebarAgeTickForTest triggers a lightweight sidebar age signal refresh
+// in headless tests after advancing the test clock via SetNowFuncForTest.
+func (app *App) NotifySidebarAgeTickForTest() {
+	app.notifySidebarAgeTick()
+}
+
+func (app *App) hasSubMinuteReadIdleThread(now time.Time) bool {
+	if app == nil {
+		return false
+	}
+	for _, th := range app.flatThreads {
+		if th == nil || th.Archived {
+			continue
+		}
+		if app.threadTrailingKind(th) != client.SidebarTrailingCompletedAge {
+			continue
+		}
+		ts := th.effectiveCompletedAt()
+		if !ts.IsZero() && now.Sub(ts) < time.Minute {
+			return true
+		}
+	}
+	return false
+}
+
+func (app *App) startSidebarAgeTicker() {
+	if app == nil || app.headless || app.window() == nil {
+		return
+	}
+	app.sidebarAgeTickMu.Lock()
+	if app.sidebarAgeTickCancel != nil {
+		app.sidebarAgeTickMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(app.bgCtx)
+	app.sidebarAgeTickCancel = cancel
+	app.sidebarAgeTickMu.Unlock()
+
+	app.bgWG.Add(1)
+	go func() {
+		defer app.bgWG.Done()
+		ticker := time.NewTicker(1 * time.Second)
+		defer ticker.Stop()
+		ticks := 0
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				ticks++
+				tickNow := ticks
+				app.postUI(func() {
+					if app.hasSubMinuteReadIdleThread(app.now()) || tickNow%30 == 0 {
+						app.notifySidebarAgeTick()
+					}
+				})
+			}
+		}
+	}()
+}
+
+func (app *App) stopSidebarAgeTicker() {
+	if app == nil {
+		return
+	}
+	app.sidebarAgeTickMu.Lock()
+	cancel := app.sidebarAgeTickCancel
+	app.sidebarAgeTickCancel = nil
+	app.sidebarAgeTickMu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
@@ -4434,6 +4545,44 @@ func (app *App) registerActions() {
 
 	reg.Register(actionProjectOpenModal, "Open project modal", func(map[string]string) error {
 		app.openProjectModal(false)
+		return nil
+	})
+
+	reg.Register(actionProjectMoveUp, "Move active project up", func(args map[string]string) error {
+		if client.NormalizeSidebarGroupMode(app.sidebarView) != client.SidebarGroupProjects {
+			return nil
+		}
+		projID := ""
+		if args != nil {
+			projID = strings.TrimSpace(args["project_id"])
+		}
+		if projID == "" {
+			if idx := app.activeProjectIndex(); idx >= 0 && idx < len(app.projects) && app.projects[idx] != nil {
+				projID = app.projects[idx].ID
+			}
+		}
+		if projID != "" {
+			app.moveProjectByDelta(projID, -1)
+		}
+		return nil
+	})
+
+	reg.Register(actionProjectMoveDown, "Move active project down", func(args map[string]string) error {
+		if client.NormalizeSidebarGroupMode(app.sidebarView) != client.SidebarGroupProjects {
+			return nil
+		}
+		projID := ""
+		if args != nil {
+			projID = strings.TrimSpace(args["project_id"])
+		}
+		if projID == "" {
+			if idx := app.activeProjectIndex(); idx >= 0 && idx < len(app.projects) && app.projects[idx] != nil {
+				projID = app.projects[idx].ID
+			}
+		}
+		if projID != "" {
+			app.moveProjectByDelta(projID, 1)
+		}
 		return nil
 	})
 

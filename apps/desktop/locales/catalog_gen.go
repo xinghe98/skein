@@ -15937,3 +15937,131 @@ func ErrMethodNotFound() string { return In(i18n.Locale()).ErrMethodNotFound() }
 func (msgs Messages) ErrMethodNotFound() string {
 	return Catalog.Format(msgs.locale, "errMethodNotFound", nil)
 }
+
+// ProjectActionMoveUp says "Move Project Up"
+// in the language the app shows.
+func ProjectActionMoveUp() string { return In(i18n.Locale()).ProjectActionMoveUp() }
+
+// ProjectActionMoveUp says "Move Project Up"
+// in the language of msgs.
+func (msgs Messages) ProjectActionMoveUp() string {
+	return Catalog.Format(msgs.locale, "projectActionMoveUp", nil)
+}
+
+// ProjectActionMoveDown says "Move Project Down"
+// in the language the app shows.
+func ProjectActionMoveDown() string { return In(i18n.Locale()).ProjectActionMoveDown() }
+
+// ProjectActionMoveDown says "Move Project Down"
+// in the language of msgs.
+func (msgs Messages) ProjectActionMoveDown() string {
+	return Catalog.Format(msgs.locale, "projectActionMoveDown", nil)
+}
+
+// ProjectActionMoveTop says "Move to Top"
+// in the language the app shows.
+func ProjectActionMoveTop() string { return In(i18n.Locale()).ProjectActionMoveTop() }
+
+// ProjectActionMoveTop says "Move to Top"
+// in the language of msgs.
+func (msgs Messages) ProjectActionMoveTop() string {
+	return Catalog.Format(msgs.locale, "projectActionMoveTop", nil)
+}
+
+// ProjectDragReorderHint says "Drag to reorder project"
+// in the language the app shows.
+func ProjectDragReorderHint() string { return In(i18n.Locale()).ProjectDragReorderHint() }
+
+// ProjectDragReorderHint says "Drag to reorder project"
+// in the language of msgs.
+func (msgs Messages) ProjectDragReorderHint() string {
+	return Catalog.Format(msgs.locale, "projectDragReorderHint", nil)
+}
+
+// SidebarCompletedAgeJustNow says "now"
+// in the language the app shows.
+//
+// Compact relative age shown at the right edge of a read completed session
+// finished less than a second ago.
+func SidebarCompletedAgeJustNow() string { return In(i18n.Locale()).SidebarCompletedAgeJustNow() }
+
+// SidebarCompletedAgeJustNow says "now"
+// in the language of msgs.
+//
+// Compact relative age shown at the right edge of a read completed session
+// finished less than a second ago.
+func (msgs Messages) SidebarCompletedAgeJustNow() string {
+	return Catalog.Format(msgs.locale, "sidebarCompletedAgeJustNow", nil)
+}
+
+// SidebarCompletedAgeSeconds says "{count}s ago"
+// in the language the app shows.
+//
+// Compact relative age in seconds shown at the right edge of a read
+// completed session.
+func SidebarCompletedAgeSeconds(count int) string {
+	return In(i18n.Locale()).SidebarCompletedAgeSeconds(count)
+}
+
+// SidebarCompletedAgeSeconds says "{count}s ago"
+// in the language of msgs.
+//
+// Compact relative age in seconds shown at the right edge of a read
+// completed session.
+func (msgs Messages) SidebarCompletedAgeSeconds(count int) string {
+	return Catalog.Format(msgs.locale, "sidebarCompletedAgeSeconds", map[string]any{"count": count})
+}
+
+// SidebarCompletedAgeMinutes says "{count}m ago"
+// in the language the app shows.
+//
+// Compact relative age in minutes shown at the right edge of a read
+// completed session.
+func SidebarCompletedAgeMinutes(count int) string {
+	return In(i18n.Locale()).SidebarCompletedAgeMinutes(count)
+}
+
+// SidebarCompletedAgeMinutes says "{count}m ago"
+// in the language of msgs.
+//
+// Compact relative age in minutes shown at the right edge of a read
+// completed session.
+func (msgs Messages) SidebarCompletedAgeMinutes(count int) string {
+	return Catalog.Format(msgs.locale, "sidebarCompletedAgeMinutes", map[string]any{"count": count})
+}
+
+// SidebarCompletedAgeHours says "{count}h ago"
+// in the language the app shows.
+//
+// Compact relative age in hours shown at the right edge of a read completed
+// session.
+func SidebarCompletedAgeHours(count int) string {
+	return In(i18n.Locale()).SidebarCompletedAgeHours(count)
+}
+
+// SidebarCompletedAgeHours says "{count}h ago"
+// in the language of msgs.
+//
+// Compact relative age in hours shown at the right edge of a read completed
+// session.
+func (msgs Messages) SidebarCompletedAgeHours(count int) string {
+	return Catalog.Format(msgs.locale, "sidebarCompletedAgeHours", map[string]any{"count": count})
+}
+
+// SidebarCompletedAgeDays says "{count}d ago"
+// in the language the app shows.
+//
+// Compact relative age in days shown at the right edge of a read completed
+// session.
+func SidebarCompletedAgeDays(count int) string {
+	return In(i18n.Locale()).SidebarCompletedAgeDays(count)
+}
+
+// SidebarCompletedAgeDays says "{count}d ago"
+// in the language of msgs.
+//
+// Compact relative age in days shown at the right edge of a read completed
+// session.
+func (msgs Messages) SidebarCompletedAgeDays(count int) string {
+	return Catalog.Format(msgs.locale, "sidebarCompletedAgeDays", map[string]any{"count": count})
+}

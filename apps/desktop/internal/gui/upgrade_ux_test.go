@@ -454,10 +454,18 @@ sidebar_view = "attention"
 				workingHits++
 			}
 		}
+		hasApprovalBadge := false
+		for _, txt := range tt.Texts() {
+			if txt == "Approval" {
+				hasApprovalBadge = true
+				break
+			}
+		}
 		return workingHits >= 3 &&
 			!tt.HasText("◌ Working") &&
 			tt.HasText("2 need you") &&
-			tt.HasText("⚠ Approval") &&
+			hasApprovalBadge &&
+			!tt.HasText("⚠ Approval") &&
 			tt.HasText("✕ Error") &&
 			tt.HasText("feat/live-worker") &&
 			tt.HasText("fix/err-branch")

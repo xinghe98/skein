@@ -1833,6 +1833,53 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         }
     }
 
+    override suspend fun reorderProjects(
+        hostId: String,
+        projectIds: List<String>,
+    ): Result<List<Project>> = runCatching {
+        val normalizedHostId = hostId.trim().ifEmpty { "host-local" }
+        val cleanRequested = ArrayList<String>(projectIds.size)
+        val seenRequested = HashSet<String>(projectIds.size)
+        for (raw in projectIds) {
+            val id = raw.trim()
+            if (id.isNotEmpty() && seenRequested.add(id)) {
+                cleanRequested.add(id)
+            }
+        }
+        require(cleanRequested.isNotEmpty()) { "ERR_INVALID_PARAMS: project_ids is required" }
+
+        var orderedHostProjects: List<Project> = emptyList()
+        val now = currentIsoTimestamp()
+        _state.update { cur ->
+            val matching = cur.snapshot.projects.filter {
+                it.hostId.trim().ifEmpty { "host-local" } == normalizedHostId
+            }
+            val others = cur.snapshot.projects.filterNot {
+                it.hostId.trim().ifEmpty { "host-local" } == normalizedHostId
+            }
+            val byId = matching.associateBy { it.id }
+            val reordered = ArrayList<Project>(matching.size)
+            val placed = HashSet<String>(matching.size)
+            for (id in cleanRequested) {
+                val p = byId[id] ?: continue
+                if (placed.add(p.id)) {
+                    reordered.add(p)
+                }
+            }
+            for (p in matching) {
+                if (placed.add(p.id)) {
+                    reordered.add(p)
+                }
+            }
+            orderedHostProjects = reordered.mapIndexed { idx, p ->
+                p.copy(sortOrder = idx + 1, updatedAt = now)
+            }
+            val merged = SidebarGroupingFallback.sortProjectsForDisplay(others + orderedHostProjects)
+            cur.copy(snapshot = cur.snapshot.copy(projects = merged))
+        }
+        orderedHostProjects
+    }
+
     override suspend fun listBranches(hostId: String, projectId: String): Result<List<BranchRef>> = runCatching {
         _state.value.snapshot.branches[projectId].orEmpty()
     }

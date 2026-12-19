@@ -25,7 +25,7 @@ import (
 
 const (
 	defaultClientName         = "skein-client"
-	defaultClientVersion      = "0.1.18"
+	defaultClientVersion      = "0.1.19"
 	defaultWSSDialTimeout     = 4 * time.Second
 	defaultResumePingTimeout  = 2 * time.Second
 	defaultWSSCandidateStagger = 150 * time.Millisecond
@@ -2938,10 +2938,50 @@ func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, p
 				if payload.Project.WorkspaceKind == "" {
 					payload.Project.WorkspaceKind = existing.WorkspaceKind
 				}
+				if payload.Project.SortOrder <= 0 && existing.SortOrder > 0 {
+					payload.Project.SortOrder = existing.SortOrder
+				}
 			}
 			p.proj.projects[payload.Project.ID] = payload.Project
 			p.proj.projectHosts[payload.Project.ID] = trimmedHostID
 			updated = true
+		}
+		p.mu.Unlock()
+		if updated {
+			p.notifySubscribers()
+		}
+
+	case protocol.NotifyProjectsReordered:
+		var payload protocol.ProjectsReorderedPayload
+		if err := json.Unmarshal(params, &payload); err != nil {
+			return
+		}
+		trimmedHostID := strings.TrimSpace(hostID)
+		updated := false
+		p.mu.Lock()
+		if e, ok := p.hosts[hostID]; ok && e.conn == conn {
+			for i := range payload.Projects {
+				proj := payload.Projects[i]
+				if strings.TrimSpace(proj.ID) == "" {
+					continue
+				}
+				if trimmedHostID != "" {
+					proj.HostID = trimmedHostID
+				}
+				if existing, exists := p.proj.projects[proj.ID]; exists {
+					if proj.WorkspaceKind == "" {
+						proj.WorkspaceKind = existing.WorkspaceKind
+					}
+					if proj.IconHash == "" && existing.IconHash != "" {
+						proj.IconPNGBase64 = existing.IconPNGBase64
+						proj.IconHash = existing.IconHash
+						proj.IconSource = existing.IconSource
+					}
+				}
+				p.proj.projects[proj.ID] = proj
+				p.proj.projectHosts[proj.ID] = trimmedHostID
+				updated = true
+			}
 		}
 		p.mu.Unlock()
 		if updated {
@@ -3593,6 +3633,61 @@ func (p *Pool) RemoveProject(ctx context.Context, hostID, projectID string) erro
 	p.mu.Unlock()
 	p.notifySubscribers()
 	return nil
+}
+
+// ReorderProjects persists manual project ordering for hostID via project.reorder
+// and updates projected state with the authoritative ordered project records.
+func (p *Pool) ReorderProjects(ctx context.Context, hostID string, projectIDs []string) ([]protocol.Project, error) {
+	conn, err := p.activeConn(hostID)
+	if err != nil {
+		return nil, err
+	}
+	cleanIDs := make([]string, 0, len(projectIDs))
+	seen := make(map[string]struct{}, len(projectIDs))
+	for _, raw := range projectIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleanIDs = append(cleanIDs, id)
+	}
+	if len(cleanIDs) == 0 {
+		return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "project_ids is required", nil)
+	}
+
+	var raw json.RawMessage
+	if err := conn.Call(ctx, protocol.MethodProjectReorder, protocol.ProjectReorderParams{
+		ProjectIDs: cleanIDs,
+	}, &raw); err != nil {
+		return nil, err
+	}
+	list, err := decodeSliceOrWrapped[protocol.Project](raw, "projects")
+	if err != nil {
+		return nil, err
+	}
+
+	trimmedHostID := strings.TrimSpace(hostID)
+	for i := range list {
+		if trimmedHostID != "" {
+			list[i].HostID = trimmedHostID
+		}
+	}
+
+	p.mu.Lock()
+	for i := range list {
+		if strings.TrimSpace(list[i].ID) == "" {
+			continue
+		}
+		p.proj.projects[list[i].ID] = list[i]
+		p.proj.projectHosts[list[i].ID] = trimmedHostID
+	}
+	p.mu.Unlock()
+	p.notifySubscribers()
+	return list, nil
 }
 
 // BrowseProjectDirs lists direct subdirectories on hostID for selecting a folder or Git repository.

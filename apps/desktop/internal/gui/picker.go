@@ -860,6 +860,10 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescRemoteHosts()
 	case actionProjectOpenModal:
 		return m.ActionDescOpenProject()
+	case actionProjectMoveUp:
+		return m.ProjectActionMoveUp()
+	case actionProjectMoveDown:
+		return m.ProjectActionMoveDown()
 	case actionSettingsOpen:
 		return m.ActionDescSettingsOpen()
 	case actionSettingsClose:

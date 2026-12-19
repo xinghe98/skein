@@ -1165,6 +1165,10 @@ func (ps *projectionStore) upsertAuthoritativeSession(sess protocol.Session, for
 			sess.LastTurnHarness = existing.LastTurnHarness
 		}
 		sess.UsedHarnesses = MergeUsedHarnesses(sess.UsedHarnesses, existing.UsedHarnesses...)
+		if (sess.LastCompletedAt == nil || sess.LastCompletedAt.IsZero()) && existing.LastCompletedAt != nil && !existing.LastCompletedAt.IsZero() {
+			t := *existing.LastCompletedAt
+			sess.LastCompletedAt = &t
+		}
 	}
 
 	if hasNewerLiveStatus {
@@ -1176,6 +1180,11 @@ func (ps *projectionStore) upsertAuthoritativeSession(sess protocol.Session, for
 			}
 			if existing.LastTurnHarness != "" && ps.sessionLastTurnHarnessSeq[sess.ID] > authLastSeq {
 				sess.LastTurnHarness = existing.LastTurnHarness
+			}
+			if existing.LastCompletedAt != nil && !existing.LastCompletedAt.IsZero() &&
+				(sess.LastCompletedAt == nil || existing.LastCompletedAt.After(*sess.LastCompletedAt)) {
+				t := *existing.LastCompletedAt
+				sess.LastCompletedAt = &t
 			}
 			if existing.Ephemeral {
 				sess.Ephemeral = true
@@ -1617,6 +1626,11 @@ func (ps *projectionStore) applySessionHistoryEventsCore(
 				curSess.LastTurnHarness = prevSess.LastTurnHarness
 			}
 			curSess.UsedHarnesses = MergeUsedHarnesses(prevSess.UsedHarnesses, curSess.UsedHarnesses...)
+			if prevSess.LastCompletedAt != nil && !prevSess.LastCompletedAt.IsZero() &&
+				(curSess.LastCompletedAt == nil || prevSess.LastCompletedAt.After(*curSess.LastCompletedAt)) {
+				t := *prevSess.LastCompletedAt
+				curSess.LastCompletedAt = &t
+			}
 			if prevSess.LastSeq > curSess.LastSeq {
 				curSess.LastSeq = prevSess.LastSeq
 			}
@@ -2026,6 +2040,12 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 				}
 				if turnHarness != "" {
 					s.UsedHarnesses = MergeUsedHarnesses(s.UsedHarnesses, turnHarness)
+				}
+				if nextStatus != protocol.SessionError && !ev.Timestamp.IsZero() {
+					if s.LastCompletedAt == nil || ev.Timestamp.After(*s.LastCompletedAt) {
+						t := ev.Timestamp.UTC()
+						s.LastCompletedAt = &t
+					}
 				}
 				if !isHistorical {
 					s.Status = nextStatus
@@ -3095,12 +3115,7 @@ func (ps *projectionStore) sortedProjectsLocked() []protocol.Project {
 	for _, p := range ps.projects {
 		projects = append(projects, p)
 	}
-	sort.Slice(projects, func(i, j int) bool {
-		if projects[i].HostID != projects[j].HostID {
-			return projects[i].HostID < projects[j].HostID
-		}
-		return projects[i].ID < projects[j].ID
-	})
+	SortProjectsForDisplay(projects)
 	return projects
 }
 
@@ -3604,6 +3619,10 @@ func cloneSession(s protocol.Session) protocol.Session {
 		sc := *s.SourceContext
 		cp.SourceContext = &sc
 	}
+	if s.LastCompletedAt != nil {
+		t := *s.LastCompletedAt
+		cp.LastCompletedAt = &t
+	}
 	cp.UsedHarnesses = slices.Clone(s.UsedHarnesses)
 	return cp
 }
@@ -3705,6 +3724,12 @@ func mergeSessionUpdate(existing, incoming protocol.Session) protocol.Session {
 	}
 	if !incoming.UpdatedAt.IsZero() {
 		merged.UpdatedAt = incoming.UpdatedAt
+	}
+	if incoming.LastCompletedAt != nil && !incoming.LastCompletedAt.IsZero() {
+		if merged.LastCompletedAt == nil || !incoming.LastCompletedAt.Before(*merged.LastCompletedAt) {
+			t := *incoming.LastCompletedAt
+			merged.LastCompletedAt = &t
+		}
 	}
 	return merged
 }

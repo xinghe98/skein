@@ -3378,5 +3378,41 @@
       "harness": { "type": "String" }
     }
   },
-  "errMethodNotFound": "The connected host is running an older skeind version that does not support this feature. Please update and restart skeind on the host."
+  "errMethodNotFound": "The connected host is running an older skeind version that does not support this feature. Please update and restart skeind on the host.",
+  "projectActionMoveUp": "Move Project Up",
+  "projectActionMoveDown": "Move Project Down",
+  "projectActionMoveTop": "Move to Top",
+  "projectDragReorderHint": "Drag to reorder project",
+  "sidebarCompletedAgeJustNow": "now",
+  "@sidebarCompletedAgeJustNow": {
+    "description": "Compact relative age shown at the right edge of a read completed session finished less than a second ago."
+  },
+  "sidebarCompletedAgeSeconds": "{count}s ago",
+  "@sidebarCompletedAgeSeconds": {
+    "description": "Compact relative age in seconds shown at the right edge of a read completed session.",
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "sidebarCompletedAgeMinutes": "{count}m ago",
+  "@sidebarCompletedAgeMinutes": {
+    "description": "Compact relative age in minutes shown at the right edge of a read completed session.",
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "sidebarCompletedAgeHours": "{count}h ago",
+  "@sidebarCompletedAgeHours": {
+    "description": "Compact relative age in hours shown at the right edge of a read completed session.",
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "sidebarCompletedAgeDays": "{count}d ago",
+  "@sidebarCompletedAgeDays": {
+    "description": "Compact relative age in days shown at the right edge of a read completed session.",
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  }
 }

@@ -419,6 +419,41 @@ func (m *mockDaemonServer) dispatch(
 		m.mu.Unlock()
 		return map[string]any{"ok": true}, nil, false
 
+	case protocol.MethodProjectReorder:
+		var p protocol.ProjectReorderParams
+		_ = json.Unmarshal(params, &p)
+		if len(p.ProjectIDs) == 0 {
+			return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "project_ids is required", nil), false
+		}
+		m.mu.Lock()
+		seen := make(map[string]struct{}, len(p.ProjectIDs))
+		ordered := make([]protocol.Project, 0, len(m.projects))
+		for _, id := range p.ProjectIDs {
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			if proj, ok := m.projects[id]; ok {
+				seen[id] = struct{}{}
+				proj.SortOrder = len(ordered) + 1
+				m.projects[id] = proj
+				ordered = append(ordered, proj)
+			}
+		}
+		var rest []protocol.Project
+		for id, proj := range m.projects {
+			if _, ok := seen[id]; !ok {
+				rest = append(rest, proj)
+			}
+		}
+		client.SortProjectsForDisplay(rest)
+		for _, proj := range rest {
+			proj.SortOrder = len(ordered) + 1
+			m.projects[proj.ID] = proj
+			ordered = append(ordered, proj)
+		}
+		m.mu.Unlock()
+		return ordered, nil, false
+
 	case protocol.MethodWorktreeList:
 		var p struct {
 			ProjectID string `json:"project_id"`

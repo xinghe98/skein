@@ -68,6 +68,7 @@ type Project struct {
 	IconPNGBase64 string        `json:"icon_png_base64,omitempty"`
 	IconHash      string        `json:"icon_hash,omitempty"`
 	IconSource    string        `json:"icon_source,omitempty"`
+	SortOrder     int           `json:"sort_order,omitempty"`
 	CreatedAt     time.Time     `json:"created_at"`
 	UpdatedAt     time.Time     `json:"updated_at"`
 }
@@ -181,6 +182,7 @@ type Session struct {
 	Deletions       int                   `json:"deletions"`
 	CreatedAt       time.Time             `json:"created_at"`
 	UpdatedAt       time.Time             `json:"updated_at"`
+	LastCompletedAt *time.Time            `json:"last_completed_at,omitempty"`
 }
 
 // SessionDigest is a compact state snapshot used for sidebar badges, fast reconnect,
@@ -202,6 +204,7 @@ type SessionDigest struct {
 	OverlapCount    int              `json:"overlap_count,omitempty"`
 	UnreadPeerCount int              `json:"unread_peer_count,omitempty"`
 	UpdatedAt       time.Time        `json:"updated_at"`
+	LastCompletedAt *time.Time       `json:"last_completed_at,omitempty"`
 }
 
 // ContextAttachment kind constants.

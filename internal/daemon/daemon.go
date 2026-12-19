@@ -186,7 +186,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	version := strings.TrimSpace(cfg.DaemonVersion)
 	if version == "" {
-		version = "0.1.18-wave2"
+		version = "0.1.19-wave2"
 	}
 
 	localToken := strings.TrimSpace(cfg.LocalToken)
@@ -1373,6 +1373,32 @@ func (s *Server) broadcastProjectUpdated(proj protocol.Project) {
 	notif, err := protocol.NewNotification(
 		protocol.NotifyProjectUpdated,
 		protocol.ProjectUpdatedPayload{Project: proj},
+	)
+	if err != nil {
+		return
+	}
+	raw, err := json.Marshal(notif)
+	if err != nil {
+		return
+	}
+	s.broadcastNotification(raw)
+}
+
+func (s *Server) broadcastProjectsReordered(projects []protocol.Project) {
+	select {
+	case <-s.shutdownCh:
+		return
+	default:
+	}
+	if projects == nil {
+		projects = []protocol.Project{}
+	}
+	notif, err := protocol.NewNotification(
+		protocol.NotifyProjectsReordered,
+		protocol.ProjectsReorderedPayload{
+			HostID:   s.hostID,
+			Projects: projects,
+		},
 	)
 	if err != nil {
 		return

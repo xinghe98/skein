@@ -124,6 +124,7 @@ class Bridge internal constructor(
         val rootPath: String,
         val defaultBranch: String = "main",
         val workspaceKind: String = "git",
+        val sortOrder: Int = 0,
         val updatedAt: String = Instant.now().toString(),
     )
 
@@ -157,6 +158,7 @@ class Bridge internal constructor(
         val ephemeral: Boolean = false,
         val lastTurnHarness: String = "",
         val usedHarnesses: List<String> = emptyList(),
+        val lastCompletedAt: String? = null,
         val createdAt: String = Instant.now().toString(),
         val updatedAt: String = Instant.now().toString(),
     )
@@ -509,9 +511,9 @@ class Bridge internal constructor(
     @Throws(Exception::class)
     fun listProjectsJSON(hostID: String): String =
         buildJsonArray {
-            projects.values
-                .filter { hostID.isBlank() || it.hostId == hostID }
-                .forEach { add(projectToJson(it)) }
+            sortedStubProjects(
+                projects.values.filter { hostID.isBlank() || it.hostId == hostID },
+            ).forEach { add(projectToJson(it)) }
         }.toString()
 
     @Throws(Exception::class)
@@ -662,6 +664,54 @@ class Bridge internal constructor(
         requireConnectedHost(hostID)
         projects.remove(projectID)
         notifySnapshotUpdated(true)
+    }
+
+    @Throws(Exception::class)
+    fun reorderProjectsJSON(hostID: String, projectIDsJSON: String): String {
+        requireConnectedHost(hostID)
+        val trimmed = projectIDsJSON.trim()
+        require(trimmed.isNotEmpty()) { "ERR_INVALID_PARAMS: project_ids is required" }
+        val rawIds = if (trimmed.startsWith("[")) {
+            json.parseToJsonElement(trimmed).jsonArray
+        } else {
+            json.parseToJsonElement(trimmed).jsonObject["project_ids"]?.jsonArray
+                ?: throw IllegalArgumentException("ERR_INVALID_PARAMS: project_ids array is required")
+        }
+        val requestedIds = ArrayList<String>(rawIds.size)
+        val seenReq = HashSet<String>(rawIds.size)
+        for (elem in rawIds) {
+            val id = elem.jsonPrimitive.contentOrNull?.trim().orEmpty()
+            if (id.isNotEmpty() && seenReq.add(id)) {
+                requestedIds.add(id)
+            }
+        }
+        require(requestedIds.isNotEmpty()) { "ERR_INVALID_PARAMS: project_ids must not be empty" }
+
+        val hostProjects = sortedStubProjects(projects.values.filter { it.hostId == hostID })
+        val byId = hostProjects.associateBy { it.id }
+        val ordered = ArrayList<StubProject>(hostProjects.size)
+        val placed = HashSet<String>(hostProjects.size)
+        for (id in requestedIds) {
+            val proj = byId[id] ?: continue
+            if (placed.add(proj.id)) {
+                ordered.add(proj)
+            }
+        }
+        for (proj in hostProjects) {
+            if (placed.add(proj.id)) {
+                ordered.add(proj)
+            }
+        }
+        val now = Instant.now().toString()
+        val updated = ordered.mapIndexed { idx, proj ->
+            val next = proj.copy(sortOrder = idx + 1, updatedAt = now)
+            projects[next.id] = next
+            next
+        }
+        notifySnapshotUpdated(true)
+        return buildJsonArray {
+            updated.forEach { add(projectToJson(it)) }
+        }.toString()
     }
 
     @Throws(Exception::class)
@@ -855,6 +905,7 @@ class Bridge internal constructor(
         val ephemeral = obj["ephemeral"]?.jsonPrimitive?.booleanOrNull ?: false
         val lastTurnHarness = obj["last_turn_harness"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val usedHarnesses = obj["used_harnesses"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }.orEmpty()
+        val lastCompletedAt = obj["last_completed_at"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
         val seq = idCounter.getAndIncrement()
         val resolvedWtId = when {
             worktreeId.isNotBlank() -> worktreeId
@@ -889,6 +940,7 @@ class Bridge internal constructor(
             ephemeral = ephemeral,
             lastTurnHarness = lastTurnHarness,
             usedHarnesses = usedHarnesses,
+            lastCompletedAt = lastCompletedAt,
         )
         sessions[sess.id] = sess
         notifySnapshotUpdated(true)
@@ -1256,7 +1308,7 @@ class Bridge internal constructor(
             put(
                 "projects",
                 buildJsonArray {
-                    projects.values.forEach { add(projectToJson(it)) }
+                    sortedStubProjects(projects.values).forEach { add(projectToJson(it)) }
                 },
             )
             put(
@@ -2414,6 +2466,19 @@ class Bridge internal constructor(
         return host
     }
 
+    private fun sortedStubProjects(list: Iterable<StubProject>): List<StubProject> =
+        list.sortedWith(
+            Comparator { a, b ->
+                val hostCmp = a.hostId.compareTo(b.hostId)
+                if (hostCmp != 0) return@Comparator hostCmp
+                val aManual = a.sortOrder > 0
+                val bManual = b.sortOrder > 0
+                if (aManual != bManual) return@Comparator if (aManual) -1 else 1
+                if (aManual && a.sortOrder != b.sortOrder) return@Comparator a.sortOrder.compareTo(b.sortOrder)
+                a.id.compareTo(b.id)
+            },
+        )
+
     private fun projectToJson(entry: StubProject): JsonObject =
         buildJsonObject {
             put("id", JsonPrimitive(entry.id))
@@ -2422,6 +2487,9 @@ class Bridge internal constructor(
             put("root_path", JsonPrimitive(entry.rootPath))
             put("default_branch", JsonPrimitive(entry.defaultBranch))
             put("workspace_kind", JsonPrimitive(entry.workspaceKind))
+            if (entry.sortOrder > 0) {
+                put("sort_order", JsonPrimitive(entry.sortOrder))
+            }
             put("created_at", JsonPrimitive(entry.updatedAt))
             put("updated_at", JsonPrimitive(entry.updatedAt))
         }
@@ -2477,6 +2545,9 @@ class Bridge internal constructor(
                         entry.usedHarnesses.forEach { add(JsonPrimitive(it)) }
                     },
                 )
+            }
+            if (!entry.lastCompletedAt.isNullOrBlank()) {
+                put("last_completed_at", JsonPrimitive(entry.lastCompletedAt))
             }
             put("created_at", JsonPrimitive(entry.createdAt))
             put("updated_at", JsonPrimitive(entry.updatedAt))

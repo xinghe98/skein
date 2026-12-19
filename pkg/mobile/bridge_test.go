@@ -2098,6 +2098,21 @@ func TestMobileBridgeExpandedFacadeAndPureRules(t *testing.T) {
 				removedProjID = p.ProjectID
 				mu.Unlock()
 				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			case protocol.MethodProjectReorder:
+				var p protocol.ProjectReorderParams
+				_ = json.Unmarshal(req.Params, &p)
+				ordered := make([]protocol.Project, 0, len(p.ProjectIDs))
+				for idx, id := range p.ProjectIDs {
+					ordered = append(ordered, protocol.Project{
+						ID:            id,
+						HostID:        "host-exp",
+						Name:          id,
+						RootPath:      "/srv/" + id,
+						DefaultBranch: "main",
+						SortOrder:     idx + 1,
+					})
+				}
+				resp, _ = protocol.NewResponse(*req.ID, ordered)
 			case protocol.MethodProjectBrowseDirs:
 				resp, _ = protocol.NewResponse(*req.ID, protocol.BrowseProjectDirsResult{
 					Path:       "/srv",
@@ -2429,6 +2444,16 @@ func TestMobileBridgeExpandedFacadeAndPureRules(t *testing.T) {
 	}
 	if !strings.Contains(browseRes, `"path":"/srv"`) || !strings.Contains(browseRes, `"name":"skein"`) {
 		t.Fatalf("unexpected BrowseProjectDirsJSON response: %s", browseRes)
+	}
+
+	// 3c. ReorderProjectsJSON (both JSON array and object forms)
+	reorderedArr, err := bridge.ReorderProjectsJSON("host-exp", `["proj-b","proj-exp"]`)
+	if err != nil || !strings.Contains(reorderedArr, `"id":"proj-b"`) || !strings.Contains(reorderedArr, `"sort_order":1`) {
+		t.Fatalf("ReorderProjectsJSON(array): out=%s err=%v", reorderedArr, err)
+	}
+	reorderedObj, err := bridge.ReorderProjectsJSON("host-exp", `{"project_ids":["proj-exp","proj-b"]}`)
+	if err != nil || !strings.Contains(reorderedObj, `"id":"proj-exp"`) || !strings.Contains(reorderedObj, `"sort_order":1`) {
+		t.Fatalf("ReorderProjectsJSON(object): out=%s err=%v", reorderedObj, err)
 	}
 
 	// 4. ListBranchesJSON, ListWorktreeFilesJSON, ApplyHunk, RevertHunk
@@ -4482,6 +4507,7 @@ func TestMobileBridgeUTF8CaseFoldingAndPanicRecoveryBoundaries(t *testing.T) {
 	}{
 		{"SnapshotJSON", func() (string, error) { return nilBridge.SnapshotJSON() }},
 		{"GroupedSessionsJSON", func() (string, error) { return nilBridge.GroupedSessionsJSON("projects", "updated", "") }},
+		{"ReorderProjectsJSON", func() (string, error) { return nilBridge.ReorderProjectsJSON("host-1", `["proj-1"]`) }},
 		{"BuildInterleavedTimelineJSON", func() (string, error) { return nilBridge.BuildInterleavedTimelineJSON("sess-1") }},
 		{"ComputeLiveActivityStateJSON", func() (string, error) { return nilBridge.ComputeLiveActivityStateJSON() }},
 	}

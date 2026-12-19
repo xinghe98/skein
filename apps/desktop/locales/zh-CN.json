@@ -1450,5 +1450,14 @@
   "errHarnessUpgradeBusySessions": "引擎 {harness} 当前有 {count} 个活跃会话，确认后可继续强制升级。",
   "errHarnessUpgradeUnsupported": "当前主机暂不支持自动升级引擎 {harness}。",
   "errHarnessUpgradeFailed": "升级引擎 {harness} 失败，请展开升级日志查看详情。",
-  "errMethodNotFound": "当前主机运行的 skeind 版本较旧，暂不支持此功能，请先升级并重启主机端的 skeind。"
+  "errMethodNotFound": "当前主机运行的 skeind 版本较旧，暂不支持此功能，请先升级并重启主机端的 skeind。",
+  "projectActionMoveUp": "上移项目",
+  "projectActionMoveDown": "下移项目",
+  "projectActionMoveTop": "移到顶部",
+  "projectDragReorderHint": "拖动排序项目",
+  "sidebarCompletedAgeJustNow": "刚刚",
+  "sidebarCompletedAgeSeconds": "{count}s前",
+  "sidebarCompletedAgeMinutes": "{count}m前",
+  "sidebarCompletedAgeHours": "{count}h前",
+  "sidebarCompletedAgeDays": "{count}d前"
 }

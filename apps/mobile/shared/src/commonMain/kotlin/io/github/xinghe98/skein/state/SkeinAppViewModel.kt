@@ -633,6 +633,11 @@ data class ProjectDirBrowserState(
     val isUnsupported: Boolean = false,
 )
 
+data class SessionsScrollPosition(
+    val firstVisibleItemIndex: Int = 0,
+    val firstVisibleItemScrollOffset: Int = 0,
+)
+
 data class SkeinUiState(
     val currentTab: MainTab = MainTab.SESSIONS,
     val detailRoute: DetailRoute? = null,
@@ -660,6 +665,7 @@ data class SkeinUiState(
     val selectedHostFilterId: String = "",
     val collapsedGroupKeys: Set<String> = emptySet(),
     val groupedSessions: List<SidebarGroup> = emptyList(),
+    val sessionsScrollPosition: SessionsScrollPosition = SessionsScrollPosition(),
     val sidebarView: SidebarViewMode = SidebarViewMode.fromGroupMode(groupMode),
     val insetCards: Boolean = true,
     val diffOrder: DiffOrderMode = DiffOrderMode.SMART,
@@ -1973,8 +1979,32 @@ class SkeinAppViewModel(
         }
     }
 
+    fun saveSessionsScrollPosition(position: SessionsScrollPosition) {
+        val normalized = SessionsScrollPosition(
+            firstVisibleItemIndex = position.firstVisibleItemIndex.coerceAtLeast(0),
+            firstVisibleItemScrollOffset = position.firstVisibleItemScrollOffset.coerceAtLeast(0),
+        )
+        if (_uiState.value.sessionsScrollPosition == normalized) return
+        _uiState.update { cur ->
+            if (cur.sessionsScrollPosition == normalized) {
+                cur
+            } else {
+                cur.copy(sessionsScrollPosition = normalized)
+            }
+        }
+    }
+
     fun setSessionFilter(filter: SessionFilter) {
-        _uiState.update { it.copy(sessionFilter = filter) }
+        _uiState.update { cur ->
+            if (cur.sessionFilter == filter) {
+                cur
+            } else {
+                cur.copy(
+                    sessionFilter = filter,
+                    sessionsScrollPosition = SessionsScrollPosition(),
+                )
+            }
+        }
     }
 
     fun setTheme(theme: SkeinThemeId) {
@@ -2017,6 +2047,7 @@ class SkeinAppViewModel(
                 usageSummary = null,
                 usageHostFilter = "",
                 selectedHostFilterId = "",
+                sessionsScrollPosition = SessionsScrollPosition(),
                 preselectedProjectHostId = "",
                 usageLoading = false,
                 usageError = null,
@@ -3380,10 +3411,12 @@ class SkeinAppViewModel(
         preferences.setSessionGroupMode(normalized)
         _uiState.update { cur ->
             val recomputed = computeGroupedSessions(normalized, cur.sortOrder, "", cur)
+            val modeChanged = cur.groupMode != normalized
             cur.copy(
                 groupMode = normalized,
                 sidebarView = SidebarViewMode.fromGroupMode(normalized),
                 groupedSessions = recomputed,
+                sessionsScrollPosition = if (modeChanged) SessionsScrollPosition() else cur.sessionsScrollPosition,
             )
         }
     }
@@ -3399,7 +3432,10 @@ class SkeinAppViewModel(
             if (cur.selectedHostFilterId == norm) {
                 cur
             } else {
-                cur.copy(selectedHostFilterId = norm)
+                cur.copy(
+                    selectedHostFilterId = norm,
+                    sessionsScrollPosition = SessionsScrollPosition(),
+                )
             }
         }
     }
@@ -4153,6 +4189,112 @@ class SkeinAppViewModel(
             client.removeProject(hostId, projectId).onFailure { err ->
                 showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
             }
+        }
+    }
+
+    fun reorderProjects(hostId: String, orderedProjectIds: List<String>) {
+        val cleanIds = ArrayList<String>(orderedProjectIds.size)
+        val seen = HashSet<String>(orderedProjectIds.size)
+        for (raw in orderedProjectIds) {
+            val id = raw.trim()
+            if (id.isNotEmpty() && seen.add(id)) {
+                cleanIds.add(id)
+            }
+        }
+        if (cleanIds.size < 2) return
+        val client = activeClient ?: return
+        val curState = _uiState.value
+        val targetHostId = hostId.trim().ifEmpty { curState.resolveHostId("") }
+        val normalizedHostId = targetHostId.ifEmpty { "host-local" }
+        val previousProjects = curState.projects
+        val previousGrouped = curState.groupedSessions
+
+        fun normalizeProjectHost(raw: String): String = raw.trim().ifEmpty { "host-local" }
+
+        fun applyOptimisticOrder(projects: List<Project>): List<Project> {
+            val hostProjects = projects.filter { normalizeProjectHost(it.hostId) == normalizedHostId }
+            if (hostProjects.size < 2) return projects
+            val otherProjects = projects.filterNot { normalizeProjectHost(it.hostId) == normalizedHostId }
+            val byId = hostProjects.associateBy { it.id }
+            val reordered = ArrayList<Project>(hostProjects.size)
+            val placed = HashSet<String>(hostProjects.size)
+            for (id in cleanIds) {
+                val p = byId[id] ?: continue
+                if (placed.add(p.id)) {
+                    reordered.add(p)
+                }
+            }
+            for (p in hostProjects) {
+                if (placed.add(p.id)) {
+                    reordered.add(p)
+                }
+            }
+            val numbered = reordered.mapIndexed { idx, p -> p.copy(sortOrder = idx + 1) }
+            return SidebarGroupingFallback.sortProjectsForDisplay(otherProjects + numbered)
+        }
+
+        val optimisticProjects = applyOptimisticOrder(previousProjects)
+        if (optimisticProjects == previousProjects) return
+
+        _uiState.update { cur ->
+            val nextProjects = applyOptimisticOrder(cur.projects)
+            val updatedState = cur.copy(projects = nextProjects)
+            updatedState.copy(
+                groupedSessions = SidebarGroupingFallback.sanitizeGroups(
+                    SidebarGroupingFallback.groupSessions(
+                        snap = updatedState.toGroupingSnapshot(),
+                        mode = updatedState.groupMode,
+                        sortOrder = updatedState.sortOrder,
+                        query = "",
+                    ),
+                ),
+            )
+        }
+
+        vmScope.launch {
+            client.reorderProjects(targetHostId, cleanIds)
+                .onSuccess { authoritative ->
+                    if (activeClient !== client) return@onSuccess
+                    _uiState.update { cur ->
+                        val nextProjects = if (authoritative.isNotEmpty()) {
+                            val others = cur.projects.filterNot {
+                                normalizeProjectHost(it.hostId) == normalizedHostId
+                            }
+                            SidebarGroupingFallback.sortProjectsForDisplay(others + authoritative)
+                        } else {
+                            cur.projects
+                        }
+                        val updatedState = cur.copy(projects = nextProjects)
+                        updatedState.copy(
+                            groupedSessions = SidebarGroupingFallback.sanitizeGroups(
+                                SidebarGroupingFallback.groupSessions(
+                                    snap = updatedState.toGroupingSnapshot(),
+                                    mode = updatedState.groupMode,
+                                    sortOrder = updatedState.sortOrder,
+                                    query = "",
+                                ),
+                            ),
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    if (activeClient !== client) return@onFailure
+                    updateStateWithToast(
+                        title = SkeinErrorLocalizer.fromThrowable(err),
+                        tone = SkeinToastTone.DANGER,
+                    ) { cur ->
+                        val rolledBackState = cur.copy(projects = previousProjects)
+                        val recomputed = SidebarGroupingFallback.sanitizeGroups(
+                            SidebarGroupingFallback.groupSessions(
+                                snap = rolledBackState.toGroupingSnapshot(),
+                                mode = rolledBackState.groupMode,
+                                sortOrder = rolledBackState.sortOrder,
+                                query = "",
+                            ),
+                        ).ifEmpty { previousGrouped }
+                        rolledBackState.copy(groupedSessions = recomputed)
+                    }
+                }
         }
     }
 

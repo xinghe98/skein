@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -2706,6 +2707,7 @@ type threadRowContentKey struct {
 	muted              bool
 	pinned             bool
 	age                string
+	completedAge       string
 	additions          int
 	deletions          int
 	harness            protocol.HarnessKind
@@ -2818,6 +2820,7 @@ func (app *App) renderThreadRowByID(
 		ui.DynamicOn(func() threadRowContentKey {
 			app.sidebarRev.Get()
 			app.shellRev.Get()
+			app.sidebarAgeTickRev.Get()
 			activeID := ensureString(&app.activeThreadIDSig).Get()
 			themeRev := app.themeRev.Get()
 			app.settingsRev.Get()
@@ -2853,6 +2856,20 @@ func (app *App) renderThreadRowByID(
 				_, parentLabel, _ = app.resolveParentThread(th)
 			}
 			subRollup := app.parentSubagentRollup(th)
+			trailingKind := client.ResolveSessionTrailingKind(
+				th.Status,
+				app.isThreadRunning(th),
+				th.PendingApproval != nil,
+				isQuestionApproval(th.PendingApproval),
+				subRollup.WaitingApproval,
+				subRollup.Count,
+				th.Unread,
+				th.Archived,
+			)
+			completedAge := ""
+			if trailingKind == client.SidebarTrailingCompletedAge {
+				completedAge = app.formatSidebarCompletedAge(th, app.now())
+			}
 			return threadRowContentKey{
 				exists:                true,
 				title:                 th.Title,
@@ -2874,6 +2891,7 @@ func (app *App) renderThreadRowByID(
 				muted:              th.Muted,
 				pinned:             th.Pinned,
 				age:                th.Age,
+				completedAge:       completedAge,
 				additions:          th.Additions,
 				deletions:          th.Deletions,
 				harness:            th.Harness,
@@ -3056,10 +3074,10 @@ func (app *App) renderThreadRowByID(
 									Tooltip(m.SidebarBadgeMuted()).
 									Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 							}
-							app.renderThreadLine1Status(spec, th, k.animate, k.reduceMotion)
+							app.renderThreadLine1Status(spec, th, k.completedAge, k.animate, k.reduceMotion)
 						})
 					} else {
-						// Line 1: 2-char tinted project badge + Project Name + right-aligned Status / ○✓
+						// Line 1: 2-char tinted project badge + Project Name + right-aligned Status / ○✓ / ○? / completed age
 						ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Align(s.Center)).Children(func() {
 							projName := strings.TrimSpace(th.ProjectName)
 							if projName != "" {
@@ -3088,7 +3106,7 @@ func (app *App) renderThreadRowByID(
 									)
 							}
 
-							app.renderThreadLine1Status(spec, th, k.animate, k.reduceMotion)
+							app.renderThreadLine1Status(spec, th, k.completedAge, k.animate, k.reduceMotion)
 						})
 
 						// Line 2: [leading harness / mascot+harness overlap] [1-9 shortcut badge] Thread Title + Pin/Mute
@@ -3231,9 +3249,19 @@ func (app *App) renderThreadRowByID(
 	})
 }
 
-func (app *App) renderThreadLine1Status(spec ThemeSpec, th *threadItem, animate, reduceMotion bool) {
+func (app *App) renderThreadLine1Status(spec ThemeSpec, th *threadItem, completedAge string, animate, reduceMotion bool) {
 	m := app.msgs()
 	rollup := app.parentSubagentRollup(th)
+	trailingKind := client.ResolveSessionTrailingKind(
+		th.Status,
+		app.isThreadRunning(th),
+		th.PendingApproval != nil,
+		isQuestionApproval(th.PendingApproval),
+		rollup.WaitingApproval,
+		rollup.Count,
+		th.Unread,
+		th.Archived,
+	)
 
 	// Status labels are glyph + colored text only (no tinted pill background).
 	statusText := func(text, tip string, col s.Color) {
@@ -3244,51 +3272,62 @@ func (app *App) renderThreadLine1Status(spec ThemeSpec, th *threadItem, animate,
 		}
 	}
 
-	switch {
-	case th.PendingApproval != nil || th.Status == protocol.SessionWaitingApproval:
+	renderApprovalCircle := func(col s.Color, label, tip string) {
+		ui.Box().Key("thread-approval-circle-"+th.ID).
+			Role(ui.RoleStatus).
+			Label(label).
+			Tooltip(tip).
+			Style(s.Width(15), s.Height(15), s.NoShrink(true)).
+			Draw(func(p *ui.Painter, r ui.Rect) {
+				drawSidebarApprovalQuestionCircle(p, r, col)
+			})
+	}
+
+	switch trailingKind {
+	case client.SidebarTrailingApprovalQuestion, client.SidebarTrailingApproval:
 		tip := m.SidebarBadgeApproval()
-		if th.PendingApproval != nil {
-			cmd := strings.TrimSpace(th.PendingApproval.Command)
-			if cmd == "" {
-				cmd = strings.TrimSpace(th.PendingApproval.FilePath)
-			}
-			if cmd == "" && isQuestionApproval(th.PendingApproval) {
-				if len(th.PendingApproval.Questions) > 0 {
-					cmd = strings.TrimSpace(th.PendingApproval.Questions[0].Question)
-				}
+		if th.PendingApproval != nil || th.Status == protocol.SessionWaitingApproval {
+			if th.PendingApproval != nil {
+				cmd := strings.TrimSpace(th.PendingApproval.Command)
 				if cmd == "" {
-					cmd = strings.TrimSpace(th.PendingApproval.Title)
+					cmd = strings.TrimSpace(th.PendingApproval.FilePath)
 				}
-			}
-			if cmd == "" {
-				cmd = approvalRequestSummary(th.PendingApproval)
-			}
-			if cmd != "" {
-				tip = m.SidebarSubtitleApproval(cmd)
-			}
-		}
-		if isQuestionApproval(th.PendingApproval) {
-			statusText("? "+m.ApprovalBoundaryQuestion(), tip, spec.Tokens.StatusPlan)
-		} else {
-			statusText("⚠ "+m.SidebarBadgeApproval(), tip, spec.Tokens.StatusApproval)
-		}
-	case rollup.WaitingApproval:
-		tip := m.SidebarBadgeApproval()
-		if subs := app.activeSubagentsForThread(th); len(subs) > 0 {
-			if len(subs) == 1 {
-				tip = m.SubagentTrayApprovalSingle(subs[0].Title)
-			} else {
-				waiting := 0
-				for _, it := range subs {
-					if it.WaitingApproval {
-						waiting++
+				if cmd == "" && isQuestionApproval(th.PendingApproval) {
+					if len(th.PendingApproval.Questions) > 0 {
+						cmd = strings.TrimSpace(th.PendingApproval.Questions[0].Question)
+					}
+					if cmd == "" {
+						cmd = strings.TrimSpace(th.PendingApproval.Title)
 					}
 				}
-				tip = m.SubagentTrayApprovalMany(len(subs), max(1, waiting))
+				if cmd == "" {
+					cmd = approvalRequestSummary(th.PendingApproval)
+				}
+				if cmd != "" {
+					tip = m.SidebarSubtitleApproval(cmd)
+				}
+			}
+		} else if rollup.WaitingApproval {
+			if subs := app.activeSubagentsForThread(th); len(subs) > 0 {
+				if len(subs) == 1 {
+					tip = m.SubagentTrayApprovalSingle(subs[0].Title)
+				} else {
+					waiting := 0
+					for _, it := range subs {
+						if it.WaitingApproval {
+							waiting++
+						}
+					}
+					tip = m.SubagentTrayApprovalMany(len(subs), max(1, waiting))
+				}
 			}
 		}
-		statusText("⚠ "+m.SidebarBadgeApproval(), tip, spec.Tokens.StatusApproval)
-	case th.Status == protocol.SessionError:
+		if trailingKind == client.SidebarTrailingApprovalQuestion {
+			renderApprovalCircle(spec.Tokens.StatusPlan, m.ApprovalBoundaryQuestion(), tip)
+		} else {
+			renderApprovalCircle(spec.Tokens.StatusApproval, m.SidebarBadgeApproval(), tip)
+		}
+	case client.SidebarTrailingError:
 		tip := m.SidebarBadgeError()
 		if th.LastError != nil {
 			rpcCopy := th.LastError.Error
@@ -3297,7 +3336,7 @@ func (app *App) renderThreadLine1Status(spec ThemeSpec, th *threadItem, animate,
 			}
 		}
 		statusText("✕ "+m.SidebarBadgeError(), tip, spec.Tokens.StatusFailed)
-	case app.isThreadRunning(th):
+	case client.SidebarTrailingWorking:
 		workingCol := spec.Tokens.StatusWorking
 		thID := th.ID
 		ui.Row().Key("sidebar-working-badge-"+thID).
@@ -3328,7 +3367,7 @@ func (app *App) renderThreadLine1Status(spec ThemeSpec, th *threadItem, animate,
 						s.TextColor(workingCol),
 					)
 			})
-	case rollup.Count > 0:
+	case client.SidebarTrailingSubagentWorking:
 		workingCol := spec.Tokens.StatusWorking
 		if workingCol.A == 0 && spec.UI != nil {
 			workingCol = spec.UI.Accent
@@ -3372,9 +3411,9 @@ func (app *App) renderThreadLine1Status(spec ThemeSpec, th *threadItem, animate,
 						s.TextColor(workingCol),
 					)
 			})
-	case th.Status == protocol.SessionStopped:
+	case client.SidebarTrailingSleeping:
 		statusText("☾ "+m.SidebarBadgeSleeping(), m.SidebarBadgeSleeping(), s.Palette.TextMuted)
-	default:
+	case client.SidebarTrailingUnreadDone:
 		doneCol := spec.Tokens.StatusDone
 		doneTip := m.SidebarBadgeDone()
 		ui.Box().Key("thread-done-circle-"+th.ID).
@@ -3384,6 +3423,22 @@ func (app *App) renderThreadLine1Status(spec ThemeSpec, th *threadItem, animate,
 			Draw(func(p *ui.Painter, r ui.Rect) {
 				drawSidebarDoneCheckCircle(p, r, doneCol)
 			})
+	case client.SidebarTrailingCompletedAge:
+		if strings.TrimSpace(completedAge) != "" {
+			el := ui.Text(completedAge).
+				Key("thread-completed-age-"+th.ID).
+				Style(
+					s.FontSize(sidebarStatusFontSize),
+					s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
+					s.FontFeatures("tnum"),
+					s.SingleLine(true),
+					s.NoShrink(true),
+					s.TextColor(s.Palette.TextMuted),
+				)
+			if ts := th.effectiveCompletedAt(); !ts.IsZero() {
+				el.Tooltip(ts.Local().Format("2006-01-02 15:04:05"))
+			}
+		}
 	}
 }
 
@@ -3595,6 +3650,7 @@ type settledRowContentKey struct {
 	muted              bool
 	pinned             bool
 	age                string
+	completedAge       string
 	harness            protocol.HarnessKind
 	lastTurnHarness    protocol.HarnessKind
 	usedHarnessesKey   string
@@ -3689,6 +3745,7 @@ func (app *App) renderSettledCompactRowByID(
 		ui.DynamicOn(func() settledRowContentKey {
 			app.sidebarRev.Get()
 			app.shellRev.Get()
+			app.sidebarAgeTickRev.Get()
 			activeID := ensureString(&app.activeThreadIDSig).Get()
 			themeRev := app.themeRev.Get()
 			app.settingsRev.Get()
@@ -3715,6 +3772,10 @@ func (app *App) renderSettledCompactRowByID(
 			if strings.TrimSpace(th.ParentSessionID) != "" {
 				_, parentLabel, _ = app.resolveParentThread(th)
 			}
+			completedAge := ""
+			if th.Status != protocol.SessionStopped && !th.Unread && !th.Archived {
+				completedAge = app.formatSidebarCompletedAge(th, app.now())
+			}
 			return settledRowContentKey{
 				exists:             true,
 				title:              th.Title,
@@ -3727,6 +3788,7 @@ func (app *App) renderSettledCompactRowByID(
 				muted:              th.Muted,
 				pinned:             th.Pinned,
 				age:                th.Age,
+				completedAge:       completedAge,
 				harness:            th.Harness,
 				lastTurnHarness:    th.effectiveLastTurnHarness(),
 				usedHarnessesKey:   th.displayHarnessesKey(),
@@ -3849,13 +3911,38 @@ func (app *App) renderSettledCompactRowByID(
 						Tooltip(m.SidebarBadgeMuted()).
 						Style(s.Width(10), s.Height(10), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 				}
-				if th.Status == protocol.SessionStopped {
+				switch {
+				case th.Status == protocol.SessionStopped:
 					ui.Text("☾").
 						Key("settled-sleeping-badge-"+th.ID).
 						Role(ui.RoleStatus).
 						Label(m.SidebarBadgeSleeping()).
 						Tooltip(m.SidebarBadgeSleeping()).
 						Style(s.FontSize(10), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+				case th.Unread:
+					doneCol := spec.Tokens.StatusDone
+					doneTip := m.SidebarBadgeDone()
+					ui.Box().Key("settled-done-circle-"+th.ID).
+						AccessHidden(true).
+						Tooltip(doneTip).
+						Style(s.Width(13), s.Height(13), s.NoShrink(true)).
+						Draw(func(p *ui.Painter, r ui.Rect) {
+							drawSidebarDoneCheckCircle(p, r, doneCol)
+						})
+				case strings.TrimSpace(k.completedAge) != "":
+					el := ui.Text(k.completedAge).
+						Key("settled-completed-age-"+th.ID).
+						Style(
+							s.FontSize(10),
+							s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
+							s.FontFeatures("tnum"),
+							s.SingleLine(true),
+							s.NoShrink(true),
+							s.TextColor(s.Palette.TextMuted),
+						)
+					if ts := th.effectiveCompletedAt(); !ts.IsZero() {
+						el.Tooltip(ts.Local().Format("2006-01-02 15:04:05"))
+					}
 				}
 			})
 		})
@@ -3975,6 +4062,11 @@ func (app *App) attachThreadContextMenuByID(row ui.Element, threadID string) {
 	})
 }
 
+type projectDragPayload struct {
+	ProjectID string
+	HostID    string
+}
+
 func (app *App) renderProjectGroupByID(projID string, shortcutSlots *ui.Memo[map[string]int]) {
 	resolveProj := func() (int, *projectGroup) {
 		for i, pg := range app.projects {
@@ -4024,7 +4116,90 @@ func (app *App) renderProjectGroupByID(projID string, shortcutSlots *ui.Memo[map
 		return orderThreadsWithChildren(out)
 	}
 
-	ui.Column().Key("proj-"+projID).Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
+	canAcceptProjectDrop := func(v projectDragPayload) (*projectGroup, bool) {
+		if v.ProjectID == "" || v.ProjectID == projID {
+			return nil, false
+		}
+		_, pg := resolveProj()
+		if pg == nil {
+			return nil, false
+		}
+		if normalizeSidebarHostID(v.HostID) != normalizeSidebarHostID(pg.HostID) {
+			return nil, false
+		}
+		return pg, true
+	}
+
+	projCol := ui.Column().Key("proj-"+projID).Style(s.Width(s.Fill), s.Gap(0))
+	projCol.OnDragOver(func(v projectDragPayload, over bool) {
+		if !over {
+			if app.projectDropTargetID == projID {
+				app.projectDropTargetID = ""
+				app.projectDropAfter = false
+				app.notifySidebar()
+			}
+			return
+		}
+		if _, ok := canAcceptProjectDrop(v); !ok && app.projectDropTargetID == projID {
+			app.projectDropTargetID = ""
+			app.projectDropAfter = false
+			app.notifySidebar()
+		}
+	})
+	projCol.OnDragMove(func(v projectDragPayload, at ui.Point) {
+		if _, ok := canAcceptProjectDrop(v); !ok {
+			if app.projectDropTargetID == projID {
+				app.projectDropTargetID = ""
+				app.projectDropAfter = false
+				app.notifySidebar()
+			}
+			return
+		}
+		bounds := projCol.Bounds()
+		insertAfter := bounds.H > 0 && at.Y >= bounds.Y+bounds.H/2
+		if app.projectDropTargetID != projID || app.projectDropAfter != insertAfter {
+			app.projectDropTargetID = projID
+			app.projectDropAfter = insertAfter
+			app.notifySidebar()
+		}
+	})
+	projCol.OnDrop(func(v projectDragPayload, at ui.Point) {
+		wasTarget := app.projectDropTargetID != ""
+		app.projectDropTargetID = ""
+		app.projectDropAfter = false
+		pg, ok := canAcceptProjectDrop(v)
+		if !ok {
+			if wasTarget {
+				app.notifySidebar()
+			}
+			return
+		}
+		bounds := projCol.Bounds()
+		insertAfter := bounds.H > 0 && at.Y >= bounds.Y+bounds.H/2
+		if !app.reorderProjectRelative(pg.HostID, v.ProjectID, projID, insertAfter) && wasTarget {
+			app.notifySidebar()
+		}
+	})
+
+	projCol.Children(func() {
+		ui.Show(func() bool {
+			app.sidebarRev.Get()
+			return app.projectDropTargetID == projID && !app.projectDropAfter
+		}, func() {
+			ui.Box().Key("proj-drop-top-"+projID).
+				AccessHidden(true).
+				PassThrough(true).
+				Style(
+					s.Position(s.Absolute),
+					s.Left(Space1),
+					s.Right(Space1),
+					s.Top(0),
+					s.Height(2),
+					s.Radius(1),
+					s.ZIndex(4),
+					s.Background(s.Palette.Accent),
+				)
+		})
 		ui.Row().Style(s.Width(s.Fill), s.Padding(SpaceHair, 0), s.Align(s.Center), s.Gap(Space1)).Children(func() {
 			hdrRow := ui.Row().Key("proj-toggle-"+projID).
 				Group().
@@ -4036,6 +4211,15 @@ func (app *App) renderProjectGroupByID(projID string, shortcutSlots *ui.Memo[map
 						return pg.Name
 					}
 					return ""
+				}).
+				Tooltip(func() string {
+					app.sidebarRev.Get()
+					app.shellRev.Get()
+					_, pg := resolveProj()
+					if pg == nil || len(app.hostProjectIDsInOrder(pg.HostID)) < 2 {
+						return ""
+					}
+					return app.msgs().ProjectDragReorderHint()
 				}).
 				KeepFocus().
 				TabStop(false).
@@ -4056,15 +4240,88 @@ func (app *App) renderProjectGroupByID(projID string, shortcutSlots *ui.Memo[map
 						spec := app.currentTheme()
 						rowHover, rowSelected := app.effectiveSidebarRowStateBg(spec)
 						rowPressed := app.effectiveSidebarRowPressedBg(spec)
+						var bgAttr s.Attr
 						if isSelectedProjFn() {
-							return s.Background(rowSelected)
+							bgAttr = s.Background(rowSelected)
+						} else {
+							bgAttr = s.Of(
+								s.Hover(s.Background(rowHover)),
+								s.Pressed(s.Background(rowPressed)),
+							)
 						}
-						return s.Of(
-							s.Hover(s.Background(rowHover)),
-							s.Pressed(s.Background(rowPressed)),
-						)
+						if app.draggingProjectID == projID {
+							return s.Of(bgAttr, s.Opacity(0.5))
+						}
+						return s.Of(bgAttr, s.Opacity(1))
 					}),
 				)
+
+			hdrRow.DragFrom(func() any {
+				_, pg := resolveProj()
+				if pg == nil || len(app.hostProjectIDsInOrder(pg.HostID)) < 2 {
+					return nil
+				}
+				return projectDragPayload{
+					ProjectID: projID,
+					HostID:    pg.HostID,
+				}
+			})
+			hdrRow.OnDragging(func(active bool) {
+				changed := false
+				if active {
+					if app.draggingProjectID != projID {
+						app.draggingProjectID = projID
+						changed = true
+					}
+				} else {
+					if app.draggingProjectID == projID {
+						app.draggingProjectID = ""
+						changed = true
+					}
+					if app.projectDropTargetID != "" || app.projectDropAfter {
+						app.projectDropTargetID = ""
+						app.projectDropAfter = false
+						changed = true
+					}
+				}
+				if changed {
+					app.notifySidebar()
+				}
+			})
+			hdrRow.ContextMenu(func(menu *ui.Menu) {
+				_, pg := resolveProj()
+				if pg == nil {
+					return
+				}
+				ids := app.hostProjectIDsInOrder(pg.HostID)
+				idx := slices.Index(ids, projID)
+				canMoveUp := idx > 0
+				canMoveDown := idx >= 0 && idx < len(ids)-1
+				m := app.msgs()
+
+				menu.Item(m.ProjectActionMoveUp()).
+					ID("ctx-project-move-up").
+					Disabled(!canMoveUp).
+					OnClick(func() {
+						app.moveProjectByDelta(projID, -1)
+					})
+
+				menu.Item(m.ProjectActionMoveDown()).
+					ID("ctx-project-move-down").
+					Disabled(!canMoveDown).
+					OnClick(func() {
+						app.moveProjectByDelta(projID, 1)
+					})
+
+				menu.Separator()
+
+				menu.Item(m.ProjectActionMoveTop()).
+					ID("ctx-project-move-top").
+					Disabled(!canMoveUp).
+					OnClick(func() {
+						app.moveProjectToTop(projID)
+					})
+			})
 
 			hdrRow.OnClick(func() {
 				projIdx, pg := resolveProj()
@@ -4254,6 +4511,24 @@ func (app *App) renderProjectGroupByID(projID string, shortcutSlots *ui.Memo[map
 						})
 					})
 				})
+		})
+		ui.Show(func() bool {
+			app.sidebarRev.Get()
+			return app.projectDropTargetID == projID && app.projectDropAfter
+		}, func() {
+			ui.Box().Key("proj-drop-bottom-"+projID).
+				AccessHidden(true).
+				PassThrough(true).
+				Style(
+					s.Position(s.Absolute),
+					s.Left(Space1),
+					s.Right(Space1),
+					s.Bottom(0),
+					s.Height(2),
+					s.Radius(1),
+					s.ZIndex(4),
+					s.Background(s.Palette.Accent),
+				)
 		})
 	})
 }
