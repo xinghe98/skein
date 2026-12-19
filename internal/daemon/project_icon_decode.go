@@ -9,6 +9,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"html"
 	"image"
 	"image/color"
 	_ "image/gif"
@@ -16,6 +17,7 @@ import (
 	"image/png"
 	"io"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -54,34 +56,42 @@ func decodeAndNormalizeProjectIconFile(path string) (pngBase64 string, hash stri
 		maxBytes = projectIconMaxSVGBytes
 	}
 
-	f, err := os.Open(path)
+	data, err := readBoundedIconBytes(path, maxBytes)
 	if err != nil {
 		return "", "", err
+	}
+	return decodeAndNormalizeProjectIcon(data, ext)
+}
+
+func readBoundedIconBytes(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
 	}
 	defer f.Close()
 
 	info, err := f.Stat()
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return "", "", errors.New("project icon is not a regular file")
+		return nil, errors.New("project icon is not a regular file")
 	}
 	if info.Size() <= 0 {
-		return "", "", errors.New("project icon file is empty")
+		return nil, errors.New("project icon file is empty")
 	}
 	if info.Size() > maxBytes {
-		return "", "", fmt.Errorf("project icon size %d exceeds limit %d", info.Size(), maxBytes)
+		return nil, fmt.Errorf("project icon size %d exceeds limit %d", info.Size(), maxBytes)
 	}
 
 	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	if int64(len(data)) > maxBytes {
-		return "", "", fmt.Errorf("project icon size exceeds limit %d", maxBytes)
+		return nil, fmt.Errorf("project icon size exceeds limit %d", maxBytes)
 	}
-	return decodeAndNormalizeProjectIcon(data, ext)
+	return data, nil
 }
 
 func decodeAndNormalizeProjectIcon(data []byte, extHint string) (pngBase64 string, hash string, err error) {
@@ -733,7 +743,14 @@ func validateSVGSafety(data []byte) error {
 	return nil
 }
 
-func decodeSVGTo64x64(data []byte) (dst *image.RGBA, retErr error) {
+func decodeSVGTo64x64(data []byte) (*image.RGBA, error) {
+	return decodeSVGToCanvas(data, projectIconTargetSize)
+}
+
+func decodeSVGToCanvas(data []byte, targetSize int) (dst *image.RGBA, retErr error) {
+	if targetSize <= 0 {
+		targetSize = projectIconTargetSize
+	}
 	if err := validateSVGSafety(data); err != nil {
 		return nil, err
 	}
@@ -746,7 +763,12 @@ func decodeSVGTo64x64(data []byte) (dst *image.RGBA, retErr error) {
 	}()
 
 	cleanData := bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
-	declaredW, declaredH := parseSVGRootDimensions(cleanData)
+	vbX, vbY, vbW, vbH, declaredW, declaredH := parseSVGRootViewport(cleanData)
+
+	// oksvg does not apply icon.SetTarget() to gradientUnits="userSpaceOnUse" gradients;
+	// compute the exact target transform prefix so prepareSVGForOksvg aligns them for
+	// both Web/Figma SVGs and translated Android VectorDrawables.
+	gradTransformPrefix := computeUserSpaceGradTransformPrefix(vbX, vbY, vbW, vbH, declaredW, declaredH, targetSize)
 
 	rasterize := func(icon *oksvg.SvgIcon) (*image.RGBA, error) {
 		if icon == nil {
@@ -757,7 +779,7 @@ func decodeSVGTo64x64(data []byte) (dst *image.RGBA, retErr error) {
 			if declaredW > 0 && declaredH > 0 {
 				vw, vh = declaredW, declaredH
 			} else {
-				vw, vh = float64(projectIconTargetSize), float64(projectIconTargetSize)
+				vw, vh = float64(targetSize), float64(targetSize)
 			}
 			icon.ViewBox.X = 0
 			icon.ViewBox.Y = 0
@@ -772,16 +794,16 @@ func decodeSVGTo64x64(data []byte) (dst *image.RGBA, retErr error) {
 		if vh > maxDim {
 			maxDim = vh
 		}
-		scale := float64(projectIconTargetSize) / maxDim
+		scale := float64(targetSize) / maxDim
 		targetW := vw * scale
 		targetH := vh * scale
-		offX := (float64(projectIconTargetSize) - targetW) / 2.0
-		offY := (float64(projectIconTargetSize) - targetH) / 2.0
+		offX := (float64(targetSize) - targetW) / 2.0
+		offY := (float64(targetSize) - targetH) / 2.0
 
 		icon.SetTarget(offX, offY, targetW, targetH)
-		out := image.NewRGBA(image.Rect(0, 0, projectIconTargetSize, projectIconTargetSize))
-		scanner := rasterx.NewScannerGV(projectIconTargetSize, projectIconTargetSize, out, out.Bounds())
-		dasher := rasterx.NewDasher(projectIconTargetSize, projectIconTargetSize, scanner)
+		out := image.NewRGBA(image.Rect(0, 0, targetSize, targetSize))
+		scanner := rasterx.NewScannerGV(targetSize, targetSize, out, out.Bounds())
+		dasher := rasterx.NewDasher(targetSize, targetSize, scanner)
 		icon.Draw(dasher, 1.0)
 		if !hasNonTransparentPixel(out) {
 			return nil, errors.New("rasterized svg is completely transparent")
@@ -789,34 +811,708 @@ func decodeSVGTo64x64(data []byte) (dst *image.RGBA, retErr error) {
 		return out, nil
 	}
 
-	icon, err := oksvg.ReadIconStream(bytes.NewReader(cleanData), oksvg.IgnoreErrorMode)
-	if err == nil {
-		if out, rErr := rasterize(icon); rErr == nil {
-			return out, nil
-		} else {
-			err = rErr
+	tryStream := func(payload []byte) (*image.RGBA, error) {
+		icon, err := oksvg.ReadIconStream(bytes.NewReader(payload), oksvg.IgnoreErrorMode)
+		if err == nil {
+			if out, rErr := rasterize(icon); rErr == nil {
+				return out, nil
+			} else {
+				err = rErr
+			}
 		}
+		// Retry monochrome currentColor SVGs (case-insensitive) with a balanced neutral color.
+		if strings.Contains(strings.ToLower(string(payload)), "currentcolor") {
+			replaced := replaceCurrentColorCaseInsensitive(payload, "#8E96A4")
+			if ccIcon, ccErr := oksvg.ReadIconStream(bytes.NewReader(replaced), oksvg.IgnoreErrorMode); ccErr == nil {
+				if out, rErr := rasterize(ccIcon); rErr == nil {
+					return out, nil
+				}
+			}
+		}
+		return nil, err
 	}
 
-	// Retry monochrome currentColor SVGs with a balanced neutral stroke/fill color.
-	if strings.Contains(strings.ToLower(string(cleanData)), "currentcolor") {
-		if ccIcon, ccErr := oksvg.ReadReplacingCurrentColor(bytes.NewReader(cleanData), "#8E96A4", oksvg.IgnoreErrorMode); ccErr == nil {
-			if out, rErr := rasterize(ccIcon); rErr == nil {
+	// Sanitize modern Web/Figma SVG features that oksvg either hard-fails on
+	// (color(display-p3 ...), #RRGGBBAA, transparent, @media inside <style>) or
+	// mis-renders (<mask>/<clipPath> outside <defs>, unscaled userSpaceOnUse gradients).
+	if needsSVGSanitization(cleanData, gradTransformPrefix != "") {
+		if sanitized := prepareSVGForOksvg(cleanData, true, gradTransformPrefix); len(sanitized) > 0 {
+			if out, sErr := tryStream(sanitized); sErr == nil {
+				return out, nil
+			}
+		}
+		if sanitized := prepareSVGForOksvg(cleanData, false, gradTransformPrefix); len(sanitized) > 0 {
+			if out, sErr := tryStream(sanitized); sErr == nil {
 				return out, nil
 			}
 		}
 	}
 
-	return nil, err
+	if out, err := tryStream(cleanData); err == nil {
+		return out, nil
+	} else {
+		// Final fallback: attempt sanitized stream even if heuristic missed an edge case.
+		if sanitized := prepareSVGForOksvg(cleanData, false, gradTransformPrefix); len(sanitized) > 0 && !bytes.Equal(sanitized, cleanData) {
+			if out2, err2 := tryStream(sanitized); err2 == nil {
+				return out2, nil
+			}
+		}
+		return nil, err
+	}
 }
 
-func parseSVGRootDimensions(data []byte) (float64, float64) {
+func computeUserSpaceGradTransformPrefix(vbX, vbY, vbW, vbH, declaredW, declaredH float64, targetSize int) string {
+	vw, vh := vbW, vbH
+	if vw <= 0 || vh <= 0 {
+		vw, vh = declaredW, declaredH
+		vbX, vbY = 0, 0
+	}
+	if vw <= 0 || vh <= 0 {
+		vw, vh = float64(targetSize), float64(targetSize)
+		vbX, vbY = 0, 0
+	}
+	maxDim := math.Max(vw, vh)
+	scale := float64(targetSize) / maxDim
+	offX := (float64(targetSize) - vw*scale) / 2.0
+	offY := (float64(targetSize) - vh*scale) / 2.0
+	tx := offX - vbX
+	ty := offY - vbY
+	if math.Abs(scale-1.0) < 1e-6 && math.Abs(tx) < 1e-6 && math.Abs(ty) < 1e-6 {
+		return ""
+	}
+	if math.Abs(tx) < 1e-6 && math.Abs(ty) < 1e-6 {
+		return fmt.Sprintf("scale(%g)", scale)
+	}
+	return fmt.Sprintf("translate(%g %g) scale(%g)", tx, ty, scale)
+}
+
+func needsSVGSanitization(data []byte, hasGradTransform bool) bool {
+	lower := strings.ToLower(string(data))
+	if hasGradTransform && strings.Contains(lower, "userspaceonuse") {
+		return true
+	}
+	for _, needle := range []string{
+		"<mask",
+		"<clippath",
+		"<filter",
+		"<foreignobject",
+		"@media",
+		"@supports",
+		"@keyframes",
+		"color(",
+		"oklch(",
+		"oklab(",
+		"lch(",
+		"lab(",
+		"color-mix(",
+		"var(",
+		"light-dark(",
+		"hsla(",
+		"transparent",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	// Detect 4-digit (#RGBA) or 8-digit (#RRGGBBAA) CSS hex colors.
+	return containsAlphaHexColor(lower)
+}
+
+func containsAlphaHexColor(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '#' {
+			continue
+		}
+		j := i + 1
+		for j < len(s) && isHexDigit(s[j]) {
+			j++
+		}
+		n := j - (i + 1)
+		if n == 4 || n == 8 {
+			return true
+		}
+		i = j
+	}
+	return false
+}
+
+func isHexDigit(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func replaceCurrentColorCaseInsensitive(data []byte, replacement string) []byte {
+	const needle = "currentcolor"
+	s := string(data)
+	lower := strings.ToLower(s)
+	if !strings.Contains(lower, needle) {
+		return data
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	pos := 0
+	for {
+		idx := strings.Index(lower[pos:], needle)
+		if idx < 0 {
+			b.WriteString(s[pos:])
+			break
+		}
+		b.WriteString(s[pos : pos+idx])
+		b.WriteString(replacement)
+		pos += idx + len(needle)
+	}
+	return []byte(b.String())
+}
+
+// prepareSVGForOksvg rewrites an SVG into a clean subset compatible with oksvg:
+//   - Drops <mask>, <clipPath>, <filter>, <foreignObject>, and <metadata> subtrees
+//     so unimplemented mask/clip shapes are not rasterized as opaque foreground paths.
+//   - Optionally drops <g filter="url(...)"> subtrees nested inside <g mask="url(...)">
+//     (Figma/Vite Display-P3 mesh-blur overlays that spill outside the silhouette when
+//     unmasked).
+//   - Normalizes CSS hex colors (#RGBA, #RRGGBBAA -> rgba(...)), transparent -> none,
+//     and strips unsupported CSS Color 4 declarations (color(display-p3 ...), oklch(...),
+//     var(...), etc.) so earlier sRGB fallbacks take effect.
+//   - Strips @media / @supports / @keyframes blocks inside <style> elements so oksvg's
+//     flat CSS class parser succeeds.
+func prepareSVGForOksvg(data []byte, dropMaskedFilters bool, gradTransformPrefix string) []byte {
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec.Strict = false
+
+	var out bytes.Buffer
+	enc := xml.NewEncoder(&out)
+
+	skipDepth := 0
+	inStyle := false
+	var styleBuf strings.Builder
+	maskDepthStack := make([]bool, 0, 8)
+	rootEmitted := false
+
+	inMaskedGroup := func() bool {
+		for _, m := range maskDepthStack {
+			if m {
+				return true
+			}
+		}
+		return false
+	}
+
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if skipDepth > 0 {
+				skipDepth++
+				continue
+			}
+			local := strings.ToLower(t.Name.Local)
+			switch local {
+			case "mask", "clippath", "filter", "foreignobject", "metadata":
+				skipDepth = 1
+				continue
+			}
+
+			hasMaskAttr := false
+			hasFilterAttr := false
+			for _, attr := range t.Attr {
+				al := strings.ToLower(attr.Name.Local)
+				if al == "mask" && strings.Contains(strings.ToLower(attr.Value), "url(") {
+					hasMaskAttr = true
+				}
+				if al == "filter" && strings.Contains(strings.ToLower(attr.Value), "url(") {
+					hasFilterAttr = true
+				}
+			}
+			if dropMaskedFilters && hasFilterAttr && inMaskedGroup() {
+				skipDepth = 1
+				continue
+			}
+
+			maskDepthStack = append(maskDepthStack, hasMaskAttr)
+			if local == "style" {
+				inStyle = true
+				styleBuf.Reset()
+			}
+
+			cleanEl := xml.StartElement{Name: xml.Name{Local: t.Name.Local}}
+			if local == "svg" && !rootEmitted {
+				rootEmitted = true
+				cleanEl.Attr = append(cleanEl.Attr, xml.Attr{
+					Name:  xml.Name{Local: "xmlns"},
+					Value: "http://www.w3.org/2000/svg",
+				})
+			}
+			seenAttr := make(map[string]int, len(t.Attr))
+			isUserSpaceGrad := false
+			gradTransformIdx := -1
+			if gradTransformPrefix != "" && (local == "lineargradient" || local == "radialgradient") {
+				for _, attr := range t.Attr {
+					if strings.EqualFold(attr.Name.Local, "gradientUnits") &&
+						strings.EqualFold(strings.TrimSpace(attr.Value), "userSpaceOnUse") {
+						isUserSpaceGrad = true
+						break
+					}
+				}
+			}
+			for _, attr := range t.Attr {
+				if attr.Name.Local == "xmlns" || attr.Name.Space == "xmlns" {
+					continue
+				}
+				al := strings.ToLower(attr.Name.Local)
+				switch al {
+				case "mask", "clip-path", "filter":
+					continue
+				}
+				val := attr.Value
+				if al == "style" {
+					val = sanitizeSVGInlineStyle(val)
+					if val == "" {
+						continue
+					}
+				} else if isSVGColorAttr(al) {
+					norm, ok := sanitizeSVGColorValue(val)
+					if !ok {
+						continue
+					}
+					val = norm
+				} else if isUserSpaceGrad && al == "gradienttransform" {
+					val = strings.TrimSpace(gradTransformPrefix + " " + val)
+				}
+				cleanAttr := xml.Attr{
+					Name:  xml.Name{Local: attr.Name.Local},
+					Value: val,
+				}
+				if prevIdx, dup := seenAttr[al]; dup {
+					cleanEl.Attr[prevIdx] = cleanAttr
+					if al == "gradienttransform" {
+						gradTransformIdx = prevIdx
+					}
+				} else {
+					seenAttr[al] = len(cleanEl.Attr)
+					if al == "gradienttransform" {
+						gradTransformIdx = len(cleanEl.Attr)
+					}
+					cleanEl.Attr = append(cleanEl.Attr, cleanAttr)
+				}
+			}
+			if isUserSpaceGrad && gradTransformIdx < 0 {
+				cleanEl.Attr = append(cleanEl.Attr, xml.Attr{
+					Name:  xml.Name{Local: "gradientTransform"},
+					Value: gradTransformPrefix,
+				})
+			}
+			_ = enc.EncodeToken(cleanEl)
+
+		case xml.EndElement:
+			if skipDepth > 0 {
+				skipDepth--
+				continue
+			}
+			if len(maskDepthStack) > 0 {
+				maskDepthStack = maskDepthStack[:len(maskDepthStack)-1]
+			}
+			if inStyle && strings.EqualFold(t.Name.Local, "style") {
+				inStyle = false
+				cleanedCSS := sanitizeSVGStyleBlock(styleBuf.String())
+				if cleanedCSS != "" {
+					_ = enc.EncodeToken(xml.CharData([]byte(cleanedCSS)))
+				}
+				styleBuf.Reset()
+			}
+			_ = enc.EncodeToken(xml.EndElement{Name: xml.Name{Local: t.Name.Local}})
+
+		case xml.CharData:
+			if skipDepth > 0 {
+				continue
+			}
+			if inStyle {
+				styleBuf.Write(t)
+				continue
+			}
+			_ = enc.EncodeToken(t.Copy())
+		}
+	}
+	if err := enc.Flush(); err != nil {
+		return nil
+	}
+	return out.Bytes()
+}
+
+func isSVGColorAttr(lowerName string) bool {
+	switch lowerName {
+	case "fill", "stroke", "color", "stop-color":
+		return true
+	default:
+		return false
+	}
+}
+
+func sanitizeSVGInlineStyle(raw string) string {
+	parts := strings.Split(raw, ";")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(part, ":")
+		if !ok {
+			continue
+		}
+		kTrim := strings.TrimSpace(k)
+		kl := strings.ToLower(kTrim)
+		vTrim := strings.TrimSpace(v)
+		if kl == "mask" || kl == "mask-type" || kl == "clip-path" || kl == "filter" {
+			continue
+		}
+		if isSVGColorAttr(kl) {
+			norm, valid := sanitizeSVGColorValue(vTrim)
+			if !valid {
+				continue
+			}
+			vTrim = norm
+		} else if hasUnsupportedCSSFunc(strings.ToLower(vTrim)) {
+			continue
+		}
+		out = append(out, kTrim+":"+vTrim)
+	}
+	return strings.Join(out, ";")
+}
+
+func hasUnsupportedCSSFunc(lowerVal string) bool {
+	for _, fn := range []string{
+		"color(", "oklch(", "oklab(", "lch(", "lab(", "color-mix(", "var(", "light-dark(",
+	} {
+		if strings.Contains(lowerVal, fn) {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeCSSRGBFunc normalizes modern space-separated CSS Color 4 rgb(r g b / a)
+// syntax into comma-separated rgb(r,g,b) / rgba(r,g,b,a) accepted by oksvg.
+func normalizeCSSRGBFunc(lower string) (string, bool) {
+	if !strings.HasSuffix(lower, ")") {
+		return "", false
+	}
+	isRGBA := strings.HasPrefix(lower, "rgba(")
+	body := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(lower, "rgba("), "rgb("), ")")
+	if strings.Contains(body, ",") {
+		return lower, true
+	}
+	left, alpha, hasSlash := strings.Cut(body, "/")
+	parts := strings.Fields(left)
+	if len(parts) != 3 {
+		return "", false
+	}
+	if hasSlash {
+		a := strings.TrimSpace(alpha)
+		if a == "" {
+			return "", false
+		}
+		return fmt.Sprintf("rgba(%s,%s,%s,%s)", parts[0], parts[1], parts[2], a), true
+	}
+	if isRGBA {
+		return fmt.Sprintf("rgba(%s,%s,%s,1)", parts[0], parts[1], parts[2]), true
+	}
+	return fmt.Sprintf("rgb(%s,%s,%s)", parts[0], parts[1], parts[2]), true
+}
+
+// normalizeCSSHSLFunc converts hsl()/hsla() (including space-separated CSS Color 4
+// and alpha forms) into rgba(r,g,b,a) accepted by oksvg.
+func normalizeCSSHSLFunc(lower string) (string, bool) {
+	if !strings.HasSuffix(lower, ")") {
+		return "", false
+	}
+	body := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(lower, "hsla("), "hsl("), ")")
+	var hStr, sStr, lStr, aStr string
+	if strings.Contains(body, ",") {
+		parts := strings.Split(body, ",")
+		if len(parts) != 3 && len(parts) != 4 {
+			return "", false
+		}
+		hStr, sStr, lStr = strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]), strings.TrimSpace(parts[2])
+		if len(parts) == 4 {
+			aStr = strings.TrimSpace(parts[3])
+		}
+	} else {
+		left, alpha, hasSlash := strings.Cut(body, "/")
+		parts := strings.Fields(left)
+		if len(parts) != 3 {
+			return "", false
+		}
+		hStr, sStr, lStr = parts[0], parts[1], parts[2]
+		if hasSlash {
+			aStr = strings.TrimSpace(alpha)
+		}
+	}
+	hStr = strings.TrimSuffix(hStr, "deg")
+	h, err1 := strconv.ParseFloat(hStr, 64)
+	s, err2 := strconv.ParseFloat(strings.TrimSuffix(sStr, "%"), 64)
+	l, err3 := strconv.ParseFloat(strings.TrimSuffix(lStr, "%"), 64)
+	if err1 != nil || err2 != nil || err3 != nil {
+		return "", false
+	}
+	alpha := 1.0
+	if aStr != "" {
+		if strings.HasSuffix(aStr, "%") {
+			if av, err := strconv.ParseFloat(strings.TrimSuffix(aStr, "%"), 64); err == nil {
+				alpha = clampUnitFloat(av / 100.0)
+			} else {
+				return "", false
+			}
+		} else if av, err := strconv.ParseFloat(aStr, 64); err == nil {
+			alpha = clampUnitFloat(av)
+		} else {
+			return "", false
+		}
+	}
+	h = math.Mod(math.Mod(h, 360)+360, 360)
+	s = clampUnitFloat(s / 100.0)
+	l = clampUnitFloat(l / 100.0)
+	c := (1 - math.Abs(2*l-1)) * s
+	x := c * (1 - math.Abs(math.Mod(h/60.0, 2)-1))
+	m := l - c/2
+	var rp, gp, bp float64
+	switch {
+	case h < 60:
+		rp, gp, bp = c, x, 0
+	case h < 120:
+		rp, gp, bp = x, c, 0
+	case h < 180:
+		rp, gp, bp = 0, c, x
+	case h < 240:
+		rp, gp, bp = 0, x, c
+	case h < 300:
+		rp, gp, bp = x, 0, c
+	default:
+		rp, gp, bp = c, 0, x
+	}
+	r := uint8(math.Round((rp + m) * 255))
+	g := uint8(math.Round((gp + m) * 255))
+	b := uint8(math.Round((bp + m) * 255))
+	if alpha >= 0.9999 {
+		return fmt.Sprintf("rgb(%d,%d,%d)", r, g, b), true
+	}
+	return fmt.Sprintf("rgba(%d,%d,%d,%.4f)", r, g, b, alpha), true
+}
+
+// sanitizeSVGColorValue converts CSS color values that oksvg rejects (#RGBA,
+// #RRGGBBAA, transparent) into oksvg-compatible forms, and reports false for
+// unsupported CSS Color 4 functions so prior sRGB fallbacks remain intact.
+func sanitizeSVGColorValue(raw string) (string, bool) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", false
+	}
+	lower := strings.ToLower(v)
+	if lower == "transparent" {
+		return "none", true
+	}
+	if strings.HasPrefix(lower, "rgb(") || strings.HasPrefix(lower, "rgba(") {
+		if norm, ok := normalizeCSSRGBFunc(lower); ok {
+			return norm, true
+		}
+		return "", false
+	}
+	if strings.HasPrefix(lower, "hsl(") || strings.HasPrefix(lower, "hsla(") {
+		if norm, ok := normalizeCSSHSLFunc(lower); ok {
+			return norm, true
+		}
+		return "", false
+	}
+	if hasUnsupportedCSSFunc(lower) {
+		return "", false
+	}
+	if strings.HasPrefix(v, "#") {
+		hexStr := v[1:]
+		switch len(hexStr) {
+		case 4: // CSS #RGBA
+			r, ok1 := parseHexNibble(hexStr[0])
+			g, ok2 := parseHexNibble(hexStr[1])
+			b, ok3 := parseHexNibble(hexStr[2])
+			a, ok4 := parseHexNibble(hexStr[3])
+			if ok1 && ok2 && ok3 && ok4 {
+				return fmt.Sprintf("rgba(%d,%d,%d,%.4f)", r*17, g*17, b*17, float64(a*17)/255.0), true
+			}
+			return "", false
+		case 8: // CSS #RRGGBBAA (alpha LAST)
+			parsed, err := strconv.ParseUint(hexStr, 16, 32)
+			if err == nil {
+				r := uint8((parsed >> 24) & 0xFF)
+				g := uint8((parsed >> 16) & 0xFF)
+				b := uint8((parsed >> 8) & 0xFF)
+				a := uint8(parsed & 0xFF)
+				return fmt.Sprintf("rgba(%d,%d,%d,%.4f)", r, g, b, float64(a)/255.0), true
+			}
+			return "", false
+		}
+	}
+	return v, true
+}
+
+// sanitizeSVGStyleBlock strips CSS comments and nested at-rules (@media, @supports,
+// @keyframes, @layer, @font-face, @import) that break oksvg's flat class parser,
+// and sanitizes declarations inside remaining rules.
+func sanitizeSVGStyleBlock(css string) string {
+	// Strip /* ... */ comments.
+	var noComments strings.Builder
+	i := 0
+	for i < len(css) {
+		if i+1 < len(css) && css[i] == '/' && css[i+1] == '*' {
+			end := strings.Index(css[i+2:], "*/")
+			if end < 0 {
+				break
+			}
+			i += 2 + end + 2
+			continue
+		}
+		noComments.WriteByte(css[i])
+		i++
+	}
+	src := noComments.String()
+
+	var out strings.Builder
+	pos := 0
+	for pos < len(src) {
+		for pos < len(src) && (src[pos] == ' ' || src[pos] == '\t' || src[pos] == '\n' || src[pos] == '\r') {
+			pos++
+		}
+		if pos >= len(src) {
+			break
+		}
+		// Skip CSS at-rules (@media { ... }, @import ...;).
+		if src[pos] == '@' {
+			braceIdx := strings.IndexByte(src[pos:], '{')
+			semiIdx := strings.IndexByte(src[pos:], ';')
+			if semiIdx >= 0 && (braceIdx < 0 || semiIdx < braceIdx) {
+				pos += semiIdx + 1
+				continue
+			}
+			if braceIdx < 0 {
+				break
+			}
+			pos += braceIdx + 1
+			depth := 1
+			for pos < len(src) && depth > 0 {
+				if src[pos] == '{' {
+					depth++
+				} else if src[pos] == '}' {
+					depth--
+				}
+				pos++
+			}
+			continue
+		}
+
+		braceIdx := strings.IndexByte(src[pos:], '{')
+		if braceIdx < 0 {
+			break
+		}
+		selector := strings.TrimSpace(src[pos : pos+braceIdx])
+		pos += braceIdx + 1
+		endIdx := strings.IndexByte(src[pos:], '}')
+		if endIdx < 0 {
+			break
+		}
+		body := sanitizeSVGInlineStyle(src[pos : pos+endIdx])
+		pos += endIdx + 1
+
+		// oksvg only understands simple class selectors; keep rules with non-empty bodies.
+		if selector != "" && body != "" && !strings.ContainsAny(selector, "{}") {
+			out.WriteString(selector)
+			out.WriteByte('{')
+			out.WriteString(body)
+			out.WriteByte('}')
+		}
+	}
+	return out.String()
+}
+
+// decodeInlineDataIconURI safely decodes a bounded inline data:image/... URI
+// (such as <link rel="icon" href="data:image/svg+xml,...">) into a normalized 64x64 PNG.
+func decodeInlineDataIconURI(raw string) (pngBase64 string, hash string, err error) {
+	s := strings.TrimSpace(raw)
+	if len(s) == 0 || len(s) > projectIconMaxSVGBytes*2 {
+		return "", "", errors.New("inline data icon URI empty or exceeds limit")
+	}
+	if !strings.HasPrefix(strings.ToLower(s), "data:") {
+		return "", "", errors.New("not a data URI")
+	}
+	rest := s[len("data:"):]
+	meta, payloadStr, ok := strings.Cut(rest, ",")
+	if !ok || strings.TrimSpace(payloadStr) == "" {
+		return "", "", errors.New("malformed data URI")
+	}
+
+	metaParts := strings.Split(strings.ToLower(strings.TrimSpace(meta)), ";")
+	mimeType := strings.TrimSpace(metaParts[0])
+	isBase64 := false
+	for _, p := range metaParts[1:] {
+		if strings.TrimSpace(p) == "base64" {
+			isBase64 = true
+		}
+	}
+
+	var extHint string
+	switch mimeType {
+	case "image/svg+xml":
+		extHint = ".svg"
+	case "image/png":
+		extHint = ".png"
+	case "image/webp":
+		extHint = ".webp"
+	case "image/x-icon", "image/vnd.microsoft.icon":
+		extHint = ".ico"
+	case "image/jpeg":
+		extHint = ".jpg"
+	case "image/gif":
+		extHint = ".gif"
+	default:
+		return "", "", fmt.Errorf("unsupported inline data icon mime %q", mimeType)
+	}
+
+	var payload []byte
+	if isBase64 {
+		compact := strings.Map(func(r rune) rune {
+			if r == ' ' || r == '\t' || r == '\r' || r == '\n' {
+				return -1
+			}
+			return r
+		}, payloadStr)
+		decoded, decErr := base64.StdEncoding.DecodeString(compact)
+		if decErr != nil {
+			decoded, decErr = base64.RawStdEncoding.DecodeString(compact)
+			if decErr != nil {
+				return "", "", decErr
+			}
+		}
+		payload = decoded
+	} else {
+		if extHint != ".svg" {
+			return "", "", errors.New("non-base64 inline raster data URI unsupported")
+		}
+		unescaped := payloadStr
+		if u, uErr := url.PathUnescape(payloadStr); uErr == nil {
+			unescaped = u
+		}
+		unescaped = html.UnescapeString(unescaped)
+		payload = []byte(unescaped)
+	}
+
+	return decodeAndNormalizeProjectIcon(payload, extHint)
+}
+
+func parseSVGRootViewport(data []byte) (vbX, vbY, vbW, vbH, w, h float64) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	dec.Strict = false
 	for {
 		tok, err := dec.Token()
 		if err != nil {
-			return 0, 0
+			return 0, 0, 0, 0, 0, 0
 		}
 		se, ok := tok.(xml.StartElement)
 		if !ok {
@@ -825,16 +1521,28 @@ func parseSVGRootDimensions(data []byte) (float64, float64) {
 		if !strings.EqualFold(se.Name.Local, "svg") {
 			continue
 		}
-		var w, h float64
 		for _, attr := range se.Attr {
 			switch strings.ToLower(attr.Name.Local) {
+			case "viewbox":
+				parts := strings.FieldsFunc(attr.Value, func(r rune) bool {
+					return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+				})
+				if len(parts) == 4 {
+					x, e1 := strconv.ParseFloat(parts[0], 64)
+					y, e2 := strconv.ParseFloat(parts[1], 64)
+					vw, e3 := strconv.ParseFloat(parts[2], 64)
+					vh, e4 := strconv.ParseFloat(parts[3], 64)
+					if e1 == nil && e2 == nil && e3 == nil && e4 == nil && vw > 0 && vh > 0 {
+						vbX, vbY, vbW, vbH = x, y, vw, vh
+					}
+				}
 			case "width":
 				w = parseSVGLength(attr.Value)
 			case "height":
 				h = parseSVGLength(attr.Value)
 			}
 		}
-		return w, h
+		return vbX, vbY, vbW, vbH, w, h
 	}
 }
 

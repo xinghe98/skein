@@ -1526,3 +1526,394 @@ flutter_launcher_icons:
 		}
 	})
 }
+
+func TestProjectIconKotlinAndroidAndKMPDiscovery(t *testing.T) {
+	png128 := encodePNGBytes(t, makeSolidRGBA(128, 128, color.RGBA{R: 20, G: 180, B: 120, A: 255}))
+
+	t.Run("adaptive_icon_gradient_vector_layers", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "app", "src", "main", "AndroidManifest.xml"), []byte(`<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" />
+</manifest>`))
+		writeTestFile(t, filepath.Join(root, "app", "src", "main", "res", "mipmap-anydpi", "ic_launcher.xml"), []byte(`<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+  <background android:drawable="@drawable/ic_launcher_background" />
+  <foreground android:drawable="@drawable/ic_launcher_foreground" />
+</adaptive-icon>`))
+		writeTestFile(t, filepath.Join(root, "app", "src", "main", "res", "drawable", "ic_launcher_background.xml"), []byte(`<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+  <path android:pathData="M0,0h108v108h-108z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="linear" android:startX="10" android:startY="10" android:endX="98" android:endY="98">
+        <item android:color="#FF183A54" android:offset="0.0" />
+        <item android:color="#FF07131D" android:offset="1.0" />
+      </gradient>
+    </aapt:attr>
+  </path>
+  <path android:pathData="M0,0h108v108h-108z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="radial" android:centerX="68" android:centerY="68" android:gradientRadius="38">
+        <item android:color="#471EE0B8" android:offset="0.0" />
+        <item android:color="#001EE0B8" android:offset="1.0" />
+      </gradient>
+    </aapt:attr>
+  </path>
+</vector>`))
+		writeTestFile(t, filepath.Join(root, "app", "src", "main", "res", "drawable", "ic_launcher_foreground.xml"), []byte(`<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+  <path android:fillColor="#00000000" android:pathData="M38,54 L70,54" android:strokeLineCap="round" android:strokeWidth="12">
+    <aapt:attr name="android:strokeColor">
+      <gradient android:type="linear" android:startX="38" android:startY="54" android:endX="70" android:endY="54">
+        <item android:color="#FFFFFFFF" android:offset="0.0" />
+        <item android:color="#FF1EE0B8" android:offset="1.0" />
+      </gradient>
+    </aapt:attr>
+  </path>
+</vector>`))
+
+		got, ok := DiscoverProjectIcon(root)
+		if !ok {
+			t.Fatal("expected Android adaptive-icon gradient vector discovery to succeed")
+		}
+		if got.IconSource != "app/src/main/res/mipmap-anydpi/ic_launcher.xml" {
+			t.Fatalf("IconSource = %q, want %q", got.IconSource, "app/src/main/res/mipmap-anydpi/ic_launcher.xml")
+		}
+		img := decodeNormalizedBase64PNG(t, got.IconPNGBase64, got.IconHash)
+		// Corner should reflect the dark navy background gradient, not transparent.
+		corner := img.RGBAAt(2, 2)
+		if corner.A < 240 || corner.B < corner.R {
+			t.Fatalf("expected opaque dark-navy corner pixel, got %+v", corner)
+		}
+		// Verify gradient orientation: bottom-right (radial mint glow) has stronger green than top-right,
+		// and foreground stroke transitions from white-ish on left to mint on right.
+		br := img.RGBAAt(52, 52)
+		tr := img.RGBAAt(52, 10)
+		if br.G <= tr.G {
+			t.Fatalf("expected bottom-right radial mint glow stronger than top-right: br=%+v tr=%+v", br, tr)
+		}
+		leftStroke := img.RGBAAt(22, 32)
+		rightStroke := img.RGBAAt(42, 32)
+		if leftStroke.R <= rightStroke.R {
+			t.Fatalf("expected linear stroke gradient from white (left) to mint (right): left=%+v right=%+v", leftStroke, rightStroke)
+		}
+	})
+
+	t.Run("adaptive_icon_layer_xml_edit_refreshes_on_reprobe", func(t *testing.T) {
+		repo := initIconTestGitRepo(t)
+		writeTestFile(t, filepath.Join(repo, "app", "src", "main", "AndroidManifest.xml"), []byte(`<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:icon="@mipmap/ic_launcher"/></manifest>`))
+		writeTestFile(t, filepath.Join(repo, "app", "src", "main", "res", "mipmap-anydpi", "ic_launcher.xml"), []byte(`<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"><background android:drawable="@drawable/ic_bg"/><foreground android:drawable="@drawable/ic_fg"/></adaptive-icon>`))
+		writeTestFile(t, filepath.Join(repo, "app", "src", "main", "res", "drawable", "ic_bg.xml"), []byte(`<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108"><path android:fillColor="#112233" android:pathData="M0,0h108v108h-108z"/></vector>`))
+		fgPath := filepath.Join(repo, "app", "src", "main", "res", "drawable", "ic_fg.xml")
+		writeTestFile(t, fgPath, []byte(`<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108"><path android:fillColor="#FF0000" android:pathData="M34,34h40v40h-40z"/></vector>`))
+
+		srv, _ := startIconTestServer(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		cli := dialIconTestRPC(t, ctx, srv)
+		var subRes SubscribeEventsResult
+		if err := cli.Call(ctx, protocol.MethodEventsSubscribe, protocol.SubscribeEventsParams{}, &subRes); err != nil {
+			t.Fatalf("events.subscribe: %v", err)
+		}
+		var openRes ProjectOpenResult
+		if err := cli.Call(ctx, protocol.MethodProjectOpen, ProjectOpenParams{Path: repo}, &openRes); err != nil {
+			t.Fatalf("project.open: %v", err)
+		}
+		var sess protocol.Session
+		if err := cli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{ProjectID: openRes.ID, Harness: protocol.HarnessCodex}, &sess); err != nil {
+			t.Fatalf("session.create: %v", err)
+		}
+
+		var turn1 StartTurnRPCResult
+		if err := cli.Call(ctx, protocol.MethodTurnStart, StartTurnRPCParams{StartTurnParams: protocol.StartTurnParams{SessionID: sess.ID, Prompt: "probe 1"}}, &turn1); err != nil {
+			t.Fatalf("turn.start #1: %v", err)
+		}
+		pushed1 := cli.WaitForProjectUpdated(t, 5*time.Second)
+		cli.WaitForTurnCompleted(t, srv, sess.ID, turn1.TurnID, 5*time.Second)
+		if pushed1.IconSource != "app/src/main/res/mipmap-anydpi/ic_launcher.xml" || pushed1.IconHash == "" {
+			t.Fatalf("unexpected first adaptive icon push: source=%q hash=%q", pushed1.IconSource, pushed1.IconHash)
+		}
+
+		// Modify ONLY ic_fg.xml (leaving ic_launcher.xml untouched) -> next turn must still refresh IconHash.
+		writeTestFile(t, fgPath, []byte(`<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108"><path android:fillColor="#00FF00" android:pathData="M34,34h40v40h-40z"/></vector>`))
+		var turn2 StartTurnRPCResult
+		if err := cli.Call(ctx, protocol.MethodTurnStart, StartTurnRPCParams{StartTurnParams: protocol.StartTurnParams{SessionID: sess.ID, Prompt: "probe 2"}}, &turn2); err != nil {
+			t.Fatalf("turn.start #2: %v", err)
+		}
+		pushed2 := cli.WaitForProjectUpdated(t, 5*time.Second)
+		cli.WaitForTurnCompleted(t, srv, sess.ID, turn2.TurnID, 5*time.Second)
+		if pushed2.IconHash == "" || pushed2.IconHash == pushed1.IconHash {
+			t.Fatalf("expected refreshed hash after editing referenced ic_fg.xml, prev=%q got=%q", pushed1.IconHash, pushed2.IconHash)
+		}
+	})
+
+	t.Run("adaptive_icon_color_resource_and_vector_fg", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "app", "src", "main", "AndroidManifest.xml"), []byte(`
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application android:icon="@mipmap/ic_launcher" />
+</manifest>`))
+		writeTestFile(t, filepath.Join(root, "app", "src", "main", "res", "values", "colors.xml"), []byte(`
+<resources>
+  <color name="brand_blue">#1565C0</color>
+  <color name="ic_launcher_background">@color/brand_blue</color>
+</resources>`))
+		writeTestFile(t, filepath.Join(root, "app", "src", "main", "res", "mipmap-anydpi-v26", "ic_launcher.xml"), []byte(`
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+  <background android:drawable="@color/ic_launcher_background" />
+  <foreground android:drawable="@drawable/ic_launcher_foreground" />
+</adaptive-icon>`))
+		writeTestFile(t, filepath.Join(root, "app", "src", "main", "res", "drawable", "ic_launcher_foreground.xml"), []byte(`
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+  <path android:fillColor="#FFFFFF" android:pathData="M34,34h40v40h-40z" />
+</vector>`))
+
+		got, ok := DiscoverProjectIcon(root)
+		if !ok || got.IconSource != "app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml" {
+			t.Fatalf("got ok=%v source=%q, want mipmap-anydpi-v26/ic_launcher.xml", ok, got.IconSource)
+		}
+		img := decodeNormalizedBase64PNG(t, got.IconPNGBase64, got.IconHash)
+		// Outer corner inside 72dp crop is blue background; center is white square.
+		if bg := img.RGBAAt(2, 2); bg.B < 160 || bg.R > 60 {
+			t.Fatalf("expected blue background corner, got %+v", bg)
+		}
+		if fg := img.RGBAAt(32, 32); fg.R < 240 || fg.G < 240 || fg.B < 240 {
+			t.Fatalf("expected white foreground center, got %+v", fg)
+		}
+	})
+
+	t.Run("android_manifest_custom_mipmap_name_and_kmp_gradle", func(t *testing.T) {
+		rootAndroid := t.TempDir()
+		writeTestFile(t, filepath.Join(rootAndroid, "app", "src", "main", "AndroidManifest.xml"), []byte(`
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application android:icon="@mipmap/ic_custom_brand" />
+</manifest>`))
+		writeTestFile(t, filepath.Join(rootAndroid, "app", "src", "main", "res", "mipmap-xhdpi", "ic_custom_brand.png"), png128)
+
+		got, ok := DiscoverProjectIcon(rootAndroid)
+		if !ok || got.IconSource != "app/src/main/res/mipmap-xhdpi/ic_custom_brand.png" {
+			t.Fatalf("expected custom manifest mipmap hit, got ok=%v source=%q", ok, got.IconSource)
+		}
+
+		rootKMP := t.TempDir()
+		writeTestFile(t, filepath.Join(rootKMP, "composeApp", "build.gradle.kts"), []byte(`
+compose.desktop {
+  application {
+    nativeDistributions {
+      linux {
+        iconFile.set(project.file("src/desktopMain/resources/app_brand.png"))
+      }
+    }
+  }
+}`))
+		writeTestFile(t, filepath.Join(rootKMP, "composeApp", "src", "desktopMain", "resources", "app_brand.png"), png128)
+		gotKMP, ok := DiscoverProjectIcon(rootKMP)
+		if !ok || gotKMP.IconSource != "composeApp/src/desktopMain/resources/app_brand.png" {
+			t.Fatalf("expected KMP Gradle iconFile hit, got ok=%v source=%q", ok, gotKMP.IconSource)
+		}
+	})
+}
+
+func TestProjectIconSubdirFlutterDiscovery(t *testing.T) {
+	png128 := encodePNGBytes(t, makeSolidRGBA(128, 128, color.RGBA{R: 50, G: 130, B: 245, A: 255}))
+	png192 := encodePNGBytes(t, makeSolidRGBA(192, 192, color.RGBA{R: 240, G: 110, B: 40, A: 255}))
+
+	t.Run("mobile_subdir_flutter_appicon_without_launcher_icons_config", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "backend", "main.go"), []byte("package main\n"))
+		writeTestFile(t, filepath.Join(root, "mobile", "pubspec.yaml"), []byte("name: luma\nflutter:\n  assets:\n    - assets/\n"))
+		writeTestFile(t, filepath.Join(root, "mobile", "assets", "appicon.png"), png128)
+		writeTestFile(t, filepath.Join(root, "mobile", "android", "app", "src", "main", "res", "mipmap-xxxhdpi", "ic_launcher.png"), png192)
+
+		got, ok := DiscoverProjectIcon(root)
+		if !ok || got.IconSource != "mobile/assets/appicon.png" {
+			t.Fatalf("expected mobile/assets/appicon.png hit, got ok=%v source=%q", ok, got.IconSource)
+		}
+	})
+
+	t.Run("mobile_subdir_flutter_falls_back_to_android_mipmap", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "mobile", "pubspec.yaml"), []byte("name: luma\n"))
+		writeTestFile(t, filepath.Join(root, "mobile", "android", "app", "src", "main", "AndroidManifest.xml"), []byte(`<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:icon="@mipmap/ic_launcher"/></manifest>`))
+		writeTestFile(t, filepath.Join(root, "mobile", "android", "app", "src", "main", "res", "mipmap-xxxhdpi", "ic_launcher.png"), png192)
+
+		got, ok := DiscoverProjectIcon(root)
+		if !ok || got.IconSource != "mobile/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" {
+			t.Fatalf("expected mobile/android mipmap hit, got ok=%v source=%q", ok, got.IconSource)
+		}
+	})
+
+	t.Run("frontend_subdir_flutter_pubspec_launcher_icons", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "backend", "go.mod"), []byte("module demo\n"))
+		writeTestFile(t, filepath.Join(root, "frontend", "pubspec.yaml"), []byte(`
+name: fast_app
+flutter_launcher_icons:
+  android: true
+  image_path: "assets/icon/icon.png"
+`))
+		writeTestFile(t, filepath.Join(root, "frontend", "assets", "icon", "icon.png"), png128)
+
+		got, ok := DiscoverProjectIcon(root)
+		if !ok || got.IconSource != "frontend/assets/icon/icon.png" {
+			t.Fatalf("expected frontend/assets/icon/icon.png hit, got ok=%v source=%q", ok, got.IconSource)
+		}
+	})
+}
+
+func TestProjectIconReactAndWebDiscovery(t *testing.T) {
+	png128 := encodePNGBytes(t, makeSolidRGBA(128, 128, color.RGBA{R: 16, G: 185, B: 129, A: 255}))
+	ico32 := buildICOContainer([]icoTestEntry{
+		{w: 32, h: 32, bpp: 32, payload: buildDIB32Payload(32, 32, false, color.NRGBA{R: 37, G: 99, B: 235, A: 255})},
+	})
+
+	t.Run("modern_svg_display_p3_mask_filter_at_media_and_css_color4", func(t *testing.T) {
+		// Mirrors Vite 6 / Figma Display-P3 SVG export with mask + blurred filter overlay.
+		figmaSVG := []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" fill="none" viewBox="0 0 48 48">
+  <path fill="#863bff" d="M8 8h32v32H8z" style="fill:#863bff;fill:color(display-p3 .5252 .23 1);fill-opacity:1"/>
+  <mask id="a" width="48" height="48" x="0" y="0" maskUnits="userSpaceOnUse"><path fill="#000" d="M0 0h48v48H0z"/></mask>
+  <g mask="url(#a)"><g filter="url(#b)"><ellipse cx="24" cy="24" fill="#ede6ff" rx="40" ry="40" style="fill:#ede6ff;fill:color(display-p3 .9275 .9033 1);fill-opacity:1"/></g></g>
+  <defs><filter id="b"><feGaussianBlur stdDeviation="7"/></filter></defs>
+</svg>`)
+		b64, hash, err := decodeAndNormalizeProjectIcon(figmaSVG, ".svg")
+		if err != nil {
+			t.Fatalf("expected Figma Display-P3 SVG to decode cleanly: %v", err)
+		}
+		img := decodeNormalizedBase64PNG(t, b64, hash)
+		// Corner should remain transparent (mask + blurred overflow ellipse stripped); center should be purple #863bff.
+		if img.RGBAAt(1, 1).A != 0 {
+			t.Fatalf("expected transparent corner after stripping masked filter overflow, got %+v", img.RGBAAt(1, 1))
+		}
+		center := img.RGBAAt(32, 32)
+		if center.A < 240 || center.B < 200 || center.R < 100 || center.G > 100 {
+			t.Fatalf("expected purple #863bff center, got %+v", center)
+		}
+
+		// Dark-mode @media CSS block + #RRGGBBAA + transparent + space-separated rgb() + hsla().
+		modernSVG := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <style>
+    .bg { fill: #1D4ED8FF; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: oklch(0.8 0.1 240); }
+    }
+  </style>
+  <rect class="bg" x="4" y="4" width="56" height="56" rx="8"/>
+  <rect x="0" y="0" width="64" height="64" fill="transparent"/>
+  <circle cx="32" cy="32" r="14" fill="rgb(16 185 129 / 1)" stroke="hsla(45, 95%, 55%, 0.9)" stroke-width="4"/>
+</svg>`)
+		b64m, hashm, err := decodeAndNormalizeProjectIcon(modernSVG, ".svg")
+		if err != nil {
+			t.Fatalf("expected modern @media/CSS4 SVG to decode cleanly: %v", err)
+		}
+		imgM := decodeNormalizedBase64PNG(t, b64m, hashm)
+		if c := imgM.RGBAAt(32, 32); c.A < 240 || c.G < 150 {
+			t.Fatalf("expected green circle center, got %+v", c)
+		}
+
+		// Figma 512x512 SVG with gradientUnits="userSpaceOnUse" must scale gradient coordinates to 64x64.
+		scaledGradSVG := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="512" y2="0">
+      <stop offset="0" stop-color="#FF0000"/>
+      <stop offset="1" stop-color="#0000FF"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="512" height="512" fill="url(#g)"/>
+</svg>`)
+		b64g, hashg, err := decodeAndNormalizeProjectIcon(scaledGradSVG, ".svg")
+		if err != nil {
+			t.Fatalf("expected 512x512 userSpaceOnUse gradient SVG to decode: %v", err)
+		}
+		imgG := decodeNormalizedBase64PNG(t, b64g, hashg)
+		left := imgG.RGBAAt(4, 32)
+		right := imgG.RGBAAt(60, 32)
+		if left.R < 180 || right.B < 180 {
+			t.Fatalf("expected red on left and blue on right after userSpaceOnUse scaling, left=%+v right=%+v", left, right)
+		}
+	})
+
+	t.Run("nextjs_app_router_metadata_icons_and_src_app_favicon", func(t *testing.T) {
+		// Case 1: Next.js inside userWeb/ subdir with metadata.icons in src/app/layout.tsx.
+		rootMeta := t.TempDir()
+		writeTestFile(t, filepath.Join(rootMeta, "Server", "main.go"), []byte("package main\n"))
+		writeTestFile(t, filepath.Join(rootMeta, "adminWeb", "package.json"), []byte(`{"name":"admin"}`))
+		writeTestFile(t, filepath.Join(rootMeta, "adminWeb", "index.html"), []byte(`<link rel="icon" href="/vite.svg" />`))
+		writeTestFile(t, filepath.Join(rootMeta, "userWeb", "package.json"), []byte(`{"name":"user-web"}`))
+		writeTestFile(t, filepath.Join(rootMeta, "userWeb", "public", "logo.png"), png128)
+		writeTestFile(t, filepath.Join(rootMeta, "userWeb", "src", "app", "favicon.ico"), ico32)
+		writeTestFile(t, filepath.Join(rootMeta, "userWeb", "src", "app", "layout.tsx"), []byte(`
+export const metadata = {
+  title: "MyBlog",
+  icons: {
+    icon: "/favicon.ico",
+    apple: "/logo.png",
+  },
+};
+`))
+		gotMeta, ok := DiscoverProjectIcon(rootMeta)
+		if !ok || gotMeta.IconSource != "userWeb/public/logo.png" {
+			t.Fatalf("expected userWeb/public/logo.png from Next.js metadata.icons, got ok=%v source=%q", ok, gotMeta.IconSource)
+		}
+
+		// Case 2: Next.js inside userWeb/ subdir with only src/app/favicon.ico (no metadata.icons).
+		rootFav := t.TempDir()
+		writeTestFile(t, filepath.Join(rootFav, "userWeb", "package.json"), []byte(`{"name":"user-web"}`))
+		writeTestFile(t, filepath.Join(rootFav, "userWeb", "src", "app", "favicon.ico"), ico32)
+		gotFav, ok := DiscoverProjectIcon(rootFav)
+		if !ok || gotFav.IconSource != "userWeb/src/app/favicon.ico" {
+			t.Fatalf("expected userWeb/src/app/favicon.ico hit, got ok=%v source=%q", ok, gotFav.IconSource)
+		}
+	})
+
+	t.Run("html_inline_data_svg_and_sveltekit_and_cra_logo192", func(t *testing.T) {
+		rootInline := t.TempDir()
+		writeTestFile(t, filepath.Join(rootInline, "index.html"), []byte(`<!doctype html><html><head>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%232563EB'/%3E%3C/svg%3E" />
+</head></html>`))
+		gotInline, ok := DiscoverProjectIcon(rootInline)
+		if !ok || gotInline.IconSource != "index.html" {
+			t.Fatalf("expected inline data:image/svg+xml hit from index.html, got ok=%v source=%q", ok, gotInline.IconSource)
+		}
+		imgInline := decodeNormalizedBase64PNG(t, gotInline.IconPNGBase64, gotInline.IconHash)
+		if c := imgInline.RGBAAt(32, 32); c.A < 240 || c.B < 200 {
+			t.Fatalf("expected blue inline SVG center, got %+v", c)
+		}
+
+		rootSvelte := t.TempDir()
+		writeTestFile(t, filepath.Join(rootSvelte, "src", "app.html"), []byte(`<link rel="icon" href="%sveltekit.assets%/brand.png" />`))
+		writeTestFile(t, filepath.Join(rootSvelte, "static", "brand.png"), png128)
+		gotSvelte, ok := DiscoverProjectIcon(rootSvelte)
+		if !ok || gotSvelte.IconSource != "static/brand.png" {
+			t.Fatalf("expected SvelteKit static/brand.png hit, got ok=%v source=%q", ok, gotSvelte.IconSource)
+		}
+
+		rootCRA := t.TempDir()
+		writeTestFile(t, filepath.Join(rootCRA, "public", "logo192.png"), png128)
+		gotCRA, ok := DiscoverProjectIcon(rootCRA)
+		if !ok || gotCRA.IconSource != "public/logo192.png" {
+			t.Fatalf("expected CRA public/logo192.png hit, got ok=%v source=%q", ok, gotCRA.IconSource)
+		}
+	})
+
+	t.Run("site_and_extension_subdirs_ignore_demos", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "demos", "landing", "public", "logo.png"), png128)
+		writeTestFile(t, filepath.Join(root, "site", "public", "apple-touch-icon.png"), png128)
+		got, ok := DiscoverProjectIcon(root)
+		if !ok || got.IconSource != "site/public/apple-touch-icon.png" {
+			t.Fatalf("expected site/public/apple-touch-icon.png hit (skipping demos), got ok=%v source=%q", ok, got.IconSource)
+		}
+	})
+}

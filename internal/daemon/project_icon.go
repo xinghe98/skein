@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"fmt"
 	"image"
 	"io"
 	"net/url"
@@ -88,8 +89,185 @@ func DiscoverProjectIcon(repoRoot string) (DiscoveredProjectIcon, bool) {
 }
 
 type projectIconScanner struct {
-	evalRoot string
-	seen     map[string]struct{}
+	evalRoot        string
+	seen            map[string]struct{}
+	appSubdirs      []string
+	subProjectRoots []string
+	subRootsLoaded  bool
+}
+
+var projectIconNonAppTopDirs = map[string]struct{}{
+	"apps":        {},
+	"src":         {},
+	"packages":    {},
+	"mobile":      {},
+	"frontend":    {},
+	"web":         {},
+	"client":      {},
+	"app":         {},
+	"flutter":     {},
+	"desktop":     {},
+	"electron":    {},
+	"site":        {},
+	"extension":   {},
+	"backend":     {},
+	"server":      {},
+	"api":         {},
+	"docs":        {},
+	"doc":         {},
+	"demos":       {},
+	"demo":        {},
+	"examples":    {},
+	"example":     {},
+	"test":        {},
+	"tests":       {},
+	"e2e":         {},
+	"scripts":     {},
+	"tools":       {},
+	"tool":        {},
+	"buildsrc":    {},
+	"gradle":      {},
+	"infra":       {},
+	"deploy":      {},
+	"deployments": {},
+	"k8s":         {},
+	"docker":      {},
+	"assets":      {},
+	"public":      {},
+	"static":      {},
+	"images":      {},
+	"img":         {},
+	"resources":   {},
+	"design":      {},
+	"spec":        {},
+	"locales":     {},
+	"plugins":     {},
+	"cmd":         {},
+	"internal":    {},
+	"pkg":         {},
+	"lib":         {},
+	"ios":         {},
+	"macos":       {},
+	"android":     {},
+	"windows":     {},
+	"linux":       {},
+}
+
+var projectIconPrimarySubDirs = []string{
+	"mobile",
+	"frontend",
+	"web",
+	"client",
+	"app",
+	"flutter",
+	"desktop",
+	"electron",
+	"site",
+	"extension",
+}
+
+var projectIconAppDirMarkers = []string{
+	"package.json",
+	"pubspec.yaml",
+	"index.html",
+	"manifest.json",
+	"manifest.webmanifest",
+	"build.gradle.kts",
+	"build.gradle",
+	"mygo.json",
+	"tauri.conf.json",
+	"wails.json",
+	"next.config.js",
+	"next.config.mjs",
+	"next.config.ts",
+	"vite.config.ts",
+	"vite.config.js",
+	"astro.config.mjs",
+	"astro.config.ts",
+	"nuxt.config.ts",
+	"angular.json",
+	"src/main/AndroidManifest.xml",
+	"app/src/main/AndroidManifest.xml",
+	"src/app/favicon.ico",
+	"app/favicon.ico",
+}
+
+func (s *projectIconScanner) ensureSubProjectRoots() ([]string, []string) {
+	if s.subRootsLoaded {
+		return s.appSubdirs, s.subProjectRoots
+	}
+	s.subRootsLoaded = true
+	s.appSubdirs = listShallowSubdirs(s.evalRoot, "apps", projectIconMaxShallowDirs)
+
+	roots := make([]string, 0, len(s.appSubdirs)+len(projectIconPrimarySubDirs)+projectIconMaxShallowDirs)
+	seen := make(map[string]struct{}, 32)
+	addRoot := func(rel string) {
+		rel = strings.Trim(strings.ReplaceAll(rel, "\\", "/"), "/")
+		if rel == "" {
+			return
+		}
+		key := strings.ToLower(rel)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		info, err := os.Stat(filepath.Join(s.evalRoot, filepath.FromSlash(rel)))
+		if err != nil || !info.IsDir() {
+			return
+		}
+		seen[key] = struct{}{}
+		roots = append(roots, rel)
+	}
+
+	// 1. Monorepo apps/* sub-projects.
+	for _, sub := range s.appSubdirs {
+		addRoot("apps/" + sub)
+	}
+	// 2. Well-known primary app sub-directories (e.g. mobile/, frontend/, site/, extension/).
+	for _, sub := range projectIconPrimarySubDirs {
+		addRoot(sub)
+	}
+	// 3. Other top-level app directories containing recognizable app markers (e.g. userWeb/, adminWeb/).
+	if entries, err := os.ReadDir(s.evalRoot); err == nil {
+		var extra []string
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			if strings.HasPrefix(name, ".") || isProjectIconSkipDir(name) {
+				continue
+			}
+			lower := strings.ToLower(name)
+			if _, skip := projectIconNonAppTopDirs[lower]; skip {
+				continue
+			}
+			if _, dup := seen[lower]; dup {
+				continue
+			}
+			if dirHasAnyAppMarker(filepath.Join(s.evalRoot, name)) {
+				extra = append(extra, name)
+			}
+		}
+		sort.Strings(extra)
+		if len(extra) > projectIconMaxShallowDirs {
+			extra = extra[:projectIconMaxShallowDirs]
+		}
+		for _, name := range extra {
+			addRoot(name)
+		}
+	}
+
+	s.subProjectRoots = roots
+	return s.appSubdirs, s.subProjectRoots
+}
+
+func dirHasAnyAppMarker(dirAbs string) bool {
+	for _, marker := range projectIconAppDirMarkers {
+		if info, err := os.Stat(filepath.Join(dirAbs, filepath.FromSlash(marker))); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *projectIconScanner) tryFile(absPath string) (DiscoveredProjectIcon, bool) {
@@ -141,25 +319,25 @@ func (s *projectIconScanner) discoverTier1() (DiscoveredProjectIcon, bool) {
 		return icon, true
 	}
 
-	appSubdirs := listShallowSubdirs(s.evalRoot, "apps", projectIconMaxShallowDirs)
+	appSubdirs, subProjectRoots := s.ensureSubProjectRoots()
 
-	// 2. mygo.json and shallow apps/*/mygo.json
+	// 2. mygo.json and shallow apps/*/mygo.json (plus sub-projects)
 	if icon, ok := s.tryMyGoManifest(filepath.Join(s.evalRoot, "mygo.json")); ok {
 		return icon, true
 	}
-	for _, sub := range appSubdirs {
-		if icon, ok := s.tryMyGoManifest(filepath.Join(s.evalRoot, "apps", sub, "mygo.json")); ok {
+	for _, subRoot := range subProjectRoots {
+		if icon, ok := s.tryMyGoManifest(filepath.Join(s.evalRoot, filepath.FromSlash(subRoot), "mygo.json")); ok {
 			return icon, true
 		}
 	}
 
-	// 3. tauri.conf.json, src-tauri/tauri.conf.json, apps/*/src-tauri/tauri.conf.json
+	// 3. tauri.conf.json, src-tauri/tauri.conf.json, <subRoot>/src-tauri/tauri.conf.json
 	tauriManifests := []string{
 		filepath.Join(s.evalRoot, "tauri.conf.json"),
 		filepath.Join(s.evalRoot, "src-tauri", "tauri.conf.json"),
 	}
-	for _, sub := range appSubdirs {
-		tauriManifests = append(tauriManifests, filepath.Join(s.evalRoot, "apps", sub, "src-tauri", "tauri.conf.json"))
+	for _, subRoot := range subProjectRoots {
+		tauriManifests = append(tauriManifests, filepath.Join(s.evalRoot, filepath.FromSlash(subRoot), "src-tauri", "tauri.conf.json"))
 	}
 	for _, mf := range tauriManifests {
 		if icon, ok := s.tryTauriManifest(mf); ok {
@@ -169,8 +347,8 @@ func (s *projectIconScanner) discoverTier1() (DiscoveredProjectIcon, bool) {
 
 	// 4. wails.json -> build/appicon.png relative to wails.json
 	wailsManifests := []string{filepath.Join(s.evalRoot, "wails.json")}
-	for _, sub := range appSubdirs {
-		wailsManifests = append(wailsManifests, filepath.Join(s.evalRoot, "apps", sub, "wails.json"))
+	for _, subRoot := range subProjectRoots {
+		wailsManifests = append(wailsManifests, filepath.Join(s.evalRoot, filepath.FromSlash(subRoot), "wails.json"))
 	}
 	for _, mf := range wailsManifests {
 		if resolved, _, _, ok := resolveSafeIconCandidate(s.evalRoot, mf); ok {
@@ -180,16 +358,29 @@ func (s *projectIconScanner) discoverTier1() (DiscoveredProjectIcon, bool) {
 		}
 	}
 
-	// 5. app.json, app.config.json -> icon or expo.icon
+	// 5. app.json, app.config.json -> icon or expo.icon (root + sub-projects)
 	for _, name := range []string{"app.json", "app.config.json"} {
 		if icon, ok := s.tryAppConfigManifest(filepath.Join(s.evalRoot, name)); ok {
 			return icon, true
 		}
 	}
+	for _, subRoot := range subProjectRoots {
+		base := filepath.Join(s.evalRoot, filepath.FromSlash(subRoot))
+		for _, name := range []string{"app.json", "app.config.json"} {
+			if icon, ok := s.tryAppConfigManifest(filepath.Join(base, name)); ok {
+				return icon, true
+			}
+		}
+	}
 
-	// 6. package.json -> icon or build.icon (when pointing to an image file)
+	// 6. package.json -> icon or build.{icon,mac.icon,win.icon,linux.icon} (root + sub-projects)
 	if icon, ok := s.tryPackageJSONManifest(filepath.Join(s.evalRoot, "package.json")); ok {
 		return icon, true
+	}
+	for _, subRoot := range subProjectRoots {
+		if icon, ok := s.tryPackageJSONManifest(filepath.Join(s.evalRoot, filepath.FromSlash(subRoot), "package.json")); ok {
+			return icon, true
+		}
 	}
 
 	// 7. .NET project manifests (*.csproj, *.fsproj, *.vbproj at root, src/*, apps/*)
@@ -197,52 +388,141 @@ func (s *projectIconScanner) discoverTier1() (DiscoveredProjectIcon, bool) {
 		return icon, true
 	}
 
-	// 8. Flutter pubspec.yaml / flutter_launcher_icons.yaml
+	// 8. Flutter pubspec.yaml / flutter_launcher_icons.yaml (root + sub-projects such as mobile/, frontend/)
 	if icon, ok := s.tryFlutterManifest(filepath.Join(s.evalRoot, "flutter_launcher_icons.yaml")); ok {
 		return icon, true
 	}
 	if icon, ok := s.tryFlutterManifest(filepath.Join(s.evalRoot, "pubspec.yaml")); ok {
 		return icon, true
 	}
+	for _, subRoot := range subProjectRoots {
+		base := filepath.Join(s.evalRoot, filepath.FromSlash(subRoot))
+		if icon, ok := s.tryFlutterManifest(filepath.Join(base, "flutter_launcher_icons.yaml")); ok {
+			return icon, true
+		}
+		if icon, ok := s.tryFlutterManifest(filepath.Join(base, "pubspec.yaml")); ok {
+			return icon, true
+		}
+	}
 
-	// 9. Web & Browser Extension manifests (supports both Web App Manifest array and MV2/MV3 object map)
-	webManifests := []string{
+	// 9. Kotlin / Compose Multiplatform Desktop Gradle iconFile declarations
+	gradleFiles := []string{
+		"build.gradle.kts",
+		"build.gradle",
+		"composeApp/build.gradle.kts",
+		"composeApp/build.gradle",
+		"desktopApp/build.gradle.kts",
+		"desktopApp/build.gradle",
+	}
+	for _, subRoot := range subProjectRoots {
+		gradleFiles = append(gradleFiles, subRoot+"/build.gradle.kts", subRoot+"/build.gradle")
+	}
+	for _, rel := range gradleFiles {
+		if icon, ok := s.tryGradleComposeIconManifest(filepath.Join(s.evalRoot, filepath.FromSlash(rel))); ok {
+			return icon, true
+		}
+	}
+
+	// 10. Web & Browser Extension manifests (supports both Web App Manifest array and MV2/MV3 object map)
+	rootWebManifests := []string{
 		"public/manifest.webmanifest",
 		"public/site.webmanifest",
 		"public/manifest.json",
 		"manifest.webmanifest",
 		"manifest.json",
 		"static/manifest.json",
+		"static/manifest.webmanifest",
 		"app/manifest.json",
 		"web/manifest.json",
-		"frontend/public/manifest.webmanifest",
-		"frontend/public/manifest.json",
-		"web/public/manifest.webmanifest",
-		"web/public/manifest.json",
-		"client/public/manifest.webmanifest",
-		"client/public/manifest.json",
 	}
-	for _, rel := range webManifests {
-		if icon, ok := s.tryWebManifest(filepath.Join(s.evalRoot, filepath.FromSlash(rel))); ok {
+	for _, rel := range rootWebManifests {
+		if icon, ok := s.tryWebManifest(s.evalRoot, filepath.Join(s.evalRoot, filepath.FromSlash(rel))); ok {
 			return icon, true
 		}
 	}
+	for _, subRoot := range subProjectRoots {
+		projectBase := filepath.Join(s.evalRoot, filepath.FromSlash(subRoot))
+		for _, rel := range []string{
+			"public/manifest.webmanifest",
+			"public/site.webmanifest",
+			"public/manifest.json",
+			"manifest.webmanifest",
+			"manifest.json",
+			"static/manifest.json",
+			"static/manifest.webmanifest",
+		} {
+			if icon, ok := s.tryWebManifest(projectBase, filepath.Join(projectBase, filepath.FromSlash(rel))); ok {
+				return icon, true
+			}
+		}
+	}
 
-	// 10. HTML icon links
-	htmlFiles := []string{
+	// 11. HTML / JSX Document icon links (root + sub-projects)
+	rootHTMLFiles := []string{
 		"index.html",
 		"public/index.html",
 		"src/index.html",
+		"src/app.html",
 		"app/index.html",
 		"web/index.html",
-		"frontend/index.html",
-		"frontend/public/index.html",
-		"client/index.html",
-		"client/public/index.html",
+		"pages/_document.tsx",
+		"pages/_document.ts",
+		"pages/_document.jsx",
+		"pages/_document.js",
+		"src/pages/_document.tsx",
+		"src/pages/_document.ts",
+		"src/pages/_document.jsx",
+		"src/pages/_document.js",
 	}
-	for _, rel := range htmlFiles {
-		if icon, ok := s.tryHTMLIconLinks(filepath.Join(s.evalRoot, filepath.FromSlash(rel))); ok {
+	for _, rel := range rootHTMLFiles {
+		if icon, ok := s.tryHTMLIconLinks(s.evalRoot, filepath.Join(s.evalRoot, filepath.FromSlash(rel))); ok {
 			return icon, true
+		}
+	}
+	for _, subRoot := range subProjectRoots {
+		projectBase := filepath.Join(s.evalRoot, filepath.FromSlash(subRoot))
+		for _, rel := range []string{
+			"index.html",
+			"public/index.html",
+			"src/index.html",
+			"src/app.html",
+			"pages/_document.tsx",
+			"pages/_document.ts",
+			"pages/_document.jsx",
+			"pages/_document.js",
+			"src/pages/_document.tsx",
+			"src/pages/_document.ts",
+			"src/pages/_document.jsx",
+			"src/pages/_document.js",
+		} {
+			if icon, ok := s.tryHTMLIconLinks(projectBase, filepath.Join(projectBase, filepath.FromSlash(rel))); ok {
+				return icon, true
+			}
+		}
+	}
+
+	// 12. Next.js App Router metadata.icons declarations (root + sub-projects)
+	nextLayoutRel := []string{
+		"app/layout.tsx",
+		"app/layout.ts",
+		"app/layout.jsx",
+		"app/layout.js",
+		"src/app/layout.tsx",
+		"src/app/layout.ts",
+		"src/app/layout.jsx",
+		"src/app/layout.js",
+	}
+	for _, rel := range nextLayoutRel {
+		if icon, ok := s.tryNextMetadataIcons(s.evalRoot, filepath.Join(s.evalRoot, filepath.FromSlash(rel))); ok {
+			return icon, true
+		}
+	}
+	for _, subRoot := range subProjectRoots {
+		projectBase := filepath.Join(s.evalRoot, filepath.FromSlash(subRoot))
+		for _, rel := range nextLayoutRel {
+			if icon, ok := s.tryNextMetadataIcons(projectBase, filepath.Join(projectBase, filepath.FromSlash(rel))); ok {
+				return icon, true
+			}
 		}
 	}
 
@@ -414,10 +694,21 @@ func (s *projectIconScanner) tryPackageJSONManifest(manifestPath string) (Discov
 	if len(bytes.TrimSpace(cfg.Build)) > 0 {
 		var buildCfg struct {
 			Icon string `json:"icon"`
+			Mac  struct {
+				Icon string `json:"icon"`
+			} `json:"mac"`
+			Win struct {
+				Icon string `json:"icon"`
+			} `json:"win"`
+			Linux struct {
+				Icon string `json:"icon"`
+			} `json:"linux"`
 		}
 		if json.Unmarshal(cfg.Build, &buildCfg) == nil {
-			if cleaned := cleanManifestAssetRef(buildCfg.Icon); cleaned != "" {
-				refs = append(refs, cleaned)
+			for _, candidate := range []string{buildCfg.Icon, buildCfg.Linux.Icon, buildCfg.Win.Icon, buildCfg.Mac.Icon} {
+				if cleaned := cleanManifestAssetRef(candidate); cleaned != "" {
+					refs = append(refs, cleaned)
+				}
 			}
 		}
 	}
@@ -443,7 +734,7 @@ type rankedWebIcon struct {
 	order      int
 }
 
-func (s *projectIconScanner) tryWebManifest(manifestPath string) (DiscoveredProjectIcon, bool) {
+func (s *projectIconScanner) tryWebManifest(projectBase, manifestPath string) (DiscoveredProjectIcon, bool) {
 	raw, resolvedManifest, ok := readSafeManifestFile(s.evalRoot, manifestPath, projectIconMaxManifestBytes)
 	if !ok {
 		return DiscoveredProjectIcon{}, false
@@ -545,7 +836,7 @@ func (s *projectIconScanner) tryWebManifest(manifestPath string) (DiscoveredProj
 
 	manifestDir := filepath.Dir(resolvedManifest)
 	for _, item := range ranked {
-		for _, candidatePath := range resolveWebAssetPaths(s.evalRoot, manifestDir, item.src) {
+		for _, candidatePath := range resolveWebAssetPaths(s.evalRoot, projectBase, manifestDir, item.src) {
 			if icon, found := s.tryFile(candidatePath); found {
 				return icon, true
 			}
@@ -806,7 +1097,7 @@ func extractFlutterLauncherIconPaths(doc string) []string {
 		switch k {
 		case "image_path":
 			primary = append(primary, v)
-		case "image_path_android", "image_path_ios", "image_path_web", "image_path_windows", "image_path_macos", "image_path_linux":
+		case "image_path_android", "image_path_ios", "image_path_web", "image_path_windows", "image_path_macos", "image_path_linux", "adaptive_icon_foreground":
 			secondary = append(secondary, v)
 		}
 	}
@@ -836,12 +1127,13 @@ func stripYAMLInlineComment(line string) string {
 
 type htmlIconLink struct {
 	href       string
+	inlineData string
 	priority   int
 	sizeDist   int
 	order      int
 }
 
-func (s *projectIconScanner) tryHTMLIconLinks(htmlPath string) (DiscoveredProjectIcon, bool) {
+func (s *projectIconScanner) tryHTMLIconLinks(projectBase, htmlPath string) (DiscoveredProjectIcon, bool) {
 	raw, resolvedHTML, ok := readSafeManifestFile(s.evalRoot, htmlPath, projectIconMaxManifestBytes)
 	if !ok {
 		return DiscoveredProjectIcon{}, false
@@ -863,7 +1155,23 @@ func (s *projectIconScanner) tryHTMLIconLinks(htmlPath string) (DiscoveredProjec
 
 	htmlDir := filepath.Dir(resolvedHTML)
 	for _, link := range links {
-		for _, candidatePath := range resolveWebAssetPaths(s.evalRoot, htmlDir, link.href) {
+		if link.inlineData != "" {
+			b64, hash, err := decodeInlineDataIconURI(link.inlineData)
+			if err != nil {
+				continue
+			}
+			_, relSlash, mtimeMs, safe := resolveSafeIconCandidate(s.evalRoot, resolvedHTML)
+			if !safe {
+				continue
+			}
+			return DiscoveredProjectIcon{
+				IconPNGBase64:     b64,
+				IconHash:          hash,
+				IconSource:        relSlash,
+				IconSourceMtimeMs: mtimeMs,
+			}, true
+		}
+		for _, candidatePath := range resolveWebAssetPaths(s.evalRoot, projectBase, htmlDir, link.href) {
 			if icon, found := s.tryFile(candidatePath); found {
 				return icon, true
 			}
@@ -936,7 +1244,19 @@ func extractHTMLIconLinks(doc string) []htmlIconLink {
 			continue
 		}
 
-		href := cleanHTMLHref(attrs["href"])
+		rawHref := strings.TrimSpace(attrs["href"])
+		if strings.HasPrefix(strings.ToLower(rawHref), "data:image/") {
+			out = append(out, htmlIconLink{
+				inlineData: rawHref,
+				priority:   6, // Always prefer file-backed links over inline data URIs.
+				sizeDist:   1000,
+				order:      order,
+			})
+			order++
+			continue
+		}
+
+		href := cleanHTMLHref(rawHref)
 		if href == "" {
 			continue
 		}
@@ -1056,10 +1376,324 @@ func parseHTMLTagAttrs(body string) map[string]string {
 }
 
 // -----------------------------------------------------------------------------
+// Next.js App Router metadata.icons Parser (app/layout.*, src/app/layout.*)
+// -----------------------------------------------------------------------------
+
+type nextMetadataIconRef struct {
+	ref      string
+	priority int
+	order    int
+}
+
+func (s *projectIconScanner) tryNextMetadataIcons(projectBase, layoutPath string) (DiscoveredProjectIcon, bool) {
+	raw, resolvedLayout, ok := readSafeManifestFile(s.evalRoot, layoutPath, projectIconMaxManifestBytes)
+	if !ok {
+		return DiscoveredProjectIcon{}, false
+	}
+	refs := extractNextMetadataIconRefs(string(trimUTF8BOM(raw)))
+	if len(refs) == 0 {
+		return DiscoveredProjectIcon{}, false
+	}
+	sort.SliceStable(refs, func(i, j int) bool {
+		if refs[i].priority != refs[j].priority {
+			return refs[i].priority < refs[j].priority
+		}
+		return refs[i].order < refs[j].order
+	})
+	layoutDir := filepath.Dir(resolvedLayout)
+	for _, item := range refs {
+		for _, candidatePath := range resolveWebAssetPaths(s.evalRoot, projectBase, layoutDir, item.ref) {
+			if icon, found := s.tryFile(candidatePath); found {
+				return icon, true
+			}
+		}
+	}
+	return DiscoveredProjectIcon{}, false
+}
+
+func extractNextMetadataIconRefs(src string) []nextMetadataIconRef {
+	cleaned := stripJSComments(src)
+	var out []nextMetadataIconRef
+	order := 0
+
+	pos := 0
+	for pos < len(cleaned) {
+		idx := findJSPropertyKey(cleaned, pos, "icons")
+		if idx < 0 {
+			break
+		}
+		valStart := skipJSWhitespace(cleaned, idx)
+		if valStart >= len(cleaned) {
+			break
+		}
+		switch cleaned[valStart] {
+		case '"', '\'':
+			lit, nextPos := readJSStringLiteral(cleaned, valStart)
+			if ref := cleanManifestAssetRef(lit); ref != "" && isSupportedIconExtension(filepath.Ext(ref)) {
+				out = append(out, nextMetadataIconRef{ref: ref, priority: nextIconExtPriority(ref, false), order: order})
+				order++
+			}
+			pos = nextPos
+		case '{', '[':
+			block, nextPos := readJSBalancedBlock(cleaned, valStart)
+			if block != "" {
+				collectNextIconsFromBlock(block, &out, &order)
+			}
+			pos = nextPos
+		default:
+			pos = valStart + 1
+		}
+	}
+	return out
+}
+
+func collectNextIconsFromBlock(block string, out *[]nextMetadataIconRef, order *int) {
+	seen := make(map[string]struct{}, 8)
+	addRef := func(raw string, isApple bool, isShortcut bool) {
+		ref := cleanManifestAssetRef(raw)
+		if ref == "" || !isSupportedIconExtension(filepath.Ext(ref)) {
+			return
+		}
+		prio := nextIconExtPriority(ref, isApple)
+		if isShortcut && prio < 4 {
+			prio = 4
+		}
+		key := fmt.Sprintf("%d:%s", prio, ref)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		*out = append(*out, nextMetadataIconRef{ref: ref, priority: prio, order: *order})
+		*order++
+	}
+
+	// Scan targeted keys first: apple, icon, url, shortcut.
+	for _, keySpec := range []struct {
+		name       string
+		isApple    bool
+		isShortcut bool
+	}{
+		{name: "apple", isApple: true},
+		{name: "icon"},
+		{name: "url"},
+		{name: "shortcut", isShortcut: true},
+	} {
+		pos := 0
+		for pos < len(block) {
+			idx := findJSPropertyKey(block, pos, keySpec.name)
+			if idx < 0 {
+				break
+			}
+			valStart := skipJSWhitespace(block, idx)
+			if valStart >= len(block) {
+				break
+			}
+			switch block[valStart] {
+			case '"', '\'':
+				lit, nextPos := readJSStringLiteral(block, valStart)
+				addRef(lit, keySpec.isApple, keySpec.isShortcut)
+				pos = nextPos
+			case '{', '[':
+				sub, nextPos := readJSBalancedBlock(block, valStart)
+				for _, lit := range extractQuotedStringLiterals(sub) {
+					addRef(lit, keySpec.isApple, keySpec.isShortcut)
+				}
+				pos = nextPos
+			default:
+				pos = valStart + 1
+			}
+		}
+	}
+
+	// Fallback for plain string arrays: icons: ["/icon.png", "/favicon.ico"]
+	if len(*out) == 0 && strings.HasPrefix(strings.TrimSpace(block), "[") {
+		for _, lit := range extractQuotedStringLiterals(block) {
+			addRef(lit, false, false)
+		}
+	}
+}
+
+func nextIconExtPriority(ref string, isApple bool) int {
+	if isApple {
+		return 0
+	}
+	switch strings.ToLower(filepath.Ext(ref)) {
+	case ".png", ".webp":
+		return 1
+	case ".svg":
+		return 2
+	case ".jpg", ".jpeg", ".gif":
+		return 3
+	case ".ico":
+		return 4
+	default:
+		return 5
+	}
+}
+
+func stripJSComments(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	i := 0
+	n := len(s)
+	var quote byte
+	for i < n {
+		c := s[i]
+		if quote != 0 {
+			b.WriteByte(c)
+			if c == '\\' && i+1 < n {
+				i++
+				b.WriteByte(s[i])
+			} else if c == quote {
+				quote = 0
+			}
+			i++
+			continue
+		}
+		if c == '"' || c == '\'' || c == '`' {
+			quote = c
+			b.WriteByte(c)
+			i++
+			continue
+		}
+		if c == '/' && i+1 < n && s[i+1] == '/' {
+			i += 2
+			for i < n && s[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if c == '/' && i+1 < n && s[i+1] == '*' {
+			i += 2
+			for i+1 < n && !(s[i] == '*' && s[i+1] == '/') {
+				i++
+			}
+			if i+1 < n {
+				i += 2
+			}
+			continue
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return b.String()
+}
+
+func isJSIdentChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$'
+}
+
+// findJSPropertyKey locates `key:` outside string literals starting at from,
+// returning the index immediately after ':' or -1 if not found.
+func findJSPropertyKey(s string, from int, key string) int {
+	n := len(s)
+	klen := len(key)
+	var quote byte
+	for i := from; i < n; i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == '\\' && i+1 < n {
+				i++
+			} else if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' || c == '`' {
+			quote = c
+			continue
+		}
+		if i+klen <= n && s[i:i+klen] == key {
+			if i > 0 && isJSIdentChar(s[i-1]) {
+				continue
+			}
+			after := skipJSWhitespace(s, i+klen)
+			if after < n && s[after] == ':' {
+				return after + 1
+			}
+		}
+	}
+	return -1
+}
+
+func skipJSWhitespace(s string, i int) int {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+		i++
+	}
+	return i
+}
+
+func readJSStringLiteral(s string, start int) (string, int) {
+	if start >= len(s) {
+		return "", start
+	}
+	q := s[start]
+	i := start + 1
+	for i < len(s) && s[i] != q {
+		if s[i] == '\\' && i+1 < len(s) {
+			i += 2
+			continue
+		}
+		i++
+	}
+	if i >= len(s) {
+		return "", len(s)
+	}
+	return s[start+1 : i], i + 1
+}
+
+func readJSBalancedBlock(s string, start int) (string, int) {
+	if start >= len(s) {
+		return "", start
+	}
+	openCh := s[start]
+	var closeCh byte
+	if openCh == '{' {
+		closeCh = '}'
+	} else if openCh == '[' {
+		closeCh = ']'
+	} else {
+		return "", start + 1
+	}
+	depth := 1
+	i := start + 1
+	var quote byte
+	for i < len(s) && depth > 0 {
+		c := s[i]
+		if quote != 0 {
+			if c == '\\' && i+1 < len(s) {
+				i += 2
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			i++
+			continue
+		}
+		switch c {
+		case '"', '\'', '`':
+			quote = c
+		case openCh:
+			depth++
+		case closeCh:
+			depth--
+		}
+		i++
+	}
+	if depth != 0 {
+		return "", i
+	}
+	return s[start:i], i
+}
+
+// -----------------------------------------------------------------------------
 // Tier 2: Well-Known Conventions (Direct os.Stat, No Unbounded Recursive Walk)
 // -----------------------------------------------------------------------------
 
 func (s *projectIconScanner) discoverTier2() (DiscoveredProjectIcon, bool) {
+	_, subProjectRoots := s.ensureSubProjectRoots()
+
 	// Root conventions
 	if icon, ok := s.tryRelStemExts("icon", "png", "svg", "webp", "ico", "jpg", "jpeg"); ok {
 		return icon, true
@@ -1067,13 +1701,19 @@ func (s *projectIconScanner) discoverTier2() (DiscoveredProjectIcon, bool) {
 	if icon, ok := s.tryRelStemExts("logo", "png", "svg", "webp", "ico", "jpg", "jpeg"); ok {
 		return icon, true
 	}
-	if icon, ok := s.tryRelStemExts("app-icon", "png", "svg"); ok {
+	if icon, ok := s.tryRelStemExts("app-icon", "png", "svg", "webp"); ok {
+		return icon, true
+	}
+	if icon, ok := s.tryRelStemExts("app_icon", "png", "svg", "webp"); ok {
+		return icon, true
+	}
+	if icon, ok := s.tryRelStemExts("appicon", "png", "svg", "webp"); ok {
 		return icon, true
 	}
 	if icon, ok := s.tryRel("apple-touch-icon.png"); ok {
 		return icon, true
 	}
-	if icon, ok := s.tryRelStemExts("favicon", "png", "svg", "ico"); ok {
+	if icon, ok := s.tryRelStemExts("favicon", "png", "svg", "webp", "ico"); ok {
 		return icon, true
 	}
 
@@ -1085,33 +1725,41 @@ func (s *projectIconScanner) discoverTier2() (DiscoveredProjectIcon, bool) {
 		return icon, true
 	}
 
-	// Web / App assets
+	// Web / React / Next.js / Angular / Flutter root assets
 	webDirect := []string{
-		"app/icon.png", "app/icon.svg", "app/icon.ico",
-		"src/app/icon.png", "src/app/icon.svg", "src/app/icon.ico",
-		"app/apple-icon.png",
-		"src/app/apple-icon.png",
+		"app/icon.png", "app/icon.svg", "app/icon.webp", "app/icon.ico", "app/icon.jpg", "app/icon.jpeg",
+		"src/app/icon.png", "src/app/icon.svg", "src/app/icon.webp", "src/app/icon.ico", "src/app/icon.jpg", "src/app/icon.jpeg",
+		"app/apple-icon.png", "app/apple-icon.jpg", "app/apple-icon.jpeg",
+		"src/app/apple-icon.png", "src/app/apple-icon.jpg", "src/app/apple-icon.jpeg",
+		"app/favicon.ico", "src/app/favicon.ico",
 		"public/logo.png", "public/logo.svg", "public/logo.webp",
 		"public/icon.png", "public/icon.svg", "public/icon.webp",
-		"public/apple-touch-icon.png",
-		"public/favicon.png", "public/favicon.svg", "public/favicon.ico",
+		"public/app_icon.png", "public/app_icon.svg", "public/app-icon.png", "public/app-icon.svg", "public/appicon.png", "public/appicon.svg",
+		"public/apple-touch-icon.png", "public/apple-touch-icon-precomposed.png",
+		"public/logo192.png", "public/logo512.png",
+		"public/android-chrome-192x192.png", "public/android-chrome-512x512.png",
+		"public/icons/icon-192.png", "public/icons/icon-192x192.png", "public/icons/icon-512.png", "public/icons/icon-512x512.png",
+		"public/images/logo.png", "public/images/logo.svg", "public/img/logo.png", "public/img/logo.svg", "public/assets/logo.png", "public/assets/logo.svg",
+		"public/favicon.png", "public/favicon.svg", "public/favicon.webp", "public/favicon.ico",
 		"static/logo.png", "static/logo.svg", "static/logo.webp",
 		"static/icon.png", "static/icon.svg", "static/icon.webp",
-		"static/favicon.png", "static/favicon.svg", "static/favicon.ico",
+		"static/app_icon.png", "static/apple-touch-icon.png",
+		"static/favicon.png", "static/favicon.svg", "static/favicon.webp", "static/favicon.ico",
+		"src/favicon.png", "src/favicon.svg", "src/favicon.ico",
 		"src/assets/logo.png", "src/assets/logo.svg", "src/assets/logo.webp",
 		"src/assets/icon.png", "src/assets/icon.svg", "src/assets/icon.webp",
+		"src/assets/app_icon.png", "src/assets/app-icon.png", "src/assets/appicon.png",
+		"src/assets/images/logo.png", "src/assets/images/logo.svg", "src/assets/imgs/logo.png",
 		"assets/logo.png", "assets/logo.svg", "assets/logo.webp",
 		"assets/icon.png", "assets/icon.svg", "assets/icon.webp",
-		"assets/app_icon.png", "assets/app-icon.png",
-		"assets/icon/app_icon.png", "assets/icon/app-icon.png", "assets/icon/icon.png", "assets/icon/logo.png",
-		"assets/icons/app_icon.png", "assets/icons/app-icon.png", "assets/icons/icon.png", "assets/icons/logo.png",
-		"assets/images/logo.png", "assets/images/app_icon.png", "assets/images/icon.png",
+		"assets/app_icon.png", "assets/app-icon.png", "assets/appicon.png", "assets/appicon.svg", "assets/appicon.webp",
+		"assets/icon/app_icon.png", "assets/icon/app-icon.png", "assets/icon/appicon.png", "assets/icon/icon.png", "assets/icon/logo.png",
+		"assets/icons/app_icon.png", "assets/icons/app-icon.png", "assets/icons/appicon.png", "assets/icons/icon.png", "assets/icons/logo.png",
+		"assets/images/logo.png", "assets/images/app_icon.png", "assets/images/appicon.png", "assets/images/icon.png",
 		"images/logo.png", "images/logo.svg", "images/logo.webp",
 		"img/logo.png", "img/logo.svg", "img/logo.webp",
-		"web/icons/Icon-192.png", "web/favicon.png", "web/favicon.svg", "web/favicon.ico",
-		"frontend/public/logo.png", "frontend/public/logo.svg", "frontend/public/icon.png", "frontend/public/app_icon.png", "frontend/public/app-icon.png", "frontend/public/favicon.png", "frontend/public/favicon.svg", "frontend/public/favicon.ico",
-		"frontend/src/assets/logo.png", "frontend/src/assets/logo.svg", "frontend/src/assets/icon.png", "frontend/src/assets/images/logo.png", "frontend/src/assets/images/logo-universal.png",
-		"client/public/logo.png", "client/public/logo.svg", "client/public/icon.png", "client/public/app_icon.png", "client/public/favicon.png", "client/public/favicon.svg", "client/public/favicon.ico",
+		"web/icons/Icon-192.png", "web/icons/Icon-512.png", "web/apple-touch-icon.png",
+		"web/favicon.png", "web/favicon.svg", "web/favicon.ico",
 	}
 	for _, rel := range webDirect {
 		if icon, ok := s.tryRel(rel); ok {
@@ -1119,7 +1767,7 @@ func (s *projectIconScanner) discoverTier2() (DiscoveredProjectIcon, bool) {
 		}
 	}
 
-	// Desktop / Native
+	// Desktop / Native / KMP Compose
 	desktopDirect := []string{
 		"resources/icon.png", "resources/icon.svg", "resources/icon.ico",
 		"resources/icon-256.png",
@@ -1133,6 +1781,15 @@ func (s *projectIconScanner) discoverTier2() (DiscoveredProjectIcon, bool) {
 		"src-tauri/icons/128x128.png",
 		"src-tauri/icons/icon.png",
 		"src-tauri/icons/icon.ico",
+		"composeApp/src/commonMain/composeResources/drawable/app_icon.png",
+		"composeApp/src/commonMain/composeResources/drawable/app_icon.svg",
+		"composeApp/src/commonMain/composeResources/drawable/appicon.png",
+		"composeApp/src/commonMain/composeResources/drawable/icon.png",
+		"composeApp/src/commonMain/composeResources/drawable/logo.png",
+		"composeApp/src/desktopMain/resources/icon.png",
+		"composeApp/src/desktopMain/resources/icon.ico",
+		"composeApp/src/desktopMain/resources/icon.icns",
+		"composeApp/src/desktopMain/resources/app_icon.png",
 	}
 	for _, rel := range desktopDirect {
 		if icon, ok := s.tryRel(rel); ok {
@@ -1140,18 +1797,74 @@ func (s *projectIconScanner) discoverTier2() (DiscoveredProjectIcon, bool) {
 		}
 	}
 
-	// Mobile & Apple native (Android mipmaps + bounded iOS/macOS AppIcon.appiconset lookup)
-	mobileDirect := []string{
-		"android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
-		"android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png",
-		"apps/mobile/androidApp/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
+	// Sub-project Web / React / Next.js / Flutter / Desktop assets (e.g. mobile/, frontend/, site/, userWeb/, adminWeb/, apps/*)
+	subProjectAssetPaths := []string{
+		"app/icon.png", "app/icon.svg", "app/icon.webp", "app/icon.ico",
+		"src/app/icon.png", "src/app/icon.svg", "src/app/icon.webp", "src/app/icon.ico",
+		"app/apple-icon.png", "src/app/apple-icon.png",
+		"public/logo.png", "public/logo.svg", "public/logo.webp",
+		"public/icon.png", "public/icon.svg", "public/icon.webp",
+		"public/app_icon.png", "public/app-icon.png", "public/appicon.png",
+		"public/apple-touch-icon.png",
+		"public/logo192.png", "public/logo512.png",
+		"public/android-chrome-192x192.png", "public/android-chrome-512x512.png",
+		"public/icons/icon-192.png", "public/icons/icon-512.png",
+		"public/images/logo.png", "public/images/logo.svg",
+		"public/favicon.png", "public/favicon.svg", "public/favicon.webp", "public/favicon.ico",
+		"static/logo.png", "static/logo.svg", "static/icon.png", "static/favicon.png", "static/favicon.svg", "static/favicon.ico",
+		"app/favicon.ico", "src/app/favicon.ico", "src/favicon.png", "src/favicon.svg", "src/favicon.ico",
+		"assets/appicon.png", "assets/appicon.svg", "assets/appicon.webp",
+		"assets/app_icon.png", "assets/app-icon.png",
+		"assets/logo.png", "assets/logo.svg", "assets/logo.webp",
+		"assets/icon.png", "assets/icon.svg", "assets/icon.webp",
+		"assets/icon/app_icon.png", "assets/icon/app-icon.png", "assets/icon/appicon.png", "assets/icon/icon.png", "assets/icon/logo.png",
+		"assets/icons/app_icon.png", "assets/icons/app-icon.png", "assets/icons/appicon.png", "assets/icons/icon.png", "assets/icons/logo.png",
+		"assets/images/logo.png", "assets/images/app_icon.png", "assets/images/appicon.png", "assets/images/icon.png",
+		"src/assets/logo.png", "src/assets/logo.svg", "src/assets/icon.png", "src/assets/icon.svg",
+		"src/assets/images/logo.png", "src/assets/images/logo-universal.png",
+		"resources/icon.png", "resources/icon.svg", "resources/icon.ico",
+		"Assets/AppLogo.png", "Assets/AppIcon.png", "Assets/AppIcon.ico",
+		"web/icons/Icon-192.png", "web/icons/Icon-512.png", "web/favicon.png", "web/favicon.svg", "web/favicon.ico",
+		"windows/runner/resources/app_icon.ico",
 	}
-	for _, rel := range mobileDirect {
-		if icon, ok := s.tryRel(rel); ok {
+	for _, subRoot := range subProjectRoots {
+		prefix := subRoot + "/"
+		for _, rel := range subProjectAssetPaths {
+			if icon, ok := s.tryRel(prefix + rel); ok {
+				return icon, true
+			}
+		}
+	}
+
+	// Mobile & Apple native:
+	// Android modules (Kotlin/Gradle app/, KMP androidApp/ & composeApp/, Flutter android/app/,
+	// plus sub-projects such as mobile/android/app/ & apps/mobile/androidApp/) — supports
+	// AndroidManifest.xml android:icon, PNG/WebP mipmaps, and Adaptive Icon / VectorDrawable XML.
+	androidModuleRoots := []string{
+		"app/src/main",
+		"androidApp/src/main",
+		"composeApp/src/androidMain",
+		"android/app/src/main",
+	}
+	for _, subRoot := range subProjectRoots {
+		androidModuleRoots = append(androidModuleRoots,
+			subRoot+"/android/app/src/main",
+			subRoot+"/androidApp/src/main",
+			subRoot+"/app/src/main",
+			subRoot+"/composeApp/src/androidMain",
+		)
+	}
+	for _, modRel := range androidModuleRoots {
+		if icon, ok := s.tryAndroidModuleIcon(modRel); ok {
 			return icon, true
 		}
 	}
-	for _, appleBase := range []string{"ios", "macos", "apps/mobile/iosApp"} {
+
+	appleBases := []string{"ios", "macos", "apps/mobile/iosApp"}
+	for _, subRoot := range subProjectRoots {
+		appleBases = append(appleBases, subRoot+"/ios", subRoot+"/macos", subRoot+"/iosApp")
+	}
+	for _, appleBase := range appleBases {
 		if icon, ok := s.tryIOSAppIconSet(filepath.Join(s.evalRoot, filepath.FromSlash(appleBase))); ok {
 			return icon, true
 		}
@@ -1163,9 +1876,9 @@ func (s *projectIconScanner) discoverTier2() (DiscoveredProjectIcon, bool) {
 		for _, sub := range subs {
 			prefix := parent + "/" + sub + "/"
 			for _, stem := range []string{
-				"public/logo", "public/icon", "public/app_icon", "public/favicon",
+				"public/logo", "public/icon", "public/app_icon", "public/appicon", "public/favicon",
 				"resources/icon", "resources/logo", "Resources/AppLogo", "Resources/AppIcon",
-				"assets/logo", "assets/icon", "assets/app_icon",
+				"assets/logo", "assets/icon", "assets/app_icon", "assets/appicon",
 				"Assets/AppLogo", "Assets/AppIcon", "Assets/logo", "Assets/icon",
 			} {
 				if icon, ok := s.tryRelStemExts(prefix+stem, "png", "svg", "webp", "ico"); ok {
@@ -1446,14 +2159,27 @@ func cleanHTMLHref(raw string) string {
 	if s == "" {
 		return ""
 	}
-	// Support Create React App %PUBLIC_URL%/favicon.png references cleanly.
-	if strings.HasPrefix(s, "%PUBLIC_URL%") {
-		s = strings.TrimPrefix(s, "%PUBLIC_URL%")
-		if s == "" {
-			return ""
+	// Support common Web framework asset base-path placeholders cleanly:
+	// Create React App (%PUBLIC_URL%), SvelteKit (%sveltekit.assets%), Vite (%BASE_URL%), Vue CLI (<%= BASE_URL %>).
+	for _, prefix := range []string{
+		"%PUBLIC_URL%",
+		"%sveltekit.assets%",
+		"%BASE_URL%",
+		"<%= BASE_URL %>",
+		"<%=BASE_URL%>",
+	} {
+		if strings.HasPrefix(s, prefix) {
+			s = strings.TrimPrefix(s, prefix)
+			if s == "" {
+				return ""
+			}
+			if !strings.HasPrefix(s, "/") {
+				s = "/" + s
+			}
+			break
 		}
 	}
-	if strings.HasPrefix(s, "%") {
+	if strings.HasPrefix(s, "%") || strings.HasPrefix(s, "<%") {
 		return ""
 	}
 	return cleanManifestAssetRef(s)
@@ -1467,28 +2193,50 @@ func resolveManifestRelativePath(baseDir, ref string) string {
 	return filepath.Join(baseDir, cleaned)
 }
 
-func resolveWebAssetPaths(evalRoot, manifestDir, ref string) []string {
+func resolveWebAssetPaths(evalRoot, projectBase, manifestDir, ref string) []string {
+	if projectBase == "" {
+		projectBase = evalRoot
+	}
 	norm := strings.ReplaceAll(ref, "\\", "/")
+	var candidates []string
+	add := func(p string) {
+		for _, existing := range candidates {
+			if existing == p {
+				return
+			}
+		}
+		candidates = append(candidates, p)
+	}
 	if strings.HasPrefix(norm, "/") {
 		rel := filepath.FromSlash(strings.TrimLeft(norm, "/"))
 		if rel == "" {
 			return nil
 		}
-		return []string{
-			filepath.Join(manifestDir, "public", rel),
-			filepath.Join(evalRoot, "public", rel),
-			filepath.Join(manifestDir, rel),
-			filepath.Join(evalRoot, "static", rel),
-			filepath.Join(evalRoot, rel),
+		add(filepath.Join(projectBase, "public", rel))
+		add(filepath.Join(manifestDir, "public", rel))
+		add(filepath.Join(projectBase, "static", rel))
+		add(filepath.Join(manifestDir, "static", rel))
+		add(filepath.Join(manifestDir, rel))
+		add(filepath.Join(projectBase, rel))
+		if projectBase != evalRoot {
+			add(filepath.Join(evalRoot, "public", rel))
+			add(filepath.Join(evalRoot, "static", rel))
+			add(filepath.Join(evalRoot, rel))
 		}
+		return candidates
 	}
 	rel := filepath.FromSlash(norm)
-	return []string{
-		filepath.Join(manifestDir, rel),
-		filepath.Join(manifestDir, "public", rel),
-		filepath.Join(evalRoot, "public", rel),
-		filepath.Join(evalRoot, rel),
+	add(filepath.Join(manifestDir, rel))
+	add(filepath.Join(projectBase, "public", rel))
+	add(filepath.Join(manifestDir, "public", rel))
+	add(filepath.Join(projectBase, "static", rel))
+	add(filepath.Join(projectBase, rel))
+	if projectBase != evalRoot {
+		add(filepath.Join(evalRoot, "public", rel))
+		add(filepath.Join(evalRoot, "static", rel))
+		add(filepath.Join(evalRoot, rel))
 	}
+	return candidates
 }
 
 func isSupportedIconExtension(ext string) bool {
@@ -1731,7 +2479,9 @@ func (m *projectIconManager) probeProject(ctx context.Context, projectID string)
 	}
 
 	// Fast path 1: cached icon still exists inside repoRoot with unchanged mtime.
-	if prev.IconHash != "" && prev.IconSource != "" {
+	// Skip fast path for XML icons (e.g. Android adaptive-icon referencing separate
+	// foreground/background/colors XMLs) so edits to referenced layer files refresh.
+	if prev.IconHash != "" && prev.IconSource != "" && !strings.HasSuffix(strings.ToLower(prev.IconSource), ".xml") {
 		cachedAbs := filepath.Join(evalRoot, filepath.FromSlash(prev.IconSource))
 		if _, _, mtimeMs, safe := resolveSafeIconCandidate(evalRoot, cachedAbs); safe && mtimeMs == prev.IconSourceMtimeMs {
 			return
