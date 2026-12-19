@@ -2878,18 +2878,7 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 
 			if isFirstChunk {
 				app.renderAssistantHarnessAndThought(app.currentTheme(), threadID, msgID, msgIdxFn)
-				ui.DynamicOn(func() *timelineMessage {
-					app.timelineRev.Get()
-					app.sidebarRev.Get()
-					app.shellRev.Get()
-					_, curMsg := resolve()
-					return curMsg
-				}, func(curMsg *timelineMessage) {
-					if curMsg == nil {
-						return
-					}
-					app.renderTimelineActivitySection(app.currentTheme(), curMsg)
-				})
+				app.renderTimelineActivitySection(app.currentTheme(), threadID, msgID, msgIdxFn)
 			}
 
 			chunkTextFor := func(curMsg *timelineMessage) string {

@@ -107,6 +107,31 @@ func (s ActivitySummary) HasActivity() bool {
 	return s.TotalCount > 0 || len(s.Items) > 0
 }
 
+// InlineActiveActivityPreview returns a single-line headline for the latest
+// actively running non-subagent, non-linked-followup activity item so collapsed
+// summary bars on Desktop and Mobile can show live tool/command progress inline
+// with zero vertical layout shift.
+func InlineActiveActivityPreview(sum ActivitySummary) string {
+	if sum.ActiveCount <= 0 || len(sum.Items) == 0 {
+		return ""
+	}
+	for i := len(sum.Items) - 1; i >= 0; i-- {
+		it := sum.Items[i]
+		if !it.Active || it.Category == ActivityCategorySubagent {
+			continue
+		}
+		if it.Collab != nil && it.Collab.Kind == CollabKindFollowUp && it.Collab.LinkedItemID != "" {
+			continue
+		}
+		for _, candidate := range []string{it.Command, it.Title, it.Name, it.Kind} {
+			if clean := cleanSingleLine(candidate, defaultTitleMaxRunes); clean != "" {
+				return clean
+			}
+		}
+	}
+	return ""
+}
+
 // IsActivityStatusActive reports whether a raw or normalized status represents
 // an actively running or pending execution.
 func IsActivityStatusActive(status string) bool {

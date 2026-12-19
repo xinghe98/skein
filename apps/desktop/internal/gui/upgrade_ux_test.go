@@ -455,17 +455,20 @@ sidebar_view = "attention"
 			}
 		}
 		hasApprovalBadge := false
+		hasLegacyApprovalBadge := false
 		for _, txt := range tt.Texts() {
 			if txt == "Approval" {
 				hasApprovalBadge = true
-				break
+			}
+			if txt == "⚠ Approval" {
+				hasLegacyApprovalBadge = true
 			}
 		}
 		return workingHits >= 3 &&
 			!tt.HasText("◌ Working") &&
 			tt.HasText("2 need you") &&
 			hasApprovalBadge &&
-			!tt.HasText("⚠ Approval") &&
+			!hasLegacyApprovalBadge &&
 			tt.HasText("✕ Error") &&
 			tt.HasText("feat/live-worker") &&
 			tt.HasText("fix/err-branch")

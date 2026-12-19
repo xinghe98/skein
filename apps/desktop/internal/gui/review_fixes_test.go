@@ -606,10 +606,17 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 	assertRectInside(t, "btn-plan-cancel inside right panel", planCancelBtn.Bounds, rightRect)
 	assertRectInside(t, "btn-plan-edit-toggle inside right panel", planDoneBtn.Bounds, rightRect)
 
-	// 3b) P1-2: Activity summary bar, long-titled subagent chip, live running row with long locText,
+	// 3b) P1-2: Compact activity summary bar (with inline live preview), long-titled colleague card,
 	// and expanded detail drawer (including tc-file pill & 1-tap Copy) must all stay inside centerRect at 920x580.
 	activitySummaryBtn := requireAccess(t, tt, ui.RoleButton, "Expand activity details: Ran 1 command and used 1 tool")
 	assertRectInside(t, "activity summary bar inside center at 920x580", activitySummaryBtn.Bounds, centerRect)
+	if inlinePreviewRect, okPreview := tt.Find("· go test -v ./apps/desktop/internal/gui/..."); okPreview {
+		if inlinePreviewRect.W > 0 {
+			assertRectInside(t, "inline active preview inside center at 920x580", inlinePreviewRect, centerRect)
+		}
+	} else {
+		t.Fatalf("expected inline active preview inside folded summary bar at 920x580; texts=%v", tt.Texts())
+	}
 
 	colleagueCardBtn := requireAccess(t, tt, ui.RoleButton, "Deep Architecture Reviewer Examining Ex…")
 	assertRectInside(t, "long colleague card inside center at 920x580", colleagueCardBtn.Bounds, centerRect)
@@ -617,14 +624,10 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 		t.Fatalf("expected zero robot emoji in colleague card at 920x580; texts=%v", tt.Texts())
 	}
 
-	liveRowBtn := requireAccess(t, tt, ui.RoleButton, "go test -v ./apps/desktop/internal/gui/... · Running")
-	assertRectInside(t, "live activity row inside center at 920x580", liveRowBtn.Bounds, centerRect)
-	if liveLocRect, okLoc := tt.Find("timeline_activity_overflow_regression_guard_live_file.go:L142"); okLoc {
-		assertRectInside(t, "live activity locText inside center at 920x580", liveLocRect, centerRect)
-	}
-
-	// Click live running row -> expands activity panel and opens its detail drawer with tc-file pill & Copy button.
-	tt.ClickAt(ui.Point{X: liveRowBtn.Bounds.X + liveRowBtn.Bounds.W/2, Y: liveRowBtn.Bounds.Y + liveRowBtn.Bounds.H/2})
+	// Click collapsed summary bar -> expands activity panel; then click running command row -> opens detail drawer.
+	tt.ClickAt(ui.Point{X: activitySummaryBtn.Bounds.X + activitySummaryBtn.Bounds.W/2, Y: activitySummaryBtn.Bounds.Y + activitySummaryBtn.Bounds.H/2})
+	expandedCmdRow := requireAccess(t, tt, ui.RoleButton, "go test -v ./apps/desktop/internal/gui/...")
+	tt.ClickAt(ui.Point{X: expandedCmdRow.Bounds.X + expandedCmdRow.Bounds.W/2, Y: expandedCmdRow.Bounds.Y + expandedCmdRow.Bounds.H/2})
 	// At minimum 920x580 height with 15px session typography and Plan/Composer docks,
 	// FollowEnd can pin the expanded message below the summary bar; scroll up within the
 	// timeline log so the summary bar and expanded detail drawer are in-viewport for bounds auditing.
@@ -633,7 +636,7 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 	}
 	expandedSummaryBtn := requireAccess(t, tt, ui.RoleButton, "Collapse activity details: Ran 1 command and used 1 tool")
 	assertRectInside(t, "expanded activity summary bar inside center at 920x580", expandedSummaryBtn.Bounds, centerRect)
-	expandedCmdRow := requireAccess(t, tt, ui.RoleButton, "go test -v ./apps/desktop/internal/gui/...")
+	expandedCmdRow = requireAccess(t, tt, ui.RoleButton, "go test -v ./apps/desktop/internal/gui/...")
 	assertRectInside(t, "expanded command row inside center at 920x580", expandedCmdRow.Bounds, centerRect)
 	expandedReadRow := requireAccess(t, tt, ui.RoleButton, "read_file")
 	assertRectInside(t, "expanded read_file row inside center at 920x580", expandedReadRow.Bounds, centerRect)

@@ -2,6 +2,7 @@ package io.github.xinghe98.skein
 
 import io.github.xinghe98.skein.protocol.ActivityItem
 import io.github.xinghe98.skein.protocol.ActivitySummary
+import io.github.xinghe98.skein.protocol.ActivitySummaryFallback
 import io.github.xinghe98.skein.protocol.CollabBriefSection
 import io.github.xinghe98.skein.protocol.CollabFollowUp
 import io.github.xinghe98.skein.protocol.CollabSubTask
@@ -1012,6 +1013,165 @@ class ActivitySummaryTest {
         assertFalse(
             "ActivitySummaryCard.kt must never call onInspectActiveItem for subagents",
             cardSrc.contains("onInspectActiveItem("),
+        )
+    }
+
+    @Test
+    fun `inline active preview and compact zero-jitter folded summary card parity`() {
+        // 1. Empty / idle summaries yield no inline preview.
+        assertEquals("", ActivitySummaryFallback.inlineActiveActivityPreview(ActivitySummary()))
+        assertEquals(
+            "",
+            ActivitySummaryFallback.inlineActiveActivityPreview(
+                ActivitySummary(
+                    totalCount = 1,
+                    items = listOf(
+                        ActivityItem(
+                            id = "done-1",
+                            category = ProtocolConstants.ACTIVITY_CATEGORY_COMMAND,
+                            command = "go test ./...",
+                            status = "done",
+                            active = false,
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        // 2. Picks latest active non-subagent, non-linked-followup item, collapses multiline whitespace,
+        //    and follows Command -> Title -> Name -> Kind priority.
+        val mixed = ActivitySummary(
+            totalCount = 4,
+            activeCount = 3,
+            items = listOf(
+                ActivityItem(
+                    id = "tc-old",
+                    category = ProtocolConstants.ACTIVITY_CATEGORY_TOOL,
+                    title = "read_file timeline.go",
+                    status = "running",
+                    active = true,
+                ),
+                ActivityItem(
+                    id = "tc-cmd",
+                    category = ProtocolConstants.ACTIVITY_CATEGORY_COMMAND,
+                    command = "go test\n\t./apps/desktop/...",
+                    title = "Run command",
+                    status = "running",
+                    active = true,
+                ),
+                ActivityItem(
+                    id = "tc-fu",
+                    category = ProtocolConstants.ACTIVITY_CATEGORY_TOOL,
+                    name = "send_message",
+                    title = "Follow up",
+                    status = "running",
+                    active = true,
+                    collab = SubagentCollab(
+                        kind = ProtocolConstants.COLLAB_KIND_FOLLOWUP,
+                        linkedItemId = "tc-sub",
+                    ),
+                ),
+                ActivityItem(
+                    id = "tc-sub",
+                    category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+                    title = "Code Auditor",
+                    status = "running",
+                    active = true,
+                ),
+            ),
+        )
+        assertEquals(
+            "go test ./apps/desktop/...",
+            ActivitySummaryFallback.inlineActiveActivityPreview(mixed),
+        )
+
+        // 3. Fallback chain: title -> name -> kind, and subagent-only -> empty.
+        assertEquals(
+            "read_file main.go",
+            ActivitySummaryFallback.inlineActiveActivityPreview(
+                ActivitySummary(
+                    activeCount = 1,
+                    items = listOf(
+                        ActivityItem(
+                            id = "tc-title",
+                            category = ProtocolConstants.ACTIVITY_CATEGORY_TOOL,
+                            title = "read_file  main.go",
+                            name = "read_file",
+                            kind = "read",
+                            active = true,
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(
+            "grep_search",
+            ActivitySummaryFallback.inlineActiveActivityPreview(
+                ActivitySummary(
+                    activeCount = 1,
+                    items = listOf(
+                        ActivityItem(
+                            id = "tc-name",
+                            category = ProtocolConstants.ACTIVITY_CATEGORY_TOOL,
+                            name = "grep_search",
+                            kind = "search",
+                            active = true,
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(
+            "search",
+            ActivitySummaryFallback.inlineActiveActivityPreview(
+                ActivitySummary(
+                    activeCount = 1,
+                    items = listOf(
+                        ActivityItem(
+                            id = "tc-kind",
+                            category = ProtocolConstants.ACTIVITY_CATEGORY_TOOL,
+                            kind = "search",
+                            active = true,
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(
+            "",
+            ActivitySummaryFallback.inlineActiveActivityPreview(
+                ActivitySummary(
+                    activeCount = 1,
+                    items = listOf(
+                        ActivityItem(
+                            id = "tc-sub-only",
+                            category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+                            title = "Researcher",
+                            active = true,
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        // 4. Source contract: folded summary card renders live progress inline without mounting
+        //    height-shifting ActiveActivityCompactRow rows below, and uses compact card geometry.
+        val cardSrc = locateRepoFile(
+            "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/ActivitySummaryCard.kt",
+        ).readText(Charsets.UTF_8)
+        assertFalse(
+            "ActivitySummaryCard.kt must not mount standalone folded ActiveActivityCompactRow rows",
+            cardSrc.contains("ActiveActivityCompactRow"),
+        )
+        assertTrue(
+            "ActivitySummaryCard.kt must wire shared inlineActiveActivityPreview into folded header",
+            cardSrc.contains("ActivitySummaryFallback.inlineActiveActivityPreview(summary)"),
+        )
+        assertTrue(
+            "ActivitySummaryCard.kt must use compact folded bar height (34.dp) and 12.dp shape",
+            cardSrc.contains("RoundedCornerShape(12.dp)") &&
+                cardSrc.contains("defaultMinSize(minHeight = 34.dp)") &&
+                cardSrc.contains("ActivitySummaryCompactBadge"),
         )
     }
 }

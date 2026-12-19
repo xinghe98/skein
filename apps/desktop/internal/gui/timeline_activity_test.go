@@ -452,7 +452,8 @@ func TestTimelineActivityHeadlessExpandDetailsAndLiveRunningRow(t *testing.T) {
 
 	tt := ui.NewTester(app.View, 1380, 860)
 
-	// 1. Default collapsed horizontal summary bar + BOTH active & failed badges + live running row!
+	// 1. Default collapsed compact horizontal summary bar shows inline active preview
+	// + active/failed badges WITHOUT mounting a height-shifting standalone live row below.
 	wantSummary := "Ran 3 commands, used 1 tool, and edited 2 files"
 	if !tt.HasText(wantSummary) {
 		t.Fatalf("expected activity summary bar %q; texts=%v", wantSummary, tt.Texts())
@@ -463,23 +464,30 @@ func TestTimelineActivityHeadlessExpandDetailsAndLiveRunningRow(t *testing.T) {
 	if !tt.HasText("1 failed") {
 		t.Fatalf("expected failed badge '1 failed' alongside active badge on collapsed summary bar; texts=%v", tt.Texts())
 	}
-	if !tt.HasText("go vet ./apps/desktop/...") || !tt.HasText("Running") || !tt.HasText("timeline_activity.go:L12") {
-		t.Fatalf("expected steady live running row visible in headless mode; texts=%v", tt.Texts())
+	if !tt.HasText("· go vet ./apps/desktop/...") {
+		t.Fatalf("expected inline active preview '· go vet ./apps/desktop/...' inside collapsed summary bar; texts=%v", tt.Texts())
+	}
+	if tt.HasText("timeline_activity.go:L12") || tt.HasText("Running") {
+		t.Fatalf("expected NO standalone live running row mounted below collapsed summary bar; texts=%v", tt.Texts())
 	}
 	// Historical items stay collapsed until expanded.
 	if tt.HasText("Refactored timeline activity bar") || tt.HasText("read_file") {
 		t.Fatalf("expected completed activity items folded by default; texts=%v", tt.Texts())
 	}
 
-	// 2. Clicking the live running row expands the activity block AND opens that item's detail drawer!
-	if err := tt.Click("go vet ./apps/desktop/..."); err != nil {
-		t.Fatalf("click live running row: %v", err)
+	// 2. Clicking the collapsed summary bar expands the activity panel; clicking
+	// the running command item opens its command/output detail drawer.
+	if err := tt.Click(wantSummary); err != nil {
+		t.Fatalf("expand activity summary bar: %v", err)
 	}
 	if !tt.HasText("Refactored timeline activity bar") || !tt.HasText("read_file") {
-		t.Fatalf("expected clicking live running row to expand activity panel; texts=%v", tt.Texts())
+		t.Fatalf("expected clicking summary bar to expand activity panel; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("go vet ./apps/desktop/..."); err != nil {
+		t.Fatalf("click running command row inside expanded panel: %v", err)
 	}
 	if !tt.HasText("Command") || !tt.HasText("analyzing packages...") {
-		t.Fatalf("expected clicking live running row to open its command/output detail drawer; texts=%v", tt.Texts())
+		t.Fatalf("expected clicking running command row to open its command/output detail drawer; texts=%v", tt.Texts())
 	}
 	// Collapse live row drawer before inspecting the next item so each drawer's Copy action is unambiguous.
 	if err := tt.Click("go vet ./apps/desktop/..."); err != nil {
@@ -526,7 +534,7 @@ func TestTimelineActivityHeadlessExpandDetailsAndLiveRunningRow(t *testing.T) {
 		t.Fatalf("expected read_file detail drawer collapsed after second click; texts=%v", tt.Texts())
 	}
 
-	// 6. Clicking the horizontal summary bar collapses the entire activity panel (and respects explicit collapse!).
+	// 6. Clicking the horizontal summary bar collapses the entire activity panel.
 	if err := tt.Click(wantSummary); err != nil {
 		t.Fatalf("collapse activity summary bar: %v", err)
 	}
@@ -534,20 +542,21 @@ func TestTimelineActivityHeadlessExpandDetailsAndLiveRunningRow(t *testing.T) {
 		t.Fatalf("expected expanded activity panel collapsed after clicking summary bar; texts=%v", tt.Texts())
 	}
 
-	// 7. Switching to zh-CN renders localized activity summary, running+failed badges, and 1-tap 复制/已复制.
+	// 7. Switching to zh-CN renders localized compact activity summary, inline preview, running+failed badges, and 1-tap 复制/已复制.
 	app.localeOverride = "zh-CN"
-	// Reset explicit toggle so live row renders in zh-CN too.
-	delete(app.toolsExpanded, msg.toolFoldKey())
 	app.notifyTheme()
 	app.notifyTimeline()
 	app.notifyShell()
 	tt.Frame()
 	wantZhSummary := "已运行 3 条命令、已使用 1 个工具并已编辑 2 个文件"
-	if !tt.HasText(wantZhSummary) || !tt.HasText("1 处理中") || !tt.HasText("1 失败") || !tt.HasText("处理中") {
-		t.Fatalf("expected zh-CN activity summary %q and '处理中'/'失败' badges; texts=%v", wantZhSummary, tt.Texts())
+	if !tt.HasText(wantZhSummary) || !tt.HasText("· go vet ./apps/desktop/...") || !tt.HasText("1 处理中") || !tt.HasText("1 失败") {
+		t.Fatalf("expected zh-CN activity summary %q with inline preview and '1 处理中'/'1 失败' badges; texts=%v", wantZhSummary, tt.Texts())
+	}
+	if err := tt.Click(wantZhSummary); err != nil {
+		t.Fatalf("expand activity summary bar in zh-CN: %v", err)
 	}
 	if err := tt.Click("go vet ./apps/desktop/..."); err != nil {
-		t.Fatalf("click live row in zh-CN: %v", err)
+		t.Fatalf("click running command row in zh-CN: %v", err)
 	}
 	if !tt.HasText("复制") {
 		t.Fatalf("expected zh-CN 1-tap 复制 button inside detail drawer; texts=%v", tt.Texts())
@@ -561,6 +570,210 @@ func TestTimelineActivityHeadlessExpandDetailsAndLiveRunningRow(t *testing.T) {
 	zhCopied := app.readClipboardText()
 	if !strings.Contains(zhCopied, "命令:") || !strings.Contains(zhCopied, "go vet ./apps/desktop/...") || !strings.Contains(zhCopied, "输出:") {
 		t.Fatalf("expected formatted zh-CN activity detail in clipboard, got %q", zhCopied)
+	}
+}
+
+func TestTimelineActivityCollapsedBarZeroJitterCompactHeightAndLiveExpandedUpdate(t *testing.T) {
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active smoke thread")
+	}
+
+	baseTS := time.Date(2026, 4, 1, 14, 30, 0, 0, time.UTC)
+	bodyText := "Streaming reply body below activity bar."
+	msg := &timelineMessage{
+		ID:      551,
+		MsgKey:  "msg-zero-jitter",
+		Role:    protocol.RoleAssistant,
+		Harness: protocol.HarnessCodex,
+		ToolCalls: []client.ToolCallState{
+			{
+				ToolCallID: "tc-1",
+				Seq:        1,
+				TurnID:     "t-jitter",
+				Name:       "bash",
+				Kind:       "execute",
+				Input:      json.RawMessage(`{"command":"go test ./pkg/..."}`),
+				Status:     "running",
+				Timestamp:  baseTS,
+			},
+		},
+		Content: bodyText,
+		Done:    false,
+	}
+	populateMessageActivity(msg)
+
+	th.PendingApproval = nil
+	th.Messages = []*timelineMessage{
+		{ID: 550, MsgKey: "u-jitter", Role: protocol.RoleUser, Content: "Check zero jitter", Done: true},
+		msg,
+	}
+	app.focusedMsgIdx = 1
+
+	tt := ui.NewTester(app.View, 1380, 860)
+
+	findSummaryBounds := func(step string) (ui.Rect, ui.Rect) {
+		t.Helper()
+		sum := resolveMessageActivity(msg)
+		st := formatActivitySummaryText(app.msgs(), sum, msg.WorkLogFiles)
+		wantLabel := app.msgs().TimelineActivityExpandLabel(st)
+		btn, ok := tt.AccessByRole(ui.RoleButton, wantLabel)
+		if !ok {
+			t.Fatalf("[%s] expected collapsed summary button %q; access=%+v", step, wantLabel, tt.AccessAll())
+		}
+		bodyRect, okBody := tt.Find(bodyText)
+		if !okBody {
+			t.Fatalf("[%s] expected body text %q; texts=%v", step, bodyText, tt.Texts())
+		}
+		return btn.Bounds, bodyRect
+	}
+
+	// Step 1: 1 active command.
+	baseBtnBounds, baseBodyBounds := findSummaryBounds("1-active")
+	if baseBtnBounds.H != activitySummaryRowH {
+		t.Fatalf("expected compact collapsed summary bar height %.1fpx, got %.2fpx", activitySummaryRowH, baseBtnBounds.H)
+	}
+	if inlineRect, ok := tt.Find("· go test ./pkg/..."); !ok || inlineRect.W <= 40 {
+		t.Fatalf("expected visible inline active command preview (>40px wide), ok=%v rect=%+v; texts=%v", ok, inlineRect, tt.Texts())
+	}
+
+	// Step 2: 3 parallel active tool/command calls -> height & body Y MUST NOT MOVE by even 0.01px!
+	msg.ToolCalls = append(msg.ToolCalls,
+		client.ToolCallState{
+			ToolCallID: "tc-2",
+			Seq:        2,
+			TurnID:     "t-jitter",
+			Name:       "read_file",
+			Kind:       "read",
+			Input:      json.RawMessage(`{"path":"internal/client/activity_summary.go"}`),
+			Status:     "running",
+			Timestamp:  baseTS.Add(100 * time.Millisecond),
+		},
+		client.ToolCallState{
+			ToolCallID: "tc-3",
+			Seq:        3,
+			TurnID:     "t-jitter",
+			Name:       "bash",
+			Kind:       "execute",
+			Input:      json.RawMessage(`{"command":"go vet ./apps/desktop/..."}`),
+			Status:     "running",
+			Timestamp:  baseTS.Add(200 * time.Millisecond),
+		},
+	)
+	populateMessageActivity(msg)
+	app.notifyTimeline()
+	tt.Frame()
+
+	btn2, body2 := findSummaryBounds("3-parallel-active")
+	if btn2.H != baseBtnBounds.H || body2.Y != baseBodyBounds.Y {
+		t.Fatalf("3-parallel-active jitter detected: barH %.2f->%.2f, bodyY %.2f->%.2f",
+			baseBtnBounds.H, btn2.H, baseBodyBounds.Y, body2.Y)
+	}
+	if !tt.HasText("· go vet ./apps/desktop/...") || !tt.HasText("3 running") {
+		t.Fatalf("expected latest active preview and '3 running' badge; texts=%v", tt.Texts())
+	}
+
+	// Step 3: 1 failed + 1 edited + 1 still running -> both active & failed badges present, 0px jitter!
+	msg.ToolCalls[0].Status = "failed"
+	msg.ToolCalls[0].UpdatedAt = baseTS.Add(500 * time.Millisecond)
+	msg.ToolCalls[1].Status = "done"
+	msg.ToolCalls[1].UpdatedAt = baseTS.Add(600 * time.Millisecond)
+	msg.WorkLogEntries = []protocol.WorkLogPayload{
+		{
+			EntryID:   "wl-edit",
+			TurnID:    "t-jitter",
+			Kind:      "edit",
+			Title:     "Edited timeline_activity.go",
+			FilePaths: []string{"apps/desktop/internal/gui/timeline_activity.go"},
+			Status:    "done",
+		},
+	}
+	populateMessageActivity(msg)
+	app.notifyTimeline()
+	tt.Frame()
+
+	btn3, body3 := findSummaryBounds("active-plus-failed")
+	if btn3.H != baseBtnBounds.H || body3.Y != baseBodyBounds.Y {
+		t.Fatalf("active-plus-failed jitter detected: barH %.2f->%.2f, bodyY %.2f->%.2f",
+			baseBtnBounds.H, btn3.H, baseBodyBounds.Y, body3.Y)
+	}
+
+	// Step 4: All calls settle to idle (active badge & inline preview disappear) -> 0px jitter!
+	msg.ToolCalls[2].Status = "done"
+	msg.ToolCalls[2].Output = "vet ok"
+	msg.ToolCalls[2].UpdatedAt = baseTS.Add(900 * time.Millisecond)
+	msg.Done = true
+	populateMessageActivity(msg)
+	app.notifyTimeline()
+	tt.Frame()
+
+	btn4, body4 := findSummaryBounds("all-settled")
+	if btn4.H != baseBtnBounds.H || body4.Y != baseBodyBounds.Y {
+		t.Fatalf("all-settled jitter detected: barH %.2f->%.2f, bodyY %.2f->%.2f",
+			baseBtnBounds.H, btn4.H, baseBodyBounds.Y, body4.Y)
+	}
+	if tt.HasText("· go vet ./apps/desktop/...") {
+		t.Fatalf("expected inline active preview cleared once all tools complete; texts=%v", tt.Texts())
+	}
+
+	// Step 5: Expand panel while a new command is running, then complete it in-place and verify reactive update.
+	msg.Done = false
+	msg.ToolCalls = append(msg.ToolCalls, client.ToolCallState{
+		ToolCallID: "tc-4",
+		Seq:        4,
+		TurnID:     "t-jitter",
+		Name:       "bash",
+		Kind:       "execute",
+		Input:      json.RawMessage(`{"command":"git status -sb"}`),
+		Output:     "scanning...",
+		Status:     "running",
+		Timestamp:  baseTS.Add(1 * time.Second),
+	})
+	populateMessageActivity(msg)
+	app.notifyTimeline()
+	tt.Frame()
+
+	summaryTitle := formatActivitySummaryText(app.msgs(), resolveMessageActivity(msg), msg.WorkLogFiles)
+	if err := tt.Click(summaryTitle); err != nil {
+		t.Fatalf("expand summary panel for live-update check: %v", err)
+	}
+	if err := tt.Click("git status -sb"); err != nil {
+		t.Fatalf("expand tc-4 detail drawer while running: %v", err)
+	}
+	if !tt.HasText("running") || !tt.HasText("scanning...") {
+		t.Fatalf("expected open tc-4 row showing running status and initial output; texts=%v", tt.Texts())
+	}
+
+	msg.ToolCalls[3].Status = "done"
+	msg.ToolCalls[3].Output = "## main...origin/main"
+	msg.ToolCalls[3].UpdatedAt = baseTS.Add(1450 * time.Millisecond)
+	populateMessageActivity(msg)
+	app.notifyTimeline()
+	tt.Frame()
+
+	if !tt.HasText("## main...origin/main") || !tt.HasText("450ms") {
+		t.Fatalf("expected expanded tc-4 row and open drawer to update reactively upon completion; texts=%v", tt.Texts())
+	}
+	for _, txt := range tt.Texts() {
+		if txt == "running" {
+			t.Fatalf("expected running status badge replaced by done after completion; texts=%v", tt.Texts())
+		}
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("owned-scope signal writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("store writes: %v", sw)
 	}
 }
 

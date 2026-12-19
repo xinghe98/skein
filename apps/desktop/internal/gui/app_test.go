@@ -1844,7 +1844,7 @@ action = "mode.normal"
 	srv.PushEvent(*evTool)
 
 	waitForCondition(t, tt, 4*time.Second, func() bool {
-		return tt.HasText("run_tests") && tt.HasText("registry.go:L42")
+		return tt.HasText("Ran 1 command") && tt.HasText("· run_tests") && tt.HasText("1 running")
 	}, "live ToolCall projection")
 
 	// Push SessionError (ErrAntigravityPrintBlocked) and ApprovalRequested while in INSERT!

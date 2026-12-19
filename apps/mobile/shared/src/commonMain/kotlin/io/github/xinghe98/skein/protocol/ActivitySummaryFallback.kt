@@ -33,6 +33,33 @@ object ActivitySummaryFallback {
         timeline.activitySummary ?: summarize(timeline.toolCalls, timeline.workLog)
 
     /**
+     * Pure KMP mirror of Go `client.InlineActiveActivityPreview`: returns a single-line
+     * headline for the latest actively running non-subagent, non-linked-followup item
+     * so the collapsed summary bar shows live tool/command progress inline with 0dp
+     * vertical layout shift.
+     */
+    fun inlineActiveActivityPreview(summary: ActivitySummary): String {
+        if (summary.activeCount <= 0 || summary.items.isEmpty()) return ""
+        for (i in summary.items.lastIndex downTo 0) {
+            val item = summary.items[i]
+            if (!item.active || item.category == ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT) {
+                continue
+            }
+            if (item.collab?.kind == ProtocolConstants.COLLAB_KIND_FOLLOWUP &&
+                item.collab.linkedItemId.isNotEmpty()
+            ) {
+                continue
+            }
+            val candidates = listOf(item.command, item.title, item.name, item.kind)
+            for (raw in candidates) {
+                val clean = cleanSingleLine(raw, DEFAULT_TITLE_MAX_CHARS)
+                if (clean.isNotEmpty()) return clean
+            }
+        }
+        return ""
+    }
+
+    /**
      * Indexes [ActivitySummary.items] by trimmed non-blank `turnId` in a single O(N) pass so
      * multi-turn timeline builders can resolve per-turn summaries in O(1) lookup + O(turn_items)
      * instead of rescanning all items on every turn.

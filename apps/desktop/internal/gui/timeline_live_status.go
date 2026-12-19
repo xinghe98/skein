@@ -171,8 +171,7 @@ func TimelineLiveStatusColor(spec ThemeSpec, phase client.TimelineLivePhase) sty
 }
 
 type timelineLiveStatusShapeKey struct {
-	active    bool
-	hasDetail bool
+	active bool
 }
 
 func formatTimelineLiveStatusTexts(st client.TimelineLiveStatus, locale string) (label, detailText, a11yText string) {
@@ -235,13 +234,12 @@ func (app *App) renderTimelineBottomLiveStatus(_ ThemeSpec, threadID string) {
 			).
 			Children(func() {
 				ui.DynamicOn(func() timelineLiveStatusShapeKey {
-					st, _, detailText, _ := readLiveStatus()
+					st, _, _, _ := readLiveStatus()
 					if !st.Active {
 						return timelineLiveStatusShapeKey{}
 					}
 					return timelineLiveStatusShapeKey{
-						active:    true,
-						hasDetail: detailText != "",
+						active: true,
 					}
 				}, func(shape timelineLiveStatusShapeKey) {
 					if !shape.active {
@@ -256,7 +254,7 @@ func (app *App) renderTimelineBottomLiveStatus(_ ThemeSpec, threadID string) {
 						}).
 						Style(
 							style.Width(style.Fill),
-							style.MinHeight(assistantMetaRowH),
+							style.Height(assistantMetaRowH),
 							style.Align(style.Center),
 							style.Gap(SpaceTight),
 						).
@@ -330,20 +328,18 @@ func (app *App) renderTimelineBottomLiveStatus(_ ThemeSpec, threadID string) {
 								}),
 							)
 
-							if shape.hasDetail {
-								ui.Text(func() string {
-									_, _, detailText, _ := readLiveStatus()
-									return detailText
-								}).Style(
-									style.Font(platformChatFont()),
-									style.FontSize(chatDetailFontSize),
-									style.FontFeatures("tnum"),
-									style.SingleLine(true),
-									style.MinWidth(0),
-									style.Grow(1),
-									style.TextColor(style.Palette.TextMuted),
-								).TruncateMiddle()
-							}
+							ui.Text(func() string {
+								_, _, detailText, _ := readLiveStatus()
+								return detailText
+							}).Style(
+								style.Font(platformChatFont()),
+								style.FontSize(chatDetailFontSize),
+								style.FontFeatures("tnum"),
+								style.SingleLine(true),
+								style.MinWidth(0),
+								style.Grow(1),
+								style.TextColor(style.Palette.TextMuted),
+							).TruncateMiddle()
 						})
 				})
 			})

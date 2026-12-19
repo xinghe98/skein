@@ -194,3 +194,107 @@ func TestProjectionStampsWorkLogTurnIDToolUpdatedAtAndActivitySummary(t *testing
 		t.Fatalf("expected DurationMs=450, got %d", tl.ActivitySummary.Items[0].DurationMs)
 	}
 }
+
+func TestInlineActiveActivityPreview(t *testing.T) {
+	// Empty or idle summaries yield no inline preview.
+	if got := InlineActiveActivityPreview(ActivitySummary{}); got != "" {
+		t.Fatalf("empty summary preview = %q, want empty", got)
+	}
+	idle := ActivitySummary{
+		TotalCount: 1,
+		Items: []ActivityItem{
+			{ID: "done-1", Category: ActivityCategoryCommand, Command: "go test ./...", Status: "done", Active: false},
+		},
+	}
+	if got := InlineActiveActivityPreview(idle); got != "" {
+		t.Fatalf("idle summary preview = %q, want empty", got)
+	}
+
+	// Prefers latest active non-subagent, non-linked-followup item, collapses multiline
+	// whitespace, and follows Command -> Title -> Name -> Kind precedence.
+	mixed := ActivitySummary{
+		TotalCount:  4,
+		ActiveCount: 3,
+		Items: []ActivityItem{
+			{
+				ID:       "tc-old",
+				Category: ActivityCategoryTool,
+				Title:    "read_file timeline.go",
+				Status:   "running",
+				Active:   true,
+			},
+			{
+				ID:       "tc-cmd",
+				Category: ActivityCategoryCommand,
+				Command:  "go test\n\t./apps/desktop/...",
+				Title:    "Run command",
+				Status:   "running",
+				Active:   true,
+			},
+			{
+				ID:       "tc-fu",
+				Category: ActivityCategoryTool,
+				Name:     "send_message",
+				Title:    "Follow up with subagent",
+				Status:   "running",
+				Active:   true,
+				Collab: &SubagentCollab{
+					Kind:         CollabKindFollowUp,
+					LinkedItemID: "tc-sub",
+				},
+			},
+			{
+				ID:       "tc-sub",
+				Category: ActivityCategorySubagent,
+				Title:    "Code Auditor",
+				Status:   "running",
+				Active:   true,
+			},
+		},
+	}
+	if got := InlineActiveActivityPreview(mixed); got != "go test ./apps/desktop/..." {
+		t.Fatalf("mixed inline preview = %q, want %q", got, "go test ./apps/desktop/...")
+	}
+
+	// Falls back to Title -> Name -> Kind when Command is empty.
+	fallbackTitle := ActivitySummary{
+		ActiveCount: 1,
+		Items: []ActivityItem{
+			{ID: "tc-read", Category: ActivityCategoryTool, Title: "read_file  main.go", Name: "read_file", Kind: "read", Active: true},
+		},
+	}
+	if got := InlineActiveActivityPreview(fallbackTitle); got != "read_file main.go" {
+		t.Fatalf("title fallback preview = %q, want %q", got, "read_file main.go")
+	}
+
+	fallbackName := ActivitySummary{
+		ActiveCount: 1,
+		Items: []ActivityItem{
+			{ID: "tc-name", Category: ActivityCategoryTool, Name: "grep_search", Kind: "search", Active: true},
+		},
+	}
+	if got := InlineActiveActivityPreview(fallbackName); got != "grep_search" {
+		t.Fatalf("name fallback preview = %q, want %q", got, "grep_search")
+	}
+
+	fallbackKind := ActivitySummary{
+		ActiveCount: 1,
+		Items: []ActivityItem{
+			{ID: "tc-kind", Category: ActivityCategoryTool, Kind: "search", Active: true},
+		},
+	}
+	if got := InlineActiveActivityPreview(fallbackKind); got != "search" {
+		t.Fatalf("kind fallback preview = %q, want %q", got, "search")
+	}
+
+	// Only subagents active -> returns empty (subagents render in colleague cards).
+	onlySubagent := ActivitySummary{
+		ActiveCount: 1,
+		Items: []ActivityItem{
+			{ID: "tc-sub-only", Category: ActivityCategorySubagent, Title: "Researcher", Active: true},
+		},
+	}
+	if got := InlineActiveActivityPreview(onlySubagent); got != "" {
+		t.Fatalf("subagent-only preview = %q, want empty", got)
+	}
+}

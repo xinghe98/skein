@@ -46,7 +46,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,8 +57,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import io.github.xinghe98.skein.i18n.LocalSkeinLocale
 import io.github.xinghe98.skein.i18n.SkeinStr
@@ -338,14 +340,14 @@ fun buildActivityItemCopyText(item: ActivityItem): String {
 
 /**
  * Collapsible activity summary card shared across Android & iOS via KMP Compose:
- * - Sleek horizontal bordered summary bar ("横框") with wrench icon and categorized counts.
+ * - Compact, height-stable horizontal bordered summary bar ("折叠框") with wrench/live
+ *   loader icon, categorized counts, and inline active tool/command preview when folded
+ *   (zero standalone live rows popping in/out below, ensuring 0dp runtime height jitter).
  * - Preserved colleague collaboration cards stay surfaced while folded with responsive
  *   side-by-side layout and full-width below-row Collaboration Ledger drawers
  *   (tapping a colleague card toggles ONLY that colleague via [onToggleItem], never
  *   hijacking the tool summary drawer).
- * - Steady 250ms dwell-filtered live running rows with independent inline detail expansion.
  * - Click-to-expand per-item command / summary / files / input / output detail drawer.
- * - Exact visual-to-touch bounds (`>= 46.dp` header rows) strictly using theme tokens.
  */
 @Composable
 fun ActivitySummaryCard(
@@ -375,25 +377,9 @@ fun ActivitySummaryCard(
     }
     if (summaryText.isBlank()) return
 
-    var dwellTick by remember(summary.items) { mutableIntStateOf(0) }
-    val dwellResult = remember(summary.items, expanded, dwellTick) {
-        if (expanded || summary.activeCount <= 0) {
-            LiveActivityDwellResult(visibleItems = emptyList(), nextWakeupDelayMs = 0L)
-        } else {
-            filterVisibleLiveActivityItems(
-                items = summary.items,
-                nowEpochMs = nowEpochMsProvider(),
-            )
-        }
+    val inlineActivePreview = remember(summary) {
+        ActivitySummaryFallback.inlineActiveActivityPreview(summary)
     }
-
-    LaunchedEffect(summary.items, expanded, dwellTick, dwellResult.nextWakeupDelayMs) {
-        if (!expanded && dwellResult.nextWakeupDelayMs > 0L) {
-            delay(dwellResult.nextWakeupDelayMs)
-            dwellTick++
-        }
-    }
-
     val subagents = remember(summary) { summary.subagentItems() }
     val drawerItems = remember(summary.items) {
         summary.items.filterNot { item ->
@@ -412,10 +398,10 @@ fun ActivitySummaryCard(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(SpaceTight),
     ) {
-        // 1. Tonal activity summary bar + expandable per-item drawer
+        // 1. Compact tonal activity summary bar + expandable per-item drawer
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(12.dp),
             color = SkeinTheme.cardBg,
             border = BorderStroke(0.5.dp, subtleBorder),
         ) {
@@ -423,7 +409,7 @@ fun ActivitySummaryCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
+                        .defaultMinSize(minHeight = 34.dp)
                         .skeinPressScale(headerInteraction, pressedScale = 0.99f)
                         .clickable(
                             interactionSource = headerInteraction,
@@ -431,11 +417,13 @@ fun ActivitySummaryCard(
                             role = Role.Button,
                             onClick = onToggleExpanded,
                         )
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    val leadActive = summary.items.lastOrNull { it.active }
+                    val leadActive = summary.items.lastOrNull {
+                        it.active && it.category != ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT
+                    } ?: summary.items.lastOrNull { it.active }
                     val hasActiveSummary = summary.activeCount > 0
                     val summaryBadgeBg by animateColorAsState(
                         targetValue = if (hasActiveSummary) {
@@ -448,8 +436,8 @@ fun ActivitySummaryCard(
                     )
                     Box(
                         modifier = Modifier
-                            .size(26.dp)
-                            .clip(RoundedCornerShape(9.dp))
+                            .size(20.dp)
+                            .clip(RoundedCornerShape(6.dp))
                             .background(summaryBadgeBg),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -471,34 +459,55 @@ fun ActivitySummaryCard(
                                     kind = leadActive?.kind.orEmpty(),
                                     name = leadActive?.name.orEmpty(),
                                     color = tokens.statusWorking,
-                                    modifier = Modifier.size(15.dp),
+                                    modifier = Modifier.size(13.dp),
                                 )
                             } else {
                                 Icon(
                                     imageVector = Icons.Outlined.Build,
                                     contentDescription = null,
                                     tint = colors.textMuted,
-                                    modifier = Modifier.size(14.dp),
+                                    modifier = Modifier.size(12.dp),
                                 )
                             }
                         }
                     }
+                    val headerAnnotatedText = remember(
+                        summaryText,
+                        inlineActivePreview,
+                        expanded,
+                        colors.text,
+                        colors.textMuted,
+                    ) {
+                        buildAnnotatedString {
+                            withStyle(SpanStyle(color = colors.text, fontWeight = FontWeight.Medium)) {
+                                append(summaryText)
+                            }
+                            if (!expanded && inlineActivePreview.isNotEmpty()) {
+                                withStyle(SpanStyle(color = colors.textMuted, fontWeight = FontWeight.Normal)) {
+                                    append(" · ")
+                                    append(inlineActivePreview)
+                                }
+                            }
+                        }
+                    }
                     Text(
-                        text = summaryText,
-                        color = colors.text,
-                        style = SkeinChatTypography.activitySummaryTitle.copy(fontFeatureSettings = "tnum"),
+                        text = headerAnnotatedText,
+                        style = SkeinChatTypography.activitySubtitle.copy(
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum",
+                        ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                     if (!expanded && summary.activeCount > 0) {
-                        SkeinPill(
+                        ActivitySummaryCompactBadge(
                             label = skeinString(SkeinStr.timeline_activity_active_badge, summary.activeCount),
                             accentColor = tokens.statusWorking,
                         )
                     }
                     if (!expanded && summary.failedCount > 0) {
-                        SkeinPill(
+                        ActivitySummaryCompactBadge(
                             label = skeinString(SkeinStr.timeline_activity_failed_badge, summary.failedCount),
                             accentColor = tokens.statusFailed,
                         )
@@ -510,7 +519,7 @@ fun ActivitySummaryCard(
                         ),
                         tint = colors.textMuted,
                         modifier = Modifier
-                            .size(18.dp)
+                            .size(16.dp)
                             .rotate(chevronRotation),
                     )
                 }
@@ -530,7 +539,7 @@ fun ActivitySummaryCard(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp)
+                                    .padding(horizontal = 10.dp)
                                     .height(0.5.dp)
                                     .background(subtleBorder),
                             )
@@ -587,122 +596,32 @@ fun ActivitySummaryCard(
                 onOpenChildSession = onOpenChildSession,
             )
         }
-
-        // 3. Anti-flicker 250ms dwell-filtered live running rows when folded (expand inline without opening full tool drawer)
-        AnimatedVisibility(
-            visible = !expanded && dwellResult.visibleItems.isNotEmpty(),
-            enter = SkeinMotion.expandEnter(reducedMotion),
-            exit = SkeinMotion.collapseExit(reducedMotion),
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(Space1),
-            ) {
-                dwellResult.visibleItems.takeLast(2).forEach { activeItem ->
-                    ActiveActivityCompactRow(
-                        item = activeItem,
-                        expanded = expandedItemIds[activeItem.id] ?: false,
-                        onToggle = { onToggleItem(activeItem.id) },
-                    )
-                }
-            }
-        }
     }
 }
 
 @Composable
-private fun ActiveActivityCompactRow(
-    item: ActivityItem,
-    expanded: Boolean,
-    onToggle: () -> Unit,
+private fun ActivitySummaryCompactBadge(
+    label: String,
+    accentColor: Color,
 ) {
     val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
-    val reducedMotion = rememberReducedMotion()
-    val interaction = remember { MutableInteractionSource() }
-    val chevronDeg = SkeinMotion.rememberChevronRotation(
-        expanded = expanded,
-        label = "active-activity-chevron",
-    )
-    val headline = item.command
-        .ifBlank { item.title }
-        .ifBlank { item.name }
-        .ifBlank { item.kind }
-
+    val fill = lerp(colors.surfaceInset, accentColor, SKEIN_PILL_TINT_ALPHA)
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = lerp(SkeinTheme.cardBg, tokens.statusWorking, 0.08f),
-        border = BorderStroke(0.5.dp, tokens.statusWorking.copy(alpha = if (colors.isDark) 0.24f else 0.20f)),
+        shape = CircleShape,
+        color = fill,
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Min)
-                    .defaultMinSize(minHeight = 46.dp)
-                    .skeinPressScale(interaction, pressedScale = 0.99f)
-                    .clickable(
-                        interactionSource = interaction,
-                        indication = null,
-                        role = Role.Button,
-                        onClick = onToggle,
-                    )
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                // 2.dp vertical tool rail
-                Box(
-                    modifier = Modifier
-                        .width(2.dp)
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(tokens.statusWorking.copy(alpha = 0.65f)),
-                )
-                ActivityCategoryLoader(
-                    category = item.category,
-                    kind = item.kind,
-                    name = item.name,
-                    color = tokens.statusWorking,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = headline,
-                    color = colors.text,
-                    style = if (item.category == ProtocolConstants.ACTIVITY_CATEGORY_COMMAND) {
-                        SkeinChatTypography.activityCommandTitle
-                    } else {
-                        SkeinChatTypography.activityRowTitle
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                SkeinPill(
-                    label = skeinString(SkeinStr.timeline_activity_running_status),
-                    accentColor = tokens.statusWorking,
-                )
-                Icon(
-                    imageVector = Icons.Outlined.ExpandMore,
-                    contentDescription = skeinString(
-                        if (expanded) SkeinStr.timeline_activity_collapse_cd else SkeinStr.timeline_activity_expand_cd,
-                    ),
-                    tint = colors.textMuted,
-                    modifier = Modifier
-                        .size(16.dp)
-                        .rotate(chevronDeg),
-                )
-            }
-
-            AnimatedVisibility(
-                visible = expanded,
-                enter = SkeinMotion.expandEnter(reducedMotion),
-                exit = SkeinMotion.collapseExit(reducedMotion),
-            ) {
-                ActivityItemDetailPanel(item = item, railTint = tokens.statusWorking)
-            }
-        }
+        Text(
+            text = label,
+            color = accentColor,
+            style = SkeinChatTypography.meta.copy(
+                fontWeight = FontWeight.Medium,
+                fontFeatureSettings = "tnum",
+            ),
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
     }
 }
 

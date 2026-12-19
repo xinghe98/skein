@@ -27,6 +27,15 @@ const (
 	// activityOutputPreviewMaxRunes bounds expanded output previews in detail
 	// drawers so large command logs stay fast and responsive.
 	activityOutputPreviewMaxRunes = 2400
+
+	// activitySummaryRowH locks the collapsed activity summary bar ("折叠框")
+	// to a compact, invariant single-line height so active/failed badges and
+	// inline live tool previews never cause vertical timeline jitter.
+	activitySummaryRowH float32 = 26
+
+	// activityExpandedRowMinH keeps expanded tool/command rows visually compact
+	// and height-stable when transitioning from running loader to settled icon.
+	activityExpandedRowMinH float32 = 24
 )
 
 func activityDetailKey(foldKey, itemID string) string {
@@ -339,20 +348,35 @@ type indexedActivityItem struct {
 	item client.ActivityItem
 }
 
-// renderTimelineActivitySection renders the horizontal bordered
-// activity summary bar ("横框"), steady anti-flicker live running rows,
-// subagent chips, and click-to-expand detail panel for an assistant turn.
-func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage) {
-	c := ui.Current()
-	if msg == nil {
-		return
+func findActivityItemByID(msg *timelineMessage, itemID string) (client.ActivityItem, bool) {
+	if msg == nil || itemID == "" {
+		return client.ActivityItem{}, false
 	}
+	for _, it := range resolveMessageActivity(msg).Items {
+		if it.ID == itemID {
+			return it, true
+		}
+	}
+	return client.ActivityItem{}, false
+}
 
-	dwellTick := ui.NewSignal(uint64(0))
+// renderTimelineActivitySection renders the compact, height-locked horizontal
+// activity summary bar ("折叠框") with inline live running preview, preserved
+// colleague collaboration cards, and click-to-expand detail panel.
+func (app *App) renderTimelineActivitySection(_ ThemeSpec, threadID string, msgID int, msgIdxFn func() int) {
+	c := ui.Current()
+	resolveMsg := func() *timelineMessage {
+		_, cur := app.resolveTimelineMessage(threadID, msgID, msgIdxFn)
+		return cur
+	}
 
 	hasActivityFn := func() bool {
 		app.timelineRev.Get()
 		app.themeRev.Get()
+		msg := resolveMsg()
+		if msg == nil {
+			return false
+		}
 		sum := resolveMessageActivity(msg)
 		if len(sum.Items) == 0 && strings.TrimSpace(msg.WorkLogFiles) == "" {
 			return false
@@ -361,77 +385,54 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 	}
 
 	ui.Show(hasActivityFn, func() {
-		foldKey := msg.toolFoldKey()
-
-		// Schedule anti-flicker dwell wakeups without spinning GPU frames.
-		type dwellKey struct {
-			activeCount int
-			timelineRev uint64
-			tick        uint64
-		}
-		ui.Watch(func() dwellKey {
-			rev := app.timelineRev.Get()
-			tick := dwellTick.Get()
-			sum := resolveMessageActivity(msg)
-			if sum.ActiveCount <= 0 {
-				return dwellKey{}
-			}
-			return dwellKey{
-				activeCount: sum.ActiveCount,
-				timelineRev: rev,
-				tick:        tick,
-			}
-		}, func(cur, _ dwellKey) {
-			if cur.activeCount <= 0 {
-				return
-			}
-			instant := app.headless || c.Instant()
-			if instant || app.isToolsExpanded(msg) || app.hasToolsExplicitToggle(msg) {
-				return
-			}
-			sum := resolveMessageActivity(msg)
-			if sum.ActiveCount <= 0 {
-				return
-			}
-			liveCandidates := make([]client.ActivityItem, 0, sum.ActiveCount)
-			for _, it := range sum.Items {
-				if it.Active && it.Category != client.ActivityCategorySubagent &&
-					!(it.Collab != nil && it.Collab.Kind == client.CollabKindFollowUp && it.Collab.LinkedItemID != "") {
-					liveCandidates = append(liveCandidates, it)
-				}
-			}
-			_, nextWakeup := visibleLiveActivityItems(liveCandidates, c.Now(), false)
-			if nextWakeup > 0 {
-				cancel := c.After(nextWakeup, func() {
-					dwellTick.Set(dwellTick.Peek() + 1)
-				})
-				ui.OnCleanup(cancel)
-			}
-		})
-
 		summaryTextFn := func() string {
 			app.timelineRev.Get()
 			app.themeRev.Get()
+			msg := resolveMsg()
+			if msg == nil {
+				return ""
+			}
 			return formatActivitySummaryText(app.msgs(), resolveMessageActivity(msg), msg.WorkLogFiles)
+		}
+
+		inlinePreviewFn := func() string {
+			app.timelineRev.Get()
+			msg := resolveMsg()
+			if msg == nil || app.isToolsExpanded(msg) {
+				return ""
+			}
+			preview := client.InlineActiveActivityPreview(resolveMessageActivity(msg))
+			if preview == "" {
+				return ""
+			}
+			return "· " + preview
 		}
 
 		expandedFn := func() bool {
 			app.timelineRev.Get()
-			return app.isToolsExpanded(msg)
+			msg := resolveMsg()
+			return msg != nil && app.isToolsExpanded(msg)
 		}
 
-		sectionCol := ui.Column().Key(fmt.Sprintf("activity-section-%d", msg.ID)).
+		sectionCol := ui.Column().Key(fmt.Sprintf("activity-section-%d", msgID)).
 			Style(s.Width(s.Fill), s.Gap(Space1))
 
 		sectionCol.Children(func() {
-			// 1. Sleek horizontal bordered summary bar ("横框").
-			summaryRow := ui.Row().Key(fmt.Sprintf("worklog-row-%d", msg.ID)).
+			// 1. Compact, height-locked horizontal bordered summary bar ("折叠框").
+			// Live running tool/command headlines render inline inside this single bar
+			// rather than mounting separate rows below, guaranteeing 0px vertical jitter.
+			summaryRow := ui.Row().Key(fmt.Sprintf("worklog-row-%d", msgID)).
 				Role(ui.RoleButton).
 				Expanded(expandedFn).
 				Label(func() string {
 					app.timelineRev.Get()
 					app.themeRev.Get()
-					st := formatActivitySummaryText(app.msgs(), resolveMessageActivity(msg), msg.WorkLogFiles)
+					msg := resolveMsg()
+					if msg == nil {
+						return ""
+					}
+					sum := resolveMessageActivity(msg)
+					st := formatActivitySummaryText(app.msgs(), sum, msg.WorkLogFiles)
 					if app.isToolsExpanded(msg) {
 						return app.msgs().TimelineActivityCollapseLabel(st)
 					}
@@ -442,10 +443,11 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 				TabStop(false).
 				Style(
 					s.Width(s.Fill),
-					s.Padding(Space1+2, SpaceSnug),
-					s.Gap(Space2),
+					s.Height(activitySummaryRowH),
+					s.Padding(0, Space2),
+					s.Gap(SpaceTight),
 					s.Align(s.Center),
-					s.Radius(NestedRadius(RadiusCard, Space2)),
+					s.Radius(RadiusMD),
 					s.Cursor(s.CursorPointer),
 					transitionInteractiveColors().attr(),
 					s.Dynamic(func() s.Attr {
@@ -468,7 +470,7 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 			)
 			app.bindShuttleTransitionSweep(c, summaryRow, func() bool {
 				app.timelineRev.Get()
-				return resolveMessageActivity(msg).ActiveCount > 0
+				return resolveMessageActivity(resolveMsg()).ActiveCount > 0
 			}, &workLogSettleProgress)
 			ui.Effect(func() {
 				app.themeRev.Get()
@@ -486,6 +488,10 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 			})
 
 			summaryRow.OnClick(func() {
+				msg := resolveMsg()
+				if msg == nil {
+					return
+				}
 				sum := resolveMessageActivity(msg)
 				if len(sum.Items) > 0 {
 					if app.toolsExpanded == nil {
@@ -515,7 +521,7 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 				ui.DynamicOn(func() summaryIconKey {
 					app.timelineRev.Get()
 					tRev := app.themeRev.Get()
-					sum := resolveMessageActivity(msg)
+					sum := resolveMessageActivity(resolveMsg())
 					anim := app.shouldAnimateThinkingIn(c)
 					rm := c.Preferences().ReduceMotion
 					if sum.ActiveCount > 0 {
@@ -538,45 +544,65 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 						loaderAccent := activityLoaderAccentColor(spec, k.kind)
 						loaderMuted := spec.UI.TextMuted
 						strokeW := GlyphStrokeWeight(spec.Dark)
-						var startedAt time.Time
-						if domItem, ok := dominantActiveActivityItem(resolveMessageActivity(msg)); ok {
-							startedAt = domItem.StartedAt
-						}
-						ui.Box().Key(fmt.Sprintf("activity-summary-loader-%d", msg.ID)).
-							Style(s.Width(14), s.Height(14), s.NoShrink(true)).
+						ui.Box().Key(fmt.Sprintf("activity-summary-loader-%d", msgID)).
+							Style(s.Width(12), s.Height(12), s.NoShrink(true)).
 							Draw(func(p *ui.Painter, r ui.Rect) {
+								var startedAt time.Time
+								if domItem, ok := dominantActiveActivityItem(resolveMessageActivity(resolveMsg())); ok {
+									startedAt = domItem.StartedAt
+								}
 								slowSummary := !startedAt.IsZero() && !p.Now().IsZero() && p.Now().Sub(startedAt) > thinkingLoaderSlowAfter
 								drawActivityLoader(p, r, k.kind, loaderAccent, loaderMuted, strokeW, k.animate, k.reduceMotion, slowSummary)
 							})
 					} else if k.active {
 						ui.Icon(iconWrench).
-							Style(s.Width(14), s.Height(14), s.NoShrink(true), s.TextColor(spec.Tokens.StatusWorking))
+							Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(spec.Tokens.StatusWorking))
 					} else {
 						ui.Icon(iconWrench).
-							Style(s.Width(14), s.Height(14), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+							Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 					}
 				})
 
 				ui.Text(summaryTextFn).
-					Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.FontFeatures("tnum"), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.TextColor(s.Palette.Text)).
+					Style(
+						s.Font(platformChatFont()),
+						s.FontSize(chatDetailFontSize),
+						s.FontFeatures("tnum"),
+						s.SingleLine(true),
+						s.MinWidth(0),
+						s.TextColor(s.Palette.Text),
+					).
+					TruncateMiddle()
+
+				ui.Text(inlinePreviewFn).
+					Key(fmt.Sprintf("activity-inline-preview-%d", msgID)).
+					Style(
+						s.Font(platformChatFont()),
+						s.FontSize(chatDetailFontSize),
+						s.SingleLine(true),
+						s.MinWidth(0),
+						s.Grow(1),
+						s.TextColor(s.Palette.TextMuted),
+					).
 					TruncateMiddle()
 
 				ui.Show(func() bool {
 					app.timelineRev.Get()
-					return !app.isToolsExpanded(msg) && resolveMessageActivity(msg).ActiveCount > 0
+					msg := resolveMsg()
+					return msg != nil && !app.isToolsExpanded(msg) && resolveMessageActivity(msg).ActiveCount > 0
 				}, func() {
 					ui.Text(func() string {
 						app.timelineRev.Get()
 						app.themeRev.Get()
-						return app.msgs().TimelineActivityActiveBadge(resolveMessageActivity(msg).ActiveCount)
-					}).Key(fmt.Sprintf("activity-active-badge-%d", msg.ID)).
+						return app.msgs().TimelineActivityActiveBadge(resolveMessageActivity(resolveMsg()).ActiveCount)
+					}).Key(fmt.Sprintf("activity-active-badge-%d", msgID)).
 						Style(
 							s.FontSize(chatBadgeFontSize),
 							s.FontWeight(s.Bold),
 							s.FontFeatures("tnum"),
 							s.SingleLine(true),
 							s.NoShrink(true),
-							s.Padding(1, SpaceTight),
+							s.Padding(0, 5),
 							s.Radius(RadiusPill),
 							s.Dynamic(func() s.Attr {
 								app.themeRev.Get()
@@ -588,20 +614,21 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 
 				ui.Show(func() bool {
 					app.timelineRev.Get()
-					return !app.isToolsExpanded(msg) && resolveMessageActivity(msg).FailedCount > 0
+					msg := resolveMsg()
+					return msg != nil && !app.isToolsExpanded(msg) && resolveMessageActivity(msg).FailedCount > 0
 				}, func() {
 					ui.Text(func() string {
 						app.timelineRev.Get()
 						app.themeRev.Get()
-						return app.msgs().TimelineActivityFailedBadge(resolveMessageActivity(msg).FailedCount)
-					}).Key(fmt.Sprintf("activity-failed-badge-%d", msg.ID)).
+						return app.msgs().TimelineActivityFailedBadge(resolveMessageActivity(resolveMsg()).FailedCount)
+					}).Key(fmt.Sprintf("activity-failed-badge-%d", msgID)).
 						Style(
 							s.FontSize(chatBadgeFontSize),
 							s.FontWeight(s.Bold),
 							s.FontFeatures("tnum"),
 							s.SingleLine(true),
 							s.NoShrink(true),
-							s.Padding(1, SpaceTight),
+							s.Padding(0, 5),
 							s.Radius(RadiusPill),
 							s.Dynamic(func() s.Attr {
 								app.themeRev.Get()
@@ -616,166 +643,41 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, msg *timelineMessage)
 
 			// 2. Colleague cards remain visible while tool details are folded and open
 			// a full-width below-row Collaboration Ledger without opening the tool list.
-			app.renderFoldedSubagentSection(msg, foldKey)
-
-			// 3. Steady live running row(s) for active calls past dwell.
-			ui.For(func() []client.ActivityItem {
+			ui.DynamicOn(func() *timelineMessage {
 				app.timelineRev.Get()
-				dwellTick.Get()
-				if app.isToolsExpanded(msg) || app.hasToolsExplicitToggle(msg) {
-					return nil
+				return resolveMsg()
+			}, func(curMsg *timelineMessage) {
+				if curMsg == nil {
+					return
 				}
-				sum := resolveMessageActivity(msg)
-				if sum.ActiveCount <= 0 {
-					return nil
-				}
-				liveCandidates := make([]client.ActivityItem, 0, sum.ActiveCount)
-				for _, it := range sum.Items {
-					if it.Active && it.Category != client.ActivityCategorySubagent &&
-						!(it.Collab != nil && it.Collab.Kind == client.CollabKindFollowUp && it.Collab.LinkedItemID != "") {
-						liveCandidates = append(liveCandidates, it)
-					}
-				}
-				vis, _ := visibleLiveActivityItems(liveCandidates, c.Now(), app.headless || c.Instant())
-				return vis
-			}, func(item client.ActivityItem) string {
-				return item.ID
-			}, func(item client.ActivityItem) {
-				app.renderLiveActivityRow(app.currentTheme(), msg, foldKey, item, c.Now(), app.shouldAnimateThinkingIn(c), c.Preferences().ReduceMotion)
+				app.renderFoldedSubagentSection(curMsg, curMsg.toolFoldKey())
 			})
 
-			// 4. Expanded deduplicated activity detail panel.
+			// 3. Expanded deduplicated activity detail panel.
 			ui.Show(func() bool {
 				app.timelineRev.Get()
-				return app.isToolsExpanded(msg) && len(resolveMessageActivity(msg).Items) > 0
+				msg := resolveMsg()
+				return msg != nil && app.isToolsExpanded(msg) && len(resolveMessageActivity(msg).Items) > 0
 			}, func() {
-				app.renderExpandedActivityPanel(app.currentTheme(), msg, foldKey, nil)
+				app.renderExpandedActivityPanel(app.currentTheme(), resolveMsg, msgID)
 			})
 		})
-	})
-}
-
-func (app *App) renderLiveActivityRow(
-	_ ThemeSpec,
-	msg *timelineMessage,
-	foldKey string,
-	item client.ActivityItem,
-	_ time.Time,
-	_, _ bool,
-) {
-	c := ui.Current()
-	locText := formatActivityLocation(item)
-
-	liveRow := ui.Row().Key(fmt.Sprintf("activity-live-%d-%s", msg.ID, item.ID)).
-		Role(ui.RoleButton).
-		Label(func() string {
-			app.themeRev.Get()
-			return item.Title + " · " + app.msgs().TimelineActivityRunningStatus()
-		}).
-		Focusable().
-		KeepFocus().
-		TabStop(false).
-		Style(
-			s.Width(s.Fill),
-			s.Padding(Space1+1, SpaceSnug),
-			s.Gap(Space2),
-			s.Align(s.Center),
-			s.Radius(NestedRadius(RadiusCard, Space2)),
-			s.Cursor(s.CursorPointer),
-			transitionInlineBanner().attr(),
-			s.Dynamic(func() s.Attr {
-				app.themeRev.Get()
-				spec := app.currentTheme()
-				return s.Of(
-					s.Background(spec.Tokens.CardBg),
-					s.BorderWidth(1),
-					s.BorderColor(spec.Tokens.HairlineBorder),
-					s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderWidth(1), s.BorderColor(s.Palette.Accent.Alpha(0.45))),
-					s.Pressed(s.Background(spec.Tokens.MenuSelectedBg), s.BorderWidth(1), s.BorderColor(s.Palette.Accent.Alpha(0.6))),
-				)
-			}),
-		)
-
-	liveRow.OnClick(func() {
-		if app.toolsExpanded == nil {
-			app.toolsExpanded = make(map[string]bool)
-		}
-		if app.activityItemExpanded == nil {
-			app.activityItemExpanded = make(map[string]bool)
-		}
-		app.toolsExpanded[foldKey] = true
-		app.activityItemExpanded[activityDetailKey(foldKey, item.ID)] = true
-		app.notifyTimeline()
-	})
-
-	liveRow.Children(func() {
-		ui.Icon(activityItemIcon(item.Category)).
-			Style(s.Width(13), s.Height(13), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
-
-		kind := activityLoaderKindFor(item.Category, item.Kind, item.Name)
-		type liveLoaderKey struct {
-			themeRev     uint64
-			animate      bool
-			reduceMotion bool
-		}
-		ui.DynamicOn(func() liveLoaderKey {
-			return liveLoaderKey{
-				themeRev:     app.themeRev.Get(),
-				animate:      app.shouldAnimateThinkingIn(c),
-				reduceMotion: c.Preferences().ReduceMotion,
-			}
-		}, func(k liveLoaderKey) {
-			spec := app.currentTheme()
-			loaderAccent := activityLoaderAccentColor(spec, kind)
-			loaderMuted := spec.UI.TextMuted
-			strokeW := GlyphStrokeWeight(spec.Dark)
-			ui.Box().Key(fmt.Sprintf("activity-live-loader-%d-%s", msg.ID, item.ID)).
-				Style(s.Width(12), s.Height(12), s.NoShrink(true)).
-				Draw(func(p *ui.Painter, r ui.Rect) {
-					slowLoader := !item.StartedAt.IsZero() && !p.Now().IsZero() && p.Now().Sub(item.StartedAt) > thinkingLoaderSlowAfter
-					drawActivityLoader(p, r, kind, loaderAccent, loaderMuted, strokeW, k.animate, k.reduceMotion, slowLoader)
-				})
-		})
-
-		ui.Text(item.Title).
-			Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.TextColor(s.Palette.Text)).
-			TruncateMiddle()
-
-		if locText != "" {
-			ui.Text(locText).
-				Style(s.FontSize(chatDetailFontSize), s.SingleLine(true), s.MaxWidth(130), s.MinWidth(0), s.TextColor(s.Palette.TextMuted)).
-				TruncateMiddle()
-		}
-
-		ui.Text(func() string {
-			app.themeRev.Get()
-			return app.msgs().TimelineActivityRunningStatus()
-		}).Style(
-			s.FontSize(chatDetailFontSize),
-			s.SingleLine(true),
-			s.NoShrink(true),
-			s.TextColor(func() s.Color {
-				app.themeRev.Get()
-				return app.currentTheme().Tokens.StatusWorking
-			}),
-		)
 	})
 }
 
 func (app *App) renderExpandedActivityPanel(
 	_ ThemeSpec,
-	msg *timelineMessage,
-	foldKey string,
-	_ []client.ActivityItem,
+	resolveMsg func() *timelineMessage,
+	msgID int,
 ) {
 	c := ui.Current()
 
-	ui.Column().Key(fmt.Sprintf("tools-body-%d", msg.ID)).
+	ui.Column().Key(fmt.Sprintf("tools-body-%d", msgID)).
 		Style(
 			s.Width(s.Fill),
-			s.Padding(SpaceTight, Space2),
-			s.Gap(Space1),
-			s.Radius(NestedRadius(RadiusCard, Space2)),
+			s.Padding(Space1, SpaceTight),
+			s.Gap(SpaceHair),
+			s.Radius(RadiusMD),
 			transitionDisclosureBody().attr(),
 			s.Dynamic(func() s.Attr {
 				app.themeRev.Get()
@@ -790,7 +692,7 @@ func (app *App) renderExpandedActivityPanel(
 		Children(func() {
 			ui.For(func() []indexedActivityItem {
 				app.timelineRev.Get()
-				items := resolveMessageActivity(msg).Items
+				items := resolveMessageActivity(resolveMsg()).Items
 				out := make([]indexedActivityItem, 0, len(items))
 				for i, it := range items {
 					// Linked send_message follow-ups are already folded into their target
@@ -804,107 +706,158 @@ func (app *App) renderExpandedActivityPanel(
 			}, func(e indexedActivityItem) string {
 				return fmt.Sprintf("%d:%s", e.idx, e.item.ID)
 			}, func(e indexedActivityItem) {
-				idx, item := e.idx, e.item
-				hasDetails := activityItemHasDetails(item)
-				detailKey := activityDetailKey(foldKey, item.ID)
-				itemExpandedFn := func() bool {
-					app.timelineRev.Get()
-					return hasDetails && app.isActivityItemExpanded(detailKey)
+				idx := e.idx
+				itemID := e.item.ID
+				fallbackItem := e.item
+				resolveItem := func() client.ActivityItem {
+					if it, ok := findActivityItemByID(resolveMsg(), itemID); ok {
+						return it
+					}
+					return fallbackItem
 				}
 
-				if item.Category == client.ActivityCategorySubagent {
-					app.renderExpandedSubagentEntry(msg, foldKey, idx, item)
+				if fallbackItem.Category == client.ActivityCategorySubagent {
+					if curMsg := resolveMsg(); curMsg != nil {
+						app.renderExpandedSubagentEntry(curMsg, curMsg.toolFoldKey(), idx, resolveItem())
+					}
 					return
 				}
 
-				locText := formatActivityLocation(item)
-				durText := formatActivityDuration(item.DurationMs)
+				hasDetailsFn := func() bool {
+					app.timelineRev.Get()
+					return activityItemHasDetails(resolveItem())
+				}
+				itemExpandedFn := func() bool {
+					app.timelineRev.Get()
+					curMsg := resolveMsg()
+					if curMsg == nil {
+						return false
+					}
+					return activityItemHasDetails(resolveItem()) &&
+						app.isActivityItemExpanded(activityDetailKey(curMsg.toolFoldKey(), itemID))
+				}
 
-				row := ui.Row().Key(fmt.Sprintf("tc-item-%d-%d", msg.ID, idx)).
+				row := ui.Row().Key(fmt.Sprintf("tc-item-%d-%d", msgID, idx)).
+					Role(ui.RoleButton).
+					Expanded(itemExpandedFn).
+					Label(func() string {
+						app.timelineRev.Get()
+						return resolveItem().Title
+					}).
+					Focusable().
+					KeepFocus().
+					TabStop(false).
 					Style(
 						s.Width(s.Fill),
-						s.Padding(Space1, SpaceTight),
+						s.MinHeight(activityExpandedRowMinH),
+						s.Padding(SpaceHair, SpaceTight),
 						s.Gap(SpaceTight),
 						s.Align(s.Center),
 						s.Radius(RadiusSM),
 						transitionInteractiveColors().attr(),
-					)
-				if hasDetails {
-					row.Role(ui.RoleButton).
-						Expanded(itemExpandedFn).
-						Label(item.Title).
-						Focusable().
-						KeepFocus().
-						TabStop(false).
-						Style(
-							s.Cursor(s.CursorPointer),
-							s.Dynamic(func() s.Attr {
-								app.themeRev.Get()
-								spec := app.currentTheme()
-								return s.Of(
-									s.Hover(s.Background(s.Palette.SurfaceHover)),
-									s.Pressed(s.Background(spec.Tokens.MenuSelectedBg)),
-								)
-							}),
-						).
-						OnClick(func() {
-							if app.activityItemExpanded == nil {
-								app.activityItemExpanded = make(map[string]bool)
+						s.Dynamic(func() s.Attr {
+							app.themeRev.Get()
+							if !hasDetailsFn() {
+								return s.Of()
 							}
-							app.activityItemExpanded[detailKey] = !app.activityItemExpanded[detailKey]
-							app.notifyTimeline()
-						})
-				}
+							spec := app.currentTheme()
+							return s.Of(
+								s.Cursor(s.CursorPointer),
+								s.Hover(s.Background(s.Palette.SurfaceHover)),
+								s.Pressed(s.Background(spec.Tokens.MenuSelectedBg)),
+							)
+						}),
+					).
+					OnClick(func() {
+						curMsg := resolveMsg()
+						if curMsg == nil || !activityItemHasDetails(resolveItem()) {
+							return
+						}
+						if app.activityItemExpanded == nil {
+							app.activityItemExpanded = make(map[string]bool)
+						}
+						dk := activityDetailKey(curMsg.toolFoldKey(), itemID)
+						app.activityItemExpanded[dk] = !app.activityItemExpanded[dk]
+						app.notifyTimeline()
+					})
 
 				row.Children(func() {
-					if hasDetails {
+					ui.Show(hasDetailsFn, func() {
 						app.renderDisclosureChevron(itemExpandedFn)
-					}
+					})
 
-					if item.Active {
-						kind := activityLoaderKindFor(item.Category, item.Kind, item.Name)
-						type itemLoaderKey struct {
-							themeRev     uint64
-							animate      bool
-							reduceMotion bool
+					type itemLeadingKey struct {
+						active       bool
+						category     client.ActivityCategory
+						kind         activityLoaderKind
+						themeRev     uint64
+						animate      bool
+						reduceMotion bool
+					}
+					ui.DynamicOn(func() itemLeadingKey {
+						app.timelineRev.Get()
+						tRev := app.themeRev.Get()
+						it := resolveItem()
+						return itemLeadingKey{
+							active:       it.Active,
+							category:     it.Category,
+							kind:         activityLoaderKindFor(it.Category, it.Kind, it.Name),
+							themeRev:     tRev,
+							animate:      app.shouldAnimateThinkingIn(c),
+							reduceMotion: c.Preferences().ReduceMotion,
 						}
-						ui.DynamicOn(func() itemLoaderKey {
-							return itemLoaderKey{
-								themeRev:     app.themeRev.Get(),
-								animate:      app.shouldAnimateThinkingIn(c),
-								reduceMotion: c.Preferences().ReduceMotion,
-							}
-						}, func(k itemLoaderKey) {
+					}, func(k itemLeadingKey) {
+						if k.active {
 							spec := app.currentTheme()
-							loaderAccent := activityLoaderAccentColor(spec, kind)
+							loaderAccent := activityLoaderAccentColor(spec, k.kind)
 							loaderMuted := spec.UI.TextMuted
 							strokeW := GlyphStrokeWeight(spec.Dark)
-							ui.Box().Key(fmt.Sprintf("tc-item-loader-%d-%d", msg.ID, idx)).
-								Style(s.Width(13), s.Height(13), s.NoShrink(true)).
+							ui.Box().Key(fmt.Sprintf("tc-item-loader-%d-%d", msgID, idx)).
+								Style(s.Width(12), s.Height(12), s.NoShrink(true)).
 								Draw(func(p *ui.Painter, r ui.Rect) {
-									slowItem := !item.StartedAt.IsZero() && !p.Now().IsZero() && p.Now().Sub(item.StartedAt) > thinkingLoaderSlowAfter
-									drawActivityLoader(p, r, kind, loaderAccent, loaderMuted, strokeW, k.animate, k.reduceMotion, slowItem)
+									it := resolveItem()
+									slowItem := !it.StartedAt.IsZero() && !p.Now().IsZero() && p.Now().Sub(it.StartedAt) > thinkingLoaderSlowAfter
+									drawActivityLoader(p, r, k.kind, loaderAccent, loaderMuted, strokeW, k.animate, k.reduceMotion, slowItem)
 								})
-						})
-					} else {
-						ui.Icon(activityItemIcon(item.Category)).
-							Style(s.Width(13), s.Height(13), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
-					}
+							return
+						}
+						ui.Icon(activityItemIcon(k.category)).
+							Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+					})
 
-					ui.Text(item.Title).
-						Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.TextColor(s.Palette.Text)).
+					ui.Text(func() string {
+						app.timelineRev.Get()
+						return resolveItem().Title
+					}).
+						Style(s.Font(platformChatFont()), s.FontSize(chatDetailFontSize), s.SingleLine(true), s.MinWidth(0), s.Grow(1), s.TextColor(s.Palette.Text)).
 						TruncateMiddle()
 
-					if locText != "" {
-						ui.Text(locText).
+					ui.Show(func() bool {
+						app.timelineRev.Get()
+						return formatActivityLocation(resolveItem()) != ""
+					}, func() {
+						ui.Text(func() string {
+							app.timelineRev.Get()
+							return formatActivityLocation(resolveItem())
+						}).
 							Style(s.FontSize(chatDetailFontSize), s.SingleLine(true), s.MaxWidth(130), s.MinWidth(0), s.TextColor(s.Palette.TextMuted)).
 							TruncateMiddle()
-					}
+					})
 
-					if item.Additions > 0 || item.Deletions > 0 {
+					ui.Show(func() bool {
+						app.timelineRev.Get()
+						it := resolveItem()
+						return it.Additions > 0 || it.Deletions > 0
+					}, func() {
 						ui.Row().Style(s.Gap(Space1), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-							if item.Additions > 0 {
-								ui.Textf("+%d", item.Additions).
+							ui.Show(func() bool {
+								app.timelineRev.Get()
+								return resolveItem().Additions > 0
+							}, func() {
+								ui.Text(func() string {
+									app.timelineRev.Get()
+									return fmt.Sprintf("+%d", resolveItem().Additions)
+								}).
 									Style(
 										s.FontSize(chatBadgeFontSize),
 										s.FontFeatures("tnum"),
@@ -914,9 +867,15 @@ func (app *App) renderExpandedActivityPanel(
 											return app.currentTheme().BadgeAddition
 										}),
 									)
-							}
-							if item.Deletions > 0 {
-								ui.Textf("-%d", item.Deletions).
+							})
+							ui.Show(func() bool {
+								app.timelineRev.Get()
+								return resolveItem().Deletions > 0
+							}, func() {
+								ui.Text(func() string {
+									app.timelineRev.Get()
+									return fmt.Sprintf("-%d", resolveItem().Deletions)
+								}).
 									Style(
 										s.FontSize(chatBadgeFontSize),
 										s.FontFeatures("tnum"),
@@ -926,40 +885,76 @@ func (app *App) renderExpandedActivityPanel(
 											return app.currentTheme().BadgeDeletion
 										}),
 									)
-							}
+							})
 						})
-					}
+					})
 
-					if durText != "" {
-						ui.Text(durText).
+					ui.Show(func() bool {
+						app.timelineRev.Get()
+						return formatActivityDuration(resolveItem().DurationMs) != ""
+					}, func() {
+						ui.Text(func() string {
+							app.timelineRev.Get()
+							return formatActivityDuration(resolveItem().DurationMs)
+						}).
 							Style(s.FontSize(chatBadgeFontSize), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
-					}
+					})
 
 					ui.Text(func() string {
+						app.timelineRev.Get()
 						app.themeRev.Get()
-						lbl, _ := activityItemStatusBadge(app.msgs(), app.currentTheme(), item.Status)
+						lbl, _ := activityItemStatusBadge(app.msgs(), app.currentTheme(), resolveItem().Status)
 						return lbl
 					}).Style(
 						s.FontSize(chatBadgeFontSize),
 						s.FontWeight(s.Bold),
 						s.SingleLine(true),
 						s.NoShrink(true),
-						s.Padding(1, 5),
+						s.Padding(0, 5),
 						s.Radius(RadiusSM),
 						s.Dynamic(func() s.Attr {
+							app.timelineRev.Get()
 							app.themeRev.Get()
-							_, statusCol := activityItemStatusBadge(app.msgs(), app.currentTheme(), item.Status)
+							_, statusCol := activityItemStatusBadge(app.msgs(), app.currentTheme(), resolveItem().Status)
 							return s.Of(s.TextColor(statusCol), s.Background(statusCol.Alpha(0.14)))
 						}),
 					)
 				})
 
 				ui.Show(itemExpandedFn, func() {
-					if item.Collab != nil && item.Collab.Kind == client.CollabKindFollowUp && item.Collab.LinkedItemID == "" {
-						app.renderUnlinkedFollowUpDrawer(msg, foldKey, idx, item)
-						return
+					type expandedDetailSig struct {
+						status    string
+						cmdLen    int
+						inLen     int
+						outLen    int
+						summary   string
+						locCount  int
+						fileCount int
+						themeRev  uint64
 					}
-					app.renderActivityDetailDrawer(app.currentTheme(), msg.ID, idx, item)
+					ui.DynamicOn(func() expandedDetailSig {
+						app.timelineRev.Get()
+						it := resolveItem()
+						return expandedDetailSig{
+							status:    it.Status,
+							cmdLen:    len(it.Command),
+							inLen:     len(it.InputText),
+							outLen:    len(it.Output),
+							summary:   it.Summary,
+							locCount:  len(it.Locations),
+							fileCount: len(it.FilePaths),
+							themeRev:  app.themeRev.Get(),
+						}
+					}, func(_ expandedDetailSig) {
+						it := resolveItem()
+						if it.Collab != nil && it.Collab.Kind == client.CollabKindFollowUp && it.Collab.LinkedItemID == "" {
+							if curMsg := resolveMsg(); curMsg != nil {
+								app.renderUnlinkedFollowUpDrawer(curMsg, curMsg.toolFoldKey(), idx, it)
+								return
+							}
+						}
+						app.renderActivityDetailDrawer(app.currentTheme(), msgID, idx, it)
+					})
 				})
 			})
 		})
