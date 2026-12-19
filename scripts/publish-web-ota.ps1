@@ -267,6 +267,7 @@ foreach ($t in $Targets) {
 # -----------------------------------------------------------------------------
 $incomingPlatforms = [ordered]@{}
 $localFilesByName = @{}
+$pendingRemoteDmgJobs = New-Object System.Collections.Generic.List[object]
 $nowUtc = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
 
 $localManifestPath = Join-Path $resolvedUpdatesDir "manifest.json"
@@ -356,6 +357,49 @@ if (Test-Path -LiteralPath $localManifestPath -PathType Leaf) {
                         built_at     = $setupBuiltAt
                         notes        = $notes
                     }
+                }
+            }
+
+            # Auto-attach matching macOS .dmg (or queue remote Docker HFS+ .dmg build from .app bundle tarball).
+            if (($tk -eq "desktop-darwin-arm64" -or $tk -eq "desktop-darwin-amd64") -and -not [string]::IsNullOrWhiteSpace($verName)) {
+                $macArch = if ($tk -eq "desktop-darwin-arm64") { "arm64" } else { "amd64" }
+                $dmgTargetKey = "macos-dmg-$macArch"
+                $safeVer = Sanitize-Segment -Segment $verName
+                $dmgFileName = "skein-$safeVer-$macArch.dmg"
+                $localDmgPath = Join-Path $resolvedDistDir $dmgFileName
+                $localAppTarPath = Join-Path $resolvedDistDir "skein-macos-$macArch-app-$safeVer.tar.gz"
+
+                if (Test-Path -LiteralPath $localDmgPath -PathType Leaf) {
+                    $dmgItem = Get-Item -LiteralPath $localDmgPath
+                    $dmgSha = (Get-FileHash -LiteralPath $localDmgPath -Algorithm SHA256).Hash.ToLowerInvariant()
+                    $dmgBuiltAt = $dmgItem.LastWriteTimeUtc.ToString("yyyy-MM-ddTHH:mm:ssZ")
+                    $localFilesByName[$dmgFileName] = $localDmgPath
+                    $incomingPlatforms[$dmgTargetKey] = [ordered]@{
+                        target       = $dmgTargetKey
+                        release_id   = "$dmgTargetKey-release-$verCode-$($dmgSha.Substring(0, 12))"
+                        version_name = $verName
+                        version_code = $verCode
+                        file_name    = $dmgFileName
+                        rel_path     = "releases/$dmgFileName"
+                        external_url = ""
+                        size_bytes   = [long]$dmgItem.Length
+                        sha256       = $dmgSha
+                        git_commit   = $commit
+                        built_at     = $dmgBuiltAt
+                        notes        = $notes
+                    }
+                } elseif ((Test-Path -LiteralPath $localAppTarPath -PathType Leaf) -and (-not $isLocalStage)) {
+                    $pendingRemoteDmgJobs.Add([pscustomobject]@{
+                        Arch         = $macArch
+                        TargetKey    = $dmgTargetKey
+                        DmgFileName  = $dmgFileName
+                        AppTarPath   = $localAppTarPath
+                        VersionName  = $verName
+                        VersionCode  = $verCode
+                        GitCommit    = $commit
+                        BuiltAt      = $builtAt
+                        Notes        = $notes
+                    })
                 }
             }
         }
@@ -495,6 +539,108 @@ if ($isLocalStage) {
             Write-Warning "Existing remote version.json could not be parsed; a fresh manifest will be written."
         }
     }
+
+    # Build queued macOS drag-and-drop HFS+ .dmg images directly on the remote Linux Docker host
+    if ($pendingRemoteDmgJobs.Count -gt 0) {
+        $dmgBuilderDir = "$resolvedRemoteOtaDir/dmg-builder"
+        $dmgWorkBase = "$resolvedRemoteOtaDir/.dmg-work"
+
+        # Ensure skein-dmg-builder:local image exists (build automatically from deploy/linux/ota templates if missing)
+        $imgCheck = Invoke-NativeSeparate -FilePath $sshExe -Arguments (@($sshOpts.ToArray()) + @($remoteTargetTrimmed, "docker image inspect skein-dmg-builder:local >/dev/null 2>&1 && echo OK || echo MISSING"))
+        if ($imgCheck.ExitCode -ne 0 -or $imgCheck.StdOut.Trim() -ne "OK") {
+            $dockerfileSrc = Join-Path $otaDeployDir "Dockerfile.dmg-builder"
+            $packDmgSrc = Join-Path $otaDeployDir "pack-dmg.sh"
+            if (-not (Test-Path -LiteralPath $dockerfileSrc -PathType Leaf) -or -not (Test-Path -LiteralPath $packDmgSrc -PathType Leaf)) {
+                throw "Missing macOS DMG builder templates under '$otaDeployDir'."
+            }
+            Write-Host "==> Bootstrapping remote Docker image 'skein-dmg-builder:local' (one-time)..." -ForegroundColor Cyan
+            $mkRes = Invoke-NativeSeparate -FilePath $sshExe -Arguments (@($sshOpts.ToArray()) + @($remoteTargetTrimmed, "mkdir -p -- $(ConvertTo-ShSingleQuoted $dmgBuilderDir)"))
+            if ($mkRes.ExitCode -ne 0) { throw "Failed creating '$dmgBuilderDir' (exit code $($mkRes.ExitCode))." }
+
+            $tmpCtx = Join-Path ([System.IO.Path]::GetTempPath()) ("skein-dmg-ctx-" + [Guid]::NewGuid().ToString("N"))
+            New-Item -ItemType Directory -Force -Path $tmpCtx | Out-Null
+            try {
+                $dfLF = Join-Path $tmpCtx "Dockerfile.dmg-builder"
+                $psLF = Join-Path $tmpCtx "pack-dmg.sh"
+                Write-Utf8NoBomLF -Path $dfLF -Content ([System.IO.File]::ReadAllText($dockerfileSrc, [System.Text.Encoding]::UTF8))
+                Write-Utf8NoBomLF -Path $psLF -Content ([System.IO.File]::ReadAllText($packDmgSrc, [System.Text.Encoding]::UTF8))
+                $scpCtx = Invoke-NativeSeparate -FilePath $scpExe -Arguments (@("-q") + @($scpOpts.ToArray()) + @($dfLF, $psLF, "${remoteTargetTrimmed}:${dmgBuilderDir}/"))
+                if ($scpCtx.ExitCode -ne 0) { throw "Failed uploading DMG builder templates (exit code $($scpCtx.ExitCode))." }
+            } finally {
+                Remove-Item -LiteralPath $tmpCtx -Recurse -Force -ErrorAction SilentlyContinue
+            }
+
+            $buildImgCmd = "docker build -f $(ConvertTo-ShSingleQuoted "$dmgBuilderDir/Dockerfile.dmg-builder") -t skein-dmg-builder:local $(ConvertTo-ShSingleQuoted $dmgBuilderDir)"
+            $buildImgRes = Invoke-NativeSeparate -FilePath $sshExe -Arguments (@($sshOpts.ToArray()) + @($remoteTargetTrimmed, $buildImgCmd))
+            if ($buildImgRes.ExitCode -ne 0) {
+                if (-not [string]::IsNullOrWhiteSpace($buildImgRes.StdErr)) { Write-Host $buildImgRes.StdErr }
+                throw "Failed building skein-dmg-builder:local on '$remoteTargetTrimmed' (exit code $($buildImgRes.ExitCode))."
+            }
+        }
+
+        foreach ($job in $pendingRemoteDmgJobs) {
+            $appTarMB = [math]::Round((Get-Item -LiteralPath $job.AppTarPath).Length / 1MB, 2)
+            Write-Host "==> Building macOS drag-and-drop DMG '$($job.DmgFileName)' on '$remoteTargetTrimmed' from skein.app (${appTarMB} MB)..." -ForegroundColor Cyan
+
+            $jobDir = "$dmgWorkBase/job-$($job.Arch)-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
+            $prepJobCmd = "set -e; mkdir -p -- $(ConvertTo-ShSingleQuoted $resolvedRemoteRelDir) $(ConvertTo-ShSingleQuoted $jobDir)"
+            $prepJobRes = Invoke-NativeSeparate -FilePath $sshExe -Arguments (@($sshOpts.ToArray()) + @($remoteTargetTrimmed, $prepJobCmd))
+            if ($prepJobRes.ExitCode -ne 0) { throw "Failed preparing remote DMG work dir (exit code $($prepJobRes.ExitCode))." }
+
+            $remoteAppTar = "$jobDir/app.tar.gz"
+            $scpTarRes = Invoke-NativeSeparate -FilePath $scpExe -Arguments (@("-q") + @($scpOpts.ToArray()) + @($job.AppTarPath, "${remoteTargetTrimmed}:${remoteAppTar}"))
+            if ($scpTarRes.ExitCode -ne 0) {
+                if (-not [string]::IsNullOrWhiteSpace($scpTarRes.StdErr)) { Write-Host $scpTarRes.StdErr }
+                throw "Failed uploading macOS .app archive for '$($job.DmgFileName)' (exit code $($scpTarRes.ExitCode))."
+            }
+
+            $remoteDmgFinal = "$resolvedRemoteRelDir/$($job.DmgFileName)"
+            $packScript = ConvertTo-StrictLF -Text (@(
+                "set -euo pipefail"
+                "trap 'rm -rf -- $(ConvertTo-ShSingleQuoted $jobDir)' EXIT"
+                "docker run --rm -u `"`$(id -u):`$(id -g)`" -v $(ConvertTo-ShSingleQuoted $jobDir):/work skein-dmg-builder:local /work/app.tar.gz $(ConvertTo-ShSingleQuoted "/work/$($job.DmgFileName)") 'Skein' 'skein.app' >/dev/null"
+                "chmod 644 -- $(ConvertTo-ShSingleQuoted "$jobDir/$($job.DmgFileName)")"
+                "mv -f -- $(ConvertTo-ShSingleQuoted "$jobDir/$($job.DmgFileName)") $(ConvertTo-ShSingleQuoted $remoteDmgFinal)"
+                "sz=`$(stat -c%s -- $(ConvertTo-ShSingleQuoted $remoteDmgFinal))"
+                "sha=`$(sha256sum -- $(ConvertTo-ShSingleQuoted $remoteDmgFinal) | awk '{print `$1}')"
+                "printf '%s %s\n' `"`$sz`" `"`$sha`""
+            ) -join "`n")
+            $packRes = Invoke-NativeSeparate -FilePath $sshExe -Arguments (@($sshOpts.ToArray()) + @($remoteTargetTrimmed, ("bash -c " + (ConvertTo-ShSingleQuoted $packScript))))
+            if ($packRes.ExitCode -ne 0) {
+                if (-not [string]::IsNullOrWhiteSpace($packRes.StdErr)) { Write-Host $packRes.StdErr }
+                throw "Failed building macOS DMG '$($job.DmgFileName)' via skein-dmg-builder:local (exit code $($packRes.ExitCode))."
+            }
+
+            $metaLine = (($packRes.StdOut -split "`r?`n")[-1]).Trim()
+            $metaParts = $metaLine -split '\s+'
+            if ($metaParts.Count -lt 2) {
+                throw "Unexpected metadata output from remote DMG build: '$metaLine'"
+            }
+            [long]$dmgBytes = [long]$metaParts[0]
+            $dmgSha = $metaParts[1].Trim().ToLowerInvariant()
+            if ($dmgBytes -le 0L -or $dmgSha -notmatch '^[0-9a-f]{64}$') {
+                throw "Invalid remote DMG metadata: bytes=$dmgBytes sha='$dmgSha'"
+            }
+
+            $dmgMB = [math]::Round($dmgBytes / 1MB, 2)
+            Write-Host "  [OK] Built '$($job.DmgFileName)' (${dmgMB} MB, sha256=$($dmgSha.Substring(0, 12))...)" -ForegroundColor Green
+
+            $incomingPlatforms[$job.TargetKey] = [ordered]@{
+                target       = $job.TargetKey
+                release_id   = "$($job.TargetKey)-release-$($job.VersionCode)-$($dmgSha.Substring(0, 12))"
+                version_name = $job.VersionName
+                version_code = $job.VersionCode
+                file_name    = $job.DmgFileName
+                rel_path     = "releases/$($job.DmgFileName)"
+                external_url = ""
+                size_bytes   = $dmgBytes
+                sha256       = $dmgSha
+                git_commit   = $job.GitCommit
+                built_at     = $job.BuiltAt
+                notes        = $job.Notes
+            }
+        }
+    }
 }
 
 # -----------------------------------------------------------------------------
@@ -620,6 +766,8 @@ $latestLinkMap = [ordered]@{
     "latest.apk"                  = "android"
     "latest-windows-setup.exe"    = "windows-setup-amd64"
     "latest-windows.zip"          = "desktop-windows-amd64"
+    "latest-macos-arm64.dmg"      = "macos-dmg-arm64"
+    "latest-macos-amd64.dmg"      = "macos-dmg-amd64"
     "latest-macos-arm64.tar.gz"   = "desktop-darwin-arm64"
     "latest-macos-amd64.tar.gz"   = "desktop-darwin-amd64"
     "latest-linux-amd64.tar.gz"   = "desktop-linux-amd64"

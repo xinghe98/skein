@@ -177,7 +177,7 @@ function Sanitize-FileNameSegment {
     }
     $sanitized = $sanitized.Trim('.-')
     if ([string]::IsNullOrWhiteSpace($sanitized)) {
-        return "0.1.14"
+        return "0.1.15"
     }
     return $sanitized
 }
@@ -451,6 +451,7 @@ try {
     $windowsMyGoBundleDir = ""
     $windowsInstallerPath = ""
     $windowsInstallerStatus = ""
+    $macBundleStatuses = New-Object System.Collections.Generic.List[string]
     $mygoCmd = Get-Command mygo -ErrorAction SilentlyContinue
     $manifestUpdatedAtUtc = [DateTimeOffset]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
 
@@ -481,7 +482,7 @@ try {
         }
 
         # Build ./apps/desktop
-        $builtWindowsViaMyGo = $false
+        $builtViaMyGo = $false
         if ($spec.TargetKey -eq "desktop-windows-amd64" -and $null -ne $mygoCmd) {
             $mygoOutDir = Join-Path $targetStageDir "mygo-out"
             $desktopDir = Join-Path $repoRoot "apps\desktop"
@@ -561,7 +562,7 @@ try {
             }
             Copy-Item -LiteralPath $mygoBuiltGui -Destination $stagedGuiPath -Force
             $windowsMyGoBundleDir = $mygoWinDir
-            $builtWindowsViaMyGo = $true
+            $builtViaMyGo = $true
 
             if ($SkipInstaller) {
                 $windowsInstallerStatus = "skipped (-SkipInstaller)"
@@ -602,9 +603,122 @@ try {
                     Write-Warning $windowsInstallerStatus
                 }
             }
+        } elseif ($spec.GOOS -eq "darwin" -and $null -ne $mygoCmd) {
+            $mygoOutDir = Join-Path $targetStageDir "mygo-out"
+            $desktopDir = Join-Path $repoRoot "apps\desktop"
+            $platDirName = "darwin-$($spec.GOARCH)"
+            $stagedResDir = Join-Path $desktopDir "resources\$platDirName"
+            $stagedResDaemon = Join-Path $stagedResDir "skeind"
+            $catalogGenPath = Join-Path $desktopDir "locales\catalog_gen.go"
+            $hadCatalogGen = Test-Path -LiteralPath $catalogGenPath -PathType Leaf
+            $savedCatalogBytes = $null
+            if ($hadCatalogGen) {
+                $savedCatalogBytes = [System.IO.File]::ReadAllBytes($catalogGenPath)
+            }
+            $hadStagedResDir = Test-Path -LiteralPath $stagedResDir
+
+            $mygoLdParts = New-Object System.Collections.Generic.List[string]
+            $mygoLdParts.Add("-X")
+            $mygoLdParts.Add("github.com/xinghe98/skein/apps/desktop/internal/gui.desktopAppBuildCode=$resolvedVersionCode")
+            if (-not [string]::IsNullOrWhiteSpace($gitCommit)) {
+                $mygoLdParts.Add("-X")
+                $mygoLdParts.Add("github.com/xinghe98/skein/apps/desktop/internal/gui.desktopAppGitCommit=$gitCommit")
+            }
+
+            $isMacHost = [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::OSX)
+            $mygoArgs = New-Object System.Collections.Generic.List[string]
+            $mygoArgs.Add("build")
+            $mygoArgs.Add("-platform"); $mygoArgs.Add("darwin/$($spec.GOARCH)")
+            $mygoArgs.Add("-version"); $mygoArgs.Add($resolvedVersionName)
+            $mygoArgs.Add("-o"); $mygoArgs.Add($mygoOutDir)
+            if ($SkipInstaller -or -not $isMacHost) {
+                $mygoArgs.Add("-skip-dmg")
+            }
+
+            Write-Host "==> [$($spec.TargetKey)] Building macOS skein.app bundle via mygo build..." -ForegroundColor Cyan
+
+            try {
+                New-Item -ItemType Directory -Force -Path $stagedResDir | Out-Null
+                Copy-Item -LiteralPath $stagedDaemonPath -Destination $stagedResDaemon -Force
+
+                Remove-Item Env:\GOOS -ErrorAction SilentlyContinue
+                Remove-Item Env:\GOARCH -ErrorAction SilentlyContinue
+                $env:GOTOOLCHAIN = "auto"
+                $env:CGO_ENABLED = "0"
+                $env:MYGO_LDFLAGS = ($mygoLdParts -join " ")
+
+                Push-Location $desktopDir
+                try {
+                    $mygoRes = Invoke-NativeCaptured -FilePath $mygoCmd.Source -Arguments $mygoArgs.ToArray()
+                } finally {
+                    Pop-Location
+                }
+                if ($mygoRes.ExitCode -ne 0) {
+                    if (-not [string]::IsNullOrWhiteSpace($mygoRes.Output)) {
+                        Write-Host $mygoRes.Output
+                    }
+                    throw "mygo build failed for darwin/$($spec.GOARCH) (exit code $($mygoRes.ExitCode))."
+                }
+            } finally {
+                if ($null -eq $savedEnv["MYGO_LDFLAGS"]) {
+                    Remove-Item Env:\MYGO_LDFLAGS -ErrorAction SilentlyContinue
+                } else {
+                    $env:MYGO_LDFLAGS = $savedEnv["MYGO_LDFLAGS"]
+                }
+                if (-not $hadStagedResDir -and (Test-Path -LiteralPath $stagedResDir)) {
+                    Remove-Item -LiteralPath $stagedResDir -Recurse -Force -ErrorAction SilentlyContinue
+                } elseif (Test-Path -LiteralPath $stagedResDaemon -PathType Leaf) {
+                    Remove-Item -LiteralPath $stagedResDaemon -Force -ErrorAction SilentlyContinue
+                }
+                if ($hadCatalogGen -and $null -ne $savedCatalogBytes) {
+                    [System.IO.File]::WriteAllBytes($catalogGenPath, $savedCatalogBytes)
+                }
+            }
+
+            $mygoMacDir = Join-Path $mygoOutDir $platDirName
+            $mygoAppBundle = Join-Path $mygoMacDir "skein.app"
+            $mygoBuiltGui = Join-Path $mygoAppBundle "Contents\MacOS\skein"
+            if (-not (Test-Path -LiteralPath $mygoBuiltGui -PathType Leaf)) {
+                throw "mygo build succeeded for darwin/$($spec.GOARCH), but '$mygoBuiltGui' was not found."
+            }
+            Copy-Item -LiteralPath $mygoBuiltGui -Destination $stagedGuiPath -Force
+            $builtViaMyGo = $true
+
+            if (-not $SkipInstaller) {
+                New-Item -ItemType Directory -Force -Path $resolvedDistDir | Out-Null
+
+                # If built natively on macOS, copy the native .dmg directly to dist/.
+                $nativeDmg = Get-ChildItem -LiteralPath $mygoOutDir -Filter "*.dmg" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($null -ne $nativeDmg) {
+                    $destDmgPath = Join-Path $resolvedDistDir "skein-$safeVersionSegment-$($spec.GOARCH).dmg"
+                    $destDmgTmp = "$destDmgPath.tmp"
+                    Copy-Item -LiteralPath $nativeDmg.FullName -Destination $destDmgTmp -Force
+                    Move-Item -LiteralPath $destDmgTmp -Destination $destDmgPath -Force
+                    $dmgMB = [math]::Round((Get-Item -LiteralPath $destDmgPath).Length / 1MB, 2)
+                    $macBundleStatuses.Add("darwin/$($spec.GOARCH) DMG -> $destDmgPath (${dmgMB} MB)")
+                    Write-Host "  [OK] macOS DMG -> $destDmgPath (${dmgMB} MB)" -ForegroundColor Green
+                }
+
+                # Pack skein.app bundle archive into dist/ so publish-web-ota.ps1 can build a real HFS+ .dmg on Linux Docker too.
+                $tarCmd = Get-Command tar -ErrorAction SilentlyContinue
+                if ($null -ne $tarCmd) {
+                    $destAppTarPath = Join-Path $resolvedDistDir "skein-macos-$($spec.GOARCH)-app-$safeVersionSegment.tar.gz"
+                    $destAppTarTmp = "$destAppTarPath.tmp"
+                    $tarRes = Invoke-NativeCaptured -FilePath $tarCmd.Source -Arguments @("-czf", $destAppTarTmp, "-C", $mygoMacDir, "skein.app")
+                    if ($tarRes.ExitCode -eq 0 -and (Test-Path -LiteralPath $destAppTarTmp -PathType Leaf)) {
+                        Move-Item -LiteralPath $destAppTarTmp -Destination $destAppTarPath -Force
+                        $appTarMB = [math]::Round((Get-Item -LiteralPath $destAppTarPath).Length / 1MB, 2)
+                        $macBundleStatuses.Add("darwin/$($spec.GOARCH) .app bundle -> $destAppTarPath (${appTarMB} MB)")
+                        Write-Host "  [OK] macOS .app bundle -> $destAppTarPath (${appTarMB} MB)" -ForegroundColor Green
+                    } else {
+                        Remove-Item -LiteralPath $destAppTarTmp -Force -ErrorAction SilentlyContinue
+                        Write-Warning "Failed archiving skein.app for darwin/$($spec.GOARCH): $($tarRes.Output)"
+                    }
+                }
+            }
         }
 
-        if (-not $builtWindowsViaMyGo) {
+        if (-not $builtViaMyGo) {
             if ($spec.TargetKey -eq "desktop-windows-amd64") {
                 $windowsInstallerStatus = if ($SkipInstaller) { "skipped (-SkipInstaller)" } else { "skipped ('mygo' CLI not found on PATH)" }
             }
@@ -885,6 +999,9 @@ try {
     }
     if (-not [string]::IsNullOrWhiteSpace($windowsInstallerStatus)) {
         Write-Host "  Win Installer   : $windowsInstallerStatus"
+    }
+    foreach ($macStatus in $macBundleStatuses) {
+        Write-Host "  macOS Bundle    : $macStatus"
     }
     if (-not [string]::IsNullOrWhiteSpace($localInstallStatus)) {
         Write-Host "  Local Install   : $localInstallStatus"

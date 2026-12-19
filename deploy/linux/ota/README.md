@@ -14,6 +14,7 @@ Lightweight, zero-telemetry static web portal for downloading Skein releases acr
     ├── latest.apk       # Floating symlink to latest Android Release APK
     ├── latest-windows-setup.exe
     ├── latest-windows.zip
+    ├── latest-macos-arm64.dmg
     ├── latest-macos-arm64.tar.gz
     ├── latest-linux-amd64.tar.gz
     └── releases/        # Versioned immutable release artifacts (retains recent history)

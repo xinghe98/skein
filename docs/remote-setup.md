@@ -330,6 +330,6 @@ For first-time installations on new phones/laptops (or manual rollback), `publis
 ```
 
 Published endpoints on `http://<host>:8091`:
-- `/` — Responsive multi-platform download page (Android APK, Windows NSIS `.exe` + portable `.zip`, macOS `.tar.gz`, iOS link/IPA, Linux `.tar.gz`, OS auto-detection, SHA-256 copy, and historical rollback list).
+- `/` — Responsive multi-platform download page (Android APK, Windows NSIS `.exe` + portable `.zip`, macOS drag-and-drop `.dmg` with `skein.app` + `/Applications` link, iOS link/IPA, Linux `.tar.gz`, OS auto-detection, SHA-256 copy, and historical rollback list).
 - `/version.json` — Machine-readable manifest & history.
-- `/latest.apk`, `/latest-windows-setup.exe`, `/latest-windows.zip`, `/latest-macos-arm64.tar.gz`, `/latest-linux-amd64.tar.gz` — Non-cached floating symlinks to the latest build per platform.
+- `/latest.apk`, `/latest-windows-setup.exe`, `/latest-windows.zip`, `/latest-macos-arm64.dmg`, `/latest-linux-amd64.tar.gz` — Non-cached floating symlinks to the latest build per platform.

@@ -63,6 +63,8 @@ function Build-SkeinOtaIndexHtml {
     $android = Get-SkeinOtaProp $platforms "android"
     $winSetup = Get-SkeinOtaProp $platforms "windows-setup-amd64"
     $winZip = Get-SkeinOtaProp $platforms "desktop-windows-amd64"
+    $macDmgArm = Get-SkeinOtaProp $platforms "macos-dmg-arm64"
+    $macDmgX64 = Get-SkeinOtaProp $platforms "macos-dmg-amd64"
     $macArm = Get-SkeinOtaProp $platforms "desktop-darwin-arm64"
     $macX64 = Get-SkeinOtaProp $platforms "desktop-darwin-amd64"
     $linuxX64 = Get-SkeinOtaProp $platforms "desktop-linux-amd64"
@@ -99,7 +101,25 @@ function Build-SkeinOtaIndexHtml {
             external = $false
         }
     }
-    if ($null -ne $macArm) {
+    if ($null -ne $macDmgArm) {
+        $recommendMap["macos"] = [ordered]@{
+            title    = "macOS 客户端"
+            subtitle = ("v{0} · Apple Silicon (arm64) 拖放安装镜像 · {1}" -f (Get-SkeinOtaProp $macDmgArm "version_name" ""), (Format-SkeinOtaBytes ([long](Get-SkeinOtaProp $macDmgArm "size_bytes" 0L))))
+            label    = "下载 macOS 安装镜像 (.dmg)"
+            href     = [string](Get-SkeinOtaProp $macDmgArm "rel_path" "")
+            download = [string](Get-SkeinOtaProp $macDmgArm "file_name" "")
+            external = $false
+        }
+    } elseif ($null -ne $macDmgX64) {
+        $recommendMap["macos"] = [ordered]@{
+            title    = "macOS 客户端"
+            subtitle = ("v{0} · Intel (amd64) 拖放安装镜像 · {1}" -f (Get-SkeinOtaProp $macDmgX64 "version_name" ""), (Format-SkeinOtaBytes ([long](Get-SkeinOtaProp $macDmgX64 "size_bytes" 0L))))
+            label    = "下载 macOS Intel 镜像 (.dmg)"
+            href     = [string](Get-SkeinOtaProp $macDmgX64 "rel_path" "")
+            download = [string](Get-SkeinOtaProp $macDmgX64 "file_name" "")
+            external = $false
+        }
+    } elseif ($null -ne $macArm) {
         $recommendMap["macos"] = [ordered]@{
             title    = "macOS 客户端"
             subtitle = ("v{0} · Apple Silicon (arm64) · {1}" -f (Get-SkeinOtaProp $macArm "version_name" ""), (Format-SkeinOtaBytes ([long](Get-SkeinOtaProp $macArm "size_bytes" 0L))))
@@ -235,43 +255,64 @@ $($wMeta -join "`n")
     }
 
     # --- Platform Card 3: macOS ---
-    if ($null -ne $macArm -or $null -ne $macX64) {
-        $mPrimary = if ($null -ne $macArm) { $macArm } else { $macX64 }
+    $hasMacDmg = ($null -ne $macDmgArm) -or ($null -ne $macDmgX64)
+    $macBadgeText = if ($hasMacDmg) { "DMG 安装镜像" } else { "TAR.GZ" }
+    if ($hasMacDmg -or $null -ne $macArm -or $null -ne $macX64) {
+        $mPrimary = if ($null -ne $macDmgArm) { $macDmgArm } elseif ($null -ne $macDmgX64) { $macDmgX64 } elseif ($null -ne $macArm) { $macArm } else { $macX64 }
         $mVer = Escape-SkeinOtaHtml ([string](Get-SkeinOtaProp $mPrimary "version_name" ""))
         $mTime = Escape-SkeinOtaHtml (Format-SkeinOtaLocalTime ([string](Get-SkeinOtaProp $mPrimary "built_at" "")))
         $mButtons = New-Object System.Collections.Generic.List[string]
         $mMeta = New-Object System.Collections.Generic.List[string]
         $mMeta.Add("          <div class=`"meta-row`"><span class=`"meta-k`">构建时间</span><span class=`"meta-v`">$mTime</span></div>")
-        $mSampleFile = ""
+
+        if ($null -ne $macDmgArm) {
+            $mdaRel = Escape-SkeinOtaHtml ([string](Get-SkeinOtaProp $macDmgArm "rel_path" ""))
+            $mdaFile = Escape-SkeinOtaHtml ([string](Get-SkeinOtaProp $macDmgArm "file_name" ""))
+            $mdaSize = Escape-SkeinOtaHtml (Format-SkeinOtaBytes ([long](Get-SkeinOtaProp $macDmgArm "size_bytes" 0L)))
+            $mdaSha = [string](Get-SkeinOtaProp $macDmgArm "sha256" "")
+            $mButtons.Add("          <a class=`"btn-primary`" href=`"$mdaRel`" download=`"$mdaFile`">Apple Silicon (.dmg · $mdaSize)</a>")
+            $mMeta.Add((Render-ShaBlock $mdaSha "DMG SHA"))
+        }
+        if ($null -ne $macDmgX64) {
+            $mdxRel = Escape-SkeinOtaHtml ([string](Get-SkeinOtaProp $macDmgX64 "rel_path" ""))
+            $mdxFile = Escape-SkeinOtaHtml ([string](Get-SkeinOtaProp $macDmgX64 "file_name" ""))
+            $mdxSize = Escape-SkeinOtaHtml (Format-SkeinOtaBytes ([long](Get-SkeinOtaProp $macDmgX64 "size_bytes" 0L)))
+            $mdxSha = [string](Get-SkeinOtaProp $macDmgX64 "sha256" "")
+            $btnClass = if ($null -ne $macDmgArm) { "btn-secondary" } else { "btn-primary" }
+            $mButtons.Add("          <a class=`"$btnClass`" href=`"$mdxRel`" download=`"$mdxFile`">Intel x64 (.dmg · $mdxSize)</a>")
+            $mMeta.Add((Render-ShaBlock $mdxSha "Intel DMG"))
+        }
         if ($null -ne $macArm) {
             $maRel = Escape-SkeinOtaHtml ([string](Get-SkeinOtaProp $macArm "rel_path" ""))
             $maFile = Escape-SkeinOtaHtml ([string](Get-SkeinOtaProp $macArm "file_name" ""))
             $maSize = Escape-SkeinOtaHtml (Format-SkeinOtaBytes ([long](Get-SkeinOtaProp $macArm "size_bytes" 0L)))
             $maSha = [string](Get-SkeinOtaProp $macArm "sha256" "")
-            $mButtons.Add("          <a class=`"btn-primary`" href=`"$maRel`" download=`"$maFile`">Apple Silicon (.tar.gz · $maSize)</a>")
-            $mMeta.Add((Render-ShaBlock $maSha "ARM64 SHA"))
-            $mSampleFile = [string](Get-SkeinOtaProp $macArm "file_name" "")
+            $btnClass = if ($hasMacDmg) { "btn-secondary" } else { "btn-primary" }
+            $btnText = if ($hasMacDmg) { "命令行包 (.tar.gz · $maSize)" } else { "Apple Silicon (.tar.gz · $maSize)" }
+            $mButtons.Add("          <a class=`"$btnClass`" href=`"$maRel`" download=`"$maFile`">$btnText</a>")
+            if (-not $hasMacDmg) { $mMeta.Add((Render-ShaBlock $maSha "ARM64 SHA")) }
         }
         if ($null -ne $macX64) {
             $mxRel = Escape-SkeinOtaHtml ([string](Get-SkeinOtaProp $macX64 "rel_path" ""))
             $mxFile = Escape-SkeinOtaHtml ([string](Get-SkeinOtaProp $macX64 "file_name" ""))
             $mxSize = Escape-SkeinOtaHtml (Format-SkeinOtaBytes ([long](Get-SkeinOtaProp $macX64 "size_bytes" 0L)))
             $mxSha = [string](Get-SkeinOtaProp $macX64 "sha256" "")
-            $btnClass = if ($null -ne $macArm) { "btn-secondary" } else { "btn-primary" }
-            $mButtons.Add("          <a class=`"$btnClass`" href=`"$mxRel`" download=`"$mxFile`">Intel x64 (.tar.gz · $mxSize)</a>")
-            $mMeta.Add((Render-ShaBlock $mxSha "AMD64 SHA"))
-            if (-not $mSampleFile) { $mSampleFile = [string](Get-SkeinOtaProp $macX64 "file_name" "") }
+            $btnClass = if ($hasMacDmg -or $null -ne $macArm) { "btn-secondary" } else { "btn-primary" }
+            $mButtons.Add("          <a class=`"$btnClass`" href=`"$mxRel`" download=`"$mxFile`">Intel (.tar.gz · $mxSize)</a>")
+            if (-not $hasMacDmg) { $mMeta.Add((Render-ShaBlock $mxSha "AMD64 SHA")) }
         }
-        $macInstallCmd = Escape-SkeinOtaHtml ("tar -xzf $mSampleFile && xattr -cr skein skeind && ./skein")
+
+        $macDescHtml = if ($hasMacDmg) {
+            "双击打开 <code>.dmg</code> 后，直接将 <code>skein.app</code> 拖入 <code>Applications</code> 即可安装（内置 <code>skeind</code> 与原生图标）。首次打开若提示无法验证开发者，右键点「打开」或在「系统设置 → 隐私与安全性」点击「仍要打开」。"
+        } else {
+            "内含 <code>skein</code> 与 <code>skeind</code> 静态二进制压缩包。"
+        }
+
         $macosCardBody = @"
-        <div class="plat-ver">v$mVer <span class="pill-sub">macOS</span></div>
-        <div class="plat-desc">内含 <code>skein</code> 与 <code>skeind</code> 静态二进制；首次从内网解压运行可执行下方命令解除隔离属性。</div>
+        <div class="plat-ver">v$mVer <span class="pill-sub">macOS 13.0+</span></div>
+        <div class="plat-desc">$macDescHtml</div>
         <div class="btn-row">
 $($mButtons -join "`n")
-        </div>
-        <div class="cmd-box">
-          <code>$macInstallCmd</code>
-          <button type="button" class="btn-xs" data-copy="$macInstallCmd" onclick="copyData(this)">复制</button>
         </div>
         <div class="meta-list">
 $($mMeta -join "`n")
@@ -359,12 +400,14 @@ $(Render-ShaBlock $lSha)
         "android"               = "Android APK"
         "windows-setup-amd64"   = "Win 安装包"
         "desktop-windows-amd64" = "Win 便携包"
-        "desktop-darwin-arm64"  = "macOS ARM64"
-        "desktop-darwin-amd64"  = "macOS Intel"
+        "macos-dmg-arm64"       = "macOS ARM64 DMG"
+        "macos-dmg-amd64"       = "macOS Intel DMG"
+        "desktop-darwin-arm64"  = "macOS ARM64 压缩包"
+        "desktop-darwin-amd64"  = "macOS Intel 压缩包"
         "desktop-linux-amd64"   = "Linux x64"
         "ios"                   = "iOS"
     }
-    $targetOrder = @("android", "windows-setup-amd64", "desktop-windows-amd64", "desktop-darwin-arm64", "desktop-darwin-amd64", "ios", "desktop-linux-amd64")
+    $targetOrder = @("android", "windows-setup-amd64", "desktop-windows-amd64", "macos-dmg-arm64", "macos-dmg-amd64", "desktop-darwin-arm64", "desktop-darwin-amd64", "ios", "desktop-linux-amd64")
 
     foreach ($h in $historyItems) {
         if ($null -eq $h) { continue }
@@ -745,7 +788,7 @@ $windowsCardBody
             </span>
             macOS
           </div>
-          <span class="tag">TAR.GZ</span>
+          <span class="tag">$macBadgeText</span>
         </div>
 $macosCardBody
       </div>
