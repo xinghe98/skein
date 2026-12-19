@@ -13,6 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /src
 RUN git clone --depth 1 https://github.com/fanquake/libdmg-hfsplus.git \
     && cd libdmg-hfsplus \
+    && sed -i 's|koly.fUDIFSectorCount = 0;|koly.fUDIFSectorCount = (uint64_t)iso->getLength(iso) / 512;|' dmg/dmglib.c \
     && cmake -B build -DCMAKE_BUILD_TYPE=Release \
     && cmake --build build --target dmg-bin -j"$(nproc)"
 

@@ -303,10 +303,19 @@ $($wMeta -join "`n")
         }
 
         $macDescHtml = if ($hasMacDmg) {
-            "双击打开 <code>.dmg</code> 后，直接将 <code>skein.app</code> 拖入 <code>Applications</code> 即可安装（内置 <code>skeind</code> 与原生图标）。首次打开若提示无法验证开发者，右键点「打开」或在「系统设置 → 隐私与安全性」点击「仍要打开」。"
+            "双击打开 <code>.dmg</code> 后，将 <code>skein.app</code> 拖入 <code>Applications</code> 即可安装（内置 <code>skeind</code> 与原生图标）。因局域网自编译包无 Apple 付费公证，若首次打开提示「已损坏，移到废纸篓」，在终端执行下方命令清除下载隔离标记即可："
         } else {
             "内含 <code>skein</code> 与 <code>skeind</code> 静态二进制压缩包。"
         }
+        $macUnblockBox = if ($hasMacDmg) {
+            $macXattrCmd = "xattr -cr /Applications/skein.app"
+            @"
+        <div class="cmd-box">
+          <code>$macXattrCmd</code>
+          <button type="button" class="btn-xs" data-copy="$macXattrCmd" onclick="copyData(this)">复制</button>
+        </div>
+"@
+        } else { "" }
 
         $macosCardBody = @"
         <div class="plat-ver">v$mVer <span class="pill-sub">macOS 13.0+</span></div>
@@ -314,6 +323,7 @@ $($wMeta -join "`n")
         <div class="btn-row">
 $($mButtons -join "`n")
         </div>
+$macUnblockBox
         <div class="meta-list">
 $($mMeta -join "`n")
         </div>
