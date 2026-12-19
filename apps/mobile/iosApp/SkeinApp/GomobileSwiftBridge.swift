@@ -496,7 +496,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 return encodeVoid()
 
             case "AllApprovalsJSON":
-                return encodeResult(try bridge.allApprovalsJSON())
+                return encodeResult(try callGoString { bridge.allApprovalsJSON($0) })
 
             case "AppUpdateDownloadStateJSON":
                 return encodeResult(bridge.appUpdateDownloadStateJSON())
@@ -519,17 +519,20 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
             case "BrowseProjectDirsJSON":
                 return encodeResult(
-                    try bridge.browseProjectDirsJSON(
-                        stringArg(args, 0),
-                        paramsJSON: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.browseProjectDirsJSON(
+                            stringArg(args, 0),
+                            paramsJSON: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "BuildAttentionBucketsJSON":
-                return encodeResult(try bridge.buildAttentionBucketsJSON())
+                return encodeResult(try callGoString { bridge.buildAttentionBucketsJSON($0) })
 
             case "BuildInterleavedTimelineJSON":
-                return encodeResult(try bridge.buildInterleavedTimelineJSON(stringArg(args, 0)))
+                return encodeResult(try callGoString { try bridge.buildInterleavedTimelineJSON(stringArg(args, 0), error: $0) })
 
             case "CancelAppUpdateDownload":
                 bridge.cancelAppUpdateDownload()
@@ -537,10 +540,13 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
             case "CancelHarnessUpgradeJSON":
                 return encodeResult(
-                    try bridge.cancelHarnessUpgradeJSON(
-                        stringArg(args, 0),
-                        harness: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.cancelHarnessUpgradeJSON(
+                            stringArg(args, 0),
+                            harness: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "CancelTurn":
@@ -553,29 +559,38 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
             case "CheckAppUpdateJSON":
                 return encodeResult(
-                    try bridge.checkAppUpdateJSON(
-                        stringArg(args, 0),
-                        target: stringArg(args, 1),
-                        currentVersionCode: int64Arg(args, 2),
-                        currentVersionName: stringArg(args, 3)
-                    )
+                    try callGoString {
+                        try bridge.checkAppUpdateJSON(
+                            stringArg(args, 0),
+                            target: stringArg(args, 1),
+                            currentVersionCode: int64Arg(args, 2),
+                            currentVersionName: stringArg(args, 3),
+                            error: $0
+                        )
+                    }
                 )
 
             case "CheckHarnessUpdatesJSON":
                 return encodeResult(
-                    try bridge.checkHarnessUpdatesJSON(
-                        stringArg(args, 0),
-                        harness: stringArg(args, 1),
-                        force: boolArg(args, 2)
-                    )
+                    try callGoString {
+                        try bridge.checkHarnessUpdatesJSON(
+                            stringArg(args, 0),
+                            harness: stringArg(args, 1),
+                            force: boolArg(args, 2),
+                            error: $0
+                        )
+                    }
                 )
 
             case "ClassifyApprovalBoundaryJSON":
                 return encodeResult(
-                    try bridge.classifyApprovalBoundaryJSON(
-                        stringArg(args, 0),
-                        workspaceRoot: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.classifyApprovalBoundaryJSON(
+                            stringArg(args, 0),
+                            workspaceRoot: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "ClosePTY":
@@ -583,45 +598,54 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 return encodeVoid()
 
             case "ComputeLiveActivityStateJSON":
-                return encodeResult(try bridge.computeLiveActivityStateJSON())
+                return encodeResult(try callGoString { bridge.computeLiveActivityStateJSON($0) })
 
             case "ConnectHost":
                 try bridge.connectHost(stringArg(args, 0))
                 return encodeVoid()
 
             case "CreatePairInviteJSON":
-                return encodeResult(try bridge.createPairInviteJSON(stringArg(args, 0)))
+                return encodeResult(try callGoString { try bridge.createPairInviteJSON(stringArg(args, 0), error: $0) })
 
             case "CreateSessionJSON":
                 return encodeResult(
-                    try bridge.createSessionJSON(
-                        stringArg(args, 0),
-                        projectID: stringArg(args, 1),
-                        worktreeID: stringArg(args, 2),
-                        title: stringArg(args, 3),
-                        harness: stringArg(args, 4),
-                        model: stringArg(args, 5),
-                        accessMode: stringArg(args, 6),
-                        createWorktree: boolArg(args, 7)
-                    )
+                    try callGoString {
+                        try bridge.createSessionJSON(
+                            stringArg(args, 0),
+                            projectID: stringArg(args, 1),
+                            worktreeID: stringArg(args, 2),
+                            title: stringArg(args, 3),
+                            harness: stringArg(args, 4),
+                            model: stringArg(args, 5),
+                            accessMode: stringArg(args, 6),
+                            createWorktree: boolArg(args, 7),
+                            error: $0
+                        )
+                    }
                 )
 
             case "CreateSessionParamsJSON":
                 return encodeResult(
-                    try bridge.createSessionParamsJSON(
-                        stringArg(args, 0),
-                        paramsJSON: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.createSessionParamsJSON(
+                            stringArg(args, 0),
+                            paramsJSON: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "CreateWorktreeJSON":
                 return encodeResult(
-                    try bridge.createWorktreeJSON(
-                        stringArg(args, 0),
-                        projectID: stringArg(args, 1),
-                        branch: stringArg(args, 2),
-                        baseBranch: stringArg(args, 3)
-                    )
+                    try callGoString {
+                        try bridge.createWorktreeJSON(
+                            stringArg(args, 0),
+                            projectID: stringArg(args, 1),
+                            branch: stringArg(args, 2),
+                            baseBranch: stringArg(args, 3),
+                            error: $0
+                        )
+                    }
                 )
 
             case "DeleteMemory":
@@ -650,10 +674,13 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
             case "DiffWorktreeJSON":
                 return encodeResult(
-                    try bridge.diffWorktreeJSON(
-                        stringArg(args, 0),
-                        worktreeID: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.diffWorktreeJSON(
+                            stringArg(args, 0),
+                            worktreeID: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "DisconnectHost":
@@ -661,99 +688,126 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 return encodeVoid()
 
             case "DismissOptimistic":
-                return encodeResult(bridge.dismissOptimistic(stringArg(args, 0)))
+                return encodeResult(try bridge.dismissOptimistic(stringArg(args, 0)))
 
             case "ExtractMarkdownOutlineJSON":
-                return encodeResult(try bridge.extractMarkdownOutlineJSON(stringArg(args, 0)))
+                return encodeResult(try callGoString { try bridge.extractMarkdownOutlineJSON(stringArg(args, 0), error: $0) })
 
             case "ExtractMarkdownTablesJSON":
-                return encodeResult(try bridge.extractMarkdownTablesJSON(stringArg(args, 0)))
+                return encodeResult(try callGoString { try bridge.extractMarkdownTablesJSON(stringArg(args, 0), error: $0) })
 
             case "FormatMarkdownTableCSV":
                 return encodeResult(
-                    try bridge.formatMarkdownTableCSV(
-                        stringArg(args, 0),
-                        withBOM: boolArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.formatMarkdownTableCSV(
+                            stringArg(args, 0),
+                            withBOM: boolArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "FormatMarkdownTableTSV":
-                return encodeResult(try bridge.formatMarkdownTableTSV(stringArg(args, 0)))
+                return encodeResult(try callGoString { try bridge.formatMarkdownTableTSV(stringArg(args, 0), error: $0) })
 
             case "FormatSingleHunkPatchJSON":
                 return encodeResult(
-                    try bridge.formatSingleHunkPatchJSON(
-                        stringArg(args, 0),
-                        hunkIndex: intArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.formatSingleHunkPatchJSON(
+                            stringArg(args, 0),
+                            hunkIndex: intArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "GetHarnessUpgradeStatusJSON":
                 return encodeResult(
-                    try bridge.getHarnessUpgradeStatusJSON(
-                        stringArg(args, 0),
-                        harness: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.getHarnessUpgradeStatusJSON(
+                            stringArg(args, 0),
+                            harness: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "GetPeerPolicyJSON":
                 return encodeResult(
-                    try bridge.getPeerPolicyJSON(
-                        stringArg(args, 0),
-                        projectID: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.getPeerPolicyJSON(
+                            stringArg(args, 0),
+                            projectID: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "GetSessionDigestJSON":
                 return encodeResult(
-                    try bridge.getSessionDigestJSON(
-                        stringArg(args, 0),
-                        sessionID: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.getSessionDigestJSON(
+                            stringArg(args, 0),
+                            sessionID: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "GetSessionJSON":
                 return encodeResult(
-                    try bridge.getSessionJSON(
-                        stringArg(args, 0),
-                        sessionID: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.getSessionJSON(
+                            stringArg(args, 0),
+                            sessionID: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "GetUsageQuotasJSON":
                 return encodeResult(
-                    try bridge.getUsageQuotasJSON(
-                        stringArg(args, 0),
-                        paramsJSON: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.getUsageQuotasJSON(
+                            stringArg(args, 0),
+                            paramsJSON: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "GetUsageSummaryJSON":
                 return encodeResult(
-                    try bridge.getUsageSummaryJSON(
-                        stringArg(args, 0),
-                        paramsJSON: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.getUsageSummaryJSON(
+                            stringArg(args, 0),
+                            paramsJSON: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "GroupedSessionsJSON":
                 return encodeResult(
-                    try bridge.groupedSessionsJSON(
-                        stringArg(args, 0),
-                        sortOrder: stringArg(args, 1),
-                        query: stringArg(args, 2)
-                    )
+                    try callGoString {
+                        try bridge.groupedSessionsJSON(
+                            stringArg(args, 0),
+                            sortOrder: stringArg(args, 1),
+                            query: stringArg(args, 2),
+                            error: $0
+                        )
+                    }
                 )
 
             case "HostStateJSON":
-                return encodeResult(try bridge.hostStateJSON(stringArg(args, 0)))
+                return encodeResult(try callGoString { try bridge.hostStateJSON(stringArg(args, 0), error: $0) })
 
             case "HydrateHostWorkspace":
                 try bridge.hydrateHostWorkspace(stringArg(args, 0))
                 return encodeVoid()
 
             case "HydrateHostWorkspaceJSON":
-                return encodeResult(try bridge.hydrateHostWorkspaceJSON(stringArg(args, 0)))
+                return encodeResult(try callGoString { try bridge.hydrateHostWorkspaceJSON(stringArg(args, 0), error: $0) })
 
             case "HydrateSessionTimeline":
                 try bridge.hydrateSessionTimeline(
@@ -764,145 +818,190 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
             case "HydrateSessionTimelineJSON":
                 return encodeResult(
-                    try bridge.hydrateSessionTimelineJSON(
-                        stringArg(args, 0),
-                        sessionID: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.hydrateSessionTimelineJSON(
+                            stringArg(args, 0),
+                            sessionID: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "IsSyncing":
-                return encodeResult(bridge.isSyncing(stringArg(args, 0)))
+                return encodeResult(try bridge.isSyncing(stringArg(args, 0)))
 
             case "ListApprovalsJSON":
                 return encodeResult(
-                    try bridge.listApprovalsJSON(
-                        stringArg(args, 0),
-                        sessionID: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.listApprovalsJSON(
+                            stringArg(args, 0),
+                            sessionID: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "ListBranchesJSON":
                 return encodeResult(
-                    try bridge.listBranchesJSON(
-                        stringArg(args, 0),
-                        projectID: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.listBranchesJSON(
+                            stringArg(args, 0),
+                            projectID: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "ListHostsJSON":
-                return encodeResult(try bridge.listHostsJSON())
+                return encodeResult(try callGoString { bridge.listHostsJSON($0) })
 
             case "ListMemoriesJSON":
                 return encodeResult(
-                    try bridge.listMemoriesJSON(
-                        stringArg(args, 0),
-                        projectID: stringArg(args, 1),
-                        sessionID: stringArg(args, 2),
-                        scope: stringArg(args, 3)
-                    )
+                    try callGoString {
+                        try bridge.listMemoriesJSON(
+                            stringArg(args, 0),
+                            projectID: stringArg(args, 1),
+                            sessionID: stringArg(args, 2),
+                            scope: stringArg(args, 3),
+                            error: $0
+                        )
+                    }
                 )
 
             case "ListPairedClientsJSON":
-                return encodeResult(try bridge.listPairedClientsJSON(stringArg(args, 0)))
+                return encodeResult(try callGoString { try bridge.listPairedClientsJSON(stringArg(args, 0), error: $0) })
 
             case "ListPeerMessagesJSON":
                 return encodeResult(
-                    try bridge.listPeerMessagesJSON(
-                        stringArg(args, 0),
-                        sessionID: stringArg(args, 1),
-                        limit: intArg(args, 2)
-                    )
+                    try callGoString {
+                        try bridge.listPeerMessagesJSON(
+                            stringArg(args, 0),
+                            sessionID: stringArg(args, 1),
+                            limit: intArg(args, 2),
+                            error: $0
+                        )
+                    }
                 )
 
             case "ListPeerMessagesParamsJSON":
                 return encodeResult(
-                    try bridge.listPeerMessagesParamsJSON(
-                        stringArg(args, 0),
-                        paramsJSON: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.listPeerMessagesParamsJSON(
+                            stringArg(args, 0),
+                            paramsJSON: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "ListPeersJSON":
                 return encodeResult(
-                    try bridge.listPeersJSON(
-                        stringArg(args, 0),
-                        projectID: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.listPeersJSON(
+                            stringArg(args, 0),
+                            projectID: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "ListProjectsJSON":
-                return encodeResult(try bridge.listProjectsJSON(stringArg(args, 0)))
+                return encodeResult(try callGoString { try bridge.listProjectsJSON(stringArg(args, 0), error: $0) })
 
             case "ListRoles":
                 return encodeResult(
-                    try bridge.listRoles(
-                        stringArg(args, 0),
-                        refresh: boolArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.listRoles(
+                            stringArg(args, 0),
+                            refresh: boolArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "ListSessionCommandsJSON":
                 return encodeResult(
-                    try bridge.listSessionCommandsJSON(
-                        stringArg(args, 0),
-                        sessionID: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.listSessionCommandsJSON(
+                            stringArg(args, 0),
+                            sessionID: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "ListSessionsJSON":
                 return encodeResult(
-                    try bridge.listSessionsJSON(
-                        stringArg(args, 0),
-                        projectID: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.listSessionsJSON(
+                            stringArg(args, 0),
+                            projectID: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "ListSessionsParamsJSON":
                 return encodeResult(
-                    try bridge.listSessionsParamsJSON(
-                        stringArg(args, 0),
-                        paramsJSON: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.listSessionsParamsJSON(
+                            stringArg(args, 0),
+                            paramsJSON: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "ListWorkspaceArtifactsJSON":
                 return encodeResult(
-                    try bridge.listWorkspaceArtifactsJSON(
-                        stringArg(args, 0),
-                        projectID: stringArg(args, 1),
-                        worktreeID: stringArg(args, 2),
-                        query: stringArg(args, 3),
-                        category: stringArg(args, 4),
-                        limit: intArg(args, 5)
-                    )
+                    try callGoString {
+                        try bridge.listWorkspaceArtifactsJSON(
+                            stringArg(args, 0),
+                            projectID: stringArg(args, 1),
+                            worktreeID: stringArg(args, 2),
+                            query: stringArg(args, 3),
+                            category: stringArg(args, 4),
+                            limit: intArg(args, 5),
+                            error: $0
+                        )
+                    }
                 )
 
             case "ListWorkspaceBackupsJSON":
                 return encodeResult(
-                    try bridge.listWorkspaceBackupsJSON(
-                        stringArg(args, 0),
-                        projectID: stringArg(args, 1),
-                        worktreeID: stringArg(args, 2),
-                        filePath: stringArg(args, 3)
-                    )
+                    try callGoString {
+                        try bridge.listWorkspaceBackupsJSON(
+                            stringArg(args, 0),
+                            projectID: stringArg(args, 1),
+                            worktreeID: stringArg(args, 2),
+                            filePath: stringArg(args, 3),
+                            error: $0
+                        )
+                    }
                 )
 
             case "ListWorktreeFilesJSON":
                 return encodeResult(
-                    try bridge.listWorktreeFilesJSON(
-                        stringArg(args, 0),
-                        worktreeID: stringArg(args, 1),
-                        query: stringArg(args, 2),
-                        limit: intArg(args, 3)
-                    )
+                    try callGoString {
+                        try bridge.listWorktreeFilesJSON(
+                            stringArg(args, 0),
+                            worktreeID: stringArg(args, 1),
+                            query: stringArg(args, 2),
+                            limit: intArg(args, 3),
+                            error: $0
+                        )
+                    }
                 )
 
             case "ListWorktreesJSON":
                 return encodeResult(
-                    try bridge.listWorktreesJSON(
-                        stringArg(args, 0),
-                        projectID: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.listWorktreesJSON(
+                            stringArg(args, 0),
+                            projectID: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "Locale":
@@ -910,166 +1009,211 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
             case "MergeWorktreeJSON":
                 return encodeResult(
-                    try bridge.mergeWorktreeJSON(
-                        stringArg(args, 0),
-                        projectID: stringArg(args, 1),
-                        worktreeID: stringArg(args, 2),
-                        sourceBranch: stringArg(args, 3),
-                        targetBranch: stringArg(args, 4),
-                        strategy: stringArg(args, 5),
-                        commitMessage: stringArg(args, 6)
-                    )
+                    try callGoString {
+                        try bridge.mergeWorktreeJSON(
+                            stringArg(args, 0),
+                            projectID: stringArg(args, 1),
+                            worktreeID: stringArg(args, 2),
+                            sourceBranch: stringArg(args, 3),
+                            targetBranch: stringArg(args, 4),
+                            strategy: stringArg(args, 5),
+                            commitMessage: stringArg(args, 6),
+                            error: $0
+                        )
+                    }
                 )
 
             case "MoveSessionWorktreeJSON":
                 return encodeResult(
-                    try bridge.moveSessionWorktreeJSON(
-                        stringArg(args, 0),
-                        sessionID: stringArg(args, 1),
-                        worktreeID: stringArg(args, 2),
-                        branch: stringArg(args, 3),
-                        baseBranch: stringArg(args, 4),
-                        createWorktree: boolArg(args, 5)
-                    )
+                    try callGoString {
+                        try bridge.moveSessionWorktreeJSON(
+                            stringArg(args, 0),
+                            sessionID: stringArg(args, 1),
+                            worktreeID: stringArg(args, 2),
+                            branch: stringArg(args, 3),
+                            baseBranch: stringArg(args, 4),
+                            createWorktree: boolArg(args, 5),
+                            error: $0
+                        )
+                    }
                 )
 
             case "OpenPTYJSON":
                 return encodeResult(
-                    try bridge.openPTYJSON(
-                        stringArg(args, 0),
-                        paramsJSON: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.openPTYJSON(
+                            stringArg(args, 0),
+                            paramsJSON: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "OpenProjectJSON":
                 return encodeResult(
-                    try bridge.openProjectJSON(
-                        stringArg(args, 0),
-                        rootPath: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.openProjectJSON(
+                            stringArg(args, 0),
+                            rootPath: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "OpenProjectParamsJSON":
                 return encodeResult(
-                    try bridge.openProjectParamsJSON(
-                        stringArg(args, 0),
-                        paramsJSON: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.openProjectParamsJSON(
+                            stringArg(args, 0),
+                            paramsJSON: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "OrderDiffFilesForWorkspaceJSON":
                 return encodeResult(
-                    try bridge.orderDiffFiles(
-                        forWorkspaceJSON: stringArg(args, 0),
-                        mode: stringArg(args, 1),
-                        workspaceKind: stringArg(args, 2)
-                    )
+                    try callGoString {
+                        try bridge.orderDiffFiles(
+                            forWorkspaceJSON: stringArg(args, 0),
+                            mode: stringArg(args, 1),
+                            workspaceKind: stringArg(args, 2),
+                            error: $0
+                        )
+                    }
                 )
 
             case "OrderDiffFilesJSON":
                 return encodeResult(
-                    try bridge.orderDiffFilesJSON(
-                        stringArg(args, 0),
-                        mode: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.orderDiffFilesJSON(
+                            stringArg(args, 0),
+                            mode: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "ParsePairingPreviewJSON":
-                return encodeResult(try bridge.parsePairingPreviewJSON(stringArg(args, 0)))
+                return encodeResult(try callGoString { try bridge.parsePairingPreviewJSON(stringArg(args, 0), error: $0) })
 
             case "ParseUnifiedPatchJSON":
-                return encodeResult(try bridge.parseUnifiedPatchJSON(stringArg(args, 0)))
+                return encodeResult(try callGoString { try bridge.parseUnifiedPatchJSON(stringArg(args, 0), error: $0) })
 
             case "PendingOneTimeCode":
-                return encodeResult(bridge.pendingOneTimeCode(stringArg(args, 0)))
+                return encodeResult(try bridge.pendingOneTimeCode(stringArg(args, 0)))
 
             case "PendingPairingExpiresAtUnixMs":
-                return encodeResult(bridge.pendingPairingExpires(atUnixMs: stringArg(args, 0)))
+                return encodeResult(try bridge.pendingPairingExpires(atUnixMs: stringArg(args, 0)))
 
             case "PreviewSessionHandoffJSON":
                 return encodeResult(
-                    try bridge.previewSessionHandoffJSON(
-                        stringArg(args, 0),
-                        sessionID: stringArg(args, 1),
-                        targetHarness: stringArg(args, 2)
-                    )
+                    try callGoString {
+                        try bridge.previewSessionHandoffJSON(
+                            stringArg(args, 0),
+                            sessionID: stringArg(args, 1),
+                            targetHarness: stringArg(args, 2),
+                            error: $0
+                        )
+                    }
                 )
 
             case "PreviewWorkspaceTableJSON":
                 return encodeResult(
-                    try bridge.previewWorkspaceTableJSON(
-                        stringArg(args, 0),
-                        projectID: stringArg(args, 1),
-                        worktreeID: stringArg(args, 2),
-                        filePath: stringArg(args, 3),
-                        sheet: stringArg(args, 4),
-                        offsetRow: intArg(args, 5),
-                        maxRows: intArg(args, 6),
-                        maxCols: intArg(args, 7)
-                    )
+                    try callGoString {
+                        try bridge.previewWorkspaceTableJSON(
+                            stringArg(args, 0),
+                            projectID: stringArg(args, 1),
+                            worktreeID: stringArg(args, 2),
+                            filePath: stringArg(args, 3),
+                            sheet: stringArg(args, 4),
+                            offsetRow: intArg(args, 5),
+                            maxRows: intArg(args, 6),
+                            maxCols: intArg(args, 7),
+                            error: $0
+                        )
+                    }
                 )
 
             case "ProbeOfficeToolchainJSON":
                 return encodeResult(
-                    try bridge.probeOfficeToolchainJSON(
-                        stringArg(args, 0),
-                        force: boolArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.probeOfficeToolchainJSON(
+                            stringArg(args, 0),
+                            force: boolArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "PromoteQueuedTurnJSON":
                 return encodeResult(
-                    try bridge.promoteQueuedTurnJSON(
-                        stringArg(args, 0),
-                        sessionID: stringArg(args, 1),
-                        queueID: stringArg(args, 2),
-                        interrupt: boolArg(args, 3)
-                    )
+                    try callGoString {
+                        try bridge.promoteQueuedTurnJSON(
+                            stringArg(args, 0),
+                            sessionID: stringArg(args, 1),
+                            queueID: stringArg(args, 2),
+                            interrupt: boolArg(args, 3),
+                            error: $0
+                        )
+                    }
                 )
 
             case "PushStatusJSON":
-                return encodeResult(try bridge.pushStatusJSON(stringArg(args, 0)))
+                return encodeResult(try callGoString { try bridge.pushStatusJSON(stringArg(args, 0), error: $0) })
 
             case "QueueTurnJSON":
                 return encodeResult(
-                    try bridge.queueTurnJSON(
-                        stringArg(args, 0),
-                        paramsJSON: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.queueTurnJSON(
+                            stringArg(args, 0),
+                            paramsJSON: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "RankWorktreeFilesJSON":
                 return encodeResult(
-                    try bridge.rankWorktreeFilesJSON(
-                        stringArg(args, 0),
-                        modifiedJSON: stringArg(args, 1),
-                        query: stringArg(args, 2),
-                        limit: intArg(args, 3)
-                    )
+                    try callGoString {
+                        try bridge.rankWorktreeFilesJSON(
+                            stringArg(args, 0),
+                            modifiedJSON: stringArg(args, 1),
+                            query: stringArg(args, 2),
+                            limit: intArg(args, 3),
+                            error: $0
+                        )
+                    }
                 )
 
             case "ReadWorkspaceFileChunkJSON":
                 return encodeResult(
-                    try bridge.readWorkspaceFileChunkJSON(
-                        stringArg(args, 0),
-                        projectID: stringArg(args, 1),
-                        worktreeID: stringArg(args, 2),
-                        filePath: stringArg(args, 3),
-                        offset: int64Arg(args, 4),
-                        maxBytes: intArg(args, 5)
-                    )
+                    try callGoString {
+                        try bridge.readWorkspaceFileChunkJSON(
+                            stringArg(args, 0),
+                            projectID: stringArg(args, 1),
+                            worktreeID: stringArg(args, 2),
+                            filePath: stringArg(args, 3),
+                            offset: int64Arg(args, 4),
+                            maxBytes: intArg(args, 5),
+                            error: $0
+                        )
+                    }
                 )
 
             case "RefreshAppUpdatesJSON":
-                return encodeResult(try bridge.refreshAppUpdatesJSON(stringArg(args, 0)))
+                return encodeResult(try callGoString { try bridge.refreshAppUpdatesJSON(stringArg(args, 0), error: $0) })
 
             case "RefreshHarnessModelsJSON":
                 return encodeResult(
-                    try bridge.refreshHarnessModelsJSON(
-                        stringArg(args, 0),
-                        harness: stringArg(args, 1),
-                        force: boolArg(args, 2)
-                    )
+                    try callGoString {
+                        try bridge.refreshHarnessModelsJSON(
+                            stringArg(args, 0),
+                            harness: stringArg(args, 1),
+                            force: boolArg(args, 2),
+                            error: $0
+                        )
+                    }
                 )
 
             case "RefreshHostPeers":
@@ -1077,17 +1221,20 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 return encodeVoid()
 
             case "RegisterHostJSON":
-                return encodeResult(try bridge.registerHostJSON(stringArg(args, 0)))
+                return encodeResult(try callGoString { try bridge.registerHostJSON(stringArg(args, 0), error: $0) })
 
             case "RegisterPairingJSON":
-                return encodeResult(try bridge.registerPairingJSON(stringArg(args, 0)))
+                return encodeResult(try callGoString { try bridge.registerPairingJSON(stringArg(args, 0), error: $0) })
 
             case "RegisterPushDeviceJSON":
                 return encodeResult(
-                    try bridge.registerPushDeviceJSON(
-                        stringArg(args, 0),
-                        paramsJSON: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.registerPushDeviceJSON(
+                            stringArg(args, 0),
+                            paramsJSON: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "RemoveHost":
@@ -1112,11 +1259,14 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
             case "RenameSessionJSON":
                 return encodeResult(
-                    try bridge.renameSessionJSON(
-                        stringArg(args, 0),
-                        sessionID: stringArg(args, 1),
-                        title: stringArg(args, 2)
-                    )
+                    try callGoString {
+                        try bridge.renameSessionJSON(
+                            stringArg(args, 0),
+                            sessionID: stringArg(args, 1),
+                            title: stringArg(args, 2),
+                            error: $0
+                        )
+                    }
                 )
 
             case "ResizePTY":
@@ -1149,12 +1299,15 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
             case "RestoreWorkspaceBackupJSON":
                 return encodeResult(
-                    try bridge.restoreWorkspaceBackupJSON(
-                        stringArg(args, 0),
-                        projectID: stringArg(args, 1),
-                        worktreeID: stringArg(args, 2),
-                        backupID: stringArg(args, 3)
-                    )
+                    try callGoString {
+                        try bridge.restoreWorkspaceBackupJSON(
+                            stringArg(args, 0),
+                            projectID: stringArg(args, 1),
+                            worktreeID: stringArg(args, 2),
+                            backupID: stringArg(args, 3),
+                            error: $0
+                        )
+                    }
                 )
 
             case "ResumeConnections":
@@ -1185,17 +1338,20 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
             case "SendMessageJSON":
                 return encodeResult(
-                    try bridge.sendMessageJSON(
-                        stringArg(args, 0),
-                        paramsJSON: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.sendMessageJSON(
+                            stringArg(args, 0),
+                            paramsJSON: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "SessionActivitySummaryJSON":
-                return encodeResult(try bridge.sessionActivitySummaryJSON(stringArg(args, 0)))
+                return encodeResult(try callGoString { try bridge.sessionActivitySummaryJSON(stringArg(args, 0), error: $0) })
 
             case "SetLocale":
-                bridge.setLocale(stringArg(args, 0))
+                try bridge.setLocale(stringArg(args, 0))
                 return encodeVoid()
 
             case "SetPTYListener":
@@ -1215,10 +1371,13 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
             case "SetRoles":
                 return encodeResult(
-                    try bridge.setRoles(
-                        stringArg(args, 0),
-                        rolesJSON: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.setRoles(
+                            stringArg(args, 0),
+                            rolesJSON: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "SetSessionAccessMode":
@@ -1231,20 +1390,26 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
             case "SetSessionHarnessJSON":
                 return encodeResult(
-                    try bridge.setSessionHarnessJSON(
-                        stringArg(args, 0),
-                        sessionID: stringArg(args, 1),
-                        harness: stringArg(args, 2),
-                        model: stringArg(args, 3)
-                    )
+                    try callGoString {
+                        try bridge.setSessionHarnessJSON(
+                            stringArg(args, 0),
+                            sessionID: stringArg(args, 1),
+                            harness: stringArg(args, 2),
+                            model: stringArg(args, 3),
+                            error: $0
+                        )
+                    }
                 )
 
             case "SetSessionHarnessParamsJSON":
                 return encodeResult(
-                    try bridge.setSessionHarnessParamsJSON(
-                        stringArg(args, 0),
-                        paramsJSON: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.setSessionHarnessParamsJSON(
+                            stringArg(args, 0),
+                            paramsJSON: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "SetSessionModel":
@@ -1264,14 +1429,17 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
             case "SetSessionStateParamsJSON":
                 return encodeResult(
-                    try bridge.setSessionStateParamsJSON(
-                        stringArg(args, 0),
-                        paramsJSON: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.setSessionStateParamsJSON(
+                            stringArg(args, 0),
+                            paramsJSON: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "SetEventStreamEnabled":
-                bridge.setEventStreamEnabled(boolArg(args, 0))
+                try bridge.setEventStreamEnabled(boolArg(args, 0))
                 return encodeVoid()
 
             case "SetSnapshotListener":
@@ -1288,35 +1456,44 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
             case "SleepSessionJSON":
                 return encodeResult(
-                    try bridge.sleepSessionJSON(
-                        stringArg(args, 0),
-                        sessionID: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.sleepSessionJSON(
+                            stringArg(args, 0),
+                            sessionID: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "SnapshotJSON":
-                return encodeResult(try bridge.snapshotJSON())
+                return encodeResult(try callGoString { bridge.snapshotJSON($0) })
 
             case "StageWorkspaceAttachmentJSON":
                 return encodeResult(
-                    try bridge.stageWorkspaceAttachmentJSON(
-                        stringArg(args, 0),
-                        projectID: stringArg(args, 1),
-                        worktreeID: stringArg(args, 2),
-                        fileName: stringArg(args, 3),
-                        mimeType: stringArg(args, 4),
-                        dataBase64: stringArg(args, 5)
-                    )
+                    try callGoString {
+                        try bridge.stageWorkspaceAttachmentJSON(
+                            stringArg(args, 0),
+                            projectID: stringArg(args, 1),
+                            worktreeID: stringArg(args, 2),
+                            fileName: stringArg(args, 3),
+                            mimeType: stringArg(args, 4),
+                            dataBase64: stringArg(args, 5),
+                            error: $0
+                        )
+                    }
                 )
 
             case "StartAppUpdateDownloadJSON":
                 return encodeResult(
-                    try bridge.startAppUpdateDownloadJSON(
-                        stringArg(args, 0),
-                        target: stringArg(args, 1),
-                        releaseID: stringArg(args, 2),
-                        destDirOrPath: stringArg(args, 3)
-                    )
+                    try callGoString {
+                        try bridge.startAppUpdateDownloadJSON(
+                            stringArg(args, 0),
+                            target: stringArg(args, 1),
+                            releaseID: stringArg(args, 2),
+                            destDirOrPath: stringArg(args, 3),
+                            error: $0
+                        )
+                    }
                 )
 
             case "StartTurn":
@@ -1330,20 +1507,26 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
             case "StartTurnParamsJSON":
                 return encodeResult(
-                    try bridge.startTurnParamsJSON(
-                        stringArg(args, 0),
-                        paramsJSON: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.startTurnParamsJSON(
+                            stringArg(args, 0),
+                            paramsJSON: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "StartTurnWithID":
                 return encodeResult(
-                    try bridge.startTurn(
-                        withID: stringArg(args, 0),
-                        sessionID: stringArg(args, 1),
-                        prompt: stringArg(args, 2),
-                        clientMsgID: stringArg(args, 3)
-                    )
+                    try callGoString {
+                        try bridge.startTurn(
+                            withID: stringArg(args, 0),
+                            sessionID: stringArg(args, 1),
+                            prompt: stringArg(args, 2),
+                            clientMsgID: stringArg(args, 3),
+                            error: $0
+                        )
+                    }
                 )
 
             case "SteerTurn":
@@ -1358,25 +1541,31 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
             case "SteerTurnParamsJSON":
                 return encodeResult(
-                    try bridge.steerTurnParamsJSON(
-                        stringArg(args, 0),
-                        paramsJSON: stringArg(args, 1)
-                    )
+                    try callGoString {
+                        try bridge.steerTurnParamsJSON(
+                            stringArg(args, 0),
+                            paramsJSON: stringArg(args, 1),
+                            error: $0
+                        )
+                    }
                 )
 
             case "SteerTurnWithID":
                 return encodeResult(
-                    try bridge.steerTurn(
-                        withID: stringArg(args, 0),
-                        sessionID: stringArg(args, 1),
-                        turnID: stringArg(args, 2),
-                        instruction: stringArg(args, 3),
-                        clientMsgID: stringArg(args, 4)
-                    )
+                    try callGoString {
+                        try bridge.steerTurn(
+                            withID: stringArg(args, 0),
+                            sessionID: stringArg(args, 1),
+                            turnID: stringArg(args, 2),
+                            instruction: stringArg(args, 3),
+                            clientMsgID: stringArg(args, 4),
+                            error: $0
+                        )
+                    }
                 )
 
             case "StripMarkdownToPlainText":
-                return encodeResult(bridge.stripMarkdown(toPlainText: stringArg(args, 0)))
+                return encodeResult(try bridge.stripMarkdown(toPlainText: stringArg(args, 0)))
 
             case "SubmitAnnotationsJSON":
                 try bridge.submitAnnotationsJSON(
@@ -1401,11 +1590,14 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
             case "UpgradeHarnessJSON":
                 return encodeResult(
-                    try bridge.upgradeHarnessJSON(
-                        stringArg(args, 0),
-                        harness: stringArg(args, 1),
-                        force: boolArg(args, 2)
-                    )
+                    try callGoString {
+                        try bridge.upgradeHarnessJSON(
+                            stringArg(args, 0),
+                            harness: stringArg(args, 1),
+                            force: boolArg(args, 2),
+                            error: $0
+                        )
+                    }
                 )
 
             case "UpsertMemoryJSON":
@@ -1417,21 +1609,27 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
             case "ValidateLinearMergeJSON":
                 return encodeResult(
-                    try bridge.validateLinearMergeJSON(
-                        stringArg(args, 0),
-                        commitMessage: stringArg(args, 1),
-                        projectName: stringArg(args, 2),
-                        sessionTitle: stringArg(args, 3)
-                    )
+                    try callGoString {
+                        try bridge.validateLinearMergeJSON(
+                            stringArg(args, 0),
+                            commitMessage: stringArg(args, 1),
+                            projectName: stringArg(args, 2),
+                            sessionTitle: stringArg(args, 3),
+                            error: $0
+                        )
+                    }
                 )
 
             case "WindowPlanStepsJSON":
                 return encodeResult(
-                    try bridge.windowPlanStepsJSON(
-                        stringArg(args, 0),
-                        maxUnwindowed: intArg(args, 1),
-                        windowSize: intArg(args, 2)
-                    )
+                    try callGoString {
+                        try bridge.windowPlanStepsJSON(
+                            stringArg(args, 0),
+                            maxUnwindowed: intArg(args, 1),
+                            windowSize: intArg(args, 2),
+                            error: $0
+                        )
+                    }
                 )
 
             case "WritePTY":
@@ -1499,6 +1697,15 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         let current = bridge
         bridge = nil
         return current
+    }
+
+    private func callGoString(_ body: (NSErrorPointer) throws -> String) throws -> String {
+        var nsError: NSError?
+        let value = try body(&nsError)
+        if let nsError {
+            throw nsError
+        }
+        return value
     }
     #endif
 

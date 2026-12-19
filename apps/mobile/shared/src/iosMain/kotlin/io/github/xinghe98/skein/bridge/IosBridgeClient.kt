@@ -135,8 +135,9 @@ class IosLiveActivityBridge(
                 )
             }
         }
-        if (driver == null || payloadJson == null) return
-        runCatching { driver.syncLiveActivity(payloadJson) }
+        val activeDriver = driver
+        if (activeDriver == null || payloadJson == null) return
+        runCatching { activeDriver.syncLiveActivity(payloadJson) }
     }
 
     override fun end() {
@@ -161,11 +162,11 @@ class IosLiveActivityBridge(
                 )
             }
         }
-        if (driver == null) return
+        val activeDriver = driver ?: return
         if (terminalPayloadJson == null) {
-            runCatching { driver.endLiveActivity() }
+            runCatching { activeDriver.endLiveActivity() }
         } else {
-            runCatching { driver.endLiveActivityWithTerminalPayload(terminalPayloadJson) }
+            runCatching { activeDriver.endLiveActivityWithTerminalPayload(terminalPayloadJson) }
         }
     }
 
@@ -198,7 +199,7 @@ class IosNotificationBridge(
     private val driver: IosNotificationDriver?,
 ) : NotificationBridge {
     override fun notify(event: MobileNotificationEvent) {
-        if (driver == null) return
+        val activeDriver = driver ?: return
         val payloadJson = buildJsonObject {
             put("id", JsonPrimitive(event.id))
             put("kind", JsonPrimitive(event.kind.name))
@@ -214,7 +215,7 @@ class IosNotificationBridge(
             put("badge_count", JsonPrimitive(event.badgeCount))
             put("locale", JsonPrimitive(event.locale))
         }.toString()
-        runCatching { driver.postNotification(payloadJson) }
+        runCatching { activeDriver.postNotification(payloadJson) }
     }
 
     override fun cancelForSession(sessionId: String) {
