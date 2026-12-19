@@ -34,7 +34,9 @@ import io.github.xinghe98.skein.protocol.SessionTimeline
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.ThoughtBlock
 import io.github.xinghe98.skein.protocol.TimelineMessage
+import io.github.xinghe98.skein.protocol.TokenUsage
 import io.github.xinghe98.skein.protocol.ToolCallState
+import io.github.xinghe98.skein.protocol.TurnSummary
 import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.state.DraftSessionState
@@ -63,6 +65,7 @@ import io.github.xinghe98.skein.ui.components.resolveQueueTrayPresentation
 import io.github.xinghe98.skein.ui.components.resolveRiskBoundaryStringKey
 import io.github.xinghe98.skein.ui.components.synthesizePeerMessageFromTrigger
 import io.github.xinghe98.skein.ui.components.windowedPlanSteps
+import io.github.xinghe98.skein.ui.screens.AssistantHeaderVisual
 import io.github.xinghe98.skein.ui.screens.CommitValidationError
 import io.github.xinghe98.skein.ui.screens.ComposerPrimaryAction
 import io.github.xinghe98.skein.ui.screens.MERGE_STRATEGY_REBASE_FF
@@ -75,6 +78,7 @@ import io.github.xinghe98.skein.ui.screens.computeTimelineAutoScrollSignature
 import io.github.xinghe98.skein.ui.screens.formatThinkingElapsed
 import io.github.xinghe98.skein.ui.screens.defaultSquashCommitMessage
 import io.github.xinghe98.skein.ui.screens.resolveApprovalReasonStringKey
+import io.github.xinghe98.skein.ui.screens.resolveAssistantHeaderVisual
 import io.github.xinghe98.skein.ui.screens.resolveComposerActionPresentation
 import io.github.xinghe98.skein.ui.screens.resolveDraftSubmittingOptimisticMessage
 import io.github.xinghe98.skein.ui.screens.resolveParentLineage
@@ -85,6 +89,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -1999,5 +2004,321 @@ class ThreadWorkspaceParityTest {
         assertEquals("直接上传剪贴板中的图片或截图", SkeinStringCatalog.resolve("zh-CN", SkeinStr.composer_paste_clipboard_hint))
         assertEquals("No image found in clipboard.", SkeinStringCatalog.resolve("en-US", SkeinStr.composer_clipboard_no_image))
         assertEquals("剪贴板中未检测到图片。", SkeinStringCatalog.resolve("zh-CN", SkeinStr.composer_clipboard_no_image))
+    }
+
+    @Test
+    fun `unkeyed completed thoughts and tools after answered turn stay unbound settled and do not steal turn metrics`() {
+        val timeline = SessionTimeline(
+            sessionId = "sess-unkeyed-metrics",
+            messages = listOf(
+                TimelineMessage(
+                    id = "u1",
+                    seq = 1,
+                    turnId = "t1",
+                    role = ProtocolConstants.ROLE_USER,
+                    harness = ProtocolConstants.HARNESS_OMP,
+                    content = "Summarize the status",
+                    timestamp = "2026-12-18T10:00:00Z",
+                ),
+                TimelineMessage(
+                    id = "a1",
+                    seq = 2,
+                    turnId = "t1",
+                    role = ProtocolConstants.ROLE_ASSISTANT,
+                    harness = ProtocolConstants.HARNESS_OMP,
+                    content = "Turn 1 completed cleanly.",
+                    streaming = false,
+                    timestamp = "2026-12-18T10:00:44Z",
+                ),
+            ),
+            thoughts = listOf(
+                ThoughtBlock(
+                    thoughtId = "th-coord",
+                    seq = 3,
+                    turnId = "",
+                    content = "Coordinating with sibling session",
+                    completed = true,
+                    timestamp = "2026-12-18T10:00:45Z",
+                ),
+            ),
+            toolCalls = listOf(
+                ToolCallState(
+                    toolCallId = "tc-coord",
+                    seq = 4,
+                    turnId = "",
+                    kind = "tool",
+                    name = "coord_reply",
+                    status = "done",
+                    timestamp = "2026-12-18T10:00:46Z",
+                ),
+            ),
+            turns = mapOf(
+                "t1" to TurnSummary(
+                    turnId = "t1",
+                    completed = true,
+                    durationMs = 44_000L,
+                    activeStreamMs = 10_000L,
+                    usage = TokenUsage(
+                        inputTokens = 1_000L,
+                        outputTokens = 1_550L,
+                    ),
+                ),
+            ),
+        )
+
+        val items = buildInterleavedTimelineItems(
+            timeline = timeline,
+            sessionHarness = ProtocolConstants.HARNESS_OMP,
+            isSessionRunning = false,
+        )
+
+        assertEquals(3, items.size)
+        val turn1Block = items[1] as TimelineDisplayItem.AssistantTurnBlock
+        assertEquals("t1", turn1Block.turnId)
+        assertFalse(turn1Block.isSyntheticPlaceholder)
+        assertFalse(turn1Block.isStreaming)
+        assertEquals(AssistantHeaderVisual.Brand, resolveAssistantHeaderVisual(turn1Block))
+        assertNotNull("Turn 1 real assistant block must retain its TurnMetrics", turn1Block.turnMetrics)
+        assertEquals(44_000L, turn1Block.turnMetrics!!.durationMs)
+        assertEquals(2_550L, turn1Block.turnMetrics!!.totalTokens)
+        assertEquals(155.0, turn1Block.turnMetrics!!.tokensPerSec, 1e-6)
+        assertFalse(turn1Block.turnMetrics!!.isEstimated)
+
+        val unkeyedBlock = items[2] as TimelineDisplayItem.AssistantTurnBlock
+        assertEquals("", unkeyedBlock.turnId)
+        assertEquals("asst-pending-sess-unkeyed-metrics-thought-th-coord", unkeyedBlock.key)
+        assertTrue(unkeyedBlock.isSyntheticPlaceholder)
+        assertNull(unkeyedBlock.message)
+        assertFalse(unkeyedBlock.isStreaming)
+        assertEquals(AssistantHeaderVisual.Brand, resolveAssistantHeaderVisual(unkeyedBlock))
+        assertEquals(0L, unkeyedBlock.turnMetrics?.durationMs ?: 0L)
+        assertEquals(0.0, unkeyedBlock.turnMetrics?.tokensPerSec ?: 0.0, 1e-6)
+        assertNotEquals(2_550L, unkeyedBlock.turnMetrics?.totalTokens ?: 0L)
+    }
+
+    @Test
+    fun `running turn 2 keeps earlier completed tool-only turn and settled unkeyed block non-streaming with Brand header`() {
+        val timeline = SessionTimeline(
+            sessionId = "sess-settled-while-running",
+            messages = listOf(
+                TimelineMessage(
+                    id = "u1",
+                    seq = 1,
+                    turnId = "t1",
+                    role = ProtocolConstants.ROLE_USER,
+                    harness = ProtocolConstants.HARNESS_CODEX,
+                    content = "Run tool-only check",
+                    timestamp = "2026-12-18T11:00:00Z",
+                ),
+                TimelineMessage(
+                    id = "u2",
+                    seq = 5,
+                    turnId = "t2",
+                    role = ProtocolConstants.ROLE_USER,
+                    harness = ProtocolConstants.HARNESS_CODEX,
+                    content = "Now apply the fix",
+                    timestamp = "2026-12-18T11:01:00Z",
+                ),
+            ),
+            thoughts = listOf(
+                ThoughtBlock(
+                    thoughtId = "th-t1",
+                    seq = 2,
+                    turnId = "t1",
+                    content = "Checked files",
+                    completed = true,
+                    timestamp = "2026-12-18T11:00:02Z",
+                ),
+                ThoughtBlock(
+                    thoughtId = "th-unkeyed",
+                    seq = 3,
+                    turnId = "",
+                    content = "Historical unkeyed note",
+                    completed = true,
+                    timestamp = "2026-12-18T11:00:10Z",
+                ),
+                ThoughtBlock(
+                    thoughtId = "th-t2",
+                    seq = 6,
+                    turnId = "t2",
+                    content = "Applying patch...",
+                    completed = false,
+                    timestamp = "2026-12-18T11:01:02Z",
+                ),
+            ),
+            toolCalls = listOf(
+                ToolCallState(
+                    toolCallId = "tc-t1",
+                    seq = 2,
+                    turnId = "t1",
+                    kind = "read",
+                    name = "read_file",
+                    status = "done",
+                    timestamp = "2026-12-18T11:00:03Z",
+                ),
+                ToolCallState(
+                    toolCallId = "tc-unkeyed",
+                    seq = 4,
+                    turnId = "",
+                    kind = "tool",
+                    name = "coord_reply",
+                    status = "done",
+                    timestamp = "2026-12-18T11:00:11Z",
+                ),
+            ),
+            turns = mapOf(
+                "t1" to TurnSummary(
+                    turnId = "t1",
+                    completed = true,
+                    durationMs = 5_000L,
+                ),
+            ),
+        )
+
+        val items = buildInterleavedTimelineItems(
+            timeline = timeline,
+            sessionHarness = ProtocolConstants.HARNESS_CODEX,
+            isSessionRunning = true,
+        )
+
+        val assistantBlocks = items.filterIsInstance<TimelineDisplayItem.AssistantTurnBlock>()
+        assertEquals(3, assistantBlocks.size)
+
+        val turn1Block = assistantBlocks.first { it.turnId == "t1" }
+        assertTrue(turn1Block.isSyntheticPlaceholder)
+        assertNull(turn1Block.message)
+        assertFalse("Completed keyed tool-only turn must not stream while Turn 2 runs", turn1Block.isStreaming)
+        assertEquals(AssistantHeaderVisual.Brand, resolveAssistantHeaderVisual(turn1Block))
+
+        val unkeyedBlock = assistantBlocks.first { it.turnId.isEmpty() }
+        assertTrue(unkeyedBlock.isSyntheticPlaceholder)
+        assertNull(unkeyedBlock.message)
+        assertFalse("Settled unbound unkeyed block must not stream while Turn 2 runs", unkeyedBlock.isStreaming)
+        assertEquals(AssistantHeaderVisual.Brand, resolveAssistantHeaderVisual(unkeyedBlock))
+
+        val turn2Block = assistantBlocks.first { it.turnId == "t2" }
+        assertTrue(turn2Block.isSyntheticPlaceholder)
+        assertTrue(turn2Block.isStreaming)
+        assertEquals(AssistantHeaderVisual.BraidedThinking, resolveAssistantHeaderVisual(turn2Block))
+
+        // LocalPresenterRules must also keep completed keyed placeholders non-streaming while isSessionRunning=true
+        val presenterItems = LocalPresenterRules.buildInterleavedTimeline(
+            timeline = timeline,
+            sessionHarness = ProtocolConstants.HARNESS_CODEX,
+            isSessionRunning = true,
+        )
+        val presenterTurn1 = presenterItems.first {
+            it.kind == ProtocolConstants.TIMELINE_KIND_ASSISTANT_TURN && it.turnId == "t1"
+        }
+        assertTrue(presenterTurn1.isSyntheticPlaceholder)
+        assertFalse(presenterTurn1.isStreaming)
+
+        // Also verify orphan keyed completed turn in LocalPresenterRules (no matching user message)
+        val orphanCompletedTimeline = SessionTimeline(
+            sessionId = "sess-orphan-completed",
+            thoughts = listOf(
+                ThoughtBlock(thoughtId = "th-old", seq = 1, turnId = "t-old", content = "Old thought", completed = true),
+            ),
+            toolCalls = listOf(
+                ToolCallState(toolCallId = "tc-old", seq = 2, turnId = "t-old", name = "coord_reply", status = "done"),
+            ),
+            turns = mapOf("t-old" to TurnSummary(turnId = "t-old", completed = true, durationMs = 2_000L)),
+        )
+        val orphanPresenterItems = LocalPresenterRules.buildInterleavedTimeline(
+            timeline = orphanCompletedTimeline,
+            sessionHarness = ProtocolConstants.HARNESS_CODEX,
+            isSessionRunning = true,
+        )
+        assertEquals(1, orphanPresenterItems.size)
+        assertFalse(orphanPresenterItems.single().isStreaming)
+    }
+
+    @Test
+    fun `unkeyed thoughts and tools bind to pending user turn without assistant reply and stream while running`() {
+        val timeline = SessionTimeline(
+            sessionId = "sess-unkeyed-live-bind",
+            messages = listOf(
+                TimelineMessage(
+                    id = "u1",
+                    seq = 1,
+                    turnId = "t1",
+                    role = ProtocolConstants.ROLE_USER,
+                    harness = ProtocolConstants.HARNESS_OMP,
+                    content = "First question",
+                    timestamp = "2026-12-18T12:00:00Z",
+                ),
+                TimelineMessage(
+                    id = "a1",
+                    seq = 2,
+                    turnId = "t1",
+                    role = ProtocolConstants.ROLE_ASSISTANT,
+                    harness = ProtocolConstants.HARNESS_OMP,
+                    content = "First answer",
+                    streaming = false,
+                    timestamp = "2026-12-18T12:00:05Z",
+                ),
+                TimelineMessage(
+                    id = "u2",
+                    seq = 3,
+                    turnId = "t2",
+                    role = ProtocolConstants.ROLE_USER,
+                    harness = ProtocolConstants.HARNESS_AGY,
+                    content = "Follow-up without assistant reply yet",
+                    timestamp = "2026-12-18T12:01:00Z",
+                ),
+            ),
+            thoughts = listOf(
+                ThoughtBlock(
+                    thoughtId = "th-live-unkeyed",
+                    seq = 4,
+                    turnId = "",
+                    content = "Finished pre-tool reasoning",
+                    completed = true,
+                    timestamp = "2026-12-18T12:01:02Z",
+                ),
+            ),
+            toolCalls = listOf(
+                ToolCallState(
+                    toolCallId = "tc-live-unkeyed",
+                    seq = 5,
+                    turnId = "",
+                    kind = "read",
+                    name = "read_file",
+                    status = "done",
+                    timestamp = "2026-12-18T12:01:03Z",
+                ),
+            ),
+            turns = mapOf(
+                "t1" to TurnSummary(turnId = "t1", completed = true, durationMs = 5_000L),
+            ),
+        )
+
+        val runningItems = buildInterleavedTimelineItems(
+            timeline = timeline,
+            sessionHarness = ProtocolConstants.HARNESS_OMP,
+            isSessionRunning = true,
+        )
+
+        assertEquals(4, runningItems.size)
+        val liveUnkeyedBlock = runningItems[3] as TimelineDisplayItem.AssistantTurnBlock
+        assertEquals("t2", liveUnkeyedBlock.turnId)
+        assertEquals("asst-turn-sess-unkeyed-live-bind-t2", liveUnkeyedBlock.key)
+        assertEquals(ProtocolConstants.HARNESS_AGY, liveUnkeyedBlock.harness)
+        assertTrue(liveUnkeyedBlock.isSyntheticPlaceholder)
+        assertTrue(liveUnkeyedBlock.isStreaming)
+        assertEquals(AssistantHeaderVisual.BraidedThinking, resolveAssistantHeaderVisual(liveUnkeyedBlock))
+
+        // Once Turn 2 completes (even if session still reports running), it settles cleanly to Brand
+        val completedTurn2Items = buildInterleavedTimelineItems(
+            timeline = timeline.copy(
+                turns = timeline.turns + ("t2" to TurnSummary(turnId = "t2", completed = true, durationMs = 3_000L)),
+            ),
+            sessionHarness = ProtocolConstants.HARNESS_OMP,
+            isSessionRunning = true,
+        )
+        val settledTurn2Block = completedTurn2Items[3] as TimelineDisplayItem.AssistantTurnBlock
+        assertEquals("t2", settledTurn2Block.turnId)
+        assertFalse(settledTurn2Block.isStreaming)
+        assertEquals(AssistantHeaderVisual.Brand, resolveAssistantHeaderVisual(settledTurn2Block))
     }
 }

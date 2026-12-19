@@ -38,7 +38,14 @@ param(
     [int]$VersionCode = 0,
     [string]$Notes = "",
     [switch]$InstallLocal,
-    [string]$LocalInstallDir = ""
+    [string]$LocalInstallDir = "",
+    [switch]$SkipWebOta,
+    [string]$WebOtaDir = "~/skein-ota",
+    [int]$WebOtaPort = 8091,
+    [string]$WebOtaUrl = "",
+    [int]$WebOtaKeepHistory = 5,
+    [string]$IosUrl = "",
+    [string]$IosIpaPath = ""
 )
 
 Set-StrictMode -Version Latest
@@ -48,6 +55,7 @@ $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $desktopMyGoJsonPath = Join-Path $repoRoot "apps\desktop\mygo.json"
 $mobilePublishScript = Join-Path $PSScriptRoot "publish-mobile-update.ps1"
 $desktopPublishScript = Join-Path $PSScriptRoot "publish-desktop-update.ps1"
+$webOtaPublishScript = Join-Path $PSScriptRoot "publish-web-ota.ps1"
 $deployRemoteScript = Join-Path $repoRoot "deploy\linux\deploy-remote.ps1"
 
 function Get-UserHomeDir {
@@ -547,6 +555,7 @@ try {
     # -------------------------------------------------------------------------
     $remoteDaemonStatus = "skipped (local-only)"
     $remoteNotifyStatus = "skipped (local-only)"
+    $webOtaStatus = "skipped (local-only)"
     $resolvedRemoteHomeDir = ""
     $resolvedRemoteUpdatesDir = ""
     $resolvedRemoteSkeindBin = ""
@@ -795,6 +804,62 @@ try {
         } else {
             $remoteNotifyStatus = "n/a (no artifacts built)"
         }
+
+        # 4c. Sync LAN Web OTA Portal (nginx:alpine on :8091) unless -SkipWebOta
+        $hasIosAttach = (-not [string]::IsNullOrWhiteSpace($IosUrl)) -or (-not [string]::IsNullOrWhiteSpace($IosIpaPath))
+        if ($SkipWebOta) {
+            $webOtaStatus = "skipped (-SkipWebOta)"
+        } elseif ($builtReleases.Count -eq 0 -and -not $hasIosAttach) {
+            $webOtaStatus = "n/a (no artifacts built)"
+        } elseif (-not (Test-Path -LiteralPath $webOtaPublishScript -PathType Leaf)) {
+            $webOtaStatus = "warning (missing scripts/publish-web-ota.ps1)"
+            Write-Warning "Web OTA publisher not found at '$webOtaPublishScript'; skipping Web OTA sync."
+        } else {
+            Write-Host ""
+            Write-Host "==> Syncing LAN Web OTA Portal on '$remoteTargetTrimmed' (port $WebOtaPort)..." -ForegroundColor Cyan
+            $webOtaParams = @{
+                RemoteTarget = $remoteTargetTrimmed
+                WebOtaDir    = $WebOtaDir
+                WebOtaPort   = $WebOtaPort
+                UpdatesDir   = $workingUpdatesDir
+                KeepHistory  = $WebOtaKeepHistory
+            }
+            if ($SshPort -gt 0) { $webOtaParams["SshPort"] = $SshPort }
+            if (-not [string]::IsNullOrWhiteSpace($SshKey)) { $webOtaParams["SshKey"] = $SshKey }
+            if (-not [string]::IsNullOrWhiteSpace($WebOtaUrl)) { $webOtaParams["WebOtaUrl"] = $WebOtaUrl }
+            if (-not [string]::IsNullOrWhiteSpace($DistDir)) {
+                $webOtaParams["DistDir"] = $DistDir
+            } else {
+                $webOtaParams["DistDir"] = (Join-Path $repoRoot "dist")
+            }
+            if ($builtReleases.Count -gt 0) {
+                $webOtaParams["Targets"] = @($builtReleases.Keys)
+            }
+            if (-not [string]::IsNullOrWhiteSpace($IosUrl)) {
+                $webOtaParams["IosUrl"] = $IosUrl
+                $webOtaParams["IosVersionName"] = $resolvedVersionName
+                $webOtaParams["IosNotes"] = $resolvedNotes
+            }
+            if (-not [string]::IsNullOrWhiteSpace($IosIpaPath)) {
+                $webOtaParams["IosIpaPath"] = $IosIpaPath
+                $webOtaParams["IosVersionName"] = $resolvedVersionName
+                $webOtaParams["IosNotes"] = $resolvedNotes
+            }
+
+            $global:LASTEXITCODE = 0
+            & $webOtaPublishScript @webOtaParams
+            $effectiveWebUrl = if (-not [string]::IsNullOrWhiteSpace($WebOtaUrl)) {
+                $WebOtaUrl.Trim().TrimEnd('/')
+            } else {
+                $hPart = if ($remoteTargetTrimmed.Contains("@")) {
+                    $remoteTargetTrimmed.Substring($remoteTargetTrimmed.LastIndexOf("@") + 1)
+                } else {
+                    $remoteTargetTrimmed
+                }
+                if ($WebOtaPort -eq 80) { "http://$hPart" } else { "http://${hPart}:$WebOtaPort" }
+            }
+            $webOtaStatus = "$effectiveWebUrl/"
+        }
     }
 
     # -------------------------------------------------------------------------
@@ -850,6 +915,7 @@ try {
         Write-Host "  Remote Updates  : $resolvedRemoteUpdatesDir"
         Write-Host "  Remote Daemon   : $remoteDaemonStatus"
         Write-Host "  Remote Refresh  : $remoteNotifyStatus"
+        Write-Host "  Web OTA Portal  : $webOtaStatus"
     }
     Write-Host "====================================================================================================================" -ForegroundColor Green
 } finally {

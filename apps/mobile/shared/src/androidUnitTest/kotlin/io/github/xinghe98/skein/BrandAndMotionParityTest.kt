@@ -371,13 +371,41 @@ class BrandAndMotionParityTest {
             ),
         )
 
-        // 4. Synthetic placeholder before first chunk stays animated
+        // 4. Live synthetic placeholder before first chunk stays animated
         assertEquals(
             AssistantHeaderVisual.BraidedThinking,
             resolveAssistantHeaderVisual(sampleBlock(isStreaming = true, isSyntheticPlaceholder = true)),
         )
 
-        // 5. Completed turn with no active work returns static BrandLogo
+        // 5. Settled synthetic placeholder (e.g. historical unkeyed coord_reply or tool-only completed turn)
+        //    must return static BrandLogo and NEVER BraidedThinking
+        val completedActivity = ActivityItem(
+            id = "act-done",
+            category = ProtocolConstants.ACTIVITY_CATEGORY_TOOL,
+            kind = "tool",
+            name = "coord_reply",
+            status = "done",
+            active = false,
+        )
+        assertEquals(
+            AssistantHeaderVisual.Brand,
+            resolveAssistantHeaderVisual(
+                sampleBlock(
+                    content = "",
+                    isStreaming = false,
+                    isSyntheticPlaceholder = true,
+                    thoughts = listOf(ThoughtBlock(thoughtId = "th-done", content = "Historical thought", completed = true)),
+                    toolCalls = listOf(ToolCallState(toolCallId = "tc-done", kind = "tool", name = "coord_reply", status = "done")),
+                    activitySummary = ActivitySummary(activeCount = 0, totalCount = 1, items = listOf(completedActivity)),
+                ),
+            ),
+        )
+        assertEquals(
+            AssistantHeaderVisual.Brand,
+            resolveAssistantHeaderVisual(sampleBlock(content = "", isStreaming = false, isSyntheticPlaceholder = true)),
+        )
+
+        // 6. Completed turn with no active work returns static BrandLogo
         assertEquals(
             AssistantHeaderVisual.Brand,
             resolveAssistantHeaderVisual(

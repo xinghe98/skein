@@ -313,3 +313,23 @@ When `windows/amd64` is included and `mygo` is available on `PATH`, `publish-des
 
 - **Daily installed desktop clients**: Clients installed in a user-writable directory (e.g., `%LOCALAPPDATA%\Programs\skein`, `/Applications/skein.app`, `~/.local/bin`) self-update in one click—verifying SHA-256, replacing both `skein` and its companion `skeind` atomically, and restarting cleanly.
 - **Dev-build safety guard**: Development builds run from `build/debug` or via `go run` are automatically protected against accidental self-overwrite so local development binaries are never replaced by a hosted release.
+
+### Optional LAN Web Download Portal (`deploy/linux/ota/`, Default Port `8091`)
+
+For first-time installations on new phones/laptops (or manual rollback), `publish-all-updates.ps1 -RemoteTarget ...` also publishes a static multi-platform download page to a standalone `nginx:alpine` container (`~/skein-ota`, port `8091`, physically isolated from `~/.skein` secrets).
+
+```powershell
+# Standalone publish / container bootstrap using existing local builds (~/.skein/updates + dist/skein-setup-*.exe):
+.\scripts\publish-web-ota.ps1 -RemoteTarget lcg@192.168.31.9
+
+# Attach an iOS TestFlight / IPA / itms-services:// link:
+.\scripts\publish-web-ota.ps1 -RemoteTarget lcg@192.168.31.9 -IosUrl "https://testflight.apple.com/join/XXXXXX"
+
+# Skip Web OTA sync during publish-all-updates:
+.\scripts\publish-all-updates.ps1 -RemoteTarget lcg@192.168.31.9 -SkipWebOta
+```
+
+Published endpoints on `http://<host>:8091`:
+- `/` — Responsive multi-platform download page (Android APK, Windows NSIS `.exe` + portable `.zip`, macOS `.tar.gz`, iOS link/IPA, Linux `.tar.gz`, OS auto-detection, SHA-256 copy, and historical rollback list).
+- `/version.json` — Machine-readable manifest & history.
+- `/latest.apk`, `/latest-windows-setup.exe`, `/latest-windows.zip`, `/latest-macos-arm64.tar.gz`, `/latest-linux-amd64.tar.gz` — Non-cached floating symlinks to the latest build per platform.

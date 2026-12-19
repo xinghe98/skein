@@ -4138,6 +4138,14 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 	var lastUserTimestamp time.Time
 	var lastUserHarness protocol.HarnessKind
 	pendingUserTurnID := ""
+	isTurnCompleted := func(turnID string) bool {
+		tid := strings.TrimSpace(turnID)
+		if tid == "" || len(tl.Turns) == 0 {
+			return false
+		}
+		summary, ok := tl.Turns[tid]
+		return ok && summary.Completed
+	}
 
 	emitPendingTurnCard := func(turnID string) {
 		var agg *aggregatedThought
@@ -4187,10 +4195,11 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 				}
 			}
 		}
-		// Only keep an unattached tool-only card unfinished while the session is
-		// actually running; orphaned active tools on idle/error/stopped/waiting
-		// sessions must never trap isThreadRunning(th) in a busy state.
-		pendingCard.Done = !pendingCard.ThoughtStreaming && sess.Status != protocol.SessionRunning
+		// Keep settled tool-only turns Done=true even when a later turn is running,
+		// and never let orphaned active tools on idle/error/stopped/waiting sessions
+		// trap isThreadRunning(th) in a busy state.
+		turnCompleted := isTurnCompleted(turnID)
+		pendingCard.Done = !pendingCard.ThoughtStreaming && (turnCompleted || sess.Status != protocol.SessionRunning)
 		var pendingSeq uint64
 		var pendingTS time.Time
 		if rawTh := rawThoughtsByTurn[turnID]; len(rawTh) > 0 && rawTh[0].Seq > 0 {
@@ -4445,8 +4454,13 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 				}
 			}
 		}
-		// Only keep an unkeyed tool card unfinished while the session is actively running.
-		pendingCard.Done = !pendingCard.ThoughtStreaming && sess.Status != protocol.SessionRunning
+		// Keep unbound historical unkeyed cards (and unkeyed cards bound to an
+		// already-completed turn) Done=true even when a later turn is running,
+		// while keeping orphaned tools on non-running sessions Done=true.
+		unkeyedActiveTool := sess.Status == protocol.SessionRunning && hasActiveToolCall(unkeyedTools)
+		unkeyedLiveBySession := sess.Status == protocol.SessionRunning &&
+			((pendingCard.TurnID != "" && !isTurnCompleted(pendingCard.TurnID)) || strings.TrimSpace(lastUserTurnID) == "")
+		pendingCard.Done = !pendingCard.ThoughtStreaming && !unkeyedActiveTool && !unkeyedLiveBySession
 		var pendingSeq uint64
 		var pendingTS time.Time
 		if unkeyedThought.hasAny && !unkeyedThought.startedAt.IsZero() {

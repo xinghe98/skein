@@ -1851,3 +1851,256 @@ func TestComputeLiveActivityState_ExcludesMutedSessionsPreservesOrphans(t *testi
 		t.Fatalf("expected orphan approval to remain intact while muted session stays excluded, got %+v", gotOrphan)
 	}
 }
+
+func TestBuildInterleavedTimeline_UnkeyedSettledBlockDoesNotStealTurnOwnershipOrMetrics(t *testing.T) {
+	base := time.Date(2026, 12, 19, 1, 0, 0, 0, time.UTC)
+	steerXML := `<skein_peer_message id="pmsg_t1" from="sess_a" from_title="Alpha" from_harness="codex" kind="info">
+Check presenter metrics
+</skein_peer_message>`
+
+	findByKey := func(items []client.TimelineRenderItem, key string) *client.TimelineRenderItem {
+		for i := range items {
+			if items[i].Key == key {
+				return &items[i]
+			}
+		}
+		return nil
+	}
+
+	makeBaseTL := func() *client.SessionTimeline {
+		return &client.SessionTimeline{
+			SessionID: "sess-unkeyed",
+			Messages: []client.TimelineMessage{
+				{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Harness: protocol.HarnessOMP, Content: "Summarize state", Timestamp: base},
+				{ID: "st1", Seq: 2, TurnID: "t1", Role: protocol.RoleUser, Steered: true, Content: steerXML, Timestamp: base.Add(time.Second)},
+				{ID: "a1", Seq: 4, TurnID: "t1", Role: protocol.RoleAssistant, Harness: protocol.HarnessOMP, Content: "Summary complete.", Streaming: false, Timestamp: base.Add(3 * time.Second)},
+			},
+			Thoughts: []client.ThoughtBlock{
+				{ThoughtID: "th-unkeyed", Seq: 2, TurnID: "", Content: "Settled unkeyed thought", Completed: true, Timestamp: base.Add(time.Second)},
+			},
+			ToolCalls: []client.ToolCallState{
+				{ToolCallID: "tc-unkeyed", Seq: 3, TurnID: "", Name: "read_file", Kind: "read", Status: "done", Timestamp: base.Add(2 * time.Second)},
+			},
+			Turns: map[string]client.TurnSummary{
+				"t1": {
+					TurnID:         "t1",
+					StopReason:     "end_turn",
+					DurationMs:     3000,
+					ActiveStreamMs: 2000,
+					Completed:      true,
+					Usage: &protocol.TokenUsage{
+						InputTokens:  1200,
+						OutputTokens: 300,
+					},
+				},
+			},
+		}
+	}
+
+	const (
+		asst1Key   = "a-a1-4"
+		unkeyedKey = "asst-pending-sess-unkeyed-thought-th-unkeyed"
+	)
+
+	// 1. Answered Turn 1 with settled unkeyed thought+tool: both idle and running sessions
+	//    must leave the unkeyed block unbound/non-streaming and preserve Turn 1's TurnMetrics.
+	for _, running := range []bool{false, true} {
+		items := client.BuildInterleavedTimeline(makeBaseTL(), protocol.HarnessCodex, nil, running)
+		asst1 := findByKey(items, asst1Key)
+		unkeyed := findByKey(items, unkeyedKey)
+		if asst1 == nil || unkeyed == nil {
+			t.Fatalf("running=%v: missing expected items (asst1=%v unkeyed=%v) in %+v", running, asst1 != nil, unkeyed != nil, items)
+		}
+		if unkeyed.TurnID != "" || unkeyed.IsStreaming || unkeyed.PeerTrigger != nil || !unkeyed.IsSyntheticPlaceholder {
+			t.Fatalf("running=%v: expected unbound non-streaming unkeyed block with nil PeerTrigger, got %+v", running, unkeyed)
+		}
+		if unkeyed.Harness != protocol.HarnessCodex {
+			t.Fatalf("running=%v: expected unbound unkeyed block harness=codex, got %q", running, unkeyed.Harness)
+		}
+		if asst1.TurnID != "t1" || asst1.IsStreaming || asst1.PeerTrigger == nil || asst1.PeerTrigger.MessageID != "pmsg_t1" {
+			t.Fatalf("running=%v: unexpected Turn 1 assistant block: %+v", running, asst1)
+		}
+		if asst1.TurnMetrics == nil || asst1.TurnMetrics.IsEstimated || asst1.TurnMetrics.TotalTokens != 1500 || asst1.TurnMetrics.DurationMs != 3000 {
+			t.Fatalf("running=%v: Turn 1 real assistant lost TurnMetrics: %+v", running, asst1.TurnMetrics)
+		}
+	}
+
+	// 2. Subsequent Turn 2 running with user message + keyed Turn 2 tool (no assistant reply message yet):
+	//    Turn 2's keyed synthetic block claims "t2", so the settled unkeyed block stays unbound & non-streaming.
+	tlTurn2Synth := makeBaseTL()
+	tlTurn2Synth.Messages = append(tlTurn2Synth.Messages, client.TimelineMessage{
+		ID: "u2", Seq: 5, TurnID: "t2", Role: protocol.RoleUser, Harness: protocol.HarnessAntigravity, Content: "Run checks", Timestamp: base.Add(4 * time.Second),
+	})
+	tlTurn2Synth.ToolCalls = append(tlTurn2Synth.ToolCalls, client.ToolCallState{
+		ToolCallID: "tc2", Seq: 6, TurnID: "t2", Name: "bash", Kind: "execute", Status: "running", Timestamp: base.Add(5 * time.Second),
+	})
+	itemsT2Synth := client.BuildInterleavedTimeline(tlTurn2Synth, protocol.HarnessCodex, nil, true)
+	asst1Synth := findByKey(itemsT2Synth, asst1Key)
+	asst2Synth := findByKey(itemsT2Synth, "asst-pending-sess-unkeyed-t2")
+	unkeyedSynth := findByKey(itemsT2Synth, unkeyedKey)
+	if asst1Synth == nil || asst2Synth == nil || unkeyedSynth == nil {
+		t.Fatalf("missing expected items for Turn 2 keyed placeholder: %+v", itemsT2Synth)
+	}
+	if unkeyedSynth.TurnID != "" || unkeyedSynth.IsStreaming || unkeyedSynth.PeerTrigger != nil {
+		t.Fatalf("settled unkeyed block must remain unbound & non-streaming while Turn 2 synthetic placeholder runs: %+v", unkeyedSynth)
+	}
+	if asst2Synth.TurnID != "t2" || !asst2Synth.IsStreaming || !asst2Synth.IsSyntheticPlaceholder {
+		t.Fatalf("expected streaming synthetic Turn 2 block, got %+v", asst2Synth)
+	}
+	if asst1Synth.TurnMetrics == nil || asst1Synth.TurnMetrics.TotalTokens != 1500 || asst1Synth.TurnMetrics.DurationMs != 3000 {
+		t.Fatalf("Turn 1 real assistant lost TurnMetrics during Turn 2 synthetic run: %+v", asst1Synth.TurnMetrics)
+	}
+
+	// 3. Subsequent Turn 2 running with user message + active assistant message:
+	//    settled unkeyed block stays IsStreaming=false and does not steal Turn 2's TurnID.
+	tlTurn2Active := makeBaseTL()
+	tlTurn2Active.Messages = append(tlTurn2Active.Messages,
+		client.TimelineMessage{ID: "u2", Seq: 5, TurnID: "t2", Role: protocol.RoleUser, Harness: protocol.HarnessAntigravity, Content: "Write patch", Timestamp: base.Add(4 * time.Second)},
+		client.TimelineMessage{ID: "a2", Seq: 6, TurnID: "t2", Role: protocol.RoleAssistant, Harness: protocol.HarnessAntigravity, Content: "Patching...", Streaming: true, Timestamp: base.Add(5 * time.Second)},
+	)
+	itemsT2Active := client.BuildInterleavedTimeline(tlTurn2Active, protocol.HarnessCodex, nil, true)
+	asst1Active := findByKey(itemsT2Active, asst1Key)
+	asst2Active := findByKey(itemsT2Active, "a-a2-6")
+	unkeyedActive := findByKey(itemsT2Active, unkeyedKey)
+	if asst1Active == nil || asst2Active == nil || unkeyedActive == nil {
+		t.Fatalf("missing expected items for Turn 2 active assistant: %+v", itemsT2Active)
+	}
+	if unkeyedActive.TurnID != "" || unkeyedActive.IsStreaming || unkeyedActive.PeerTrigger != nil {
+		t.Fatalf("settled unkeyed block must remain unbound & non-streaming while Turn 2 assistant streams: %+v", unkeyedActive)
+	}
+	if asst2Active.TurnID != "t2" || !asst2Active.IsStreaming {
+		t.Fatalf("expected active streaming Turn 2 assistant block, got %+v", asst2Active)
+	}
+	if asst1Active.TurnMetrics == nil || asst1Active.TurnMetrics.TotalTokens != 1500 || asst1Active.TurnMetrics.DurationMs != 3000 {
+		t.Fatalf("Turn 1 real assistant lost TurnMetrics during Turn 2 assistant stream: %+v", asst1Active.TurnMetrics)
+	}
+}
+
+func TestBuildInterleavedTimeline_UnkeyedBindsToUnansweredUserTurnAndRespectsCompletion(t *testing.T) {
+	base := time.Date(2026, 12, 19, 2, 0, 0, 0, time.UTC)
+	wakePrompt := `<skein_peer_message id="pmsg_wake" from="sess_a" from_title="Alpha" from_harness="codex" kind="question">
+Please verify presenter tests
+</skein_peer_message>`
+	peerMsg := protocol.PeerMessage{
+		ID:            "pmsg_wake",
+		ProjectID:     "p1",
+		FromSessionID: "sess_a",
+		FromTitle:     "Alpha",
+		FromHarness:   protocol.HarnessCodex,
+		FromBranch:    "feat/alpha",
+		ToSessionID:   "sess_b",
+		Kind:          protocol.PeerMsgQuestion,
+		Body:          "Please verify presenter tests",
+		DeliveredSeq:  3,
+		CreatedAt:     base.Add(2 * time.Second),
+	}
+
+	makeUnansweredTL := func(turnCompleted bool) *client.SessionTimeline {
+		tl := &client.SessionTimeline{
+			SessionID: "sess_b",
+			Messages: []client.TimelineMessage{
+				{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Harness: protocol.HarnessCodex, Content: "Turn 1", Timestamp: base},
+				{ID: "a1", Seq: 2, TurnID: "t1", Role: protocol.RoleAssistant, Harness: protocol.HarnessCodex, Content: "Done 1", Timestamp: base.Add(time.Second)},
+				{ID: "u2", Seq: 4, TurnID: "t2", Role: protocol.RoleUser, Harness: protocol.HarnessOMP, Content: wakePrompt, Timestamp: base.Add(3 * time.Second)},
+			},
+			Thoughts: []client.ThoughtBlock{
+				{ThoughtID: "th-u2", Seq: 5, TurnID: "", Content: "Checking tests...", Completed: true, Timestamp: base.Add(4 * time.Second)},
+			},
+			ToolCalls: []client.ToolCallState{
+				{ToolCallID: "tc-u2", Seq: 6, TurnID: "", Name: "go_test", Kind: "execute", Status: "done", Timestamp: base.Add(5 * time.Second)},
+			},
+			PeerMessages: []protocol.PeerMessage{peerMsg},
+		}
+		if turnCompleted {
+			tl.Turns = map[string]client.TurnSummary{
+				"t2": {TurnID: "t2", StopReason: "end_turn", Completed: true},
+			}
+		}
+		return tl
+	}
+
+	// 1. Unanswered peer-woken Turn 2 while running and not completed:
+	//    unkeyed thoughts/tools bind to "t2", keep lastUserHarness & PeerTrigger, stay IsStreaming=true,
+	//    and clear pendingPeerWake so no duplicate tail placeholder is appended.
+	liveItems := client.BuildInterleavedTimeline(makeUnansweredTL(false), protocol.HarnessCodex, nil, true)
+	if len(liveItems) != 4 {
+		t.Fatalf("expected 4 items [u1, a1, peer, unkeyed-t2], got %d: %+v", len(liveItems), liveItems)
+	}
+	bound := liveItems[3]
+	if bound.Kind != client.TimelineKindAssistantTurn || !bound.IsSyntheticPlaceholder {
+		t.Fatalf("expected synthetic assistant block at index 3, got %+v", bound)
+	}
+	if bound.TurnID != "t2" || bound.Harness != protocol.HarnessOMP || !bound.IsStreaming {
+		t.Fatalf("expected unkeyed block bound to t2/omp streaming=true, got turn=%q harness=%q streaming=%v", bound.TurnID, bound.Harness, bound.IsStreaming)
+	}
+	if bound.PeerTrigger == nil || bound.PeerTrigger.MessageID != "pmsg_wake" || bound.PeerTrigger.FromBranch != "feat/alpha" {
+		t.Fatalf("expected enriched PeerTrigger preserved on bound unkeyed block, got %+v", bound.PeerTrigger)
+	}
+
+	// 2. Same unanswered Turn 2 once tl.Turns["t2"].Completed == true:
+	//    remains bound to "t2" with PeerTrigger, but IsStreaming drops to false even if isSessionRunning is true.
+	doneItems := client.BuildInterleavedTimeline(makeUnansweredTL(true), protocol.HarnessCodex, nil, true)
+	if len(doneItems) != 4 {
+		t.Fatalf("expected 4 items for completed unanswered turn, got %d: %+v", len(doneItems), doneItems)
+	}
+	boundDone := doneItems[3]
+	if boundDone.TurnID != "t2" || boundDone.IsStreaming || boundDone.PeerTrigger == nil || boundDone.PeerTrigger.MessageID != "pmsg_wake" {
+		t.Fatalf("expected completed bound unkeyed block with IsStreaming=false and PeerTrigger intact, got %+v", boundDone)
+	}
+
+	// 3. Synthetic WorkLog block respects isTurnCompleted(lastUserTurnID) when worklog entries are settled.
+	tlCompletedWL := &client.SessionTimeline{
+		SessionID: "sess-wl-done",
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Content: "Do work", Timestamp: base},
+		},
+		WorkLog: []protocol.WorkLogPayload{
+			{EntryID: "wl-1", Kind: "edit", Title: "Updated file", Status: "done"},
+		},
+		Turns: map[string]client.TurnSummary{
+			"t1": {TurnID: "t1", Completed: true},
+		},
+	}
+	wlDoneItems := client.BuildInterleavedTimeline(tlCompletedWL, protocol.HarnessCodex, nil, true)
+	if len(wlDoneItems) != 2 || wlDoneItems[1].Kind != client.TimelineKindAssistantTurn || wlDoneItems[1].IsStreaming {
+		t.Fatalf("expected completed WorkLog synthetic block to have IsStreaming=false, got %+v", wlDoneItems)
+	}
+}
+
+func TestBuildInterleavedTimeline_CompletedToolOnlyKeyedTurnStaysNonStreamingWhileTurn2Runs(t *testing.T) {
+	base := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+
+	tl := &client.SessionTimeline{
+		SessionID: "sess-toolonly",
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Harness: protocol.HarnessCodex, Content: "Run lint", Timestamp: base},
+			{ID: "u2", Seq: 3, TurnID: "t2", Role: protocol.RoleUser, Harness: protocol.HarnessAntigravity, Content: "Run tests", Timestamp: base.Add(2 * time.Second)},
+		},
+		ToolCalls: []client.ToolCallState{
+			{ToolCallID: "tc1", Seq: 2, TurnID: "t1", Name: "bash", Kind: "execute", Status: "done", Timestamp: base.Add(time.Second)},
+		},
+		Turns: map[string]client.TurnSummary{
+			"t1": {TurnID: "t1", StopReason: "end_turn", Completed: true},
+		},
+	}
+
+	items := client.BuildInterleavedTimeline(tl, protocol.HarnessCodex, nil, true)
+	// Expected: [u1, synth-t1 (done), u2, pending-t2 (streaming)]
+	if len(items) != 4 {
+		t.Fatalf("expected 4 items [u1, synth-t1, u2, pending-t2], got %d: %+v", len(items), items)
+	}
+	t1Synth := items[1]
+	if t1Synth.Kind != client.TimelineKindAssistantTurn || !t1Synth.IsSyntheticPlaceholder || t1Synth.TurnID != "t1" {
+		t.Fatalf("expected Turn 1 synthetic block at index 1, got %+v", t1Synth)
+	}
+	if t1Synth.IsStreaming {
+		t.Fatalf("completed tool-only keyed Turn 1 synthetic block must stay IsStreaming=false while Turn 2 runs, got %+v", t1Synth)
+	}
+	if len(t1Synth.CompletedToolCalls) != 1 || len(t1Synth.ActiveToolCalls) != 0 {
+		t.Fatalf("expected 1 completed tool and 0 active tools on Turn 1 synthetic block, got %+v", t1Synth)
+	}
+	t2Pending := items[3]
+	if t2Pending.Kind != client.TimelineKindAssistantTurn || t2Pending.TurnID != "t2" || !t2Pending.IsStreaming {
+		t.Fatalf("expected streaming Turn 2 placeholder at index 3, got %+v", t2Pending)
+	}
+}

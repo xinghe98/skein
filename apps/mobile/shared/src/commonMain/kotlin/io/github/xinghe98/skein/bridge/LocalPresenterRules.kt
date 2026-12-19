@@ -192,7 +192,7 @@ object LocalPresenterRules {
                             val wlPinned = if (attachWorkLogsHere) pinnedSubagents else emptyList()
                             val wlReg = if (attachWorkLogsHere) regularWorkLogs else emptyList()
                             if (attachWorkLogsHere) workLogAttached = true
-                            val streaming = isSessionRunning ||
+                            val streaming = (isSessionRunning && timeline.turns[msg.turnId.trim()]?.completed != true) ||
                                 turnThoughts.any { !it.completed } ||
                                 activeTools.isNotEmpty() ||
                                 (attachWorkLogsHere && hasActiveWorkLog)
@@ -329,6 +329,8 @@ object LocalPresenterRules {
                 orphanThoughts.firstOrNull()?.timestamp?.let(IsoTimeParser::parseEpochMillis) ?: 0L,
                 orphanTools.firstOrNull()?.timestamp?.let(IsoTimeParser::parseEpochMillis) ?: 0L,
             )
+            val sessionLiveFallback = isSessionRunning &&
+                (turnId == "turn-live" || timeline.turns[turnId.trim()]?.completed != true)
             entries += IndexedEntry(
                 item = TimelineRenderItemDto(
                     key = "assistant-placeholder-$turnId",
@@ -341,7 +343,7 @@ object LocalPresenterRules {
                     completedToolCalls = completedTools,
                     pinnedSubagents = orphanPinned,
                     regularWorkLogs = orphanRegular,
-                    isStreaming = isSessionRunning || orphanThoughts.any { !it.completed } || activeTools.isNotEmpty() || hasActiveWorkLog,
+                    isStreaming = sessionLiveFallback || orphanThoughts.any { !it.completed } || activeTools.isNotEmpty() || hasActiveWorkLog,
                     isSyntheticPlaceholder = true,
                 ),
                 seq = seq,

@@ -809,3 +809,275 @@ func TestAssistantHeaderMetaSlotStaysAnimatedInDeadZoneBeforeProse(t *testing.T)
 			ttRM.FrameRequested(), ttRM.Timers())
 	}
 }
+
+func TestTimelineCompletedToolOnlyKeyedTurnStaysDoneWhileLaterTurnRunning(t *testing.T) {
+	t0 := time.Date(2026, 6, 1, 15, 0, 0, 0, time.UTC)
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+	})
+	defer app.Close()
+
+	sess := protocol.Session{
+		ID:        "sess-tool-only-settled",
+		Harness:   protocol.HarnessAntigravity,
+		Status:    protocol.SessionRunning,
+		UpdatedAt: t0.Add(5 * time.Second),
+	}
+
+	// Turn 1 is a completed tool-only turn (no assistant prose, Completed == true),
+	// while Turn 2 is actively running in the same session.
+	tl := &client.SessionTimeline{
+		SessionID: sess.ID,
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Harness: protocol.HarnessCodex, Content: "Run check", Timestamp: t0},
+			{ID: "u2", Seq: 3, TurnID: "t2", Role: protocol.RoleUser, Harness: protocol.HarnessAntigravity, Content: "Now summarize", Timestamp: t0.Add(4 * time.Second)},
+		},
+		ToolCalls: []client.ToolCallState{
+			{ToolCallID: "tc-t1", Seq: 2, TurnID: "t1", Name: "bash", Kind: "command", Status: "done", Timestamp: t0.Add(time.Second)},
+		},
+		Turns: map[string]client.TurnSummary{
+			"t1": {
+				TurnID:     "t1",
+				Completed:  true,
+				DurationMs: 1200,
+				Usage: &protocol.TokenUsage{
+					InputTokens:  100,
+					OutputTokens: 50,
+				},
+			},
+		},
+	}
+
+	msgs := app.buildTimelineFromSnapshot(sess, tl, protocol.DiffUpdatedPayload{})
+	byKey := make(map[string]*timelineMessage, len(msgs))
+	for _, m := range msgs {
+		byKey[m.MsgKey] = m
+	}
+
+	t1Card := byKey[pendingTurnMsgKey(sess.ID, "t1")]
+	if t1Card == nil {
+		t.Fatalf("expected Turn 1 tool-only card %q; got keys=%v", pendingTurnMsgKey(sess.ID, "t1"), byKey)
+	}
+	if !t1Card.Done || t1Card.ThoughtStreaming {
+		t.Fatalf("completed tool-only Turn 1 must stay Done=true while Turn 2 is running; got done=%v streaming=%v",
+			t1Card.Done, t1Card.ThoughtStreaming)
+	}
+	if t1Card.TurnID != "t1" || t1Card.Harness != protocol.HarnessCodex {
+		t.Fatalf("Turn 1 card metadata mismatch: turnID=%q harness=%q", t1Card.TurnID, t1Card.Harness)
+	}
+	if t1Card.TurnMetrics == nil || t1Card.TurnMetrics.TotalTokens != 150 {
+		t.Fatalf("expected Turn 1 completed metrics preserved (150 total tokens), got %+v", t1Card.TurnMetrics)
+	}
+
+	t2Card := byKey[pendingTurnMsgKey(sess.ID, "t2")]
+	if t2Card == nil {
+		t.Fatalf("expected live Turn 2 pending card %q; got keys=%v", pendingTurnMsgKey(sess.ID, "t2"), byKey)
+	}
+	if t2Card.Done || !t2Card.ThoughtStreaming {
+		t.Fatalf("running Turn 2 card must stay live; got done=%v streaming=%v", t2Card.Done, t2Card.ThoughtStreaming)
+	}
+
+	// Render timeline: Turn 1 renders its static Codex brand icon while live Turn 2 renders the thinking loader (no static Antigravity logo).
+	th := app.activeThread()
+	th.PendingApproval = nil
+	th.Status = sess.Status
+	th.Harness = sess.Harness
+	th.Messages = msgs
+	app.planSteps = nil
+	tt := ui.NewTesterWith(app.View, 1380, 960, ui.TesterOptions{Now: t0.Add(5 * time.Second)})
+	if _, ok := tt.AccessByRole(ui.RoleImage, "Codex"); !ok {
+		t.Fatalf("expected completed tool-only Turn 1 to render static Codex brand icon; access=%+v", tt.AccessAll())
+	}
+	if _, ok := tt.AccessByRole(ui.RoleImage, "Antigravity"); ok {
+		t.Fatalf("expected live Turn 2 to render thinking loader instead of static Antigravity brand icon; access=%+v", tt.AccessAll())
+	}
+
+	// Control: an uncompleted tool-only turn while SessionRunning still stays Done=false.
+	tlRunningT1 := &client.SessionTimeline{
+		SessionID: sess.ID,
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Harness: protocol.HarnessCodex, Content: "Run check", Timestamp: t0},
+		},
+		ToolCalls: []client.ToolCallState{
+			{ToolCallID: "tc-t1", Seq: 2, TurnID: "t1", Name: "bash", Kind: "command", Status: "done", Timestamp: t0.Add(time.Second)},
+		},
+	}
+	runningMsgs := app.buildTimelineFromSnapshot(sess, tlRunningT1, protocol.DiffUpdatedPayload{})
+	if len(runningMsgs) != 2 || runningMsgs[1].Done {
+		t.Fatalf("uncompleted active tool-only turn must remain Done=false while SessionRunning; got %+v", runningMsgs)
+	}
+}
+
+func TestTimelineSettledUnkeyedCardStaysDoneAndRendersStaticBrandIcon(t *testing.T) {
+	t0 := time.Date(2026, 6, 1, 16, 0, 0, 0, time.UTC)
+
+	t1Summary := client.TurnSummary{
+		TurnID:     "t1",
+		Completed:  true,
+		DurationMs: 1500,
+		Usage: &protocol.TokenUsage{
+			InputTokens:  320,
+			OutputTokens: 180,
+		},
+	}
+	settledUnkeyedThought := client.ThoughtBlock{
+		ThoughtID:  "th-unkeyed-1",
+		Seq:        3,
+		TurnID:     "",
+		Content:    "Historical unkeyed reasoning",
+		DurationMs: 800,
+		Completed:  true,
+		Timestamp:  t0.Add(2 * time.Second),
+	}
+	settledUnkeyedTool := client.ToolCallState{
+		ToolCallID: "tc-unkeyed-1",
+		Seq:        4,
+		TurnID:     "",
+		Name:       "read_file",
+		Kind:       "read",
+		Status:     "done",
+		Timestamp:  t0.Add(3 * time.Second),
+	}
+
+	// 1. SessionIdle: settled unkeyed thought+tool after answered completed Turn 1 stays TurnID=="", Done==true,
+	//    does not steal Turn 1 metrics, and renders the static brand icon with zero pending animation frames.
+	appIdle := New(Options{Headless: false, InitialLocale: "en-US"})
+	defer appIdle.Close()
+
+	sessIdle := protocol.Session{
+		ID:        "sess-unkeyed-settled",
+		Harness:   protocol.HarnessAntigravity,
+		Status:    protocol.SessionIdle,
+		UpdatedAt: t0.Add(4 * time.Second),
+	}
+	tlIdle := &client.SessionTimeline{
+		SessionID: sessIdle.ID,
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Harness: protocol.HarnessCodex, Content: "Inspect repo", Timestamp: t0},
+			{ID: "a1", Seq: 2, TurnID: "t1", Role: protocol.RoleAssistant, Harness: protocol.HarnessCodex, Content: "Turn 1 answer.", Streaming: false, Timestamp: t0.Add(time.Second)},
+		},
+		Thoughts:  []client.ThoughtBlock{settledUnkeyedThought},
+		ToolCalls: []client.ToolCallState{settledUnkeyedTool},
+		Turns:     map[string]client.TurnSummary{"t1": t1Summary},
+	}
+
+	idleMsgs := appIdle.buildTimelineFromSnapshot(sessIdle, tlIdle, protocol.DiffUpdatedPayload{})
+	idleByKey := make(map[string]*timelineMessage, len(idleMsgs))
+	for _, m := range idleMsgs {
+		idleByKey[m.MsgKey] = m
+	}
+
+	a1Idle := idleByKey["a1"]
+	unkeyedIdle := idleByKey["thought-th-unkeyed-1"]
+	if a1Idle == nil || unkeyedIdle == nil {
+		t.Fatalf("idle: expected both a1 and unkeyed card; got keys=%v", idleByKey)
+	}
+	if a1Idle.TurnMetrics == nil || a1Idle.TurnMetrics.TotalTokens != 500 {
+		t.Fatalf("idle: Turn 1 assistant must keep its 500-token metrics; got %+v", a1Idle.TurnMetrics)
+	}
+	if unkeyedIdle.TurnID != "" || !unkeyedIdle.Done || unkeyedIdle.ThoughtStreaming {
+		t.Fatalf("idle: settled unkeyed card must stay TurnID==\"\", Done==true, ThoughtStreaming==false; got turnID=%q done=%v streaming=%v",
+			unkeyedIdle.TurnID, unkeyedIdle.Done, unkeyedIdle.ThoughtStreaming)
+	}
+	if unkeyedIdle.TurnMetrics != nil {
+		t.Fatalf("idle: settled unkeyed card must NOT steal Turn 1 metrics; got %+v", unkeyedIdle.TurnMetrics)
+	}
+
+	thIdle := appIdle.activeThread()
+	thIdle.PendingApproval = nil
+	thIdle.Status = sessIdle.Status
+	thIdle.Harness = sessIdle.Harness
+	thIdle.Messages = idleMsgs
+	appIdle.planSteps = nil
+	ttIdle := ui.NewTesterWith(appIdle.View, 1380, 960, ui.TesterOptions{Now: t0.Add(4 * time.Second)})
+	if _, ok := ttIdle.AccessByRole(ui.RoleImage, "Antigravity"); !ok {
+		t.Fatalf("idle: settled unkeyed card must render static Antigravity brand icon; access=%+v", ttIdle.AccessAll())
+	}
+	if _, ok := ttIdle.AccessByRole(ui.RoleImage, "Codex"); !ok {
+		t.Fatalf("idle: answered Turn 1 must render static Codex brand icon; access=%+v", ttIdle.AccessAll())
+	}
+	ttIdle.Advance(400 * time.Millisecond)
+	if ttIdle.FrameRequested() || ttIdle.Timers() > 0 {
+		t.Fatalf("idle: settled unkeyed card must not schedule live loader frames; frameReq=%v timers=%d",
+			ttIdle.FrameRequested(), ttIdle.Timers())
+	}
+
+	// 2. SessionRunning (Turn 2 actively running): settled unkeyed card STILL stays TurnID=="", Done==true,
+	//    does NOT steal Turn 1 metrics, and keeps rendering its static Antigravity brand icon while Turn 2 animates.
+	appRun := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer appRun.Close()
+
+	sessRunning := protocol.Session{
+		ID:        "sess-unkeyed-settled",
+		Harness:   protocol.HarnessAntigravity,
+		Status:    protocol.SessionRunning,
+		UpdatedAt: t0.Add(8 * time.Second),
+	}
+	tlRunning := &client.SessionTimeline{
+		SessionID: sessRunning.ID,
+		Messages: []client.TimelineMessage{
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Harness: protocol.HarnessCodex, Content: "Inspect repo", Timestamp: t0},
+			{ID: "a1", Seq: 2, TurnID: "t1", Role: protocol.RoleAssistant, Harness: protocol.HarnessCodex, Content: "Turn 1 answer.", Streaming: false, Timestamp: t0.Add(time.Second)},
+			{ID: "u2", Seq: 5, TurnID: "t2", Role: protocol.RoleUser, Harness: protocol.HarnessOMP, Content: "Continue with Turn 2", Timestamp: t0.Add(6 * time.Second)},
+		},
+		Thoughts: []client.ThoughtBlock{
+			settledUnkeyedThought,
+			{ThoughtID: "th-t2", Seq: 6, TurnID: "t2", Content: "Thinking on Turn 2", DurationMs: 0, Completed: false, Timestamp: t0.Add(7 * time.Second)},
+		},
+		ToolCalls: []client.ToolCallState{settledUnkeyedTool},
+		Turns:     map[string]client.TurnSummary{"t1": t1Summary},
+	}
+
+	runMsgs := appRun.buildTimelineFromSnapshot(sessRunning, tlRunning, protocol.DiffUpdatedPayload{})
+	runByKey := make(map[string]*timelineMessage, len(runMsgs))
+	for _, m := range runMsgs {
+		runByKey[m.MsgKey] = m
+	}
+
+	a1Run := runByKey["a1"]
+	unkeyedRun := runByKey["thought-th-unkeyed-1"]
+	t2Run := runByKey[pendingTurnMsgKey(sessRunning.ID, "t2")]
+	if a1Run == nil || unkeyedRun == nil || t2Run == nil {
+		t.Fatalf("running: expected a1, unkeyed card, and Turn 2 pending card; got keys=%v", runByKey)
+	}
+	if a1Run.TurnMetrics == nil || a1Run.TurnMetrics.TotalTokens != 500 {
+		t.Fatalf("running: Turn 1 assistant must keep its 500-token metrics; got %+v", a1Run.TurnMetrics)
+	}
+	if unkeyedRun.TurnID != "" || !unkeyedRun.Done || unkeyedRun.ThoughtStreaming {
+		t.Fatalf("running: settled unkeyed card must stay TurnID==\"\", Done==true, ThoughtStreaming==false while Turn 2 runs; got turnID=%q done=%v streaming=%v",
+			unkeyedRun.TurnID, unkeyedRun.Done, unkeyedRun.ThoughtStreaming)
+	}
+	if unkeyedRun.TurnMetrics != nil {
+		t.Fatalf("running: settled unkeyed card must NOT steal Turn 1 metrics or synthesize live metrics; got %+v", unkeyedRun.TurnMetrics)
+	}
+	if t2Run.Done || !t2Run.ThoughtStreaming {
+		t.Fatalf("running: Turn 2 card must stay live; got done=%v streaming=%v", t2Run.Done, t2Run.ThoughtStreaming)
+	}
+
+	thRun := appRun.activeThread()
+	thRun.PendingApproval = nil
+	thRun.Status = sessRunning.Status
+	thRun.Harness = sessRunning.Harness
+	thRun.Messages = runMsgs
+	appRun.planSteps = nil
+	ttRun := ui.NewTesterWith(appRun.View, 1380, 960, ui.TesterOptions{Now: t0.Add(8 * time.Second)})
+	if _, ok := ttRun.AccessByRole(ui.RoleImage, "Antigravity"); !ok {
+		t.Fatalf("running: settled unkeyed card must keep rendering static Antigravity brand icon while Turn 2 runs; access=%+v", ttRun.AccessAll())
+	}
+	if _, ok := ttRun.AccessByRole(ui.RoleImage, "OMP"); ok {
+		t.Fatalf("running: live Turn 2 (OMP) must render thinking loader rather than static OMP brand icon; access=%+v", ttRun.AccessAll())
+	}
+
+	// 3. Orphaned active tool on an idle session stays Done=true (never traps isThreadRunning).
+	tlOrphanIdle := &client.SessionTimeline{
+		SessionID: sessIdle.ID,
+		ToolCalls: []client.ToolCallState{
+			{ToolCallID: "tc-orphan", Seq: 1, TurnID: "", Name: "bash", Kind: "command", Status: "running", Timestamp: t0},
+		},
+	}
+	orphanMsgs := appIdle.buildTimelineFromSnapshot(sessIdle, tlOrphanIdle, protocol.DiffUpdatedPayload{})
+	if len(orphanMsgs) != 1 || !orphanMsgs[0].Done {
+		t.Fatalf("orphaned active unkeyed tool on idle session must stay Done=true; got %+v", orphanMsgs)
+	}
+}

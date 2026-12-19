@@ -356,9 +356,7 @@ internal fun resolveAssistantHeaderVisual(
         )
     }
     val anyThoughtStreaming = block.thoughts.any { !it.completed }
-    val isLive = block.isStreaming ||
-        anyThoughtStreaming ||
-        (block.isSyntheticPlaceholder && block.message == null)
+    val isLive = block.isStreaming || anyThoughtStreaming
     return if (isLive) AssistantHeaderVisual.BraidedThinking else AssistantHeaderVisual.Brand
 }
 
@@ -746,6 +744,7 @@ internal fun buildInterleavedTimelineItems(
     val usedThoughtTurns = mutableSetOf<String>()
     val usedToolTurns = mutableSetOf<String>()
     val usedWorkLogTurns = mutableSetOf<String>()
+    val assistantTurnSeen = mutableSetOf<String>()
     val assistantSegmentCountByTurn: MutableMap<String, Int> = HashMap()
     val normalEntries = mutableListOf<IndexedTimelineEntry>()
     var lastAssistantIdx = -1
@@ -755,6 +754,11 @@ internal fun buildInterleavedTimelineItems(
     var lastUserSeq = 0L
     var lastUserTsMs = 0L
     var pendingUserTurnId = ""
+
+    fun isTurnCompleted(rawTurnId: String): Boolean {
+        val tid = rawTurnId.trim()
+        return tid.isNotEmpty() && timeline.turns[tid]?.completed == true
+    }
 
     fun nextAssistantTurnKey(rawTurnId: String, fallbackKey: String): String {
         val tid = rawTurnId.trim()
@@ -792,7 +796,7 @@ internal fun buildInterleavedTimelineItems(
         val streaming = turnThoughts.any { !it.completed } ||
             turnTools.any { isToolCallActive(it.status) } ||
             turnWorkLogs.any { isToolCallActive(it.status) } ||
-            isSessionRunning
+            (isSessionRunning && !isTurnCompleted(turnId))
         val seq = listOfNotNull(
             turnThoughts.firstOrNull()?.seq?.takeIf { it > 0L },
             turnTools.firstOrNull()?.seq?.takeIf { it > 0L },
@@ -803,6 +807,9 @@ internal fun buildInterleavedTimelineItems(
         ).minOrNull() ?: 0L
 
         val trimmedTurnId = turnId.trim()
+        if (trimmedTurnId.isNotEmpty()) {
+            assistantTurnSeen += trimmedTurnId
+        }
         val block = TimelineDisplayItem.AssistantTurnBlock(
             key = nextAssistantTurnKey(trimmedTurnId, "asst-pending-${timeline.sessionId}-$turnId"),
             turnId = turnId,
@@ -942,6 +949,9 @@ internal fun buildInterleavedTimelineItems(
             else -> {
                 val turnId = msg.turnId
                 val trimmedTurnId = turnId.trim()
+                if (trimmedTurnId.isNotEmpty()) {
+                    assistantTurnSeen += trimmedTurnId
+                }
                 val turnThoughts = if (turnId.isNotBlank() && turnId !in usedThoughtTurns) {
                     usedThoughtTurns += turnId
                     thoughtsByTurn[turnId].orEmpty()
@@ -1026,9 +1036,13 @@ internal fun buildInterleavedTimelineItems(
         val keySeed = unkeyedThoughts.firstOrNull()?.thoughtId?.takeIf { it.isNotBlank() }?.let { "thought-$it" }
             ?: unkeyedTools.firstOrNull()?.toolCallId?.takeIf { it.isNotBlank() }?.let { "tool-$it" }
             ?: "unkeyed-${normalEntries.size}"
+        val trimmedLastUserTurnId = lastUserTurnId.trim()
+        val bindToLastUserTurn = trimmedLastUserTurnId.isNotEmpty() && trimmedLastUserTurnId !in assistantTurnSeen
+        val liveSessionFallback = isSessionRunning &&
+            ((bindToLastUserTurn && !isTurnCompleted(trimmedLastUserTurnId)) || trimmedLastUserTurnId.isEmpty())
         val streaming = unkeyedThoughts.any { !it.completed } ||
             unkeyedTools.any { isToolCallActive(it.status) } ||
-            isSessionRunning
+            liveSessionFallback
         val seq = listOfNotNull(
             unkeyedThoughts.firstOrNull()?.seq?.takeIf { it > 0L },
             unkeyedTools.firstOrNull()?.seq?.takeIf { it > 0L },
@@ -1037,10 +1051,16 @@ internal fun buildInterleavedTimelineItems(
             unkeyedThoughts.firstOrNull()?.timestamp?.let(::parseTimelineTimestampMs)?.takeIf { it > 0L },
             unkeyedTools.firstOrNull()?.timestamp?.let(::parseTimelineTimestampMs)?.takeIf { it > 0L },
         ).minOrNull() ?: 0L
+        val unboundKey = "asst-pending-${timeline.sessionId}-$keySeed"
+        val blockKey = if (bindToLastUserTurn) {
+            nextAssistantTurnKey(trimmedLastUserTurnId, unboundKey)
+        } else {
+            unboundKey
+        }
         val block = TimelineDisplayItem.AssistantTurnBlock(
-            key = nextAssistantTurnKey(lastUserTurnId, "asst-pending-${timeline.sessionId}-$keySeed"),
-            turnId = lastUserTurnId,
-            harness = lastUserHarness.ifBlank { sessionHarness },
+            key = blockKey,
+            turnId = if (bindToLastUserTurn) lastUserTurnId else "",
+            harness = if (bindToLastUserTurn) lastUserHarness.ifBlank { sessionHarness } else sessionHarness,
             message = null,
             thoughts = unkeyedThoughts,
             toolCalls = unkeyedTools,
@@ -1052,9 +1072,11 @@ internal fun buildInterleavedTimelineItems(
             diffFilesCount = 0,
             diffAdditions = 0,
             diffDeletions = 0,
-            peerTrigger = peerTriggerByTurn[lastUserTurnId.trim()],
+            peerTrigger = if (bindToLastUserTurn) peerTriggerByTurn[trimmedLastUserTurnId] else null,
         )
-        pendingPeerWake = null
+        if (bindToLastUserTurn || trimmedLastUserTurnId.isEmpty()) {
+            pendingPeerWake = null
+        }
         lastAssistantIdx = normalEntries.size
         normalEntries.add(IndexedTimelineEntry(block, seq, tsMs))
     }
@@ -1076,7 +1098,8 @@ internal fun buildInterleavedTimelineItems(
                 toolCalls = emptyList(),
                 pinnedSubagents = subagents,
                 regularWorkLogs = regularLogs,
-                isStreaming = isSessionRunning || unkeyedWorkLogs.any { isToolCallActive(it.status) },
+                isStreaming = (isSessionRunning && !isTurnCompleted(lastUserTurnId)) ||
+                    unkeyedWorkLogs.any { isToolCallActive(it.status) },
                 isSyntheticPlaceholder = true,
                 showDiffSummary = false,
                 diffFilesCount = 0,
@@ -1122,7 +1145,7 @@ internal fun buildInterleavedTimelineItems(
                 pinnedSubagents = emptyList(),
                 regularWorkLogs = emptyList(),
                 activitySummary = canonicalSummary,
-                isStreaming = isSessionRunning || canonicalSummary.activeCount > 0,
+                isStreaming = (isSessionRunning && !isTurnCompleted(lastUserTurnId)) || canonicalSummary.activeCount > 0,
                 isSyntheticPlaceholder = true,
                 showDiffSummary = false,
                 diffFilesCount = 0,

@@ -272,6 +272,7 @@ func BuildInterleavedTimeline(
 
 	usedThoughtTurns := make(map[string]bool)
 	usedToolTurns := make(map[string]bool)
+	assistantTurnSeen := make(map[string]bool)
 	normalEntries := make([]indexedTimelineEntry, 0, len(orderedMessages)+2)
 	lastAssistantIdx := -1
 	lastUserIdx := -1
@@ -303,10 +304,11 @@ func BuildInterleavedTimeline(
 	var syntheticPeerEntries []indexedTimelineEntry
 
 	isTurnCompleted := func(turnID string) bool {
-		if turnID == "" || len(tl.Turns) == 0 {
+		tid := strings.TrimSpace(turnID)
+		if tid == "" || len(tl.Turns) == 0 {
 			return false
 		}
-		summary, ok := tl.Turns[turnID]
+		summary, ok := tl.Turns[tid]
 		return ok && summary.Completed
 	}
 
@@ -337,6 +339,10 @@ func BuildInterleavedTimeline(
 
 		seq := minPositiveSeq(firstThoughtSeq(turnThoughts), firstToolSeq(turnTools))
 		ts := earliestNonZeroTime(firstThoughtTime(turnThoughts), firstToolTime(turnTools))
+
+		if tid := strings.TrimSpace(turnID); tid != "" {
+			assistantTurnSeen[tid] = true
+		}
 
 		block := TimelineRenderItem{
 			Key:                    fmt.Sprintf("asst-pending-%s-%s", tl.SessionID, turnID),
@@ -486,6 +492,9 @@ func BuildInterleavedTimeline(
 
 		default:
 			turnID := msg.TurnID
+			if tid := strings.TrimSpace(turnID); tid != "" {
+				assistantTurnSeen[tid] = true
+			}
 			var turnThoughts []ThoughtBlock
 			if strings.TrimSpace(turnID) != "" && !usedThoughtTurns[turnID] {
 				usedThoughtTurns[turnID] = true
@@ -555,24 +564,37 @@ func BuildInterleavedTimeline(
 			keySeed = "tool-" + strings.TrimSpace(unkeyedTools[0].ToolCallID)
 		}
 		activeTools, completedTools := splitToolCallsByActivity(unkeyedTools)
-		streaming := hasUncompletedThought(unkeyedThoughts) || len(activeTools) > 0 || isSessionRunning
+		trimmedLastUserTurnID := strings.TrimSpace(lastUserTurnID)
+		bindToLastUserTurn := trimmedLastUserTurnID != "" && !assistantTurnSeen[trimmedLastUserTurnID]
+		boundTurnID := ""
+		boundHarness := sessionHarness
+		var boundTrigger *PeerTurnTrigger
+		if bindToLastUserTurn {
+			boundTurnID = lastUserTurnID
+			boundHarness = resolveHarness(lastUserHarness, sessionHarness)
+			boundTrigger = clonePeerTurnTrigger(peerTriggerByTurn[trimmedLastUserTurnID])
+		}
+		liveSessionFallback := isSessionRunning && ((bindToLastUserTurn && !isTurnCompleted(trimmedLastUserTurnID)) || trimmedLastUserTurnID == "")
+		streaming := hasUncompletedThought(unkeyedThoughts) || len(activeTools) > 0 || liveSessionFallback
 		seq := minPositiveSeq(firstThoughtSeq(unkeyedThoughts), firstToolSeq(unkeyedTools))
 		ts := earliestNonZeroTime(firstThoughtTime(unkeyedThoughts), firstToolTime(unkeyedTools))
 
 		block := TimelineRenderItem{
 			Key:                    fmt.Sprintf("asst-pending-%s-%s", tl.SessionID, keySeed),
 			Kind:                   TimelineKindAssistantTurn,
-			TurnID:                 lastUserTurnID,
-			Harness:                resolveHarness(lastUserHarness, sessionHarness),
+			TurnID:                 boundTurnID,
+			Harness:                boundHarness,
 			Thoughts:               slices.Clone(unkeyedThoughts),
 			ToolCalls:              cloneToolCallSlice(unkeyedTools),
 			ActiveToolCalls:        activeTools,
 			CompletedToolCalls:     completedTools,
 			IsStreaming:            streaming,
 			IsSyntheticPlaceholder: true,
-			PeerTrigger:            clonePeerTurnTrigger(peerTriggerByTurn[strings.TrimSpace(lastUserTurnID)]),
+			PeerTrigger:            boundTrigger,
 		}
-		pendingPeerWake = nil
+		if bindToLastUserTurn || trimmedLastUserTurnID == "" {
+			pendingPeerWake = nil
+		}
 		lastAssistantIdx = len(normalEntries)
 		normalEntries = append(normalEntries, indexedTimelineEntry{item: block, seq: seq, ts: ts})
 	}
@@ -594,7 +616,7 @@ func BuildInterleavedTimeline(
 				Harness:                resolveHarness(lastUserHarness, sessionHarness),
 				PinnedSubagents:        pinnedSubagents,
 				RegularWorkLogs:        regularWorkLogs,
-				IsStreaming:            isSessionRunning || hasActiveWorkLog,
+				IsStreaming:            (isSessionRunning && !isTurnCompleted(strings.TrimSpace(lastUserTurnID))) || hasActiveWorkLog,
 				IsSyntheticPlaceholder: true,
 				PeerTrigger:            clonePeerTurnTrigger(peerTriggerByTurn[strings.TrimSpace(lastUserTurnID)]),
 			}
