@@ -283,6 +283,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 						app.searchWasFocused = focused
 					})
 					search.OnChange(func() {
+						app.recordUserTyping(app.now())
 						app.rebuildFlatThreads()
 						app.notifySidebar()
 					})
@@ -468,6 +469,7 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 				).TruncateMiddle()
 
 				ui.Spacer()
+				app.renderSidebarPeekBadge(isCompact)
 				app.renderSidebarGroupMenuTriggerAndPopover(isCompact)
 			})
 
@@ -2344,11 +2346,16 @@ func isSidebarWorkingThread(app *App, th *threadItem) bool {
 	if th == nil {
 		return false
 	}
-	rollup := app.parentSubagentRollup(th)
-	return app.isThreadRunning(th) ||
-		th.PendingApproval != nil ||
+	if th.PendingApproval != nil ||
 		th.Status == protocol.SessionWaitingApproval ||
-		rollup.Count > 0
+		th.Status == protocol.SessionError {
+		return false
+	}
+	rollup := app.parentSubagentRollup(th)
+	if rollup.WaitingApproval {
+		return false
+	}
+	return app.isThreadRunning(th) || rollup.Count > 0
 }
 
 // sidebarMainSettledLimit caps how many settled (idle, no-attention) threads
@@ -2365,10 +2372,10 @@ func classifySidebarThreads(app *App, threads []*threadItem) (working, main, set
 		switch {
 		case th.Pinned:
 			main = append(main, th)
-		case isSidebarWorkingThread(app, th):
-			working = append(working, th)
 		case app.threadNeedsAttention(th):
 			main = append(main, th)
+		case isSidebarWorkingThread(app, th):
+			working = append(working, th)
 		case settledShown < sidebarMainSettledLimit:
 			main = append(main, th)
 			settledShown++
@@ -2377,6 +2384,91 @@ func classifySidebarThreads(app *App, threads []*threadItem) (working, main, set
 		}
 	}
 	return working, main, settled
+}
+
+func (app *App) renderSidebarPeekBadge(_ func() bool) {
+	countFn := func() int {
+		app.sidebarRev.Get()
+		app.overlayRev.Get()
+		app.shellRev.Get()
+		return len(app.allPendingApprovals)
+	}
+	ui.Show(func() bool { return countFn() > 0 }, func() {
+		btn := ui.ButtonBase().Key("btn-sidebar-peek-approvals").
+			Group().
+			Role(ui.RoleButton).
+			Label(func() string {
+				app.shellRev.Get()
+				return app.msgs().ApprovalPeekBadgeLabel(countFn())
+			}).
+			Tooltip(func() string {
+				app.shellRev.Get()
+				return app.msgs().ApprovalPeekBadgeLabel(countFn())
+			}).
+			KeepFocus().
+			TabStop(false).
+			Style(
+				s.NoShrink(true),
+				s.Height(20),
+				s.Padding(0, SpaceTight),
+				s.Gap(Space1),
+				s.Radius(RadiusSM),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.BorderWidth(1),
+				s.Cursor(s.CursorPointer),
+				transitionInteractiveColors().attr(),
+				s.Dynamic(func() s.Attr {
+					app.themeRev.Get()
+					app.overlayRev.Get()
+					tok := app.surfaceTokens()
+					if app.IsPeekOverlayOpen() {
+						return s.Of(
+							s.Background(tok.MenuSelectedBg),
+							s.BorderColor(tok.StatusApproval),
+						)
+					}
+					return s.Of(
+						s.Background(tok.StatusApproval.Alpha(0.14)),
+						s.BorderColor(tok.StatusApproval.Alpha(0.45)),
+						s.Hover(s.Background(tok.StatusApproval.Alpha(0.22))),
+						s.Pressed(s.Background(tok.StatusApproval.Alpha(0.28))),
+					)
+				}),
+			)
+		btn.Children(func() {
+			ui.Box().
+				AccessHidden(true).
+				Style(
+					s.Width(6),
+					s.Height(6),
+					s.Radius(RadiusSM),
+					s.NoShrink(true),
+					s.Background(func() s.Color {
+						app.themeRev.Get()
+						return app.surfaceTokens().StatusApproval
+					}),
+				)
+			ui.Text(func() string {
+				return fmt.Sprintf("%d", countFn())
+			}).Key("sidebar-peek-badge-count").
+				Style(
+					s.FontSize(10.5),
+					s.FontWeight(600),
+					s.FontFeatures("tnum"),
+					s.SingleLine(true),
+					s.NoShrink(true),
+					s.TextColor(func() s.Color {
+						app.themeRev.Get()
+						return app.currentTheme().UI.Text
+					}),
+				).
+				ContentTransition(contentTransitionNumeric())
+		})
+		btn.OnClick(func() {
+			app.TogglePeekOverlay()
+		})
+	})
 }
 
 // renderSidebarNeedsYouCount renders the quiet amber dot + "N need you" count
@@ -2708,6 +2800,8 @@ type threadRowContentKey struct {
 	pinned             bool
 	age                string
 	completedAge       string
+	activeElapsed      string
+	escalationTier     client.EscalationTier
 	additions          int
 	deletions          int
 	harness            protocol.HarnessKind
@@ -2760,17 +2854,31 @@ func (app *App) renderThreadRowByID(
 			activeID := ensureString(&app.activeThreadIDSig).Get()
 			app.themeRev.Get()
 			app.shellRev.Get()
+			app.sidebarRev.Get()
+			app.sidebarAgeTickRev.Get()
+			app.settingsRev.Get()
 			spec := app.currentTheme()
 			rowHover, rowSelected := app.effectiveSidebarRowStateBg(spec)
 			rowPressed := app.effectiveSidebarRowPressedBg(spec)
+			var escBorder s.Attr
+			if th := app.threadByID(threadID); th != nil && app.threadWaitingEscalationTier(th, app.now()) >= client.EscalationRing {
+				escBorder = s.Of(
+					s.BorderWidth(1),
+					s.BorderColor(spec.Tokens.StatusApproval.Alpha(0.55)),
+				)
+			} else {
+				escBorder = s.BorderWidth(0)
+			}
 			if activeID != "" && activeID == threadID {
 				return s.Of(
 					s.Background(rowSelected),
+					escBorder,
 					s.Pressed(s.Scale(0.985)),
 				)
 			}
 			return s.Of(
 				s.Background(spec.Transparent),
+				escBorder,
 				s.Hover(s.Background(rowHover)),
 				s.Pressed(s.Background(rowPressed), s.Scale(0.985)),
 			)
@@ -2866,10 +2974,18 @@ func (app *App) renderThreadRowByID(
 				th.Unread,
 				th.Archived,
 			)
+			now := app.now()
 			completedAge := ""
-			if trailingKind == client.SidebarTrailingCompletedAge {
-				completedAge = app.formatSidebarCompletedAge(th, app.now())
+			activeElapsed := ""
+			switch trailingKind {
+			case client.SidebarTrailingCompletedAge:
+				completedAge = app.formatSidebarCompletedAge(th, now)
+			case client.SidebarTrailingApproval, client.SidebarTrailingApprovalQuestion:
+				activeElapsed = app.formatSidebarElapsed(app.effectiveThreadWaitingSince(th), now)
+			case client.SidebarTrailingWorking, client.SidebarTrailingSubagentWorking:
+				activeElapsed = app.formatSidebarElapsed(app.effectiveThreadWorkingSince(th), now)
 			}
+			escalationTier := app.threadWaitingEscalationTier(th, now)
 			return threadRowContentKey{
 				exists:                true,
 				title:                 th.Title,
@@ -2892,6 +3008,8 @@ func (app *App) renderThreadRowByID(
 				pinned:             th.Pinned,
 				age:                th.Age,
 				completedAge:       completedAge,
+				activeElapsed:      activeElapsed,
+				escalationTier:     escalationTier,
 				additions:          th.Additions,
 				deletions:          th.Deletions,
 				harness:            th.Harness,
@@ -3074,7 +3192,7 @@ func (app *App) renderThreadRowByID(
 									Tooltip(m.SidebarBadgeMuted()).
 									Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 							}
-							app.renderThreadLine1Status(spec, th, k.completedAge, k.animate, k.reduceMotion)
+							app.renderThreadLine1Status(spec, th, k.completedAge, k.activeElapsed, k.escalationTier, k.animate, k.reduceMotion)
 						})
 					} else {
 						// Line 1: 2-char tinted project badge + Project Name + right-aligned Status / ○✓ / ○? / completed age
@@ -3106,7 +3224,7 @@ func (app *App) renderThreadRowByID(
 									)
 							}
 
-							app.renderThreadLine1Status(spec, th, k.completedAge, k.animate, k.reduceMotion)
+							app.renderThreadLine1Status(spec, th, k.completedAge, k.activeElapsed, k.escalationTier, k.animate, k.reduceMotion)
 						})
 
 						// Line 2: [leading harness / mascot+harness overlap] [1-9 shortcut badge] Thread Title + Pin/Mute
@@ -3249,7 +3367,14 @@ func (app *App) renderThreadRowByID(
 	})
 }
 
-func (app *App) renderThreadLine1Status(spec ThemeSpec, th *threadItem, completedAge string, animate, reduceMotion bool) {
+func (app *App) renderThreadLine1Status(
+	spec ThemeSpec,
+	th *threadItem,
+	completedAge string,
+	activeElapsed string,
+	escalationTier client.EscalationTier,
+	animate, reduceMotion bool,
+) {
 	m := app.msgs()
 	rollup := app.parentSubagentRollup(th)
 	trailingKind := client.ResolveSessionTrailingKind(
@@ -3322,11 +3447,31 @@ func (app *App) renderThreadLine1Status(spec ThemeSpec, th *threadItem, complete
 				}
 			}
 		}
-		if trailingKind == client.SidebarTrailingApprovalQuestion {
-			renderApprovalCircle(spec.Tokens.StatusPlan, m.ApprovalBoundaryQuestion(), tip)
-		} else {
-			renderApprovalCircle(spec.Tokens.StatusApproval, m.SidebarBadgeApproval(), tip)
-		}
+		ui.Row().Key("thread-approval-trailing-"+th.ID).
+			Style(s.Align(s.Center), s.Gap(Space1), s.NoShrink(true)).
+			Children(func() {
+				if strings.TrimSpace(activeElapsed) != "" {
+					elapsedCol := s.Palette.TextMuted
+					if escalationTier >= client.EscalationRing {
+						elapsedCol = spec.Tokens.StatusApproval
+					}
+					ui.Text(activeElapsed).
+						Key("thread-waiting-elapsed-"+th.ID).
+						Style(
+							s.FontSize(sidebarStatusFontSize),
+							s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
+							s.FontFeatures("tnum"),
+							s.SingleLine(true),
+							s.NoShrink(true),
+							s.TextColor(elapsedCol),
+						)
+				}
+				if trailingKind == client.SidebarTrailingApprovalQuestion {
+					renderApprovalCircle(spec.Tokens.StatusPlan, m.ApprovalBoundaryQuestion(), tip)
+				} else {
+					renderApprovalCircle(spec.Tokens.StatusApproval, m.SidebarBadgeApproval(), tip)
+				}
+			})
 	case client.SidebarTrailingError:
 		tip := m.SidebarBadgeError()
 		if th.LastError != nil {
@@ -3366,6 +3511,18 @@ func (app *App) renderThreadLine1Status(spec ThemeSpec, th *threadItem, complete
 						s.NoShrink(true),
 						s.TextColor(workingCol),
 					)
+				if strings.TrimSpace(activeElapsed) != "" {
+					ui.Text(activeElapsed).
+						Key("thread-working-elapsed-"+thID).
+						Style(
+							s.FontSize(sidebarStatusFontSize),
+							s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
+							s.FontFeatures("tnum"),
+							s.SingleLine(true),
+							s.NoShrink(true),
+							s.TextColor(s.Palette.TextMuted),
+						)
+				}
 			})
 	case client.SidebarTrailingSubagentWorking:
 		workingCol := spec.Tokens.StatusWorking
@@ -3410,6 +3567,18 @@ func (app *App) renderThreadLine1Status(spec ThemeSpec, th *threadItem, complete
 						s.NoShrink(true),
 						s.TextColor(workingCol),
 					)
+				if strings.TrimSpace(activeElapsed) != "" {
+					ui.Text(activeElapsed).
+						Key("thread-subagent-working-elapsed-"+thID).
+						Style(
+							s.FontSize(sidebarStatusFontSize),
+							s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
+							s.FontFeatures("tnum"),
+							s.SingleLine(true),
+							s.NoShrink(true),
+							s.TextColor(s.Palette.TextMuted),
+						)
+				}
 			})
 	case client.SidebarTrailingSleeping:
 		statusText("☾ "+m.SidebarBadgeSleeping(), m.SidebarBadgeSleeping(), s.Palette.TextMuted)

@@ -25,8 +25,23 @@ enum class SkeinStringKey(val id: String) {
     APPROVAL_BOUNDARY_QUESTION("approval_boundary_question"),
     APPROVAL_BOUNDARY_SECRETS("approval_boundary_secrets"),
     APPROVAL_BOUNDARY_WORKSPACE_WRITE("approval_boundary_workspace_write"),
+    APPROVAL_DECISION_ALLOWED_ONCE("approval_decision_allowed_once"),
+    APPROVAL_DECISION_ALLOWED_SESSION("approval_decision_allowed_session"),
+    APPROVAL_DECISION_DENIED("approval_decision_denied"),
+    APPROVAL_DETAILS_HIDE("approval_details_hide"),
+    APPROVAL_DETAILS_SHOW("approval_details_show"),
+    APPROVAL_PEEK_ALL_HANDLED("approval_peek_all_handled"),
+    APPROVAL_PEEK_BADGE_CD("approval_peek_badge_cd"),
+    APPROVAL_PEEK_COUNTER("approval_peek_counter"),
+    APPROVAL_PEEK_DEFER("approval_peek_defer"),
+    APPROVAL_PEEK_NEXT("approval_peek_next"),
+    APPROVAL_PEEK_OPEN_SESSION("approval_peek_open_session"),
+    APPROVAL_PEEK_OTHER_SESSION("approval_peek_other_session"),
+    APPROVAL_PEEK_PREV("approval_peek_prev"),
+    APPROVAL_PEEK_TITLE("approval_peek_title"),
     APPROVAL_REASON_PEER_SPAWN("approval_reason_peer_spawn"),
     APPROVAL_REASON_PEER_WAKE("approval_reason_peer_wake"),
+    APPROVAL_WAITING_ELAPSED("approval_waiting_elapsed"),
     APPROVALS_ACTION_OPEN_CD("approvals_action_open_cd"),
     APPROVALS_APPROVE_ONCE("approvals_approve_once"),
     APPROVALS_APPROVE_SESSION("approvals_approve_session"),
@@ -184,6 +199,9 @@ enum class SkeinStringKey(val id: String) {
     COMPOSER_CONTEXT_WINDOW_USED("composer_context_window_used"),
     COMPOSER_PASTE_CLIPBOARD("composer_paste_clipboard"),
     COMPOSER_PASTE_CLIPBOARD_HINT("composer_paste_clipboard_hint"),
+    COMPOSER_PILL_ASK_PLACEHOLDER("composer_pill_ask_placeholder"),
+    COMPOSER_PILL_REPLY_PLACEHOLDER("composer_pill_reply_placeholder"),
+    COMPOSER_PILL_RUNNING_HINT("composer_pill_running_hint"),
     COMPOSER_PLACEHOLDER_AUTO_STEER("composer_placeholder_auto_steer"),
     COMPOSER_PLACEHOLDER_INTERRUPT_SEND("composer_placeholder_interrupt_send"),
     COMPOSER_PLACEHOLDER_QUEUE("composer_placeholder_queue"),
@@ -221,6 +239,11 @@ enum class SkeinStringKey(val id: String) {
     EFFORT_OFF("effort_off"),
     EFFORT_ULTRA("effort_ultra"),
     EFFORT_XHIGH("effort_xhigh"),
+    ELAPSED_DAYS("elapsed_days"),
+    ELAPSED_HOURS("elapsed_hours"),
+    ELAPSED_MINUTES("elapsed_minutes"),
+    ELAPSED_SECONDS("elapsed_seconds"),
+    ELAPSED_UNDER_MINUTE("elapsed_under_minute"),
     ERR_ANTIGRAVITY_PRINT_BLOCKED("err_antigravity_print_blocked"),
     ERR_APPROVAL_EXPIRED("err_approval_expired"),
     ERR_APPROVAL_NOT_FOUND("err_approval_not_found"),
@@ -390,6 +413,9 @@ enum class SkeinStringKey(val id: String) {
     NOTIF_TITLE_INPUT("notif_title_input"),
     NOTIF_TITLE_PEER_ALERT("notif_title_peer_alert"),
     NOTIF_TITLE_SECURITY_ALERT("notif_title_security_alert"),
+    NOTIFY_CHATTY_BODY("notify_chatty_body"),
+    NOTIFY_CHATTY_MUTE_ACTION("notify_chatty_mute_action"),
+    NOTIFY_CHATTY_TITLE("notify_chatty_title"),
     OUTLINE_SHEET_EMPTY("outline_sheet_empty"),
     OUTLINE_SHEET_TITLE("outline_sheet_title"),
     PAIRING_CAMERA_BODY("pairing_camera_body"),
@@ -661,6 +687,10 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_LIVE_UPDATES_STATUS_PROMO_OFF("settings_live_updates_status_promo_off"),
     SETTINGS_LIVE_UPDATES_STATUS_READY("settings_live_updates_status_ready"),
     SETTINGS_MEMORIES_BTN("settings_memories_btn"),
+    SETTINGS_NOTIF_AUTO_SUMMON_PEEK("settings_notif_auto_summon_peek"),
+    SETTINGS_NOTIF_AUTO_SUMMON_PEEK_DESC("settings_notif_auto_summon_peek_desc"),
+    SETTINGS_NOTIF_CHATTY_MUTE_SUGGESTION("settings_notif_chatty_mute_suggestion"),
+    SETTINGS_NOTIF_CHATTY_MUTE_SUGGESTION_DESC("settings_notif_chatty_mute_suggestion_desc"),
     SETTINGS_NOTIF_MASTER("settings_notif_master"),
     SETTINGS_NOTIF_MASTER_DESC("settings_notif_master_desc"),
     SETTINGS_NOTIF_ON_APPROVAL("settings_notif_on_approval"),
@@ -674,9 +704,13 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_NOTIF_PUSH_STATUS_READY("settings_notif_push_status_ready"),
     SETTINGS_NOTIF_PUSH_STATUS_UNSUPPORTED("settings_notif_push_status_unsupported"),
     SETTINGS_NOTIF_PUSH_STATUS_WAITING_TOKEN("settings_notif_push_status_waiting_token"),
+    SETTINGS_NOTIF_QUIET_WHEN_VIEWING("settings_notif_quiet_when_viewing"),
+    SETTINGS_NOTIF_QUIET_WHEN_VIEWING_DESC("settings_notif_quiet_when_viewing_desc"),
     SETTINGS_NOTIF_REMOTE_PUSH("settings_notif_remote_push"),
     SETTINGS_NOTIF_REMOTE_PUSH_DESC("settings_notif_remote_push_desc"),
     SETTINGS_NOTIF_VIBRATE("settings_notif_vibrate"),
+    SETTINGS_NOTIF_WAITING_ESCALATION("settings_notif_waiting_escalation"),
+    SETTINGS_NOTIF_WAITING_ESCALATION_DESC("settings_notif_waiting_escalation_desc"),
     SETTINGS_OFFICE_TOOLCHAIN_DESC("settings_office_toolchain_desc"),
     SETTINGS_OFFICE_TOOLCHAIN_EMPTY("settings_office_toolchain_empty"),
     SETTINGS_OFFICE_TOOLCHAIN_MISSING_HINT("settings_office_toolchain_missing_hint"),
@@ -958,6 +992,8 @@ enum class SkeinStringKey(val id: String) {
     TIMELINE_COMPOSER_PLACEHOLDER("timeline_composer_placeholder"),
     TIMELINE_COMPOSER_STEER_PLACEHOLDER("timeline_composer_steer_placeholder"),
     TIMELINE_EMPTY("timeline_empty"),
+    TIMELINE_JUMP_LATEST("timeline_jump_latest"),
+    TIMELINE_JUMP_LATEST_CD("timeline_jump_latest_cd"),
     TIMELINE_LIVE_STATUS_EDITING_FILES("timeline_live_status_editing_files"),
     TIMELINE_LIVE_STATUS_RUNNING_COMMAND("timeline_live_status_running_command"),
     TIMELINE_LIVE_STATUS_RUNNING_SUBAGENT("timeline_live_status_running_subagent"),
@@ -1019,6 +1055,9 @@ enum class SkeinStringKey(val id: String) {
     TIMELINE_WORKLOG_HEADER("timeline_worklog_header"),
     TOAST_WORKTREE_CREATED("toast_worktree_created"),
     TOAST_WORKTREE_MOVED("toast_worktree_moved"),
+    TOOL_ACCESS_EXECUTE("tool_access_execute"),
+    TOOL_ACCESS_READ("tool_access_read"),
+    TOOL_ACCESS_WRITE("tool_access_write"),
     TRANSPORT_LOCAL("transport_local"),
     TRANSPORT_RELAY("transport_relay"),
     TRANSPORT_SSH("transport_ssh"),
@@ -1222,8 +1261,23 @@ object SkeinStr {
     const val approval_boundary_question: String = "approval_boundary_question"
     const val approval_boundary_secrets: String = "approval_boundary_secrets"
     const val approval_boundary_workspace_write: String = "approval_boundary_workspace_write"
+    const val approval_decision_allowed_once: String = "approval_decision_allowed_once"
+    const val approval_decision_allowed_session: String = "approval_decision_allowed_session"
+    const val approval_decision_denied: String = "approval_decision_denied"
+    const val approval_details_hide: String = "approval_details_hide"
+    const val approval_details_show: String = "approval_details_show"
+    const val approval_peek_all_handled: String = "approval_peek_all_handled"
+    const val approval_peek_badge_cd: String = "approval_peek_badge_cd"
+    const val approval_peek_counter: String = "approval_peek_counter"
+    const val approval_peek_defer: String = "approval_peek_defer"
+    const val approval_peek_next: String = "approval_peek_next"
+    const val approval_peek_open_session: String = "approval_peek_open_session"
+    const val approval_peek_other_session: String = "approval_peek_other_session"
+    const val approval_peek_prev: String = "approval_peek_prev"
+    const val approval_peek_title: String = "approval_peek_title"
     const val approval_reason_peer_spawn: String = "approval_reason_peer_spawn"
     const val approval_reason_peer_wake: String = "approval_reason_peer_wake"
+    const val approval_waiting_elapsed: String = "approval_waiting_elapsed"
     const val approvals_action_open_cd: String = "approvals_action_open_cd"
     const val approvals_approve_once: String = "approvals_approve_once"
     const val approvals_approve_session: String = "approvals_approve_session"
@@ -1381,6 +1435,9 @@ object SkeinStr {
     const val composer_context_window_used: String = "composer_context_window_used"
     const val composer_paste_clipboard: String = "composer_paste_clipboard"
     const val composer_paste_clipboard_hint: String = "composer_paste_clipboard_hint"
+    const val composer_pill_ask_placeholder: String = "composer_pill_ask_placeholder"
+    const val composer_pill_reply_placeholder: String = "composer_pill_reply_placeholder"
+    const val composer_pill_running_hint: String = "composer_pill_running_hint"
     const val composer_placeholder_auto_steer: String = "composer_placeholder_auto_steer"
     const val composer_placeholder_interrupt_send: String = "composer_placeholder_interrupt_send"
     const val composer_placeholder_queue: String = "composer_placeholder_queue"
@@ -1418,6 +1475,11 @@ object SkeinStr {
     const val effort_off: String = "effort_off"
     const val effort_ultra: String = "effort_ultra"
     const val effort_xhigh: String = "effort_xhigh"
+    const val elapsed_days: String = "elapsed_days"
+    const val elapsed_hours: String = "elapsed_hours"
+    const val elapsed_minutes: String = "elapsed_minutes"
+    const val elapsed_seconds: String = "elapsed_seconds"
+    const val elapsed_under_minute: String = "elapsed_under_minute"
     const val err_antigravity_print_blocked: String = "err_antigravity_print_blocked"
     const val err_approval_expired: String = "err_approval_expired"
     const val err_approval_not_found: String = "err_approval_not_found"
@@ -1587,6 +1649,9 @@ object SkeinStr {
     const val notif_title_input: String = "notif_title_input"
     const val notif_title_peer_alert: String = "notif_title_peer_alert"
     const val notif_title_security_alert: String = "notif_title_security_alert"
+    const val notify_chatty_body: String = "notify_chatty_body"
+    const val notify_chatty_mute_action: String = "notify_chatty_mute_action"
+    const val notify_chatty_title: String = "notify_chatty_title"
     const val outline_sheet_empty: String = "outline_sheet_empty"
     const val outline_sheet_title: String = "outline_sheet_title"
     const val pairing_camera_body: String = "pairing_camera_body"
@@ -1858,6 +1923,10 @@ object SkeinStr {
     const val settings_live_updates_status_promo_off: String = "settings_live_updates_status_promo_off"
     const val settings_live_updates_status_ready: String = "settings_live_updates_status_ready"
     const val settings_memories_btn: String = "settings_memories_btn"
+    const val settings_notif_auto_summon_peek: String = "settings_notif_auto_summon_peek"
+    const val settings_notif_auto_summon_peek_desc: String = "settings_notif_auto_summon_peek_desc"
+    const val settings_notif_chatty_mute_suggestion: String = "settings_notif_chatty_mute_suggestion"
+    const val settings_notif_chatty_mute_suggestion_desc: String = "settings_notif_chatty_mute_suggestion_desc"
     const val settings_notif_master: String = "settings_notif_master"
     const val settings_notif_master_desc: String = "settings_notif_master_desc"
     const val settings_notif_on_approval: String = "settings_notif_on_approval"
@@ -1871,9 +1940,13 @@ object SkeinStr {
     const val settings_notif_push_status_ready: String = "settings_notif_push_status_ready"
     const val settings_notif_push_status_unsupported: String = "settings_notif_push_status_unsupported"
     const val settings_notif_push_status_waiting_token: String = "settings_notif_push_status_waiting_token"
+    const val settings_notif_quiet_when_viewing: String = "settings_notif_quiet_when_viewing"
+    const val settings_notif_quiet_when_viewing_desc: String = "settings_notif_quiet_when_viewing_desc"
     const val settings_notif_remote_push: String = "settings_notif_remote_push"
     const val settings_notif_remote_push_desc: String = "settings_notif_remote_push_desc"
     const val settings_notif_vibrate: String = "settings_notif_vibrate"
+    const val settings_notif_waiting_escalation: String = "settings_notif_waiting_escalation"
+    const val settings_notif_waiting_escalation_desc: String = "settings_notif_waiting_escalation_desc"
     const val settings_office_toolchain_desc: String = "settings_office_toolchain_desc"
     const val settings_office_toolchain_empty: String = "settings_office_toolchain_empty"
     const val settings_office_toolchain_missing_hint: String = "settings_office_toolchain_missing_hint"
@@ -2155,6 +2228,8 @@ object SkeinStr {
     const val timeline_composer_placeholder: String = "timeline_composer_placeholder"
     const val timeline_composer_steer_placeholder: String = "timeline_composer_steer_placeholder"
     const val timeline_empty: String = "timeline_empty"
+    const val timeline_jump_latest: String = "timeline_jump_latest"
+    const val timeline_jump_latest_cd: String = "timeline_jump_latest_cd"
     const val timeline_live_status_editing_files: String = "timeline_live_status_editing_files"
     const val timeline_live_status_running_command: String = "timeline_live_status_running_command"
     const val timeline_live_status_running_subagent: String = "timeline_live_status_running_subagent"
@@ -2216,6 +2291,9 @@ object SkeinStr {
     const val timeline_worklog_header: String = "timeline_worklog_header"
     const val toast_worktree_created: String = "toast_worktree_created"
     const val toast_worktree_moved: String = "toast_worktree_moved"
+    const val tool_access_execute: String = "tool_access_execute"
+    const val tool_access_read: String = "tool_access_read"
+    const val tool_access_write: String = "tool_access_write"
     const val transport_local: String = "transport_local"
     const val transport_relay: String = "transport_relay"
     const val transport_ssh: String = "transport_ssh"
@@ -2476,7 +2554,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1185) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1224) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2498,8 +2576,23 @@ object SkeinStringCatalog {
         put("approval_boundary_question", "Input Required")
         put("approval_boundary_secrets", "Sensitive Credentials")
         put("approval_boundary_workspace_write", "Workspace Write")
+        put("approval_decision_allowed_once", "Allowed once")
+        put("approval_decision_allowed_session", "Allowed session")
+        put("approval_decision_denied", "Denied")
+        put("approval_details_hide", "Hide details")
+        put("approval_details_show", "Details")
+        put("approval_peek_all_handled", "All approvals handled")
+        put("approval_peek_badge_cd", "Peek pending approvals (%1\$d)")
+        put("approval_peek_counter", "%1\$d / %2\$d")
+        put("approval_peek_defer", "Defer")
+        put("approval_peek_next", "Next")
+        put("approval_peek_open_session", "Open session")
+        put("approval_peek_other_session", "Other session needs approval")
+        put("approval_peek_prev", "Previous")
+        put("approval_peek_title", "Peek approvals")
         put("approval_reason_peer_spawn", "Sibling session spawn request")
         put("approval_reason_peer_wake", "Sibling session wake request")
+        put("approval_waiting_elapsed", "Waiting %1\$s")
         put("approvals_action_open_cd", "Open approvals queue")
         put("approvals_approve_once", "Approve")
         put("approvals_approve_session", "Always")
@@ -2657,6 +2750,9 @@ object SkeinStringCatalog {
         put("composer_context_window_used", "Used %1\$s")
         put("composer_paste_clipboard", "Paste Image from Clipboard")
         put("composer_paste_clipboard_hint", "Attach copied images or screenshots directly")
+        put("composer_pill_ask_placeholder", "Ask anything…")
+        put("composer_pill_reply_placeholder", "Reply…")
+        put("composer_pill_running_hint", "Working… Tap to steer")
         put("composer_placeholder_auto_steer", "Send message (auto-steers after this turn)…")
         put("composer_placeholder_interrupt_send", "Interrupt active turn and send now…")
         put("composer_placeholder_queue", "Queue follow-up prompt after this turn…")
@@ -2694,6 +2790,11 @@ object SkeinStringCatalog {
         put("effort_off", "Off")
         put("effort_ultra", "Ultra")
         put("effort_xhigh", "XHigh")
+        put("elapsed_days", "%1\$dd")
+        put("elapsed_hours", "%1\$dh")
+        put("elapsed_minutes", "%1\$dm")
+        put("elapsed_seconds", "%1\$ds")
+        put("elapsed_under_minute", "<1m")
         put("err_antigravity_print_blocked", "Policy guard: calling agy with -p or --print is forbidden.")
         put("err_approval_expired", "Approval request has already expired.")
         put("err_approval_not_found", "Approval request was not found.")
@@ -2863,6 +2964,9 @@ object SkeinStringCatalog {
         put("notif_title_input", "Input needed · %1\$s")
         put("notif_title_peer_alert", "Peer alert · %1\$s")
         put("notif_title_security_alert", "Security alert · %1\$s")
+        put("notify_chatty_body", "Mute this session to stay focused.")
+        put("notify_chatty_mute_action", "Mute session")
+        put("notify_chatty_title", "Frequent alerts from %1\$s")
         put("outline_sheet_empty", "No headings found in this response.")
         put("outline_sheet_title", "Document Outline")
         put("pairing_camera_body", "Grant camera access to scan a PairingBundle QR code offline on your device. No frames leave your device.")
@@ -3134,6 +3238,10 @@ object SkeinStringCatalog {
         put("settings_live_updates_status_promo_off", "Live updates off")
         put("settings_live_updates_status_ready", "Active")
         put("settings_memories_btn", "Memories")
+        put("settings_notif_auto_summon_peek", "Auto-summon approvals")
+        put("settings_notif_auto_summon_peek_desc", "Automatically bring pending approvals to the center after 1s of typing silence")
+        put("settings_notif_chatty_mute_suggestion", "Suggest muting chatty sessions")
+        put("settings_notif_chatty_mute_suggestion_desc", "Offer a quick mute action when a background session pings repeatedly")
         put("settings_notif_master", "System Notifications")
         put("settings_notif_master_desc", "Deliver system alerts for approvals, questions, completed turns, errors, and peer alerts.")
         put("settings_notif_on_approval", "Approval Requests")
@@ -3147,9 +3255,13 @@ object SkeinStringCatalog {
         put("settings_notif_push_status_ready", "Push ready")
         put("settings_notif_push_status_unsupported", "Relay unsupported")
         put("settings_notif_push_status_waiting_token", "Waiting for device token")
+        put("settings_notif_quiet_when_viewing", "Quiet when viewing")
+        put("settings_notif_quiet_when_viewing_desc", "Skip sound and system alerts when the active session finishes in view")
         put("settings_notif_remote_push", "Remote Offline Push")
         put("settings_notif_remote_push_desc", "Wake this device through your encrypted relay route when the app is closed.")
         put("settings_notif_vibrate", "Vibration")
+        put("settings_notif_waiting_escalation", "Waiting escalation")
+        put("settings_notif_waiting_escalation_desc", "Escalate unanswered approvals after 30s and 2m")
         put("settings_office_toolchain_desc", "Check Python packages, Pandoc, and LibreOffice readiness on connected hosts.")
         put("settings_office_toolchain_empty", "Connect a host and tap Check Tools to inspect office readiness.")
         put("settings_office_toolchain_missing_hint", "Install: %1\$s")
@@ -3431,6 +3543,8 @@ object SkeinStringCatalog {
         put("timeline_composer_placeholder", "Send prompt or attach context…")
         put("timeline_composer_steer_placeholder", "Steer active turn…")
         put("timeline_empty", "No messages in this thread yet.")
+        put("timeline_jump_latest", "Latest")
+        put("timeline_jump_latest_cd", "Jump to latest")
         put("timeline_live_status_editing_files", "Editing files")
         put("timeline_live_status_running_command", "Running command")
         put("timeline_live_status_running_subagent", "Running subagent")
@@ -3492,6 +3606,9 @@ object SkeinStringCatalog {
         put("timeline_worklog_header", "WorkLog (%1\$d)")
         put("toast_worktree_created", "Created & switched to worktree (%1\$s).")
         put("toast_worktree_moved", "Moved thread to worktree (%1\$s).")
+        put("tool_access_execute", "Execute")
+        put("tool_access_read", "Read")
+        put("tool_access_write", "Write")
         put("transport_local", "Local")
         put("transport_relay", "E2EE Relay")
         put("transport_ssh", "SSH")
@@ -3664,7 +3781,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1185) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1224) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -3686,8 +3803,23 @@ object SkeinStringCatalog {
         put("approval_boundary_question", "需要回答")
         put("approval_boundary_secrets", "敏感凭证")
         put("approval_boundary_workspace_write", "工作区写入")
+        put("approval_decision_allowed_once", "已允许本次")
+        put("approval_decision_allowed_session", "本次会话允许")
+        put("approval_decision_denied", "已拒绝")
+        put("approval_details_hide", "收起详情")
+        put("approval_details_show", "展开详情")
+        put("approval_peek_all_handled", "审批已全部处理")
+        put("approval_peek_badge_cd", "原地查看待审批（%1\$d）")
+        put("approval_peek_counter", "%1\$d / %2\$d")
+        put("approval_peek_defer", "稍后处理")
+        put("approval_peek_next", "下一条")
+        put("approval_peek_open_session", "前往会话")
+        put("approval_peek_other_session", "其他会话等待审批")
+        put("approval_peek_prev", "上一条")
+        put("approval_peek_title", "原地查看审批")
         put("approval_reason_peer_spawn", "拉起子会话请求")
         put("approval_reason_peer_wake", "同伴会话唤醒请求")
+        put("approval_waiting_elapsed", "已等待 %1\$s")
         put("approvals_action_open_cd", "打开待审批队列")
         put("approvals_approve_once", "允许")
         put("approvals_approve_session", "本会话允许")
@@ -3845,6 +3977,9 @@ object SkeinStringCatalog {
         put("composer_context_window_used", "已用 %1\$s")
         put("composer_paste_clipboard", "粘贴剪贴板图片")
         put("composer_paste_clipboard_hint", "直接上传剪贴板中的图片或截图")
+        put("composer_pill_ask_placeholder", "输入指令…")
+        put("composer_pill_reply_placeholder", "回复…")
+        put("composer_pill_running_hint", "运行中… 点击可引导")
         put("composer_placeholder_auto_steer", "直接发送，本轮结束后自动引导…")
         put("composer_placeholder_interrupt_send", "打断当前轮次并立即发送…")
         put("composer_placeholder_queue", "排队，本轮结束后自动发送…")
@@ -3882,6 +4017,11 @@ object SkeinStringCatalog {
         put("effort_off", "关闭")
         put("effort_ultra", "极限")
         put("effort_xhigh", "超高")
+        put("elapsed_days", "%1\$dd")
+        put("elapsed_hours", "%1\$dh")
+        put("elapsed_minutes", "%1\$dm")
+        put("elapsed_seconds", "%1\$ds")
+        put("elapsed_under_minute", "<1m")
         put("err_antigravity_print_blocked", "合规守卫：严禁使用 -p 或 --print 调用 agy。")
         put("err_approval_expired", "该审批请求已过期。")
         put("err_approval_not_found", "未找到对应的审批请求。")
@@ -4051,6 +4191,9 @@ object SkeinStringCatalog {
         put("notif_title_input", "需要回复 · %1\$s")
         put("notif_title_peer_alert", "同伴告警 · %1\$s")
         put("notif_title_security_alert", "安全告警 · %1\$s")
+        put("notify_chatty_body", "可暂时静音此会话以保持专注。")
+        put("notify_chatty_mute_action", "静音此会话")
+        put("notify_chatty_title", "「%1\$s」提醒较频繁")
         put("outline_sheet_empty", "该回复中未包含标题大纲。")
         put("outline_sheet_title", "文档大纲")
         put("pairing_camera_body", "授予相机权限以在本地离线扫描配对二维码，图像帧绝不离开设备。")
@@ -4322,6 +4465,10 @@ object SkeinStringCatalog {
         put("settings_live_updates_status_promo_off", "流体云 / 实时通知未开启")
         put("settings_live_updates_status_ready", "已就绪")
         put("settings_memories_btn", "记忆与模板")
+        put("settings_notif_auto_summon_peek", "自动原地弹出审批")
+        put("settings_notif_auto_summon_peek_desc", "停止输入 1 秒后自动原地弹出待审批请求")
+        put("settings_notif_chatty_mute_suggestion", "高频提醒静音建议")
+        put("settings_notif_chatty_mute_suggestion_desc", "后台会话短时间多次提醒时提示一键静音")
         put("settings_notif_master", "系统事件通知")
         put("settings_notif_master_desc", "在需要审批、提问、轮次完成、异常或同伴告警时推送系统通知。")
         put("settings_notif_on_approval", "审批请求")
@@ -4335,9 +4482,13 @@ object SkeinStringCatalog {
         put("settings_notif_push_status_ready", "推送已就绪")
         put("settings_notif_push_status_unsupported", "中继未启用推送")
         put("settings_notif_push_status_waiting_token", "等待设备令牌")
+        put("settings_notif_quiet_when_viewing", "当前会话静默完成")
+        put("settings_notif_quiet_when_viewing_desc", "正在查看的会话完成时不播放提示音或系统弹窗")
         put("settings_notif_remote_push", "离线远端推送")
         put("settings_notif_remote_push_desc", "应用被系统挂起或关闭时，经由加密中继通道唤醒本设备。")
         put("settings_notif_vibrate", "振动提醒")
+        put("settings_notif_waiting_escalation", "等待超时提醒")
+        put("settings_notif_waiting_escalation_desc", "待审批超过 30 秒和 2 分钟时逐步升级提醒")
         put("settings_office_toolchain_desc", "检查已连接主机上的 Python 文档库、Pandoc 与 LibreOffice 就绪状态。")
         put("settings_office_toolchain_empty", "连接主机后点击检测工具即可查看办公工具链状态。")
         put("settings_office_toolchain_missing_hint", "安装提示：%1\$s")
@@ -4619,6 +4770,8 @@ object SkeinStringCatalog {
         put("timeline_composer_placeholder", "发送指令或附加上下文…")
         put("timeline_composer_steer_placeholder", "向运行中的轮次发送引导…")
         put("timeline_empty", "当前会话暂无消息。")
+        put("timeline_jump_latest", "最新")
+        put("timeline_jump_latest_cd", "跳至最新消息")
         put("timeline_live_status_editing_files", "正在编辑文件")
         put("timeline_live_status_running_command", "正在运行命令")
         put("timeline_live_status_running_subagent", "子任务协作中")
@@ -4680,6 +4833,9 @@ object SkeinStringCatalog {
         put("timeline_worklog_header", "工作日志 (%1\$d)")
         put("toast_worktree_created", "已创建并切换至工作树（%1\$s）。")
         put("toast_worktree_moved", "已将会话切换至工作树（%1\$s）。")
+        put("tool_access_execute", "执行")
+        put("tool_access_read", "读取")
+        put("tool_access_write", "写入")
         put("transport_local", "本机")
         put("transport_relay", "E2EE 中继")
         put("transport_ssh", "SSH")

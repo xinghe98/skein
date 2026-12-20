@@ -117,10 +117,15 @@ func (app *App) selectQuestionStep(req *protocol.ApprovalRequest, nextIdx int) {
 		app.questionOtherSig.Set(app.questionOtherMap[nextQID])
 	}
 	app.notifyTimeline()
+	app.notifyOverlay()
 }
 
 func (app *App) toggleQuestionOption(req *protocol.ApprovalRequest, q protocol.QuestionPrompt, qIdx int, optID string) {
-	if req == nil || app.isActiveHostSyncing() || app.approvalInFlight {
+	app.toggleQuestionOptionForHost(req, q, qIdx, optID, "")
+}
+
+func (app *App) toggleQuestionOptionForHost(req *protocol.ApprovalRequest, q protocol.QuestionPrompt, qIdx int, optID, hostID string) {
+	if req == nil || app.isHostSyncingFor(hostID) || app.approvalInFlight {
 		return
 	}
 	qid := desktopQuestionID(q, qIdx)
@@ -148,6 +153,7 @@ func (app *App) toggleQuestionOption(req *protocol.ApprovalRequest, q protocol.Q
 		}
 	}
 	app.notifyTimeline()
+	app.notifyOverlay()
 }
 
 func (app *App) buildDesktopQuestionAnswers(req *protocol.ApprovalRequest) []protocol.QuestionAnswer {
@@ -175,13 +181,6 @@ func (app *App) buildDesktopQuestionAnswers(req *protocol.ApprovalRequest) []pro
 }
 
 func (app *App) resolveQuestion(cancelled bool) {
-	if app.isActiveHostSyncing() {
-		app.showToastWarning(app.msgs().TooltipSyncingBlocked())
-		return
-	}
-	if app.approvalInFlight {
-		return
-	}
 	th := app.activeThread()
 	if th == nil || !isQuestionApproval(th.PendingApproval) {
 		return
@@ -191,20 +190,53 @@ func (app *App) resolveQuestion(cancelled bool) {
 	if !cancelled {
 		answers = app.buildDesktopQuestionAnswers(&req)
 	}
+	app.resolveQuestionForSession(th.ID, th.HostID, &req, answers, cancelled)
+}
+
+// resolveQuestionForSession submits or cancels a structured question approval
+// for any session (active or background) without mutating app.activeThreadID.
+func (app *App) resolveQuestionForSession(
+	sessionID, hostID string,
+	req *protocol.ApprovalRequest,
+	answers []protocol.QuestionAnswer,
+	cancelled bool,
+) {
+	if app == nil || !isQuestionApproval(req) {
+		return
+	}
+	if app.isHostSyncingFor(hostID) {
+		app.showToastWarning(app.msgs().TooltipSyncingBlocked())
+		return
+	}
+	if app.approvalInFlight {
+		return
+	}
+	targetSessionID := strings.TrimSpace(sessionID)
+	if targetSessionID == "" {
+		targetSessionID = req.SessionID
+	}
+	targetHostID := strings.TrimSpace(hostID)
+	th := app.findThread(targetHostID, targetSessionID)
+	if targetHostID == "" && th != nil {
+		targetHostID = th.HostID
+	}
+	reqCopy := *req
 	if app.pool != nil {
-		if !app.hasLivePoolHost(th.HostID) {
+		if !app.hasLivePoolHost(targetHostID) {
 			app.showToastError(app.msgs().RemoteHostDisconnectedErr())
 			return
 		}
-		hostID := app.resolvePoolHostID(th.HostID)
+		resolvedHost := app.resolvePoolHostID(targetHostID)
 		app.approvalInFlight = true
 		app.notifyTimeline()
+		app.notifyOverlay()
+		ansCopy := append([]protocol.QuestionAnswer(nil), answers...)
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
 			ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
 			defer cancel()
-			err := app.pool.RespondQuestion(ctx, hostID, req.SessionID, req.ApprovalID, answers, cancelled)
+			err := app.pool.RespondQuestion(ctx, resolvedHost, targetSessionID, reqCopy.ApprovalID, ansCopy, cancelled)
 			app.poolMu.Lock()
 			app.pendingApprovalDone = true
 			app.poolMu.Unlock()
@@ -216,39 +248,62 @@ func (app *App) resolveQuestion(cancelled bool) {
 		}()
 		return
 	}
-	th.PendingApproval = nil
-	th.Status = protocol.SessionIdle
+	if th != nil && th.PendingApproval != nil && (reqCopy.ApprovalID == "" || th.PendingApproval.ApprovalID == reqCopy.ApprovalID) {
+		th.PendingApproval = nil
+		th.Status = protocol.SessionIdle
+		app.drainNextQueuedTurn(th)
+	}
+	delete(app.peekDeferredIDs, reqCopy.ApprovalID)
+	delete(app.peekDetailsExpanded, reqCopy.ApprovalID)
+	delete(app.approvalEscalationTier, reqCopy.ApprovalID)
+	delete(app.approvalNudged, reqCopy.ApprovalID)
 	app.syncQuestionDraftForApproval(nil)
+	app.rebuildLocalPendingApprovals()
 	app.rebuildFlatThreads()
-	app.drainNextQueuedTurn(th)
-	if app.vim.Context() == vim.CtxApproval || app.vim.Context() == vim.CtxOverlay {
+	if !app.IsPeekOverlayOpen() && (app.vim.Context() == vim.CtxApproval || app.vim.Context() == vim.CtxOverlay) {
 		app.returnToNormalFocus(vim.CtxTimeline)
 	}
 	app.notifySidebar()
 	app.notifyTimeline()
 	app.notifyComposer()
+	app.notifyOverlay()
 }
 
-func (app *App) renderStructuredQuestionCard(_ ThemeSpec, _ *threadItem, maxW float32) {
-	currentReq := func() (*threadItem, *protocol.ApprovalRequest) {
-		cur := app.activeThread()
-		if cur == nil || !isQuestionApproval(cur.PendingApproval) {
-			return nil, nil
-		}
-		return cur, cur.PendingApproval
-	}
+func (app *App) renderStructuredQuestionCard(spec ThemeSpec, _ *threadItem, maxW float32) {
+	app.renderStructuredQuestionCardForTarget(
+		spec,
+		func() (*threadItem, *protocol.ApprovalRequest, string, string) {
+			cur := app.activeThread()
+			if cur == nil || !isQuestionApproval(cur.PendingApproval) {
+				return nil, nil, "", ""
+			}
+			return cur, cur.PendingApproval, cur.ID, cur.HostID
+		},
+		"",
+		maxW,
+	)
+}
+
+func (app *App) renderStructuredQuestionCardForTarget(
+	_ ThemeSpec,
+	resolveTarget func() (*threadItem, *protocol.ApprovalRequest, string, string),
+	keyPrefix string,
+	maxW float32,
+) {
 	syncingFn := func() bool {
 		app.shellRev.Get()
 		app.sidebarRev.Get()
 		app.timelineRev.Get()
-		return app.isActiveHostSyncing()
+		app.overlayRev.Get()
+		_, _, _, hostID := resolveTarget()
+		return app.isHostSyncingFor(hostID)
 	}
 	disabledFn := func() bool {
 		app.overlayRev.Get()
 		return syncingFn() || app.approvalInFlight
 	}
 
-	ui.Column().Key("question-card").
+	ui.Column().Key(keyPrefix+"question-card").
 		Role(ui.RoleAlert).
 		Style(
 			style.Width(style.Fill),
@@ -278,7 +333,7 @@ func (app *App) renderStructuredQuestionCard(_ ThemeSpec, _ *threadItem, maxW fl
 				app.overlayRev.Get()
 				app.themeRev.Get()
 
-				th, req := currentReq()
+				th, req, targetSessionID, targetHostID := resolveTarget()
 				if req == nil {
 					return
 				}
@@ -314,13 +369,13 @@ func (app *App) renderStructuredQuestionCard(_ ThemeSpec, _ *threadItem, maxW fl
 				// Header row: badge + title + step counter
 				ui.Row().Style(style.Width(style.Fill), style.Gap(Space2), style.Align(style.Center)).Children(func() {
 					ui.Text(m.ApprovalBoundaryQuestion()).
-						Key("question-boundary-badge").
+						Key(keyPrefix+"question-boundary-badge").
 						Style(
 							style.FontSize(10),
 							style.FontWeight(style.Bold),
 							style.SingleLine(true),
 							style.Padding(SpaceHair, SpaceTight),
-							style.Radius(NestedRadius(RadiusXL, Space2)),
+							style.Radius(RadiusSM),
 							style.TextColor(accent),
 							style.Background(spec.Tokens.CardBg),
 							style.BorderWidth(1),
@@ -338,7 +393,7 @@ func (app *App) renderStructuredQuestionCard(_ ThemeSpec, _ *threadItem, maxW fl
 						TruncateMiddle()
 					if len(questions) > 1 {
 						ui.Text(m.QuestionStepCounter(stepIdx+1, len(questions))).
-							Key("question-step-counter").
+							Key(keyPrefix+"question-step-counter").
 							Style(
 								style.FontSize(11),
 								style.SingleLine(true),
@@ -348,10 +403,10 @@ func (app *App) renderStructuredQuestionCard(_ ThemeSpec, _ *threadItem, maxW fl
 				})
 
 				if msg := strings.TrimSpace(req.Message); msg != "" && (curQ == nil || msg != strings.TrimSpace(curQ.Question)) {
-					app.renderQuestionMarkdownText(spec, "question-msg-"+req.ApprovalID, msg, true)
+					app.renderQuestionMarkdownText(spec, keyPrefix+"question-msg-"+req.ApprovalID, msg, true)
 				}
 
-				// Multi-question step pills
+				// Multi-question step tabs (RadiusSM + neutral selection plate, WCAG AA >= 4.5:1)
 				if len(questions) > 1 {
 					ui.Row().Style(style.Width(style.Fill), style.Gap(Space1), style.Wrap(true)).Children(func() {
 						for idx, q := range questions {
@@ -367,19 +422,26 @@ func (app *App) renderStructuredQuestionCard(_ ThemeSpec, _ *threadItem, maxW fl
 								label = "✓ " + label
 							}
 							bg := spec.Tokens.SecondaryBtnBg
-							fg := style.Palette.TextMuted
+							fg := spec.UI.TextMuted
+							borderCol := spec.Tokens.HairlineBorder
+							weight := style.Regular
 							if isCur {
-								bg = accent.Alpha(0.20)
-								fg = accent
+								bg = spec.Tokens.MenuSelectedBg
+								fg = spec.UI.Text
+								borderCol = spec.Tokens.ActiveBorder
+								weight = style.Bold
 							}
 							ui.Button(label).
-								Key(fmt.Sprintf("question-step-tab-%d", qIdx)).
+								Key(fmt.Sprintf("%squestion-step-tab-%d", keyPrefix, qIdx)).
 								KeepFocus().
 								Style(
 									style.FontSize(11),
+									style.FontWeight(weight),
 									style.Padding(SpaceHair, Space2),
-									style.Radius(RadiusPill),
+									style.Radius(RadiusSM),
 									style.Background(bg),
+									style.BorderWidth(1),
+									style.BorderColor(borderCol),
 									style.TextColor(fg),
 								).
 								OnClick(func() {
@@ -387,6 +449,14 @@ func (app *App) renderStructuredQuestionCard(_ ThemeSpec, _ *threadItem, maxW fl
 								})
 						}
 					})
+				}
+
+				submitAnswer := func(cancelled bool) {
+					var answers []protocol.QuestionAnswer
+					if !cancelled {
+						answers = app.buildDesktopQuestionAnswers(req)
+					}
+					app.resolveQuestionForSession(targetSessionID, targetHostID, req, answers, cancelled)
 				}
 
 				// Active question body + options
@@ -412,23 +482,23 @@ func (app *App) renderStructuredQuestionCard(_ ThemeSpec, _ *threadItem, maxW fl
 
 					if promptText := strings.TrimSpace(qVal.Question); promptText != "" {
 						ui.Column().
-							Key("question-prompt-text").
+							Key(keyPrefix+"question-prompt-text").
 							Style(style.Width(style.Fill), style.Gap(Space1)).
 							Children(func() {
-								app.renderQuestionMarkdownText(spec, fmt.Sprintf("question-q-%s-%s", req.ApprovalID, curQID), promptText, false)
+								app.renderQuestionMarkdownText(spec, fmt.Sprintf("%squestion-q-%s-%s", keyPrefix, req.ApprovalID, curQID), promptText, false)
 							})
 					}
 
 					if chips := app.resolveQuestionArtifactChips(th, req, curQ); len(chips) > 0 {
 						ui.Row().
-							Key(fmt.Sprintf("question-artifact-chips-%s-%s", req.ApprovalID, curQID)).
+							Key(fmt.Sprintf("%squestion-artifact-chips-%s-%s", keyPrefix, req.ApprovalID, curQID)).
 							Style(style.Width(style.Fill), style.Gap(Space1), style.Wrap(true)).
 							Children(func() {
 								for ci, chip := range chips {
 									ch := chip
 									glyph := questionArtifactChipGlyph(ch.Category)
 									btn := ui.ButtonBase().
-										Key(fmt.Sprintf("question-artifact-chip-%d", ci)).
+										Key(fmt.Sprintf("%squestion-artifact-chip-%d", keyPrefix, ci)).
 										Role(ui.RoleButton).
 										Label(ch.DisplayName + " · " + m.ArtifactsActionPreview()).
 										Tooltip(ch.ResolvedPath).
@@ -497,7 +567,7 @@ func (app *App) renderStructuredQuestionCard(_ ThemeSpec, _ *threadItem, maxW fl
 									rowBorder = accent.Alpha(0.75)
 								}
 								ui.Row().
-									Key("question-opt-"+option.ID).
+									Key(keyPrefix+"question-opt-"+option.ID).
 									Style(
 										style.Width(style.Fill),
 										style.Padding(SpaceTight, Space2),
@@ -509,7 +579,7 @@ func (app *App) renderStructuredQuestionCard(_ ThemeSpec, _ *threadItem, maxW fl
 										style.BorderColor(rowBorder),
 									).
 									OnClick(func() {
-										app.toggleQuestionOption(req, qVal, stepIdx, option.ID)
+										app.toggleQuestionOptionForHost(req, qVal, stepIdx, option.ID, targetHostID)
 									}).
 									Children(func() {
 										indColor := style.Palette.TextMuted
@@ -551,6 +621,7 @@ func (app *App) renderStructuredQuestionCard(_ ThemeSpec, _ *threadItem, maxW fl
 								Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
 						}
 						onTextChanged := func() {
+							app.recordUserTyping(app.now())
 							val := app.questionOtherSig.Peek()
 							if app.questionOtherMap == nil {
 								app.questionOtherMap = make(map[string]string)
@@ -560,6 +631,7 @@ func (app *App) renderStructuredQuestionCard(_ ThemeSpec, _ *threadItem, maxW fl
 								if len(app.questionSelected[curQID]) > 0 {
 									delete(app.questionSelected, curQID)
 									app.notifyTimeline()
+									app.notifyOverlay()
 								}
 							}
 						}
@@ -570,7 +642,11 @@ func (app *App) renderStructuredQuestionCard(_ ThemeSpec, _ *threadItem, maxW fl
 								app.vim.SetContext(vim.CtxOverlay)
 							} else if app.vim.Context() == vim.CtxOverlay {
 								app.vim.SetMode(vim.ModeNormal)
-								app.vim.SetContext(vim.CtxTimeline)
+								if app.IsPeekOverlayOpen() {
+									app.vim.SetContext(vim.CtxApproval)
+								} else {
+									app.vim.SetContext(vim.CtxTimeline)
+								}
 							}
 						}
 						if qVal.Multiline {
@@ -582,10 +658,10 @@ func (app *App) renderStructuredQuestionCard(_ ThemeSpec, _ *threadItem, maxW fl
 									if stepIdx < len(questions)-1 {
 										app.selectQuestionStep(req, stepIdx+1)
 									} else {
-										app.resolveQuestion(false)
+										submitAnswer(false)
 									}
 								})
-							ta.Key("question-other-textarea-"+curQID).
+							ta.Key(keyPrefix+"question-other-textarea-"+curQID).
 								OnFocus(onFocus).
 								Style(
 									style.Width(style.Fill),
@@ -605,10 +681,10 @@ func (app *App) renderStructuredQuestionCard(_ ThemeSpec, _ *threadItem, maxW fl
 									if stepIdx < len(questions)-1 {
 										app.selectQuestionStep(req, stepIdx+1)
 									} else {
-										app.resolveQuestion(false)
+										submitAnswer(false)
 									}
 								})
-							inp.Key("question-other-input-"+curQID).
+							inp.Key(keyPrefix+"question-other-input-"+curQID).
 								OnFocus(onFocus).
 								Style(
 									style.Width(style.Fill),
@@ -657,17 +733,17 @@ func (app *App) renderStructuredQuestionCard(_ ThemeSpec, _ *threadItem, maxW fl
 
 				ui.Row().Style(style.Width(style.Fill), style.Gap(SpaceTight), style.Justify(style.End), style.Align(style.Center)).Children(func() {
 					ui.Button(m.QuestionActionCancel()).
-						Key("btn-question-cancel").
+						Key(keyPrefix+"btn-question-cancel").
 						KeepFocus().
 						Disabled(disabledFn).
 						Style(style.Padding(Space1, SpaceSnug)).
 						OnClick(func() {
-							app.resolveQuestion(true)
+							submitAnswer(true)
 						})
 
 					if stepIdx > 0 {
 						ui.Button(m.QuestionActionBack()).
-							Key("btn-question-back").
+							Key(keyPrefix+"btn-question-back").
 							KeepFocus().
 							Disabled(disabledFn).
 							Style(style.Padding(Space1, SpaceSnug)).
@@ -681,7 +757,7 @@ func (app *App) renderStructuredQuestionCard(_ ThemeSpec, _ *threadItem, maxW fl
 						primaryLabel = m.QuestionActionNext()
 					}
 					ui.PrimaryButton(primaryLabel).
-						Key("btn-question-submit").
+						Key(keyPrefix+"btn-question-submit").
 						KeepFocus().
 						Disabled(primaryDisabled).
 						Style(style.Padding(Space1, SpaceSnug)).
@@ -689,7 +765,7 @@ func (app *App) renderStructuredQuestionCard(_ ThemeSpec, _ *threadItem, maxW fl
 							if hasNext {
 								app.selectQuestionStep(req, stepIdx+1)
 							} else {
-								app.resolveQuestion(false)
+								submitAnswer(false)
 							}
 						})
 				})

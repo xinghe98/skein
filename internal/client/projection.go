@@ -96,19 +96,20 @@ type ThoughtBlock struct {
 
 // ToolCallState tracks a tool execution across EventToolCallStarted and EventToolCallUpdated.
 type ToolCallState struct {
-	ToolCallID string                  `json:"tool_call_id"`
-	Seq        uint64                  `json:"seq"`
-	TurnID     string                  `json:"turn_id,omitempty"`
-	Name       string                  `json:"name"`
-	Kind       string                  `json:"kind"`
-	Input      json.RawMessage         `json:"input,omitempty"`
-	Output     string                  `json:"output,omitempty"`
-	Locations  []protocol.FileLocation `json:"locations,omitempty"`
-	Additions  int                     `json:"additions,omitempty"`
-	Deletions  int                     `json:"deletions,omitempty"`
-	Status     string                  `json:"status"`
-	Timestamp  time.Time               `json:"timestamp"`
-	UpdatedAt  time.Time               `json:"updated_at,omitempty"`
+	ToolCallID       string                  `json:"tool_call_id"`
+	Seq              uint64                  `json:"seq"`
+	TurnID           string                  `json:"turn_id,omitempty"`
+	Name             string                  `json:"name"`
+	Kind             string                  `json:"kind"`
+	Input            json.RawMessage         `json:"input,omitempty"`
+	Output           string                  `json:"output,omitempty"`
+	Locations        []protocol.FileLocation `json:"locations,omitempty"`
+	Additions        int                     `json:"additions,omitempty"`
+	Deletions        int                     `json:"deletions,omitempty"`
+	Status           string                  `json:"status"`
+	ApprovalDecision string                  `json:"approval_decision,omitempty"`
+	Timestamp        time.Time               `json:"timestamp"`
+	UpdatedAt        time.Time               `json:"updated_at,omitempty"`
 }
 
 // TurnSummary records completion status, live streaming telemetry, and optional token usage for a turn.
@@ -2310,6 +2311,9 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 		}
 		idx := findToolCallIndexReverse(tl.ToolCalls, p.ToolCallID)
 		if idx >= 0 {
+			if tc.ApprovalDecision == "" {
+				tc.ApprovalDecision = tl.ToolCalls[idx].ApprovalDecision
+			}
 			tl.ToolCalls[idx] = tc
 		} else {
 			tl.ToolCalls = append(tl.ToolCalls, tc)
@@ -2455,8 +2459,19 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 		if targetSid == "" {
 			targetSid = sid
 		}
+		matchedReq, matchedSid := ps.findApprovalByID(targetSid, res.ApprovalID)
+		if targetSid == "" && matchedSid != "" {
+			targetSid = matchedSid
+		}
 		ps.removeApprovalByID(targetSid, res.ApprovalID)
 		if targetSid != "" {
+			if decision := normalizeApprovalDecision(res.Decision); decision != "" {
+				if tl := ps.timelines[targetSid]; tl != nil {
+					if attachApprovalDecisionToToolCall(tl, matchedReq, decision) {
+						ps.bumpActivityRev(targetSid)
+					}
+				}
+			}
 			isCancelledFallback := res.Decision == protocol.DecisionDeny &&
 				(res.Note == "cancelled" || res.Note == "context_cancelled" || res.Note == "context canceled" || res.Note == "daemon_shutdown")
 			isHistorical := ps.isHistoricalStatusEvent(targetSid, ev.Seq)
@@ -2921,6 +2936,196 @@ func sortFileOverlaps(list []protocol.FileOverlap) {
 	})
 }
 
+func (ps *projectionStore) findApprovalByID(sessionID, approvalID string) (*protocol.ApprovalRequest, string) {
+	if approvalID == "" {
+		return nil, ""
+	}
+	if sessionID != "" {
+		if list, ok := ps.approvals[sessionID]; ok {
+			for i := range list {
+				if list[i].ApprovalID == approvalID {
+					cp := cloneApprovalRequest(list[i])
+					return &cp, sessionID
+				}
+			}
+		}
+	}
+	for sid, list := range ps.approvals {
+		for i := range list {
+			if list[i].ApprovalID == approvalID {
+				cp := cloneApprovalRequest(list[i])
+				return &cp, sid
+			}
+		}
+	}
+	return nil, ""
+}
+
+func normalizeApprovalDecision(raw protocol.ApprovalDecision) string {
+	switch strings.ToLower(strings.TrimSpace(string(raw))) {
+	case "approve_once", "allow_once", "allowed_once", "once":
+		return ApprovalDecisionAllowedOnce
+	case "approve_session", "allow_session", "allowed_session", "session":
+		return ApprovalDecisionAllowedSession
+	case "deny", "denied", "reject", "rejected":
+		return ApprovalDecisionDenied
+	default:
+		return ""
+	}
+}
+
+func extractInputFilePaths(raw json.RawMessage) []string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return nil
+	}
+	var out []string
+	for _, key := range []string{"path", "file_path", "filePath", "Path", "target_file", "TargetFile"} {
+		if val, ok := obj[key]; ok {
+			if s, ok := val.(string); ok {
+				if norm := normalizeActivityPathKey(s); norm != "" {
+					out = append(out, norm)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func toolCallMatchesApprovalRequest(tc ToolCallState, req *protocol.ApprovalRequest) bool {
+	if req == nil {
+		return false
+	}
+	if reqCmd := strings.TrimSpace(req.Command); reqCmd != "" {
+		if tcCmd := ExtractCommandFromInput(tc.Input); tcCmd != "" && tcCmd == reqCmd {
+			return true
+		}
+		if strings.TrimSpace(tc.Name) == reqCmd {
+			return true
+		}
+	}
+
+	var reqPaths map[string]struct{}
+	addReqPath := func(raw string) {
+		norm := normalizeActivityPathKey(raw)
+		if norm == "" {
+			return
+		}
+		if reqPaths == nil {
+			reqPaths = make(map[string]struct{}, 2)
+		}
+		reqPaths[norm] = struct{}{}
+	}
+	addReqPath(req.FilePath)
+	for _, fp := range req.FilePaths {
+		addReqPath(fp)
+	}
+	if len(reqPaths) > 0 {
+		for _, loc := range tc.Locations {
+			if norm := normalizeActivityPathKey(loc.Path); norm != "" {
+				if _, ok := reqPaths[norm]; ok {
+					return true
+				}
+			}
+		}
+		for _, norm := range extractInputFilePaths(tc.Input) {
+			if _, ok := reqPaths[norm]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func attachApprovalDecisionToToolCall(tl *SessionTimeline, req *protocol.ApprovalRequest, decision string) bool {
+	if tl == nil || decision == "" || len(tl.ToolCalls) == 0 {
+		return false
+	}
+	// 1. Exact ToolCallID match when carried by ApprovalRequest.
+	if req != nil {
+		if tcID := strings.TrimSpace(req.ToolCallID); tcID != "" {
+			if idx := findToolCallIndexReverse(tl.ToolCalls, tcID); idx >= 0 {
+				tl.ToolCalls[idx].ApprovalDecision = decision
+				return true
+			}
+		}
+	}
+
+	// 2. Match by command or file path (preferring active tool calls, then latest matching).
+	if req != nil {
+		reqTurnID := strings.TrimSpace(req.TurnID)
+		activeMatchIdx := -1
+		anyMatchIdx := -1
+		for i := len(tl.ToolCalls) - 1; i >= 0; i-- {
+			tc := tl.ToolCalls[i]
+			if !toolCallMatchesApprovalRequest(tc, req) {
+				continue
+			}
+			if IsToolCallActive(tc.Status) {
+				if reqTurnID == "" || strings.TrimSpace(tc.TurnID) == reqTurnID {
+					tl.ToolCalls[i].ApprovalDecision = decision
+					return true
+				}
+				if activeMatchIdx < 0 {
+					activeMatchIdx = i
+				}
+			}
+			if anyMatchIdx < 0 {
+				anyMatchIdx = i
+			}
+		}
+		if activeMatchIdx >= 0 {
+			tl.ToolCalls[activeMatchIdx].ApprovalDecision = decision
+			return true
+		}
+		if anyMatchIdx >= 0 {
+			tl.ToolCalls[anyMatchIdx].ApprovalDecision = decision
+			return true
+		}
+	}
+
+	// 3. Fallback: most recent active tool call in the session (preferring matching turn & unset decision).
+	reqTurnID := ""
+	if req != nil {
+		reqTurnID = strings.TrimSpace(req.TurnID)
+	}
+	fallbackTurnIdx := -1
+	fallbackUnsetIdx := -1
+	fallbackAnyActiveIdx := -1
+	for i := len(tl.ToolCalls) - 1; i >= 0; i-- {
+		tc := tl.ToolCalls[i]
+		if !IsToolCallActive(tc.Status) {
+			continue
+		}
+		if fallbackAnyActiveIdx < 0 {
+			fallbackAnyActiveIdx = i
+		}
+		if tc.ApprovalDecision == "" && fallbackUnsetIdx < 0 {
+			fallbackUnsetIdx = i
+		}
+		if reqTurnID != "" && strings.TrimSpace(tc.TurnID) == reqTurnID {
+			if tc.ApprovalDecision == "" {
+				tl.ToolCalls[i].ApprovalDecision = decision
+				return true
+			}
+			if fallbackTurnIdx < 0 {
+				fallbackTurnIdx = i
+			}
+		}
+	}
+	for _, idx := range []int{fallbackTurnIdx, fallbackUnsetIdx, fallbackAnyActiveIdx} {
+		if idx >= 0 {
+			tl.ToolCalls[idx].ApprovalDecision = decision
+			return true
+		}
+	}
+	return false
+}
+
 func (ps *projectionStore) removeApprovalByID(sessionID, approvalID string) {
 	if approvalID == "" {
 		return
@@ -3304,6 +3509,50 @@ func (ps *projectionStore) snapshotDelta(hosts []HostState, knownSessionRevs map
 	}, currentRevs
 }
 
+func extractLightweightWorkingHints(tl *SessionTimeline) (turns map[string]TurnSummary, toolCalls []ToolCallState) {
+	if tl == nil {
+		return nil, nil
+	}
+	var bestTurnID string
+	var bestStart time.Time
+	for tid, turn := range tl.Turns {
+		if turn.Completed || turn.StartedAt.IsZero() {
+			continue
+		}
+		if bestStart.IsZero() || turn.StartedAt.After(bestStart) {
+			bestTurnID = tid
+			bestStart = turn.StartedAt
+		}
+	}
+	if !bestStart.IsZero() {
+		return map[string]TurnSummary{
+			bestTurnID: {
+				TurnID:    bestTurnID,
+				StartedAt: bestStart,
+				Completed: false,
+			},
+		}, nil
+	}
+	var earliestTC *ToolCallState
+	for i := range tl.ToolCalls {
+		tc := &tl.ToolCalls[i]
+		if !IsToolCallActive(tc.Status) || tc.Timestamp.IsZero() {
+			continue
+		}
+		if earliestTC == nil || tc.Timestamp.Before(earliestTC.Timestamp) {
+			earliestTC = tc
+		}
+	}
+	if earliestTC != nil {
+		return nil, []ToolCallState{{
+			ToolCallID: earliestTC.ToolCallID,
+			Status:     earliestTC.Status,
+			Timestamp:  earliestTC.Timestamp,
+		}}
+	}
+	return nil, nil
+}
+
 func (ps *projectionStore) lightweightSnapshotForGrouping(hosts []HostState, mode SidebarGroupMode) StateSnapshot {
 	lightHosts := make([]HostState, len(hosts))
 	for i, hs := range hosts {
@@ -3329,27 +3578,51 @@ func (ps *projectionStore) lightweightSnapshotForGrouping(hosts []HostState, mod
 			approvals = make(map[string][]protocol.ApprovalRequest, len(ps.approvals))
 			for sid, list := range ps.approvals {
 				if len(list) > 0 {
-					approvals[sid] = make([]protocol.ApprovalRequest, len(list))
+					cp := make([]protocol.ApprovalRequest, len(list))
+					for i, a := range list {
+						cp[i] = protocol.ApprovalRequest{
+							ApprovalID: a.ApprovalID,
+							SessionID:  a.SessionID,
+							CreatedAt:  a.CreatedAt,
+						}
+					}
+					approvals[sid] = cp
 				}
 			}
 		}
 		for sid, sess := range ps.sessions {
-			if sess.Status == protocol.SessionRunning ||
+			if sess.Archived ||
 				sess.Status == protocol.SessionWaitingApproval ||
 				sess.Status == protocol.SessionError ||
-				sess.Status == protocol.SessionStopped ||
-				sess.Archived {
+				sess.Status == protocol.SessionStopped {
 				continue
 			}
-			if ps.isSessionEffectivelyRunningLocked(sid, sess, ps.timelines[sid]) {
-				if timelines == nil {
-					timelines = make(map[string]*SessionTimeline)
-				}
-				timelines[sid] = &SessionTimeline{
-					SessionID: sid,
-					Messages:  []TimelineMessage{{Streaming: true}},
-				}
+			tl := ps.timelines[sid]
+			needStreamSentinel := sess.Status != protocol.SessionRunning &&
+				ps.isSessionEffectivelyRunningLocked(sid, sess, tl)
+			if sess.Status != protocol.SessionRunning && !needStreamSentinel {
+				continue
 			}
+			var turns map[string]TurnSummary
+			var toolCalls []ToolCallState
+			if tl != nil && (!ps.isSessionTimelineIncompleteLocked(sid) || sess.Status == protocol.SessionRunning) {
+				turns, toolCalls = extractLightweightWorkingHints(tl)
+			}
+			if !needStreamSentinel && len(turns) == 0 && len(toolCalls) == 0 {
+				continue
+			}
+			if timelines == nil {
+				timelines = make(map[string]*SessionTimeline)
+			}
+			lightTL := &SessionTimeline{
+				SessionID: sid,
+				Turns:     turns,
+				ToolCalls: toolCalls,
+			}
+			if needStreamSentinel {
+				lightTL.Messages = []TimelineMessage{{Streaming: true}}
+			}
+			timelines[sid] = lightTL
 		}
 	}
 
@@ -3520,13 +3793,24 @@ func (ps *projectionStore) lightweightSnapshotForAttention(hosts []HostState) St
 			sess.Status != protocol.SessionRunning &&
 			ps.isSessionEffectivelyRunningLocked(sid, sess, tl)
 		hasErr := tl.LastError != nil
-		if !needStreamSentinel && !hasErr {
+		var turns map[string]TurnSummary
+		var toolCalls []ToolCallState
+		if hasSess && !sess.Archived && (sess.Status == protocol.SessionRunning || needStreamSentinel) {
+			if !ps.isSessionTimelineIncompleteLocked(sid) || sess.Status == protocol.SessionRunning {
+				turns, toolCalls = extractLightweightWorkingHints(tl)
+			}
+		}
+		if !needStreamSentinel && !hasErr && len(turns) == 0 && len(toolCalls) == 0 {
 			continue
 		}
 		if timelines == nil {
 			timelines = make(map[string]*SessionTimeline)
 		}
-		lightTL := &SessionTimeline{SessionID: sid}
+		lightTL := &SessionTimeline{
+			SessionID: sid,
+			Turns:     turns,
+			ToolCalls: toolCalls,
+		}
 		if needStreamSentinel {
 			lightTL.Messages = []TimelineMessage{{Streaming: true}}
 		}

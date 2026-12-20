@@ -1179,6 +1179,7 @@ class ArchivedSessionsTest {
                 preferences = InMemoryAppPreferences(),
                 liveClientFactory = { client },
                 scope = this,
+                unreadDwellMs = 0L,
             )
             val actions = vm.toUiActions()
 

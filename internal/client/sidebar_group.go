@@ -278,6 +278,126 @@ func EffectiveSessionCompletedAt(lastCompletedAt *time.Time, updatedAt, createdA
 	return time.Time{}
 }
 
+// EffectiveSessionWaitingSince returns the authoritative start timestamp of a
+// session's current unresolved attention wait:
+//  1. Earliest non-zero ApprovalRequest.CreatedAt among approvals;
+//  2. Else earliest non-zero UpdatedAtMs (falling back to StartedAtMs) among
+//     childSubagents with WaitingApproval;
+//  3. Else sess.UpdatedAt;
+//  4. Else sess.CreatedAt.
+func EffectiveSessionWaitingSince(
+	sess protocol.Session,
+	approvals []protocol.ApprovalRequest,
+	childSubagents []ActiveSubagentItem,
+) time.Time {
+	var earliest time.Time
+	for _, req := range approvals {
+		if req.CreatedAt.IsZero() {
+			continue
+		}
+		ts := req.CreatedAt.UTC()
+		if earliest.IsZero() || ts.Before(earliest) {
+			earliest = ts
+		}
+	}
+	if !earliest.IsZero() {
+		return earliest
+	}
+
+	var earliestSubMs int64
+	for _, sub := range childSubagents {
+		if !sub.WaitingApproval {
+			continue
+		}
+		ms := sub.UpdatedAtMs
+		if ms <= 0 {
+			ms = sub.StartedAtMs
+		}
+		if ms <= 0 {
+			continue
+		}
+		if earliestSubMs == 0 || ms < earliestSubMs {
+			earliestSubMs = ms
+		}
+	}
+	if earliestSubMs > 0 {
+		return time.UnixMilli(earliestSubMs).UTC()
+	}
+
+	if !sess.UpdatedAt.IsZero() {
+		return sess.UpdatedAt.UTC()
+	}
+	if !sess.CreatedAt.IsZero() {
+		return sess.CreatedAt.UTC()
+	}
+	return time.Time{}
+}
+
+// EffectiveSessionWorkingSince returns the authoritative start timestamp of a
+// session's current active work:
+//  1. Active turn StartedAt in tl.Turns (latest uncompleted turn with non-zero
+//     StartedAt), or else earliest active ToolCallState.Timestamp in tl.ToolCalls;
+//  2. Else earliest non-zero StartedAtMs among running (non-approval-waiting)
+//     childSubagents;
+//  3. Else sess.UpdatedAt;
+//  4. Else sess.CreatedAt.
+func EffectiveSessionWorkingSince(
+	sess protocol.Session,
+	tl *SessionTimeline,
+	childSubagents []ActiveSubagentItem,
+) time.Time {
+	if tl != nil && (!tl.TimelineIncomplete || sess.Status == protocol.SessionRunning) {
+		var activeTurnStart time.Time
+		for _, turn := range tl.Turns {
+			if turn.Completed || turn.StartedAt.IsZero() {
+				continue
+			}
+			ts := turn.StartedAt.UTC()
+			if activeTurnStart.IsZero() || ts.After(activeTurnStart) {
+				activeTurnStart = ts
+			}
+		}
+		if !activeTurnStart.IsZero() {
+			return activeTurnStart
+		}
+
+		var earliestTool time.Time
+		for _, tc := range tl.ToolCalls {
+			if !IsToolCallActive(tc.Status) || tc.Timestamp.IsZero() {
+				continue
+			}
+			ts := tc.Timestamp.UTC()
+			if earliestTool.IsZero() || ts.Before(earliestTool) {
+				earliestTool = ts
+			}
+		}
+		if !earliestTool.IsZero() {
+			return earliestTool
+		}
+	}
+
+	var earliestSubStartMs int64
+	for _, sub := range childSubagents {
+		if sub.WaitingApproval || sub.StartedAtMs <= 0 {
+			continue
+		}
+		if earliestSubStartMs == 0 || sub.StartedAtMs < earliestSubStartMs {
+			earliestSubStartMs = sub.StartedAtMs
+		}
+	}
+	if earliestSubStartMs > 0 {
+		return time.UnixMilli(earliestSubStartMs).UTC()
+	}
+
+	if !sess.UpdatedAt.IsZero() {
+		return sess.UpdatedAt.UTC()
+	}
+	if !sess.CreatedAt.IsZero() {
+		return sess.CreatedAt.UTC()
+	}
+	return time.Time{}
+}
+
 // RelativeAgeUnit identifies the canonical display bucket for elapsed time since
 // a session's last completion across Desktop and Mobile clients.
 type RelativeAgeUnit string
@@ -290,6 +410,13 @@ const (
 	RelativeAgeHours   RelativeAgeUnit = "h"
 	RelativeAgeDays    RelativeAgeUnit = "d"
 )
+
+// RelativeAgeBucket holds a canonical elapsed-time decomposition (Unit + Count)
+// shared across Desktop and Mobile displays.
+type RelativeAgeBucket struct {
+	Unit  RelativeAgeUnit `json:"unit"`
+	Count int             `json:"count"`
+}
 
 // ComputeRelativeAgeBucket decomposes (now - ts) into a deterministic bucket shared
 // by Desktop and Mobile:
@@ -321,6 +448,15 @@ func ComputeRelativeAgeBucket(ts, now time.Time) (RelativeAgeUnit, int) {
 	}
 	days := hours / 24
 	return RelativeAgeDays, days
+}
+
+// ComputeElapsedDurationBucket decomposes (now - ts) into a deterministic
+// elapsed-duration bucket for active waiting/running display (same bucket units
+// as ComputeRelativeAgeBucket, intended to be formatted without "ago", e.g.
+// "4m", "12s", "2h", "1d"). Negative durations (clock skew) clamp to RelativeAgeJustNow.
+func ComputeElapsedDurationBucket(ts, now time.Time) RelativeAgeBucket {
+	unit, count := ComputeRelativeAgeBucket(ts, now)
+	return RelativeAgeBucket{Unit: unit, Count: count}
 }
 
 // SidebarGroupKindPinned is the canonical SidebarGroup.Kind / Key for the top-most
@@ -600,6 +736,8 @@ func groupSessionsForAttention(snap StateSnapshot, sessions []protocol.Session) 
 			settled = append(settled, sess)
 		}
 	}
+	sortSessionsByWaitingSinceAsc(needsYou, snap, activeSubsByParent)
+	sortSessionsByWorkingSinceAsc(working, snap, activeSubsByParent)
 	ordered := make([]string, 0, len(sessions))
 	ordered = append(ordered, extractSessionIDs(OrderSessionsWithChildren(pinned))...)
 	ordered = append(ordered, extractSessionIDs(OrderSessionsWithChildren(needsYou))...)
@@ -635,6 +773,8 @@ func groupSessionsByStatus(snap StateSnapshot, sessions []protocol.Session) []Si
 		b := SessionStatusBucket(effStatus, hasAppr)
 		buckets[b] = append(buckets[b], sess)
 	}
+	sortSessionsByWaitingSinceAsc(buckets["needs_you"], snap, activeSubsByParent)
+	sortSessionsByWorkingSinceAsc(buckets["working"], snap, activeSubsByParent)
 	order := []string{"needs_you", "working", "settled"}
 	out := make([]SidebarGroup, 0, len(order))
 	for _, key := range order {
@@ -652,6 +792,79 @@ func groupSessionsByStatus(snap StateSnapshot, sessions []protocol.Session) []Si
 		})
 	}
 	return out
+}
+
+func compareTimeAscZeroLast(a, b time.Time) int {
+	aZero := a.IsZero()
+	bZero := b.IsZero()
+	if aZero && bZero {
+		return 0
+	}
+	if aZero {
+		return 1
+	}
+	if bZero {
+		return -1
+	}
+	if a.Before(b) {
+		return -1
+	}
+	if b.Before(a) {
+		return 1
+	}
+	return 0
+}
+
+func sortSessionsByWaitingSinceAsc(
+	list []protocol.Session,
+	snap StateSnapshot,
+	activeSubsByParent map[string][]ActiveSubagentItem,
+) {
+	if len(list) <= 1 {
+		return
+	}
+	tsByID := make(map[string]time.Time, len(list))
+	for _, sess := range list {
+		tsByID[sess.ID] = EffectiveSessionWaitingSince(sess, snap.Approvals[sess.ID], activeSubsByParent[sess.ID])
+	}
+	sort.Slice(list, func(i, j int) bool {
+		a, b := list[i], list[j]
+		aPinned := a.Pinned && !a.Archived
+		bPinned := b.Pinned && !b.Archived
+		if aPinned != bPinned {
+			return aPinned
+		}
+		if cmp := compareTimeAscZeroLast(tsByID[a.ID], tsByID[b.ID]); cmp != 0 {
+			return cmp < 0
+		}
+		return a.ID < b.ID
+	})
+}
+
+func sortSessionsByWorkingSinceAsc(
+	list []protocol.Session,
+	snap StateSnapshot,
+	activeSubsByParent map[string][]ActiveSubagentItem,
+) {
+	if len(list) <= 1 {
+		return
+	}
+	tsByID := make(map[string]time.Time, len(list))
+	for _, sess := range list {
+		tsByID[sess.ID] = EffectiveSessionWorkingSince(sess, snap.Timelines[sess.ID], activeSubsByParent[sess.ID])
+	}
+	sort.Slice(list, func(i, j int) bool {
+		a, b := list[i], list[j]
+		aPinned := a.Pinned && !a.Archived
+		bPinned := b.Pinned && !b.Archived
+		if aPinned != bPinned {
+			return aPinned
+		}
+		if cmp := compareTimeAscZeroLast(tsByID[a.ID], tsByID[b.ID]); cmp != 0 {
+			return cmp < 0
+		}
+		return a.ID < b.ID
+	})
 }
 
 func groupSessionsByHost(sessions []protocol.Session, hostByID map[string]HostState) []SidebarGroup {

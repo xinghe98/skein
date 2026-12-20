@@ -79,9 +79,11 @@ type DesignTokensSpec struct {
 	QR            QRTokens         `json:"qr"`
 	Buttons       ButtonTokens     `json:"buttons"`
 	Typography    TypographyTokens `json:"typography"`
-	Toast         ToastTokens      `json:"toast"`
-	Motion        MotionTokens     `json:"motion"`
-	Themes        []ThemeTokenSet  `json:"themes"`
+	Toast         ToastTokens       `json:"toast"`
+	Motion        MotionTokens      `json:"motion"`
+	Layout        LayoutTokens      `json:"layout"`
+	Interaction   InteractionTokens `json:"interaction"`
+	Themes        []ThemeTokenSet   `json:"themes"`
 }
 
 type SpacingTokens struct {
@@ -193,6 +195,17 @@ type MotionTokens struct {
 	SpringStiffnessCrisp float64   `json:"spring_stiffness_crisp"`
 	SpringStiffnessLead  float64   `json:"spring_stiffness_lead"`
 	SpringStiffnessTrail float64   `json:"spring_stiffness_trail"`
+}
+
+type LayoutTokens struct {
+	ProseMaxWidth            float64 `json:"prose_max_width"`
+	ComposerMaxWidth         float64 `json:"composer_max_width"`
+	MobileComposerPillHeight float64 `json:"mobile_composer_pill_height"`
+}
+
+type InteractionTokens struct {
+	HoverEnterDelayMs int `json:"hover_enter_delay_ms"`
+	HoverLeaveDelayMs int `json:"hover_leave_delay_ms"`
 }
 
 type ThemeTokenSet struct {
@@ -536,6 +549,12 @@ func loadAndValidateDesignTokens(path string) (DesignTokensSpec, error) {
 	if err := validateMotionTokens(spec.Motion); err != nil {
 		return DesignTokensSpec{}, err
 	}
+	if err := validateLayoutTokens(spec.Layout); err != nil {
+		return DesignTokensSpec{}, err
+	}
+	if err := validateInteractionTokens(spec.Interaction); err != nil {
+		return DesignTokensSpec{}, err
+	}
 
 	if len(spec.Themes) != len(canonicalThemeOrder) {
 		return DesignTokensSpec{}, fmt.Errorf("design/tokens.json: expected %d themes, got %d", len(canonicalThemeOrder), len(spec.Themes))
@@ -714,6 +733,32 @@ func validateMotionTokens(m MotionTokens) error {
 	}
 	if m.SpringStiffnessCrisp <= 0 || m.SpringStiffnessTrail <= 0 || m.SpringStiffnessLead < m.SpringStiffnessTrail {
 		return errors.New("design/tokens.json: invalid motion spring stiffness constants")
+	}
+	return nil
+}
+
+func validateLayoutTokens(l LayoutTokens) error {
+	if l.ComposerMaxWidth < 480 {
+		return fmt.Errorf("design/tokens.json: layout.composer_max_width = %v must be >= 480", l.ComposerMaxWidth)
+	}
+	if l.ProseMaxWidth <= l.ComposerMaxWidth {
+		return fmt.Errorf("design/tokens.json: layout.prose_max_width (%v) must be > layout.composer_max_width (%v)", l.ProseMaxWidth, l.ComposerMaxWidth)
+	}
+	if l.MobileComposerPillHeight < 44 || l.MobileComposerPillHeight > 64 {
+		return fmt.Errorf("design/tokens.json: layout.mobile_composer_pill_height = %v out of [44, 64]", l.MobileComposerPillHeight)
+	}
+	return nil
+}
+
+func validateInteractionTokens(in InteractionTokens) error {
+	if in.HoverEnterDelayMs <= 0 {
+		return fmt.Errorf("design/tokens.json: interaction.hover_enter_delay_ms = %d must be > 0", in.HoverEnterDelayMs)
+	}
+	if in.HoverLeaveDelayMs < in.HoverEnterDelayMs {
+		return fmt.Errorf("design/tokens.json: interaction.hover_leave_delay_ms (%d) must be >= hover_enter_delay_ms (%d)", in.HoverLeaveDelayMs, in.HoverEnterDelayMs)
+	}
+	if in.HoverLeaveDelayMs > 1500 {
+		return fmt.Errorf("design/tokens.json: interaction.hover_leave_delay_ms = %d must be <= 1500", in.HoverLeaveDelayMs)
 	}
 	return nil
 }
@@ -1320,17 +1365,32 @@ func generateDesktopTokensGo(spec DesignTokensSpec) ([]byte, error) {
 	w("\tSpringStiffnessTrail float32\n")
 	w("}\n\n")
 
+	w("// GeneratedLayoutMetrics holds prose/composer column widths and mobile pill composer height from design/tokens.json.\n")
+	w("type GeneratedLayoutMetrics struct {\n")
+	w("\tProseMaxWidth            float32\n")
+	w("\tComposerMaxWidth         float32\n")
+	w("\tMobileComposerPillHeight float32\n")
+	w("}\n\n")
+
+	w("// GeneratedInteractionMetrics holds hover intent delay timings from design/tokens.json.\n")
+	w("type GeneratedInteractionMetrics struct {\n")
+	w("\tHoverEnterDelayMs int\n")
+	w("\tHoverLeaveDelayMs int\n")
+	w("}\n\n")
+
 	w("// GeneratedTokenMetrics aggregates all non-color design tokens from design/tokens.json.\n")
 	w("type GeneratedTokenMetrics struct {\n")
-	w("\tSpacing    GeneratedSpacingMetrics\n")
-	w("\tRadius     GeneratedRadiusMetrics\n")
-	w("\tStroke     GeneratedStrokeMetrics\n")
-	w("\tOptical    GeneratedOpticalMetrics\n")
-	w("\tQR         GeneratedQRMetrics\n")
-	w("\tButtons    GeneratedButtonMetrics\n")
-	w("\tTypography GeneratedTypographyMetrics\n")
-	w("\tToast      GeneratedToastMetrics\n")
-	w("\tMotion     GeneratedMotionMetrics\n")
+	w("\tSpacing     GeneratedSpacingMetrics\n")
+	w("\tRadius      GeneratedRadiusMetrics\n")
+	w("\tStroke      GeneratedStrokeMetrics\n")
+	w("\tOptical     GeneratedOpticalMetrics\n")
+	w("\tQR          GeneratedQRMetrics\n")
+	w("\tButtons     GeneratedButtonMetrics\n")
+	w("\tTypography  GeneratedTypographyMetrics\n")
+	w("\tToast       GeneratedToastMetrics\n")
+	w("\tMotion      GeneratedMotionMetrics\n")
+	w("\tLayout      GeneratedLayoutMetrics\n")
+	w("\tInteraction GeneratedInteractionMetrics\n")
 	w("}\n\n")
 
 	w("// GeneratedThemePalette holds the canonical 30 hex color tokens for one built-in theme.\n")
@@ -1478,6 +1538,15 @@ func generateDesktopTokensGo(spec DesignTokensSpec) ([]byte, error) {
 	w("\t\tSpringStiffnessCrisp: %s,\n", formatGoFloat(spec.Motion.SpringStiffnessCrisp))
 	w("\t\tSpringStiffnessLead:  %s,\n", formatGoFloat(spec.Motion.SpringStiffnessLead))
 	w("\t\tSpringStiffnessTrail: %s,\n", formatGoFloat(spec.Motion.SpringStiffnessTrail))
+	w("\t},\n")
+	w("\tLayout: GeneratedLayoutMetrics{\n")
+	w("\t\tProseMaxWidth:            %s,\n", formatGoFloat(spec.Layout.ProseMaxWidth))
+	w("\t\tComposerMaxWidth:         %s,\n", formatGoFloat(spec.Layout.ComposerMaxWidth))
+	w("\t\tMobileComposerPillHeight: %s,\n", formatGoFloat(spec.Layout.MobileComposerPillHeight))
+	w("\t},\n")
+	w("\tInteraction: GeneratedInteractionMetrics{\n")
+	w("\t\tHoverEnterDelayMs: %d,\n", spec.Interaction.HoverEnterDelayMs)
+	w("\t\tHoverLeaveDelayMs: %d,\n", spec.Interaction.HoverLeaveDelayMs)
 	w("\t},\n")
 	w("}\n\n")
 
@@ -1740,6 +1809,15 @@ func generateKotlinTokens(spec DesignTokensSpec) []byte {
 	w("    const val MotionSpringStiffnessCrisp: Float = %sf\n", formatKotlinNumber(spec.Motion.SpringStiffnessCrisp))
 	w("    const val MotionSpringStiffnessLead: Float = %sf\n", formatKotlinNumber(spec.Motion.SpringStiffnessLead))
 	w("    const val MotionSpringStiffnessTrail: Float = %sf\n\n", formatKotlinNumber(spec.Motion.SpringStiffnessTrail))
+
+	w("    // Layout geometry constants (single-source from design/tokens.json).\n")
+	w("    val ProseMaxWidth: Dp = %s.dp\n", formatKotlinNumber(spec.Layout.ProseMaxWidth))
+	w("    val ComposerMaxWidth: Dp = %s.dp\n", formatKotlinNumber(spec.Layout.ComposerMaxWidth))
+	w("    val MobileComposerPillHeight: Dp = %s.dp\n\n", formatKotlinNumber(spec.Layout.MobileComposerPillHeight))
+
+	w("    // Interaction intent delay constants (single-source from design/tokens.json).\n")
+	w("    const val HoverEnterDelayMs: Int = %d\n", spec.Interaction.HoverEnterDelayMs)
+	w("    const val HoverLeaveDelayMs: Int = %d\n\n", spec.Interaction.HoverLeaveDelayMs)
 
 	for _, th := range spec.Themes {
 		propName := snakeToUpperCamel(th.ID)

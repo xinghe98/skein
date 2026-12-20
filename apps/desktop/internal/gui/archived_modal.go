@@ -770,7 +770,6 @@ func (app *App) renderArchivedSessionRow(spec ThemeSpec, th *threadItem) {
 					Role(ui.RoleButton).
 					Group().
 					Label(m.SessionActionReactivate()).
-					Tooltip(m.SessionActionReactivate()).
 					KeepFocus().
 					Style(
 						style.Height(28),
@@ -782,10 +781,10 @@ func (app *App) renderArchivedSessionRow(spec ThemeSpec, th *threadItem) {
 						style.Cursor(style.CursorPointer),
 						style.NoShrink(true),
 						style.BorderWidth(1),
-						style.BorderColor(style.Palette.Accent.Alpha(0.35)),
-						style.Background(style.Palette.Accent.Alpha(0.14)),
-						style.Hover(style.Background(style.Palette.Accent.Alpha(0.22))),
-						style.Pressed(style.Background(style.Palette.Accent.Alpha(0.26))),
+						style.BorderColor(spec.Tokens.HairlineBorder),
+						style.Background(spec.Tokens.SecondaryBtnBg),
+						style.Hover(style.Background(spec.Tokens.SecondaryBtnHover)),
+						style.Pressed(style.Background(spec.Tokens.SecondaryBtnActive)),
 						transitionInteractiveColors().attr(),
 					)
 				reactivateBtn.Children(func() {
@@ -793,14 +792,14 @@ func (app *App) renderArchivedSessionRow(spec ThemeSpec, th *threadItem) {
 						style.Width(13),
 						style.Height(13),
 						style.NoShrink(true),
-						style.TextColor(style.Palette.Accent),
+						style.TextColor(style.Palette.Text),
 					)
 					ui.Text(m.SessionActionReactivate()).Style(
 						style.FontSize(11.5),
 						style.FontWeight(style.Medium),
 						style.SingleLine(true),
 						style.NoShrink(true),
-						style.TextColor(style.Palette.Accent),
+						style.TextColor(style.Palette.Text),
 					)
 				})
 				reactivateBtn.OnClick(func() {
@@ -892,10 +891,6 @@ func (app *App) renderArchivedSessionBanner(_ ThemeSpec) {
 						app.shellRev.Get()
 						return app.msgs().SessionActionReactivate()
 					}).
-					Tooltip(func() string {
-						app.shellRev.Get()
-						return app.msgs().SessionActionReactivate()
-					}).
 					KeepFocus().
 					Style(
 						style.Height(26),
@@ -906,19 +901,25 @@ func (app *App) renderArchivedSessionBanner(_ ThemeSpec) {
 						style.Justify(style.Center),
 						style.Cursor(style.CursorPointer),
 						style.NoShrink(true),
-						style.BorderWidth(1),
-						style.BorderColor(style.Palette.Accent.Alpha(0.35)),
-						style.Background(style.Palette.Accent.Alpha(0.14)),
-						style.Hover(style.Background(style.Palette.Accent.Alpha(0.22))),
-						style.Pressed(style.Background(style.Palette.Accent.Alpha(0.26))),
 						transitionInteractiveColors().attr(),
+						style.Dynamic(func() style.Attr {
+							app.themeRev.Get()
+							spec := app.currentTheme()
+							return style.Of(
+								style.BorderWidth(1),
+								style.BorderColor(spec.Tokens.HairlineBorder),
+								style.Background(spec.Tokens.SecondaryBtnBg),
+								style.Hover(style.Background(spec.Tokens.SecondaryBtnHover)),
+								style.Pressed(style.Background(spec.Tokens.SecondaryBtnActive)),
+							)
+						}),
 					)
 				reactivateBtn.Children(func() {
 					ui.Icon(iconArchiveRestore).Style(
 						style.Width(13),
 						style.Height(13),
 						style.NoShrink(true),
-						style.TextColor(style.Palette.Accent),
+						style.TextColor(style.Palette.Text),
 					)
 					ui.Text(func() string {
 						app.shellRev.Get()
@@ -928,7 +929,7 @@ func (app *App) renderArchivedSessionBanner(_ ThemeSpec) {
 						style.FontWeight(style.Medium),
 						style.SingleLine(true),
 						style.NoShrink(true),
-						style.TextColor(style.Palette.Accent),
+						style.TextColor(style.Palette.Text),
 					)
 				})
 				reactivateBtn.OnClick(func() {

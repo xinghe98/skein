@@ -44,6 +44,9 @@ func (app *App) recordKeyDownScan(now time.Time, ev ui.InputEvent) {
 	app.lastKeyDownCode = ev.Code
 	app.lastKeyDownMods = ev.Mods
 	app.lastKeyDownAt = now
+	if !app.IsPeekOverlayOpen() {
+		app.recordUserTyping(now)
+	}
 }
 
 func (app *App) consumeRecentPhysicalScan(now time.Time, ev ui.InputEvent) (phys string, shift bool) {

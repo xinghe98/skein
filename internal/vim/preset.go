@@ -153,14 +153,23 @@ func BuiltinPresetRules(p Preset) []BindingRule {
 		{Mode: ModeOpPending, Context: CtxGlobal, Sequence: "G", ActionID: ActionNavBottom, Description: "Go to bottom"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: ":", ActionID: ActionCommandOpen, Description: "Command line"},
 
-		// Approval decisions: <Leader>a* globally, single-key y/a/d only in CtxApproval
+		// Approval decisions & Approval Peek: <Leader>a* globally, quick controls in CtxApproval
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>ay", ActionID: ActionApprovalOnce, Description: "Approve once"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>aa", ActionID: ActionApprovalSession, Description: "Approve for session"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>ad", ActionID: ActionApprovalDeny, Description: "Deny request"},
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>ap", ActionID: ActionApprovalFocus, Description: "Focus approval"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>ak", ActionID: ActionApprovalPeekToggle, Description: "Toggle approval peek"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>an", ActionID: ActionApprovalPeekNext, Description: "Next pending approval"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>aN", ActionID: ActionApprovalPeekPrev, Description: "Previous pending approval"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>az", ActionID: ActionApprovalPeekDefer, Description: "Defer pending approval"},
+		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<Leader>aj", ActionID: ActionApprovalPeekJumpSession, Description: "Jump to approval session"},
 		{Mode: ModeNormal, Context: CtxApproval, Sequence: "y", ActionID: ActionApprovalOnce, Description: "Approve once"},
 		{Mode: ModeNormal, Context: CtxApproval, Sequence: "a", ActionID: ActionApprovalSession, Description: "Approve for session"},
 		{Mode: ModeNormal, Context: CtxApproval, Sequence: "d", ActionID: ActionApprovalDeny, Description: "Deny request"},
+		{Mode: ModeNormal, Context: CtxApproval, Sequence: "<Tab>", ActionID: ActionApprovalPeekNext, Description: "Next pending approval"},
+		{Mode: ModeNormal, Context: CtxApproval, Sequence: "<S-Tab>", ActionID: ActionApprovalPeekPrev, Description: "Previous pending approval"},
+		{Mode: ModeNormal, Context: CtxApproval, Sequence: "x", ActionID: ActionApprovalPeekDefer, Description: "Defer pending approval"},
+		{Mode: ModeNormal, Context: CtxApproval, Sequence: "<Enter>", ActionID: ActionApprovalPeekJumpSession, Description: "Jump to approval session"},
 
 		// Window cycle & previous pane (<C-w>w / <C-w>p) in global and composer NORMAL
 		{Mode: ModeNormal, Context: CtxGlobal, Sequence: "<C-w>w", ActionID: ActionPaneCycle, Description: "Cycle focus pane"},

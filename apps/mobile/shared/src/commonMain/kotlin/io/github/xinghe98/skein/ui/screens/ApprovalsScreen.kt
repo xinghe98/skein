@@ -337,32 +337,65 @@ fun ApprovalsScreen(
                                     }
                                 }
                             }
-                            StructuredQuestionTrayCard(
-                                approval = req,
-                                isSyncing = uiState.isAnyHostSyncing,
-                                syncProgressLabel = uiState.syncProgressLabelArg,
-                                syncProgress = syncProgress,
-                                onSubmit = { answers -> actions.onRespondQuestion(req, answers, false) },
-                                onCancel = { actions.onRespondQuestion(req, emptyList(), true) },
-                                modifier = Modifier.fillMaxWidth(),
-                                linkContext = reqLinkContext,
-                                onLinkClick = reqOnLinkClick,
-                                onLoadWorkspaceImage = reqLoadImage,
-                                imageCacheScopeKey = "$reqHostId|$reqProjectId|$reqWorktreeId",
-                                recentArtifactPaths = reqRecentArtifacts,
-                                onPreviewArtifactPath = if (reqHostId.isNotBlank()) {
-                                    { path ->
-                                        activePreview = ApprovalArtifactPreviewTarget(
-                                            hostId = reqHostId,
-                                            projectId = reqProjectId,
-                                            worktreeId = reqWorktreeId,
-                                            filePath = path,
+                            SkeinSegmentedRow(
+                                shape = shape,
+                                showBottomDivider = index < uiState.approvals.lastIndex,
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(onClick = { actions.onOpenThread(req.sessionId) })
+                                            .padding(horizontal = 2.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = sessionTitle,
+                                            color = colors.text,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = colors.textMuted,
+                                            modifier = Modifier.size(18.dp),
                                         )
                                     }
-                                } else {
-                                    null
-                                },
-                            )
+                                    StructuredQuestionTrayCard(
+                                        approval = req,
+                                        isSyncing = uiState.isAnyHostSyncing,
+                                        syncProgressLabel = uiState.syncProgressLabelArg,
+                                        syncProgress = syncProgress,
+                                        onSubmit = { answers -> actions.onRespondQuestion(req, answers, false) },
+                                        onCancel = { actions.onRespondQuestion(req, emptyList(), true) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        linkContext = reqLinkContext,
+                                        onLinkClick = reqOnLinkClick,
+                                        onLoadWorkspaceImage = reqLoadImage,
+                                        imageCacheScopeKey = "$reqHostId|$reqProjectId|$reqWorktreeId",
+                                        recentArtifactPaths = reqRecentArtifacts,
+                                        onPreviewArtifactPath = if (reqHostId.isNotBlank()) {
+                                            { path ->
+                                                activePreview = ApprovalArtifactPreviewTarget(
+                                                    hostId = reqHostId,
+                                                    projectId = reqProjectId,
+                                                    worktreeId = reqWorktreeId,
+                                                    filePath = path,
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                    )
+                                }
+                            }
                         } else {
                             ApprovalQueueRow(
                                 approval = req,

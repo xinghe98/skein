@@ -186,6 +186,34 @@ class SharedPreferencesAppPreferences internal constructor(
         }
     }
 
+    override fun isAutoSummonPeek(): Boolean =
+        readBoolean(KEY_AUTO_SUMMON_PEEK, false)
+
+    override fun setAutoSummonPeek(enabled: Boolean) {
+        editSafely { putBoolean(KEY_AUTO_SUMMON_PEEK, enabled) }
+    }
+
+    override fun isDoneInSightQuiet(): Boolean =
+        readBoolean(KEY_DONE_IN_SIGHT_QUIET, true)
+
+    override fun setDoneInSightQuiet(enabled: Boolean) {
+        editSafely { putBoolean(KEY_DONE_IN_SIGHT_QUIET, enabled) }
+    }
+
+    override fun isWaitingEscalationEnabled(): Boolean =
+        readBoolean(KEY_WAITING_ESCALATION_ENABLED, true)
+
+    override fun setWaitingEscalationEnabled(enabled: Boolean) {
+        editSafely { putBoolean(KEY_WAITING_ESCALATION_ENABLED, enabled) }
+    }
+
+    override fun isChattyMuteSuggestionEnabled(): Boolean =
+        readBoolean(KEY_CHATTY_MUTE_SUGGESTION_ENABLED, true)
+
+    override fun setChattyMuteSuggestionEnabled(enabled: Boolean) {
+        editSafely { putBoolean(KEY_CHATTY_MUTE_SUGGESTION_ENABLED, enabled) }
+    }
+
     override fun getComposerDraftsJson(): String =
         readString(KEY_COMPOSER_DRAFTS_JSON, "").orEmpty()
 
@@ -249,6 +277,10 @@ class SharedPreferencesAppPreferences internal constructor(
         private const val KEY_NOTIF_ONLY_WHEN_BACKGROUND = "notif_only_when_background"
         private const val KEY_NOTIF_VIBRATE = "notif_vibrate"
         private const val KEY_NOTIF_REMOTE_PUSH_ENABLED = "notif_remote_push_enabled"
+        private const val KEY_AUTO_SUMMON_PEEK = "notif_auto_summon_peek"
+        private const val KEY_DONE_IN_SIGHT_QUIET = "notif_done_in_sight_quiet"
+        private const val KEY_WAITING_ESCALATION_ENABLED = "notif_waiting_escalation_enabled"
+        private const val KEY_CHATTY_MUTE_SUGGESTION_ENABLED = "notif_chatty_mute_suggestion_enabled"
         private const val KEY_PUSH_DEVICE_ID = "push_device_id"
         private const val KEY_COMPOSER_DRAFTS_JSON = "composer_drafts_json"
     }

@@ -233,7 +233,6 @@ func (app *App) renderTabButton(idx int, labelFn func() string) {
 			s.Pressed(s.Background(s.Palette.SurfacePressed)),
 			s.When(selectedFn,
 				s.Background(s.Palette.SurfaceHover),
-				s.BorderColor(s.Palette.Accent.Alpha(0.35)),
 				s.ZIndex(1),
 			),
 			transitionInteractiveColors().attr(),
@@ -244,27 +243,14 @@ func (app *App) renderTabButton(idx int, labelFn func() string) {
 				AccessHidden(true).
 				Style(
 					s.Position(s.Absolute),
-					s.Top(-1),
-					s.Right(-1),
-					s.Bottom(-1),
-					s.Left(-1),
-					s.ZIndex(-1),
-					s.Radius(RadiusMD),
-					s.BorderWidth(1),
-					s.BorderColor(s.Palette.Accent),
+					s.Left(SpaceTight),
+					s.Right(SpaceTight),
+					s.Bottom(0),
+					s.Height(2),
+					s.Radius(1),
+					s.Background(s.Palette.Accent),
 					transitionMatchIndicator(rightTabMatchKey{}).attr(),
-				).
-				Children(func() {
-					ui.Box().AccessHidden(true).Style(
-						s.Position(s.Absolute),
-						s.Left(SpaceTight),
-						s.Right(SpaceTight),
-						s.Bottom(0),
-						s.Height(2),
-						s.Radius(1),
-						s.Background(s.Palette.Accent),
-					)
-				})
+				)
 		})
 		ui.Text(labelFn).Style(
 			s.FontSize(12),

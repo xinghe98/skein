@@ -65,12 +65,18 @@ type motionTransition struct {
 	Colors, Opacity, Radius, Pose, ClipInset, Position, Flip, ScaleContent bool
 	Match                                                                  any
 	Animation                                                              ui.Animation
+	Delay                                                                  time.Duration
 	ExitDuration                                                           time.Duration
+	ExitDelay                                                              time.Duration
 	ExitEase                                                               ui.Easing
 	Enter, Exit                                                            []s.Attr
 }
 
 func (m motionTransition) attr() s.Attr {
+	anim := m.Animation
+	if anim.Delay == 0 && m.Delay != 0 {
+		anim.Delay = m.Delay
+	}
 	attrs := []s.Attr{ui.Animate(&ui.Transition{
 		Colors:       m.Colors,
 		Opacity:      m.Opacity,
@@ -81,8 +87,9 @@ func (m motionTransition) attr() s.Attr {
 		Flip:         m.Flip,
 		ScaleContent: m.ScaleContent,
 		Match:        m.Match,
-		Animation:    m.Animation,
+		Animation:    anim,
 		ExitDuration: m.ExitDuration,
+		ExitDelay:    m.ExitDelay,
 		ExitEase:     m.ExitEase,
 	})}
 	if len(m.Enter) > 0 {
@@ -129,6 +136,26 @@ func transitionInteractiveColorsOpacity() motionTransition {
 			Ease:     motionEaseOutQuart(),
 			Oklab:    true,
 		},
+	}
+}
+
+// transitionHoverRevealAsymmetric applies asymmetric hover-intent dwell timing
+// (HoverEnterDelay on reveal, HoverLeaveDelay on exit) so incidental pointer
+// sweeps never flash secondary controls while deliberate hovers linger cleanly.
+func transitionHoverRevealAsymmetric() motionTransition {
+	return motionTransition{
+		Colors:  true,
+		Opacity: true,
+		Animation: ui.Animation{
+			Duration: MotionDurationMicro,
+			Delay:    HoverEnterDelay,
+			Ease:     motionEaseOutQuart(),
+			Oklab:    true,
+		},
+		Delay:        HoverEnterDelay,
+		ExitDuration: MotionDurationMicro,
+		ExitDelay:    HoverLeaveDelay,
+		ExitEase:     motionEaseOutQuart(),
 	}
 }
 

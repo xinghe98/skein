@@ -2729,3 +2729,99 @@ unbind = true
 		})
 	}
 }
+
+func TestApprovalPeekActionConstantsAndNonConflictingPresetBindings(t *testing.T) {
+	t0 := time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC)
+	allApprovalActions := []string{
+		vim.ActionApprovalOnce,
+		vim.ActionApprovalSession,
+		vim.ActionApprovalDeny,
+		vim.ActionApprovalFocus,
+		vim.ActionJumpNextNeedsYou,
+		vim.ActionApprovalPeekToggle,
+		vim.ActionApprovalPeekNext,
+		vim.ActionApprovalPeekPrev,
+		vim.ActionApprovalPeekDefer,
+		vim.ActionApprovalPeekJumpSession,
+	}
+
+	dispatchSeq := func(t *testing.T, eng *vim.Engine, chords ...vim.KeyChord) (string, bool) {
+		t.Helper()
+		var act string
+		var ok bool
+		for i, ch := range chords {
+			act, ok = eng.Dispatch(t0.Add(time.Duration(i)*25*time.Millisecond), ch)
+			if i < len(chords)-1 && (!ok || act != "") {
+				t.Fatalf("prefix step %d (%q) in %v = (%q, %v), want buffered", i, ch, chords, act, ok)
+			}
+		}
+		return act, ok
+	}
+
+	for _, preset := range []vim.Preset{vim.PresetQwertyHJKL, vim.PresetColemakNEUI} {
+		t.Run(string(preset), func(t *testing.T) {
+			reg := vim.NewActionRegistry()
+			for _, id := range allApprovalActions {
+				reg.Register(id, id, func(map[string]string) error { return nil })
+			}
+			eng := vim.NewEngine(reg)
+			eng.SetPreset(preset)
+			eng.SetMode(vim.ModeNormal)
+			eng.SetContext(vim.CtxChat)
+
+			if diags := eng.ValidateRemapCycles(); len(diags) != 0 {
+				t.Fatalf("preset %s has remap cycle diagnostics: %+v", preset, diags)
+			}
+
+			// Global <Leader>a* bindings (existing + new peek controls) and ]a stay intact.
+			globalChecks := []struct {
+				chords []vim.KeyChord
+				want   string
+			}{
+				{[]vim.KeyChord{"]", "a"}, vim.ActionJumpNextNeedsYou},
+				{[]vim.KeyChord{"<Space>", "a", "y"}, vim.ActionApprovalOnce},
+				{[]vim.KeyChord{"<Space>", "a", "a"}, vim.ActionApprovalSession},
+				{[]vim.KeyChord{"<Space>", "a", "d"}, vim.ActionApprovalDeny},
+				{[]vim.KeyChord{"<Space>", "a", "p"}, vim.ActionApprovalFocus},
+				{[]vim.KeyChord{"<Space>", "a", "k"}, vim.ActionApprovalPeekToggle},
+				{[]vim.KeyChord{"<Space>", "a", "n"}, vim.ActionApprovalPeekNext},
+				{[]vim.KeyChord{"<Space>", "a", "N"}, vim.ActionApprovalPeekPrev},
+				{[]vim.KeyChord{"<Space>", "a", "z"}, vim.ActionApprovalPeekDefer},
+				{[]vim.KeyChord{"<Space>", "a", "j"}, vim.ActionApprovalPeekJumpSession},
+			}
+			for _, tc := range globalChecks {
+				if act, ok := dispatchSeq(t, eng, tc.chords...); !ok || act != tc.want {
+					t.Fatalf("preset=%s global %v = (%q, %v), want %q", preset, tc.chords, act, ok, tc.want)
+				}
+			}
+
+			// Context-scoped CtxApproval quick controls (including existing y/a/d and new peek keys).
+			eng.SetContext(vim.CtxApproval)
+			ctxChecks := []struct {
+				key  vim.KeyChord
+				want string
+			}{
+				{"y", vim.ActionApprovalOnce},
+				{"a", vim.ActionApprovalSession},
+				{"d", vim.ActionApprovalDeny},
+				{"<Tab>", vim.ActionApprovalPeekNext},
+				{"<S-Tab>", vim.ActionApprovalPeekPrev},
+				{"x", vim.ActionApprovalPeekDefer},
+				{"<Enter>", vim.ActionApprovalPeekJumpSession},
+			}
+			for _, tc := range ctxChecks {
+				if act, ok := eng.Dispatch(t0, tc.key); !ok || act != tc.want {
+					t.Fatalf("preset=%s CtxApproval %q = (%q, %v), want %q", preset, tc.key, act, ok, tc.want)
+				}
+			}
+
+			// Quick keys <Tab>/<S-Tab>/x must NOT leak into CtxGlobal/CtxTimeline.
+			eng.SetContext(vim.CtxGlobal)
+			for _, key := range []vim.KeyChord{"<Tab>", "<S-Tab>", "x"} {
+				if eng.HasActiveBinding(key) {
+					t.Fatalf("preset=%s CtxApproval key %q leaked into CtxGlobal", preset, key)
+				}
+			}
+		})
+	}
+}

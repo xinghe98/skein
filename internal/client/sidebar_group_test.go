@@ -672,3 +672,203 @@ func TestBuildSidebarTreeRowsExactConnectorTopology(t *testing.T) {
 		t.Fatalf("expected separated child to remain detached Depth=0, got %+v", separated[2])
 	}
 }
+
+func TestEffectiveWaitingWorkingSinceAndElapsedDurationBucket(t *testing.T) {
+	base := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+	// 1. EffectiveSessionWaitingSince priority: earliest approval -> earliest waiting subagent -> UpdatedAt -> CreatedAt -> zero.
+	sess := protocol.Session{
+		ID:        "s-1",
+		CreatedAt: base.Add(-30 * time.Minute),
+		UpdatedAt: base.Add(-10 * time.Minute),
+	}
+	approvals := []protocol.ApprovalRequest{
+		{ApprovalID: "a-zero"},
+		{ApprovalID: "a-later", CreatedAt: base.Add(-2 * time.Minute)},
+		{ApprovalID: "a-early", CreatedAt: base.Add(-5 * time.Minute)},
+	}
+	subs := []ActiveSubagentItem{
+		{ID: "run", WaitingApproval: false, StartedAtMs: base.Add(-20 * time.Minute).UnixMilli(), UpdatedAtMs: base.Add(-15 * time.Minute).UnixMilli()},
+		{ID: "wait-late", WaitingApproval: true, UpdatedAtMs: base.Add(-3 * time.Minute).UnixMilli()},
+		{ID: "wait-early", WaitingApproval: true, StartedAtMs: base.Add(-7 * time.Minute).UnixMilli()},
+	}
+	if got := EffectiveSessionWaitingSince(sess, approvals, subs); !got.Equal(base.Add(-5 * time.Minute)) {
+		t.Fatalf("WaitingSince(approvals) = %v, want %v", got, base.Add(-5*time.Minute))
+	}
+	if got := EffectiveSessionWaitingSince(sess, nil, subs); !got.Equal(base.Add(-7 * time.Minute)) {
+		t.Fatalf("WaitingSince(waiting subagent StartedAtMs fallback) = %v, want %v", got, base.Add(-7*time.Minute))
+	}
+	if got := EffectiveSessionWaitingSince(sess, nil, subs[:1]); !got.Equal(base.Add(-10 * time.Minute)) {
+		t.Fatalf("WaitingSince(UpdatedAt fallback) = %v, want %v", got, base.Add(-10*time.Minute))
+	}
+	sessCreatedOnly := protocol.Session{ID: "s-c", CreatedAt: base.Add(-30 * time.Minute)}
+	if got := EffectiveSessionWaitingSince(sessCreatedOnly, nil, nil); !got.Equal(base.Add(-30 * time.Minute)) {
+		t.Fatalf("WaitingSince(CreatedAt fallback) = %v, want %v", got, base.Add(-30*time.Minute))
+	}
+	if got := EffectiveSessionWaitingSince(protocol.Session{ID: "s-z"}, nil, nil); !got.IsZero() {
+		t.Fatalf("WaitingSince(zero) = %v, want zero", got)
+	}
+
+	// 2. EffectiveSessionWorkingSince priority: active turn StartedAt -> earliest active tool -> running subagent StartedAtMs -> UpdatedAt -> CreatedAt.
+	tlTurn := &SessionTimeline{
+		SessionID: "s-1",
+		Turns: map[string]TurnSummary{
+			"t-done":   {TurnID: "t-done", StartedAt: base.Add(-40 * time.Minute), Completed: true},
+			"t-active": {TurnID: "t-active", StartedAt: base.Add(-4 * time.Minute), Completed: false},
+		},
+		ToolCalls: []ToolCallState{
+			{ToolCallID: "tc-run", Status: "running", Timestamp: base.Add(-2 * time.Minute)},
+		},
+	}
+	runningSess := protocol.Session{ID: "s-1", Status: protocol.SessionRunning, UpdatedAt: base.Add(-1 * time.Minute), CreatedAt: base.Add(-50 * time.Minute)}
+	if got := EffectiveSessionWorkingSince(runningSess, tlTurn, subs); !got.Equal(base.Add(-4 * time.Minute)) {
+		t.Fatalf("WorkingSince(active turn) = %v, want %v", got, base.Add(-4*time.Minute))
+	}
+
+	tlToolsOnly := &SessionTimeline{
+		SessionID: "s-1",
+		Turns: map[string]TurnSummary{
+			"t-done": {TurnID: "t-done", StartedAt: base.Add(-40 * time.Minute), Completed: true},
+		},
+		ToolCalls: []ToolCallState{
+			{ToolCallID: "tc-done", Status: "done", Timestamp: base.Add(-12 * time.Minute)},
+			{ToolCallID: "tc-run-2", Status: "running", Timestamp: base.Add(-3 * time.Minute)},
+			{ToolCallID: "tc-run-1", Status: "in_progress", Timestamp: base.Add(-6 * time.Minute)},
+		},
+	}
+	if got := EffectiveSessionWorkingSince(runningSess, tlToolsOnly, subs); !got.Equal(base.Add(-6 * time.Minute)) {
+		t.Fatalf("WorkingSince(earliest active tool) = %v, want %v", got, base.Add(-6*time.Minute))
+	}
+
+	idleParent := protocol.Session{ID: "s-p", Status: protocol.SessionIdle, UpdatedAt: base.Add(-1 * time.Minute)}
+	if got := EffectiveSessionWorkingSince(idleParent, &SessionTimeline{SessionID: "s-p"}, subs); !got.Equal(base.Add(-20 * time.Minute)) {
+		t.Fatalf("WorkingSince(running child subagent) = %v, want %v", got, base.Add(-20*time.Minute))
+	}
+	if got := EffectiveSessionWorkingSince(idleParent, nil, nil); !got.Equal(base.Add(-1 * time.Minute)) {
+		t.Fatalf("WorkingSince(UpdatedAt fallback) = %v, want %v", got, base.Add(-1*time.Minute))
+	}
+	if got := EffectiveSessionWorkingSince(sessCreatedOnly, nil, nil); !got.Equal(base.Add(-30 * time.Minute)) {
+		t.Fatalf("WorkingSince(CreatedAt fallback) = %v, want %v", got, base.Add(-30*time.Minute))
+	}
+
+	// 3. ComputeElapsedDurationBucket clamps negative durations to RelativeAgeJustNow.
+	if b := ComputeElapsedDurationBucket(time.Time{}, base); b.Unit != RelativeAgeNone || b.Count != 0 {
+		t.Fatalf("elapsed(zero) = %+v, want none/0", b)
+	}
+	if b := ComputeElapsedDurationBucket(base.Add(5*time.Second), base); b.Unit != RelativeAgeJustNow || b.Count != 0 {
+		t.Fatalf("elapsed(negative clock skew) = %+v, want now/0", b)
+	}
+	if b := ComputeElapsedDurationBucket(base.Add(-12*time.Second), base); b.Unit != RelativeAgeSeconds || b.Count != 12 {
+		t.Fatalf("elapsed(12s) = %+v, want s/12", b)
+	}
+	if b := ComputeElapsedDurationBucket(base.Add(-4*time.Minute), base); b.Unit != RelativeAgeMinutes || b.Count != 4 {
+		t.Fatalf("elapsed(4m) = %+v, want m/4", b)
+	}
+	if b := ComputeElapsedDurationBucket(base.Add(-2*time.Hour), base); b.Unit != RelativeAgeHours || b.Count != 2 {
+		t.Fatalf("elapsed(2h) = %+v, want h/2", b)
+	}
+	if b := ComputeElapsedDurationBucket(base.Add(-24*time.Hour), base); b.Unit != RelativeAgeDays || b.Count != 1 {
+		t.Fatalf("elapsed(1d) = %+v, want d/1", b)
+	}
+}
+
+func TestGroupSessionsBucketAwareAscendingNeedsYouWorkingAndDescendingSettledProjects(t *testing.T) {
+	t0 := time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)
+	snap := StateSnapshot{
+		Hosts:    []HostState{{Host: protocol.HostInfo{ID: "host-local", Name: "local", Mode: protocol.TransportLocal}}},
+		Projects: []protocol.Project{{ID: "proj-a", HostID: "host-local", Name: "skein"}},
+		Sessions: map[string]protocol.Session{
+			// NeedsYou: wait-long (approval at t-15m), wait-tie-a & wait-tie-b (t-5m), wait-zero (zero timestamps -> last).
+			"s-wait-short": {
+				ID: "s-wait-short", ProjectID: "proj-a", HostID: "host-local",
+				Status: protocol.SessionWaitingApproval, UnreadApprovals: 1,
+				UpdatedAt: t0.Add(-1 * time.Minute),
+			},
+			"s-wait-long": {
+				ID: "s-wait-long", ProjectID: "proj-a", HostID: "host-local",
+				Status: protocol.SessionWaitingApproval, UnreadApprovals: 1,
+				UpdatedAt: t0.Add(-1 * time.Minute), // UpdatedAt is recent, but approval CreatedAt is t-15m!
+			},
+			"s-wait-tie-b": {
+				ID: "s-wait-tie-b", ProjectID: "proj-a", HostID: "host-local",
+				Status: protocol.SessionWaitingApproval, UnreadApprovals: 1,
+				UpdatedAt: t0.Add(-5 * time.Minute),
+			},
+			"s-wait-tie-a": {
+				ID: "s-wait-tie-a", ProjectID: "proj-a", HostID: "host-local",
+				Status: protocol.SessionWaitingApproval, UnreadApprovals: 1,
+				UpdatedAt: t0.Add(-5 * time.Minute),
+			},
+			"s-wait-zero": {
+				ID: "s-wait-zero", ProjectID: "proj-a", HostID: "host-local",
+				Status: protocol.SessionWaitingApproval, UnreadApprovals: 1,
+			},
+			// Working: work-long (active turn started at t-12m), work-short (t-2m), work-zero (zero timestamps -> last).
+			"s-work-short": {
+				ID: "s-work-short", ProjectID: "proj-a", HostID: "host-local",
+				Status: protocol.SessionRunning, UpdatedAt: t0.Add(-2 * time.Minute),
+			},
+			"s-work-long": {
+				ID: "s-work-long", ProjectID: "proj-a", HostID: "host-local",
+				Status: protocol.SessionRunning, UpdatedAt: t0.Add(-30 * time.Second),
+			},
+			"s-work-zero": {
+				ID: "s-work-zero", ProjectID: "proj-a", HostID: "host-local",
+				Status: protocol.SessionRunning,
+			},
+			// Settled: stays descending by UpdatedAt (settled-new before settled-old).
+			"s-settled-old": {
+				ID: "s-settled-old", ProjectID: "proj-a", HostID: "host-local",
+				Status: protocol.SessionIdle, UpdatedAt: t0.Add(-20 * time.Minute),
+			},
+			"s-settled-new": {
+				ID: "s-settled-new", ProjectID: "proj-a", HostID: "host-local",
+				Status: protocol.SessionIdle, UpdatedAt: t0.Add(-3 * time.Minute),
+			},
+		},
+		Approvals: map[string][]protocol.ApprovalRequest{
+			"s-wait-long":  {{ApprovalID: "ap-long", SessionID: "s-wait-long", CreatedAt: t0.Add(-15 * time.Minute)}},
+			"s-wait-short": {{ApprovalID: "ap-short", SessionID: "s-wait-short", CreatedAt: t0.Add(-1 * time.Minute)}},
+		},
+		Timelines: map[string]*SessionTimeline{
+			"s-work-long": {
+				SessionID: "s-work-long",
+				Turns: map[string]TurnSummary{
+					"t-1": {TurnID: "t-1", StartedAt: t0.Add(-12 * time.Minute), Completed: false},
+				},
+			},
+		},
+	}
+
+	wantNeeds := "s-wait-long,s-wait-tie-a,s-wait-tie-b,s-wait-short,s-wait-zero"
+	wantWork := "s-work-long,s-work-short,s-work-zero"
+	wantSettled := "s-settled-new,s-settled-old"
+
+	// Status mode: needs_you ascending, working ascending, settled descending.
+	statusGroups := GroupSessions(snap, SidebarGroupStatus, SidebarSortUpdated, "")
+	if len(statusGroups) != 3 {
+		t.Fatalf("expected 3 status groups, got %+v", statusGroups)
+	}
+	if got := strings.Join(statusGroups[0].SessionIDs, ","); got != wantNeeds {
+		t.Fatalf("status needs_you = %s, want %s", got, wantNeeds)
+	}
+	if got := strings.Join(statusGroups[1].SessionIDs, ","); got != wantWork {
+		t.Fatalf("status working = %s, want %s", got, wantWork)
+	}
+	if got := strings.Join(statusGroups[2].SessionIDs, ","); got != wantSettled {
+		t.Fatalf("status settled = %s, want %s", got, wantSettled)
+	}
+
+	// Attention mode: same intra-bucket ordering concatenated.
+	attnGroups := GroupSessions(snap, SidebarGroupAttention, SidebarSortUpdated, "")
+	wantAttn := wantNeeds + "," + wantWork + "," + wantSettled
+	if len(attnGroups) != 1 || strings.Join(attnGroups[0].SessionIDs, ",") != wantAttn {
+		t.Fatalf("attention IDs = %v, want %s", attnGroups, wantAttn)
+	}
+
+	// Projects mode stays descending by UpdatedAt (s-work-long at -30s comes before s-work-short at -2m and s-settled-old at -20m).
+	projGroups := GroupSessions(snap, SidebarGroupProjects, SidebarSortUpdated, "")
+	if len(projGroups) != 1 || projGroups[0].SessionIDs[0] != "s-work-long" {
+		t.Fatalf("expected Projects mode to keep UpdatedAt desc with s-work-long first, got %+v", projGroups)
+	}
+}

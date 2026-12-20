@@ -1729,6 +1729,7 @@ func (app *App) renderModelPickerCatalog() {
 												style.Opacity(0),
 												style.GroupHover(style.Opacity(1)),
 												style.GroupFocusWithin(style.Opacity(1)),
+												transitionHoverRevealAsymmetric().attr(),
 											)
 										}
 									})

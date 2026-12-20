@@ -1928,16 +1928,14 @@ func (app *App) renderColleagueLedgerDrawer(
 											if copied {
 												return s.Of(
 													s.Background(curSpec.Tokens.StatusDone.Alpha(0.14)),
-													s.BorderWidth(1),
-													s.BorderColor(curSpec.Tokens.StatusDone.Alpha(0.35)),
+													s.BorderWidth(0),
 												)
 											}
 											return s.Of(
-												s.Background(curSpec.Tokens.CardBg),
-												s.BorderWidth(1),
-												s.BorderColor(curSpec.Tokens.HairlineBorder),
-												s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderWidth(1), s.BorderColor(curSpec.Tokens.HairlineBorder)),
-												s.Pressed(s.Background(curSpec.Tokens.MenuSelectedBg), s.BorderWidth(1), s.BorderColor(curSpec.Tokens.HairlineBorder)),
+												s.Background(curSpec.Tokens.SecondaryBtnBg),
+												s.BorderWidth(0),
+												s.Hover(s.Background(curSpec.Tokens.SecondaryBtnHover)),
+												s.Pressed(s.Background(curSpec.Tokens.SecondaryBtnActive)),
 											)
 										}),
 									)
@@ -1988,11 +1986,10 @@ func (app *App) renderColleagueLedgerDrawer(
 													app.themeRev.Get()
 													curSpec := app.currentTheme()
 													return s.Of(
-														s.Background(curSpec.UI.Accent.Alpha(0.14)),
-														s.BorderWidth(1),
-														s.BorderColor(curSpec.UI.Accent.Alpha(0.35)),
-														s.Hover(s.Background(curSpec.UI.Accent.Alpha(0.22)), s.BorderWidth(1), s.BorderColor(curSpec.UI.Accent.Alpha(0.48))),
-														s.Pressed(s.Background(curSpec.UI.Accent.Alpha(0.28)), s.BorderWidth(1), s.BorderColor(curSpec.UI.Accent.Alpha(0.55))),
+														s.Background(curSpec.Tokens.SecondaryBtnBg),
+														s.BorderWidth(0),
+														s.Hover(s.Background(curSpec.Tokens.SecondaryBtnHover)),
+														s.Pressed(s.Background(curSpec.Tokens.SecondaryBtnActive)),
 													)
 												}),
 											)
@@ -2005,7 +2002,7 @@ func (app *App) renderColleagueLedgerDrawer(
 												s.FontSize(chatBadgeFontSize),
 												s.FontWeight(s.Medium),
 												s.SingleLine(true),
-												s.TextColor(s.Palette.Accent),
+												s.TextColor(s.Palette.Text),
 											)
 										})
 									}
@@ -2230,16 +2227,15 @@ func (app *App) renderColleagueTelemetryStrip(
 						ui.Text(roleStr).
 							Tooltip(m.CollabTelemetryRoleLabel(roleStr)).
 							Style(
-								s.Font("monospace"),
+								s.Font(platformChatFont()),
 								s.FontSize(chatBadgeFontSize),
 								s.SingleLine(true),
 								s.NoShrink(true),
 								s.Padding(1, SpaceTight),
 								s.Radius(RadiusSM),
 								s.TextColor(s.Palette.TextMuted),
-								s.Background(spec.Tokens.TrayBg),
-								s.BorderWidth(1),
-								s.BorderColor(spec.Tokens.HairlineBorder),
+								s.Background(spec.Tokens.CardBg),
+								s.BorderWidth(0),
 							)
 					}
 				})
@@ -2256,7 +2252,7 @@ func (app *App) renderColleagueTelemetryStrip(
 					Key(fmt.Sprintf("collab-telemetry-cost-%d-%s", msgID, sa.ID)).
 					Tooltip(costTip).
 					Style(
-						s.Font("monospace"),
+						s.Font(platformChatFont()),
 						s.FontSize(chatBadgeFontSize),
 						s.FontWeight(s.Medium),
 						s.FontFeatures("tnum"),
@@ -2284,7 +2280,7 @@ func (app *App) renderColleagueTelemetryStrip(
 					ui.Text(speedText).
 						Key(fmt.Sprintf("collab-telemetry-speed-%d-%s", msgID, sa.ID)).
 						Style(
-							s.Font("monospace"),
+							s.Font(platformChatFont()),
 							s.FontSize(chatBadgeFontSize),
 							s.FontFeatures("tnum"),
 							s.SingleLine(true),
@@ -2301,7 +2297,7 @@ func (app *App) renderColleagueTelemetryStrip(
 					ui.Text(totalTokText).
 						Key(fmt.Sprintf("collab-telemetry-tokens-%d-%s", msgID, sa.ID)).
 						Style(
-							s.Font("monospace"),
+							s.Font(platformChatFont()),
 							s.FontSize(chatBadgeFontSize),
 							s.FontFeatures("tnum"),
 							s.SingleLine(true),
@@ -2328,7 +2324,7 @@ func (app *App) renderColleagueTelemetryStrip(
 					if durText != "" {
 						ui.Text(durText).
 							Style(
-								s.Font("monospace"),
+								s.Font(platformChatFont()),
 								s.FontSize(chatBadgeFontSize),
 								s.FontFeatures("tnum"),
 								s.SingleLine(true),
@@ -2506,8 +2502,7 @@ func (app *App) renderColleagueAssignmentBody(
 							s.Gap(SpaceHair),
 							s.Radius(RadiusSM),
 							s.Background(spec.Tokens.CardBg),
-							s.BorderWidth(1),
-							s.BorderColor(spec.Tokens.HairlineBorder),
+							s.BorderWidth(0),
 						).
 						Children(func() {
 							if st.Name != "" || st.Agent != "" {
@@ -2604,11 +2599,10 @@ func (app *App) renderColleagueAssignmentBody(
 					app.themeRev.Get()
 					curSpec := app.currentTheme()
 					return s.Of(
-						s.Background(curSpec.Tokens.CardBg),
-						s.BorderWidth(1),
-						s.BorderColor(curSpec.Tokens.HairlineBorder),
-						s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderWidth(1), s.BorderColor(curSpec.Tokens.HairlineBorder)),
-						s.Pressed(s.Background(curSpec.Tokens.MenuSelectedBg), s.BorderWidth(1), s.BorderColor(curSpec.Tokens.HairlineBorder)),
+						s.Background(curSpec.Tokens.SecondaryBtnBg),
+						s.BorderWidth(0),
+						s.Hover(s.Background(curSpec.Tokens.SecondaryBtnHover)),
+						s.Pressed(s.Background(curSpec.Tokens.SecondaryBtnActive)),
 					)
 				}),
 			)
@@ -2638,8 +2632,7 @@ func (app *App) renderColleagueAssignmentBody(
 					s.Gap(SpaceTight),
 					s.Radius(RadiusSM),
 					s.Background(spec.Tokens.CardBg),
-					s.BorderWidth(1),
-					s.BorderColor(spec.Tokens.HairlineBorder),
+					s.BorderWidth(0),
 				).
 				Children(func() {
 					for ri, rs := range ruleSecs {
@@ -2677,8 +2670,7 @@ func (app *App) renderColleagueAssignmentBody(
 						s.Padding(1, SpaceTight),
 						s.Radius(RadiusSM),
 						s.Background(spec.Tokens.CardBg),
-						s.BorderWidth(1),
-						s.BorderColor(spec.Tokens.HairlineBorder),
+						s.BorderWidth(0),
 					).
 					Children(func() {
 						ui.Box().AccessHidden(true).
@@ -2786,8 +2778,7 @@ func (app *App) renderColleagueReplyBody(
 				s.Padding(SpaceTight, Space2),
 				s.Radius(RadiusSM),
 				s.Background(spec.Tokens.StatusFailed.Alpha(0.08)),
-				s.BorderWidth(1),
-				s.BorderColor(spec.Tokens.StatusFailed.Alpha(0.35)),
+				s.BorderWidth(0),
 			).
 			Children(func() {
 				app.renderCollabProse(spec, errBody, false)
@@ -2887,10 +2878,9 @@ func (app *App) renderCollabRawFooter(
 			})
 
 			ui.Show(rawOpenFn, func() {
-				cardSurface := s.Of(
+				tonalWell := s.Of(
 					s.Background(spec.Tokens.CardBg),
-					s.BorderWidth(1),
-					s.BorderColor(spec.Tokens.HairlineBorder),
+					s.BorderWidth(0),
 				)
 				ui.Column().Key(fmt.Sprintf("collab-raw-body-%d-%s", msgID, item.ID)).
 					Style(
@@ -2945,16 +2935,14 @@ func (app *App) renderCollabRawFooter(
 										if copied {
 											return s.Of(
 												s.Background(curSpec.Tokens.StatusDone.Alpha(0.14)),
-												s.BorderWidth(1),
-												s.BorderColor(curSpec.Tokens.StatusDone.Alpha(0.35)),
+												s.BorderWidth(0),
 											)
 										}
 										return s.Of(
-											s.Background(curSpec.Tokens.CardBg),
-											s.BorderWidth(1),
-											s.BorderColor(curSpec.Tokens.HairlineBorder),
-											s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderWidth(1), s.BorderColor(curSpec.Tokens.HairlineBorder)),
-											s.Pressed(s.Background(curSpec.Tokens.MenuSelectedBg), s.BorderWidth(1), s.BorderColor(curSpec.Tokens.HairlineBorder)),
+											s.Background(curSpec.Tokens.SecondaryBtnBg),
+											s.BorderWidth(0),
+											s.Hover(s.Background(curSpec.Tokens.SecondaryBtnHover)),
+											s.Pressed(s.Background(curSpec.Tokens.SecondaryBtnActive)),
 										)
 									}),
 								)
@@ -2994,7 +2982,7 @@ func (app *App) renderCollabRawFooter(
 										s.MaxHeight(140),
 										s.Padding(Space1, SpaceTight),
 										s.Radius(RadiusSM),
-										cardSurface,
+										tonalWell,
 									).
 									Children(func() {
 										ui.Text(inputText).
@@ -3021,7 +3009,7 @@ func (app *App) renderCollabRawFooter(
 										s.MaxHeight(140),
 										s.Padding(Space1, SpaceTight),
 										s.Radius(RadiusSM),
-										cardSurface,
+										tonalWell,
 									).
 									Children(func() {
 										ui.Text(preview).
@@ -3156,10 +3144,10 @@ func (app *App) renderUnlinkedFollowUpDrawer(msg *timelineMessage, foldKey strin
 							s.Padding(SpaceHair, SpaceTight),
 							s.Radius(RadiusSM),
 							s.Cursor(s.CursorPointer),
-							s.Background(spec.Tokens.CardBg),
-							s.BorderWidth(1),
-							s.BorderColor(spec.Tokens.HairlineBorder),
-							s.Hover(s.Background(s.Palette.SurfaceHover)),
+							s.Background(spec.Tokens.SecondaryBtnBg),
+							s.BorderWidth(0),
+							s.Hover(s.Background(spec.Tokens.SecondaryBtnHover)),
+							s.Pressed(s.Background(spec.Tokens.SecondaryBtnActive)),
 						)
 					copyBtn.OnClick(func() {
 						txt := m.CollabLeadName() + " " + verb + ":\n" + bodyText
@@ -3178,7 +3166,7 @@ func (app *App) renderUnlinkedFollowUpDrawer(msg *timelineMessage, foldKey strin
 					app.renderCollabProse(spec, bodyText, false)
 				}
 				if handoffText != "" {
-					ui.Box().Style(s.Width(s.Fill), s.Padding(Space1, Space2), s.Radius(RadiusSM), s.Background(spec.Tokens.CardBg), s.BorderWidth(1), s.BorderColor(spec.Tokens.HairlineBorder)).Children(func() {
+					ui.Box().Style(s.Width(s.Fill), s.Padding(Space1, Space2), s.Radius(RadiusSM), s.Background(spec.Tokens.CardBg), s.BorderWidth(0)).Children(func() {
 						app.renderCollabProse(spec, handoffText, true)
 					})
 				}

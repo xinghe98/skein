@@ -89,6 +89,7 @@ import io.github.xinghe98.skein.state.SettingsCategory
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
+import io.github.xinghe98.skein.ui.components.ApprovalPeekSheet
 import io.github.xinghe98.skein.ui.components.LocalSkeinWindowHeightDp
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
 import io.github.xinghe98.skein.ui.components.SkeinFloatingNavBar
@@ -171,6 +172,7 @@ fun SkeinAppScaffold(
 
         val hasBackTarget = uiState.securityAlert == null && (
             uiState.activePty != null ||
+                uiState.peekSheetOpen ||
                 uiState.newSessionProjectPickerOpen ||
                 uiState.quickPickerOpen ||
                 uiState.activePairInvite != null ||
@@ -181,6 +183,7 @@ fun SkeinAppScaffold(
         PlatformBackHandler(enabled = hasBackTarget) {
             when {
                 uiState.activePty != null -> actions.onClosePty()
+                uiState.peekSheetOpen -> actions.onCloseApprovalPeek()
                 uiState.newSessionProjectPickerOpen -> actions.onCloseNewSessionProjectPicker()
                 uiState.quickPickerOpen -> actions.onCloseQuickPicker()
                 uiState.activePairInvite != null -> actions.onDismissPairInvite()
@@ -296,6 +299,14 @@ fun SkeinAppScaffold(
             onResize = actions.onResizePty,
             onClear = actions.onClearPtyOutput,
             onClose = actions.onClosePty,
+        )
+    }
+
+    if (uiState.peekSheetOpen && uiState.peekApprovalQueue.isNotEmpty() && uiState.securityAlert == null) {
+        ApprovalPeekSheet(
+            uiState = uiState,
+            actions = actions,
+            onDismiss = actions.onCloseApprovalPeek,
         )
     }
 

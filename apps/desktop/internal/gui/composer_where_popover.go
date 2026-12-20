@@ -968,7 +968,7 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 				Style(
 					s.Height(24),
 					s.Padding(0, SpaceTight),
-					s.Radius(RadiusPill),
+					s.Radius(RadiusSM),
 					s.BorderWidth(1),
 					s.Align(s.Center),
 					s.Dynamic(func() s.Attr {

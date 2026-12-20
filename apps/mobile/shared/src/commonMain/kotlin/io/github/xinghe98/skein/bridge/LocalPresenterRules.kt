@@ -24,7 +24,10 @@ import io.github.xinghe98.skein.protocol.TurnMetricsFallback
 import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.protocol.buildActiveSubagentsByParent
+import io.github.xinghe98.skein.protocol.compareEpochAscNullLast
 import io.github.xinghe98.skein.protocol.effectiveLastTurnHarness
+import io.github.xinghe98.skein.protocol.effectiveSessionWaitingSinceEpochMillis
+import io.github.xinghe98.skein.protocol.effectiveSessionWorkingSinceEpochMillis
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
 import io.github.xinghe98.skein.protocol.rollupParentActiveSubagents
 import kotlin.math.max
@@ -848,24 +851,39 @@ object LocalPresenterRules {
             )
 
         val activeSubsByParent = buildActiveSubagentsByParent(snap)
-        val needsYou = mutableListOf<AttentionEntryDto>()
-        val working = mutableListOf<AttentionEntryDto>()
-        val ready = mutableListOf<AttentionEntryDto>()
-        val settled = mutableListOf<AttentionEntryDto>()
+        data class SortableAttentionRow(
+            val entry: AttentionEntryDto,
+            val pinned: Boolean,
+            val isApproval: Boolean,
+            val sortEpochMs: Long?,
+        )
+
+        val needsYouRows = mutableListOf<SortableAttentionRow>()
+        val workingRows = mutableListOf<SortableAttentionRow>()
+        val otherEntries = mutableListOf<AttentionEntryDto>()
 
         for (sess in sessions) {
             val approvals = snap.approvals[sess.id].orEmpty()
                 .sortedWith(compareBy<ApprovalRequest> { it.createdAt }.thenBy { it.approvalId })
-            val unreadApprovals = max(sess.unreadApprovals, approvals.size)
+            val childSubagents = activeSubsByParent[sess.id].orEmpty()
+            val subRollup = rollupParentActiveSubagents(activeSubsByParent, sess.id)
+            var unreadApprovals = max(sess.unreadApprovals, approvals.size)
+            if (subRollup.waitingApproval) {
+                unreadApprovals += subRollup.approvalCount
+            }
             val tl = snap.timelines[sess.id]
             val hasError = sess.status == ProtocolConstants.SESSION_ERROR || tl?.lastError != null
-            val needsApproval = sess.status == ProtocolConstants.SESSION_WAITING_APPROVAL || unreadApprovals > 0
+            val needsApproval = sess.status == ProtocolConstants.SESSION_WAITING_APPROVAL ||
+                unreadApprovals > 0 ||
+                subRollup.waitingApproval
             if (sess.ephemeral && !needsApproval) continue
-            val subRollup = rollupParentActiveSubagents(activeSubsByParent, sess.id)
+            val pinned = sess.pinned && !sess.archived
+
+            val lastCompletedIso = sess.lastCompletedAt?.trim()?.takeIf {
+                it.isNotEmpty() && !it.startsWith("0001-01-01")
+            }
 
             val wsRoot = resolveWorkspaceRoot(sess, projectMap, worktreeMap)
-            val topApproval = approvals.firstOrNull()
-            val boundary = topApproval?.let { LocalProtocolRules.classifyApprovalBoundary(it, wsRoot) }.orEmpty()
             val (additions, deletions) = resolveSessionDiffCounts(snap, sess)
 
             val baseEntry = AttentionEntryDto(
@@ -883,39 +901,111 @@ object LocalPresenterRules {
                 additions = additions,
                 deletions = deletions,
                 updatedAt = sess.updatedAt,
+                lastCompletedAt = lastCompletedIso,
+                unread = sess.unread,
+                muted = sess.muted,
             )
 
             when {
                 needsApproval -> {
-                    needsYou += baseEntry.copy(
-                        reasonKind = ProtocolConstants.ATTENTION_REASON_APPROVAL,
-                        reasonSummary = topApproval?.let(::summarizeApprovalRequest).orEmpty(),
-                        riskBoundary = boundary,
+                    var riskBoundary = ""
+                    var reasonSummary = ""
+                    val topApproval = approvals.firstOrNull()
+                    if (topApproval != null) {
+                        riskBoundary = LocalProtocolRules.classifyApprovalBoundary(topApproval, wsRoot)
+                        reasonSummary = summarizeApprovalRequest(topApproval)
+                    } else if (subRollup.waitingApproval) {
+                        val waitingChild = childSubagents.firstOrNull { it.waitingApproval }
+                        if (waitingChild != null) {
+                            val childTop = snap.approvals[waitingChild.childSessionId].orEmpty()
+                                .sortedWith(compareBy<ApprovalRequest> { it.createdAt }.thenBy { it.approvalId })
+                                .firstOrNull()
+                            if (childTop != null) {
+                                val childWsRoot = snap.sessions[waitingChild.childSessionId]
+                                    ?.let { resolveWorkspaceRoot(it, projectMap, worktreeMap) }
+                                    ?: wsRoot
+                                riskBoundary = LocalProtocolRules.classifyApprovalBoundary(childTop, childWsRoot)
+                                reasonSummary = summarizeApprovalRequest(childTop)
+                            } else if (waitingChild.title.isNotBlank()) {
+                                reasonSummary = waitingChild.title.trim()
+                            }
+                        }
+                    }
+                    val waitMs = effectiveSessionWaitingSinceEpochMillis(sess, approvals, childSubagents)
+                    needsYouRows += SortableAttentionRow(
+                        entry = baseEntry.copy(
+                            reasonKind = ProtocolConstants.ATTENTION_REASON_APPROVAL,
+                            reasonSummary = reasonSummary,
+                            riskBoundary = riskBoundary,
+                            waitingSince = waitMs?.let(IsoTimeParser::formatEpochMillis),
+                        ),
+                        pinned = pinned,
+                        isApproval = true,
+                        sortEpochMs = waitMs,
                     )
                 }
                 hasError -> {
-                    needsYou += baseEntry.copy(
-                        reasonKind = ProtocolConstants.ATTENTION_REASON_ERROR,
-                        reasonSummary = tl?.lastError?.let {
-                            it.error.message.ifBlank { it.error.errorCode }
-                        }.orEmpty(),
+                    val waitMs = effectiveSessionWaitingSinceEpochMillis(sess, approvals, childSubagents)
+                    needsYouRows += SortableAttentionRow(
+                        entry = baseEntry.copy(
+                            reasonKind = ProtocolConstants.ATTENTION_REASON_ERROR,
+                            reasonSummary = tl?.lastError?.let {
+                                it.error.message.ifBlank { it.error.errorCode }
+                            }.orEmpty(),
+                            waitingSince = waitMs?.let(IsoTimeParser::formatEpochMillis),
+                        ),
+                        pinned = pinned,
+                        isApproval = false,
+                        sortEpochMs = waitMs,
                     )
                 }
                 isSessionEffectivelyRunning(sess, tl) || subRollup.count > 0 -> {
-                    working += baseEntry
+                    val workMs = effectiveSessionWorkingSinceEpochMillis(sess, tl, childSubagents)
+                    workingRows += SortableAttentionRow(
+                        entry = baseEntry.copy(
+                            workingSince = workMs?.let(IsoTimeParser::formatEpochMillis),
+                        ),
+                        pinned = pinned,
+                        isApproval = false,
+                        sortEpochMs = workMs,
+                    )
                 }
                 else -> {
-                    if (ready.size < max(1, readyLimit)) {
-                        ready += baseEntry
-                    } else {
-                        settled += baseEntry
-                    }
+                    otherEntries += baseEntry
                 }
             }
         }
+
+        needsYouRows.sortWith(
+            Comparator { a, b ->
+                if (a.pinned != b.pinned) return@Comparator if (a.pinned) -1 else 1
+                if (a.isApproval != b.isApproval) return@Comparator if (a.isApproval) -1 else 1
+                val cmp = compareEpochAscNullLast(a.sortEpochMs, b.sortEpochMs)
+                if (cmp != 0) cmp else a.entry.sessionId.compareTo(b.entry.sessionId)
+            },
+        )
+        workingRows.sortWith(
+            Comparator { a, b ->
+                if (a.pinned != b.pinned) return@Comparator if (a.pinned) -1 else 1
+                val cmp = compareEpochAscNullLast(a.sortEpochMs, b.sortEpochMs)
+                if (cmp != 0) cmp else a.entry.sessionId.compareTo(b.entry.sessionId)
+            },
+        )
+
+        val effReadyLimit = max(1, readyLimit)
+        val ready = if (otherEntries.size <= effReadyLimit) {
+            otherEntries
+        } else {
+            otherEntries.subList(0, effReadyLimit).toList()
+        }
+        val settled = if (otherEntries.size <= effReadyLimit) {
+            emptyList()
+        } else {
+            otherEntries.subList(effReadyLimit, otherEntries.size).toList()
+        }
         return AttentionBucketsDto(
-            needsYou = needsYou,
-            working = working,
+            needsYou = needsYouRows.map { it.entry },
+            working = workingRows.map { it.entry },
             ready = ready,
             settled = settled,
         )

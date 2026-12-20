@@ -56,6 +56,7 @@ import io.github.xinghe98.skein.protocol.ContextWindowUsage
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.ui.screens.formatCompactTokens
 import io.github.xinghe98.skein.ui.theme.BraidedThinkingIndicator
+import io.github.xinghe98.skein.ui.theme.RadiusComposer
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinSurfaceTokens
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
@@ -86,7 +87,7 @@ fun contextUsageFillColor(
  */
 fun Modifier.drawComposerTopEdgeContextBar(
     usage: ContextWindowUsage?,
-    cornerRadius: Dp = 18.dp,
+    cornerRadius: Dp = RadiusComposer,
     trackColor: Color,
     fillColor: Color,
     animatedRatio: Float,

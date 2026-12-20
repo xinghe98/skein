@@ -897,15 +897,21 @@ func TestDesktopCompletionAutoUnreadAndWindowFocusLifecycle(t *testing.T) {
 		t.Fatalf("background completion must not auto-mark read, got %d set_state(unread=false) calls", got)
 	}
 
-	// Clicking the background thread card clears Unread=false, removes dot, and persists to daemon.
+	// Clicking the background thread card arms the 1s read-dwell clear (preserving Unread immediately < 1s)
+	// and clears Unread=false + persists to daemon once dwell completes.
 	bgCard, okBG := tt.AccessByRole(ui.RoleButton, "Background Thread")
 	if !okBG {
 		t.Fatal("missing Background Thread card")
 	}
 	tt.ClickAt(ui.Point{X: bgCard.Bounds.X + bgCard.Bounds.W/2, Y: bgCard.Bounds.Y + bgCard.Bounds.H/2})
 	tt.Frame()
+	if lbl, hasDot := dotForTitle("Background Thread"); !hasDot || lbl != "Completed (unread)" {
+		t.Fatalf("expected unread dot preserved before 1s dwell elapses, got hasDot=%v lbl=%q", hasDot, lbl)
+	}
+	app.FlushUnreadDwellForTest()
+	tt.Frame()
 	if lbl, hasDot := dotForTitle("Background Thread"); hasDot {
-		t.Fatalf("expected dot removed after selecting background thread, still got %q", lbl)
+		t.Fatalf("expected dot removed after 1s dwell on selected background thread, still got %q", lbl)
 	}
 	waitForStatusDotCondition(t, tt, 3*time.Second, func() bool {
 		return srv.setStateCallCount("sess-bg", false) >= 1
@@ -971,14 +977,19 @@ func TestDesktopCompletionAutoUnreadAndWindowFocusLifecycle(t *testing.T) {
 		t.Fatalf("blurred active thread must not auto-clear unread before refocus: got %d want %d", got, prevClearCount)
 	}
 
-	// Refocus window -> clears auto-unread immediately and persists unread=false!
+	// Refocus window -> arms 1s dwell clear; clears auto-unread and persists unread=false once dwell elapses!
 	app.SetHeadlessWindowBlurredForTest(false)
 	tt.Frame()
+	if th := app.findThread(srv.hostID, "sess-active"); th == nil || !th.Unread {
+		t.Fatalf("expected auto-unread preserved immediately on refocus before 1s dwell")
+	}
+	app.FlushUnreadDwellForTest()
+	tt.Frame()
 	if th := app.findThread(srv.hostID, "sess-active"); th == nil || th.Unread {
-		t.Fatalf("expected refocus to clear auto-unread on active thread")
+		t.Fatalf("expected refocus dwell to clear auto-unread on active thread")
 	}
 	if lbl, hasDot := dotForTitle("Active Thread"); hasDot {
-		t.Fatalf("expected completed-unread dot removed on window refocus, still got %q", lbl)
+		t.Fatalf("expected completed-unread dot removed after window refocus dwell, still got %q", lbl)
 	}
 	waitForStatusDotCondition(t, tt, 3*time.Second, func() bool {
 		return srv.setStateCallCount("sess-active", false) >= prevClearCount+1

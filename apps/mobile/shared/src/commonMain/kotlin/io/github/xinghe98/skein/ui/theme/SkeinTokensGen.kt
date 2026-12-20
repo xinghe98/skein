@@ -157,6 +157,15 @@ object SkeinGeneratedTokens {
     const val MotionSpringStiffnessLead: Float = 920f
     const val MotionSpringStiffnessTrail: Float = 560f
 
+    // Layout geometry constants (single-source from design/tokens.json).
+    val ProseMaxWidth: Dp = 820.dp
+    val ComposerMaxWidth: Dp = 780.dp
+    val MobileComposerPillHeight: Dp = 48.dp
+
+    // Interaction intent delay constants (single-source from design/tokens.json).
+    const val HoverEnterDelayMs: Int = 400
+    const val HoverLeaveDelayMs: Int = 500
+
     val SkeinDark: GeneratedThemePalette = GeneratedThemePalette(
         id = "skein_dark",
         name = "Skein Dark",

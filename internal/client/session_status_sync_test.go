@@ -631,24 +631,26 @@ func TestIsSessionEffectivelyRunningAndLayer1Classifiers(t *testing.T) {
 	for _, g := range statusGroups {
 		byLabel[g.Label] = g.SessionIDs
 	}
-	if strings.Join(byLabel["needs_you"], ",") != "s-wait,s-err" {
-		t.Fatalf("status needs_you = %v, want [s-wait s-err]", byLabel["needs_you"])
+	// needs_you and working sort ascending by EffectiveSessionWaitingSince / EffectiveSessionWorkingSince (longest active first);
+	// settled stays descending by UpdatedAt.
+	if strings.Join(byLabel["needs_you"], ",") != "s-err,s-wait" {
+		t.Fatalf("status needs_you = %v, want [s-err s-wait]", byLabel["needs_you"])
 	}
-	if strings.Join(byLabel["working"], ",") != "s-idle-stream,s-idle-thought" {
-		t.Fatalf("status working = %v, want [s-idle-stream s-idle-thought]", byLabel["working"])
+	if strings.Join(byLabel["working"], ",") != "s-idle-thought,s-idle-stream" {
+		t.Fatalf("status working = %v, want [s-idle-thought s-idle-stream]", byLabel["working"])
 	}
 	if strings.Join(byLabel["settled"], ",") != "s-stopped-stream,s-settled" {
 		t.Fatalf("status settled = %v, want [s-stopped-stream s-settled]", byLabel["settled"])
 	}
 
 	attnGroups := client.GroupSessions(snap, client.SidebarGroupAttention, client.SidebarSortUpdated, "")
-	if len(attnGroups) != 1 || strings.Join(attnGroups[0].SessionIDs, ",") != "s-wait,s-err,s-idle-stream,s-idle-thought,s-stopped-stream,s-settled" {
+	if len(attnGroups) != 1 || strings.Join(attnGroups[0].SessionIDs, ",") != "s-err,s-wait,s-idle-thought,s-idle-stream,s-stopped-stream,s-settled" {
 		t.Fatalf("attention group order = %+v", attnGroups)
 	}
 
 	buckets := client.BuildAttentionBuckets(snap)
 	if len(buckets.NeedsYou) != 2 || len(buckets.Working) != 2 ||
-		buckets.Working[0].SessionID != "s-idle-stream" || buckets.Working[1].SessionID != "s-idle-thought" {
+		buckets.Working[0].SessionID != "s-idle-thought" || buckets.Working[1].SessionID != "s-idle-stream" {
 		t.Fatalf("BuildAttentionBuckets working=%+v needsYou=%+v", buckets.Working, buckets.NeedsYou)
 	}
 	if len(buckets.Ready) != 2 || buckets.Ready[0].SessionID != "s-stopped-stream" || buckets.Ready[1].SessionID != "s-settled" {

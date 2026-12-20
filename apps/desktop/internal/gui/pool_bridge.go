@@ -291,6 +291,12 @@ func (app *App) settleAsyncModelPickerSuccess() {
 }
 
 func (app *App) drainPendingAsyncStateCore() bool {
+	now := app.now()
+	app.CheckUnreadDwellAt(now)
+	if app.HasPendingAutoSummon() {
+		app.tryFireAutoSummon(now, 0, true)
+	}
+
 	app.poolMu.Lock()
 	activeTID := app.pendingActiveThreadID
 	app.pendingActiveThreadID = ""
@@ -1795,6 +1801,9 @@ func (app *App) syncFromPool() {
 		app.viewingEphemeralThread = nil
 		app.ephemeralThreads = make(map[string]*threadItem)
 		app.activeSubagentsByParent = make(map[string][]client.ActiveSubagentItem)
+		app.sessionWaitingSince = make(map[string]time.Time)
+		app.sessionWorkingSince = make(map[string]time.Time)
+		app.setAllPendingApprovals(nil)
 		app.subagentTrayExpanded = false
 		app.activeThreadID = ""
 		app.syncActiveThreadIDSig()
@@ -2511,6 +2520,92 @@ func (app *App) syncFromPool() {
 		sidebarChanged = true
 	}
 
+	// Project authoritative WaitingSince & WorkingSince timestamps from Layer 1
+	// for every session, preserving previously computed WorkingSince on unchanged
+	// delta snapshots where snap.Timelines[id] was omitted.
+	prevWaitingSince := app.sessionWaitingSince
+	prevWorkingSince := app.sessionWorkingSince
+	nextWaitingSince := make(map[string]time.Time, len(snap.Sessions))
+	nextWorkingSince := make(map[string]time.Time, len(snap.Sessions))
+	for _, sess := range snap.Sessions {
+		if sess.Ephemeral {
+			continue
+		}
+		subs := nextActiveSubagents[sess.ID]
+		nextWaitingSince[sess.ID] = client.EffectiveSessionWaitingSince(sess, snap.Approvals[sess.ID], subs)
+		tl := snap.Timelines[sess.ID]
+		if tl == nil && !fullSnapshot && !changedSessions[sess.ID] && prevWorkingSince != nil {
+			if prevTS, ok := prevWorkingSince[sess.ID]; ok && !prevTS.IsZero() {
+				nextWorkingSince[sess.ID] = prevTS
+				continue
+			}
+		}
+		nextWorkingSince[sess.ID] = client.EffectiveSessionWorkingSince(sess, tl, subs)
+	}
+	app.sessionWaitingSince = nextWaitingSince
+	app.sessionWorkingSince = nextWorkingSince
+	_ = prevWaitingSince
+
+	// Project the FULL cross-host approval/question queue from snap.AllApprovals()
+	// (chronological ascending) so Peek overlay never drops items past index 0.
+	prevPendingCount := len(app.allPendingApprovals)
+	prevPendingIDs := make([]string, prevPendingCount)
+	for i, it := range app.allPendingApprovals {
+		prevPendingIDs[i] = it.Request.ApprovalID
+	}
+	rawAllApprovals := snap.AllApprovals()
+	projectedApprovals := make([]pendingApprovalItem, 0, len(rawAllApprovals))
+	projNameByID := make(map[string]string, len(snap.Projects))
+	for _, p := range snap.Projects {
+		projNameByID[p.ID] = p.Name
+	}
+	for _, req := range rawAllApprovals {
+		sess, hasSess := snap.Sessions[req.SessionID]
+		wsRoot := ""
+		sessTitle := ""
+		projID := ""
+		projName := ""
+		hostID := ""
+		createdAt := req.CreatedAt
+		if hasSess {
+			wsRoot = sessionWorkspaceRootFromSnapshot(sess, snap)
+			sessTitle = strings.TrimSpace(sess.Title)
+			projID = sess.ProjectID
+			projName = strings.TrimSpace(projNameByID[sess.ProjectID])
+			hostID = sess.HostID
+			if createdAt.IsZero() {
+				createdAt = nextWaitingSince[sess.ID]
+			}
+		}
+		if projName == "" && projID != "" {
+			projName = projID
+		}
+		projectedApprovals = append(projectedApprovals, pendingApprovalItem{
+			Request:       req,
+			SessionID:     req.SessionID,
+			SessionTitle:  sessTitle,
+			ProjectID:     projID,
+			ProjectName:   projName,
+			HostID:        hostID,
+			WorkspaceRoot: wsRoot,
+			Boundary:      protocol.ClassifyApprovalBoundary(req, wsRoot),
+			CreatedAt:     createdAt,
+		})
+	}
+	approvalsQueueChanged := len(projectedApprovals) != prevPendingCount
+	if !approvalsQueueChanged {
+		for i, it := range projectedApprovals {
+			if it.Request.ApprovalID != prevPendingIDs[i] {
+				approvalsQueueChanged = true
+				break
+			}
+		}
+	}
+	app.setAllPendingApprovals(projectedApprovals)
+	if approvalsQueueChanged {
+		sidebarChanged = true
+	}
+
 	origActiveID := app.activeThreadID
 	app.activeThreadID = prevActiveID
 	app.rebuildFlatThreads()
@@ -2624,9 +2719,9 @@ func (app *App) syncFromPool() {
 	if hostsChanged || peerPolicyChanged || projectsChanged || localConnectChanged {
 		bumpRev(app.settingsRev)
 	}
-	if securityAlertOpened || hostsChanged || projectsChanged || diffChanged || localConnectChanged ||
+	if securityAlertOpened || approvalsQueueChanged || hostsChanged || projectsChanged || diffChanged || localConnectChanged ||
 		(autocompleteOpen && (activeSessionChanged || sidebarChanged)) ||
-		app.hasComposerNonModalPopoverOpen() || app.pickerOpen.Peek() || app.remoteModalOpen.Peek() {
+		app.hasComposerNonModalPopoverOpen() || app.pickerOpen.Peek() || app.remoteModalOpen.Peek() || app.IsPeekOverlayOpen() {
 		bumpRev(app.overlayRev)
 	}
 	if newlyLiveHost && app.isUsagePageVisible() {
@@ -3197,9 +3292,11 @@ func (app *App) emitLifecycleHooksFromSnapshotDelta(
 	initialized := app.hookInitialized
 	app.hookInitialized = true
 
+	now := app.now()
 	nextSeen := make(map[string]bool, len(snap.Sessions))
 	nextRunning := make(map[string]bool, len(snap.Sessions))
 	nextApprovals := make(map[string]string, len(snap.Sessions))
+	nextApprovalIDs := make(map[string]bool, len(app.allPendingApprovals))
 	nextPatches := make(map[string]string, len(snap.Sessions))
 	nextErrors := make(map[string]bool, len(snap.Sessions))
 	nextHostDisc := make(map[string]bool, len(snap.Hosts))
@@ -3238,9 +3335,15 @@ func (app *App) emitLifecycleHooksFromSnapshotDelta(
 				_ = app.vim.EmitHook(vim.HookTurnStarted, meta)
 			} else if prevRunning && sess.Status == protocol.SessionIdle {
 				_ = app.vim.EmitHook(vim.HookTurnCompleted, meta)
-				if !sess.Muted {
+				suppressedDone := client.ShouldSuppressDoneInSight(
+					app.isViewingThread(sess.ID),
+					app.isWindowFocused(),
+					app.doneInSightQuietEnabled(),
+				)
+				if !sess.Muted && !suppressedDone {
 					app.sound.Play(SoundCueDone)
 					app.notifyDesktopTurnCompleted(sess, snap)
+					app.recordBackgroundAttentionPing(sess.ID, sess.Title, sess.Muted, now)
 				}
 				if sess.Unread {
 					if app.isViewingThread(sess.ID) {
@@ -3262,23 +3365,31 @@ func (app *App) emitLifecycleHooksFromSnapshotDelta(
 		if initialized && isErr && !app.hookSessionError[sess.ID] && !sess.Muted {
 			app.sound.Play(SoundCueAttention)
 			app.notifyDesktopSessionError(sess, snap)
+			app.recordBackgroundAttentionPing(sess.ID, sess.Title, sess.Muted, now)
 		}
 
-		var pendingReq *protocol.ApprovalRequest
 		apprID := ""
 		if list := snap.Approvals[sess.ID]; len(list) > 0 {
-			cp := list[0]
-			pendingReq = &cp
-			apprID = cp.ApprovalID
-		}
-		nextApprovals[sess.ID] = apprID
-		if initialized && apprID != "" && app.hookSeenApprovals[sess.ID] != apprID {
-			_ = app.vim.EmitHook(vim.HookApprovalRequested, meta)
-			if !sess.Muted {
-				app.sound.Play(SoundCueNeedsInput)
-				app.notifyDesktopApprovalRequested(sess, pendingReq, snap)
+			apprID = list[0].ApprovalID
+			for _, rawReq := range list {
+				reqCopy := rawReq
+				if reqCopy.ApprovalID == "" {
+					continue
+				}
+				nextApprovalIDs[reqCopy.ApprovalID] = true
+				alreadySeen := app.hookSeenApprovalIDs[reqCopy.ApprovalID] || app.hookSeenApprovals[sess.ID] == reqCopy.ApprovalID
+				if initialized && !alreadySeen {
+					_ = app.vim.EmitHook(vim.HookApprovalRequested, meta)
+					if !sess.Muted {
+						app.sound.Play(SoundCueNeedsInput)
+						app.notifyDesktopApprovalRequested(sess, &reqCopy, snap)
+						app.recordBackgroundAttentionPing(sess.ID, sess.Title, sess.Muted, now)
+						app.maybeScheduleAutoSummonForApproval(reqCopy, sess.Muted, now)
+					}
+				}
 			}
 		}
+		nextApprovals[sess.ID] = apprID
 
 		var patch string
 		hasPatchInSnap := false
@@ -3303,11 +3414,13 @@ func (app *App) emitLifecycleHooksFromSnapshotDelta(
 	app.hookSeenSessions = nextSeen
 	app.hookSessionRunning = nextRunning
 	app.hookSeenApprovals = nextApprovals
+	app.hookSeenApprovalIDs = nextApprovalIDs
 	app.hookDiffPatches = nextPatches
 	app.hookSessionError = nextErrors
 	app.hookHostDisconnected = nextHostDisc
 
 	app.emitPeerLifecycleHooks(snap, initialized)
+	app.evaluateApprovalEscalations(now)
 }
 
 type peerHookCandidate struct {
@@ -3429,6 +3542,11 @@ func (app *App) emitPeerLifecycleHooks(snap client.StateSnapshot, initialized bo
 		_ = app.vim.EmitHook(vim.HookPeerMessageReceived, meta)
 		if pm.Kind == protocol.PeerMsgAlert {
 			app.notifyDesktopPeerAlert(pm, targetSID, snap)
+			if sess, ok := snap.Sessions[targetSID]; ok {
+				app.recordBackgroundAttentionPing(targetSID, sess.Title, sess.Muted, app.now())
+			} else {
+				app.recordBackgroundAttentionPing(targetSID, "", false, app.now())
+			}
 		}
 	}
 

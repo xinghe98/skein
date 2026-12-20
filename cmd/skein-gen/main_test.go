@@ -119,6 +119,21 @@ func TestDesignTokensSingleSourceValidity(t *testing.T) {
 	if len(spec.Motion.EaseOutExpo) != 4 || spec.Motion.EaseOutExpo[0] != 0.16 || spec.Motion.EaseOutExpo[1] != 1 {
 		t.Fatalf("unexpected motion.ease_out_expo: %+v", spec.Motion.EaseOutExpo)
 	}
+	wantLayout := LayoutTokens{
+		ProseMaxWidth:            820,
+		ComposerMaxWidth:         780,
+		MobileComposerPillHeight: 48,
+	}
+	if spec.Layout != wantLayout {
+		t.Fatalf("layout = %+v, want %+v", spec.Layout, wantLayout)
+	}
+	wantInteraction := InteractionTokens{
+		HoverEnterDelayMs: 400,
+		HoverLeaveDelayMs: 500,
+	}
+	if spec.Interaction != wantInteraction {
+		t.Fatalf("interaction = %+v, want %+v", spec.Interaction, wantInteraction)
+	}
 
 	// Verify 6 themes in exact BuiltinThemes() order.
 	wantThemes := []struct {
@@ -173,6 +188,58 @@ func TestDesignTokensSingleSourceValidity(t *testing.T) {
 	}
 	if _, err := loadAndValidateDesignTokens(bouncyPath); err == nil {
 		t.Fatal("expected loadAndValidateDesignTokens to reject non-zero motion.spring_bounce")
+	}
+
+	// Verify layout validation rejects prose_max_width <= composer_max_width, composer_max_width < 480,
+	// and mobile_composer_pill_height out of [44, 64].
+	layoutCases := []struct {
+		name string
+		old  string
+		rep  string
+	}{
+		{"prose_eq_composer", `"prose_max_width": 820`, `"prose_max_width": 780`},
+		{"prose_lt_composer", `"prose_max_width": 820`, `"prose_max_width": 700`},
+		{"composer_too_narrow", `"composer_max_width": 780`, `"composer_max_width": 440`},
+		{"pill_too_short", `"mobile_composer_pill_height": 48`, `"mobile_composer_pill_height": 40`},
+		{"pill_too_tall", `"mobile_composer_pill_height": 48`, `"mobile_composer_pill_height": 72`},
+	}
+	for _, tc := range layoutCases {
+		mutated := bytes.Replace(raw, []byte(tc.old), []byte(tc.rep), 1)
+		if bytes.Equal(mutated, raw) {
+			t.Fatalf("tokens.json fixture no longer contains %s", tc.old)
+		}
+		p := filepath.Join(badDir, "tokens-layout-"+tc.name+".json")
+		if err := os.WriteFile(p, mutated, 0o600); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+		if _, err := loadAndValidateDesignTokens(p); err == nil {
+			t.Fatalf("expected loadAndValidateDesignTokens to reject layout case %q", tc.name)
+		}
+	}
+
+	// Verify interaction validation rejects hover_leave_delay_ms < hover_enter_delay_ms,
+	// hover_enter_delay_ms <= 0, and hover_leave_delay_ms > 1500.
+	interactionCases := []struct {
+		name string
+		old  string
+		rep  string
+	}{
+		{"leave_lt_enter", `"hover_leave_delay_ms": 500`, `"hover_leave_delay_ms": 300`},
+		{"enter_zero", `"hover_enter_delay_ms": 400`, `"hover_enter_delay_ms": 0`},
+		{"leave_too_long", `"hover_leave_delay_ms": 500`, `"hover_leave_delay_ms": 2000`},
+	}
+	for _, tc := range interactionCases {
+		mutated := bytes.Replace(raw, []byte(tc.old), []byte(tc.rep), 1)
+		if bytes.Equal(mutated, raw) {
+			t.Fatalf("tokens.json fixture no longer contains %s", tc.old)
+		}
+		p := filepath.Join(badDir, "tokens-interaction-"+tc.name+".json")
+		if err := os.WriteFile(p, mutated, 0o600); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+		if _, err := loadAndValidateDesignTokens(p); err == nil {
+			t.Fatalf("expected loadAndValidateDesignTokens to reject interaction case %q", tc.name)
+		}
 	}
 }
 
@@ -249,6 +316,45 @@ func TestGeneratedMobileLocalesParityAndSafety(t *testing.T) {
 		"model_switching_status",
 		"platform_camera_ios_hint",
 		"platform_camera_ios_denied",
+		"approval_peek_title",
+		"approval_peek_counter",
+		"approval_peek_next",
+		"approval_peek_prev",
+		"approval_peek_defer",
+		"approval_peek_open_session",
+		"approval_peek_all_handled",
+		"approval_peek_badge_cd",
+		"approval_peek_other_session",
+		"approval_details_show",
+		"approval_details_hide",
+		"elapsed_under_minute",
+		"elapsed_seconds",
+		"elapsed_minutes",
+		"elapsed_hours",
+		"elapsed_days",
+		"approval_decision_allowed_once",
+		"approval_decision_allowed_session",
+		"approval_decision_denied",
+		"tool_access_read",
+		"tool_access_write",
+		"tool_access_execute",
+		"approval_waiting_elapsed",
+		"notify_chatty_title",
+		"notify_chatty_body",
+		"notify_chatty_mute_action",
+		"timeline_jump_latest",
+		"timeline_jump_latest_cd",
+		"composer_pill_reply_placeholder",
+		"composer_pill_ask_placeholder",
+		"composer_pill_running_hint",
+		"settings_notif_auto_summon_peek",
+		"settings_notif_auto_summon_peek_desc",
+		"settings_notif_quiet_when_viewing",
+		"settings_notif_quiet_when_viewing_desc",
+		"settings_notif_waiting_escalation",
+		"settings_notif_waiting_escalation_desc",
+		"settings_notif_chatty_mute_suggestion",
+		"settings_notif_chatty_mute_suggestion_desc",
 	}
 	for _, k := range requiredMobileKeys {
 		if strings.TrimSpace(enMap[k]) == "" || strings.TrimSpace(zhMap[k]) == "" {
@@ -561,7 +667,7 @@ func TestGeneratedArtifactsFormatAndContracts(t *testing.T) {
 			declaredFuncs[d.Name.Name] = true
 		}
 	}
-	for _, wantType := range []string{"GeneratedDesignSpec", "GeneratedTokenMetrics", "GeneratedMotionMetrics", "GeneratedThemePalette"} {
+	for _, wantType := range []string{"GeneratedDesignSpec", "GeneratedTokenMetrics", "GeneratedMotionMetrics", "GeneratedLayoutMetrics", "GeneratedInteractionMetrics", "GeneratedThemePalette"} {
 		if !declaredTypes[wantType] {
 			t.Errorf("tokens_gen.go missing type %s", wantType)
 		}
@@ -597,6 +703,11 @@ func TestGeneratedArtifactsFormatAndContracts(t *testing.T) {
 		"const val MotionMicroMs: Int = 110",
 		"const val MotionEaseOutExpoX1: Float = 0.16f",
 		"const val MotionSpringDampingTaut: Float = 0.98f",
+		"val ProseMaxWidth: Dp = 820.dp",
+		"val ComposerMaxWidth: Dp = 780.dp",
+		"val MobileComposerPillHeight: Dp = 48.dp",
+		"const val HoverEnterDelayMs: Int = 400",
+		"const val HoverLeaveDelayMs: Int = 500",
 	} {
 		if !strings.Contains(ktTokens, needle) {
 			t.Errorf("SkeinTokensGen.kt missing expected token %q", needle)

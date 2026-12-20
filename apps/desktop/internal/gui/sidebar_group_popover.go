@@ -548,7 +548,14 @@ func (app *App) buildStatusGroups(threads []*threadItem, sortOrder client.Sideba
 		if len(items) == 0 {
 			continue
 		}
-		sortThreadsByOrder(items, sortOrder)
+		switch spec.key {
+		case "needs_you":
+			sortThreadsByWaitingSinceAsc(app, items)
+		case "working":
+			sortThreadsByWorkingSinceAsc(app, items)
+		default:
+			sortThreadsByOrder(items, sortOrder)
+		}
 		items = orderThreadsWithChildren(items)
 		groups = append(groups, sidebarThreadGroup{
 			Key:          spec.key,

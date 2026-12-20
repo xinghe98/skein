@@ -774,8 +774,12 @@ func (app *App) renderToastCard(c *ui.Context, entry toastEntry) {
 			})
 
 			// Trailing quiet dismiss icon button: always visible on sticky/danger toasts,
-			// hover-revealed (120ms opacity transition) on auto-dismissing toasts.
+			// hover-revealed with asymmetric hover-intent delay on auto-dismissing toasts.
 			dismissRadius := max(RadiusSM, NestedRadius(RadiusXL, 1+toastEdgeInset))
+			dismissTransition := transitionInteractiveColors().attr()
+			if !isSticky {
+				dismissTransition = transitionHoverRevealAsymmetric().attr()
+			}
 			dismissAttrs := []style.Attr{
 				style.Width(toastAnchorHeight),
 				style.Height(toastAnchorHeight),
@@ -784,7 +788,7 @@ func (app *App) renderToastCard(c *ui.Context, entry toastEntry) {
 				style.Justify(style.Center),
 				style.NoShrink(true),
 				style.Cursor(style.CursorPointer),
-				transitionInteractiveColorsOpacity().attr(),
+				dismissTransition,
 				style.Dynamic(func() style.Attr {
 					app.themeRev.Get()
 					spec := app.currentTheme()

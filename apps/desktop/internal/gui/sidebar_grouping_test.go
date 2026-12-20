@@ -143,7 +143,8 @@ func TestSidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 				t.Fatalf("[%s] default Projects view must not render bottom Working/Settled drawers; texts=%v", tc.locale, texts)
 			}
 
-			// 4. Attention (Inbox) view: 3-line thread cards + Working drawer + hidden Settled drawer.
+			// 4. Attention (Inbox) view: 3-line thread cards with waiting approval at top (NOT swallowed
+			//    into bottom Working drawer), Needs You counter, Peek badge, and hidden Settled drawer.
 			//    Line 1: 2-char project badge (SK/AP/TR) + project name + age or semantic status badge
 			//    Line 2: Thread title
 			//    Line 3: main (plain) or worktree branch + diff stats + colored brand logo (zero legacy diamond runes)
@@ -152,15 +153,23 @@ func TestSidebarThreeLineCardsNoProjectsOverviewAndBilingual(t *testing.T) {
 			}
 			tt.Frame()
 			texts = tt.Texts()
+			wantNeedsYou := "1 needs you"
+			if tc.locale == "zh-CN" {
+				wantNeedsYou = "1 需要你"
+			}
 			for _, want := range []string{
 				"SK", "skein", "MyGo D3D11 120Hz smoke check", wantAge8m, "main", "+64",
 				"TR", "trainer", "Antigravity ACP stdio adapter", wantAge1h, "feat/acp-driver", "+42", "-3",
 				"AP", "api-srv", tc.wantApproval, "SSH keepalive & Ed25519 pinning", "feat/wss", "+138", "-7",
-				tc.wantWorkingHdr,
+				wantNeedsYou,
 			} {
 				if !tt.HasText(want) {
 					t.Fatalf("[%s] Attention sidebar missing %q; texts=%v", tc.locale, want, texts)
 				}
+			}
+			// WaitingApproval must NEVER be swallowed into the bottom Working drawer when no thread is actively running.
+			if tt.HasText(tc.wantWorkingHdr) {
+				t.Fatalf("[%s] WaitingApproval thread must stay in main Attention list and not spawn bottom %q drawer; texts=%v", tc.locale, tc.wantWorkingHdr, texts)
 			}
 			for _, brand := range []string{"Codex", "Antigravity", "OMP"} {
 				if !tt.HasText(brand) {
@@ -368,7 +377,7 @@ func TestSidebarBoundsZeroOverflowAt920x580And1380x860(t *testing.T) {
 					"设置",
 					"主机与配对",
 				}
-				attentionExtraBtn = "运行中"
+				attentionExtraBtn = "下一待办"
 			} else {
 				searchName = "Search threads & files…"
 				projectsBtns = []string{
@@ -383,7 +392,7 @@ func TestSidebarBoundsZeroOverflowAt920x580And1380x860(t *testing.T) {
 					"Settings",
 					"Hosts & Pairing",
 				}
-				attentionExtraBtn = "Working"
+				attentionExtraBtn = "Next Needs You"
 			}
 
 			searchAcc := requireAccess(t, tt, ui.RoleTextField, searchName)

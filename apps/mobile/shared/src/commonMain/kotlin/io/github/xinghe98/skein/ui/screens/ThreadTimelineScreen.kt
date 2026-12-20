@@ -14,6 +14,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -128,6 +129,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -142,6 +145,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -222,6 +226,7 @@ import io.github.xinghe98.skein.ui.components.ComposerAttachSheet
 import io.github.xinghe98.skein.ui.components.ComposerAutocompleteTray
 import io.github.xinghe98.skein.ui.components.ComposerContextDetailStrip
 import io.github.xinghe98.skein.ui.components.ComposerTopMetaRow
+import io.github.xinghe98.skein.ui.components.CrossSessionApprovalPeekChip
 import io.github.xinghe98.skein.ui.components.DiffStatsText
 import io.github.xinghe98.skein.ui.components.LocalSkeinWindowHeightDp
 import io.github.xinghe98.skein.ui.components.MASCOT_TIMELINE_HEIGHT_DP
@@ -3000,6 +3005,7 @@ fun ThreadWorkspaceScreen(
     }
     var attachmentError by remember(composerContextKey) { mutableStateOf<String?>(null) }
     var dismissedAutocompleteText by remember(composerContextKey) { mutableStateOf<String?>(null) }
+    var composerExpanded by remember(composerContextKey) { mutableStateOf(false) }
     val clipboard = rememberPlatformClipboard()
     val currentLocale = LocalSkeinLocale.current
 
@@ -3638,6 +3644,20 @@ fun ThreadWorkspaceScreen(
             }
         }
 
+        // Quiet, dismissible cross-session approval Peek chip when another session needs approval
+        val otherSessionApprovals = uiState.otherSessionPendingApprovals
+        val otherApprovalKey = remember(otherSessionApprovals) {
+            otherSessionApprovals.joinToString(",") { it.approvalId }
+        }
+        var peekChipDismissed by remember(session?.id, otherApprovalKey) { mutableStateOf(false) }
+        if (session != null && otherSessionApprovals.isNotEmpty() && !peekChipDismissed) {
+            CrossSessionApprovalPeekChip(
+                count = otherSessionApprovals.size,
+                onOpenPeek = actions.onOpenApprovalPeek,
+                onDismiss = { peekChipDismissed = true },
+            )
+        }
+
         // Main Workspace Content (Directional Tab AnimatedContent — strictly NO outer HorizontalPager!)
         if (session != null) {
             val sid = session.id
@@ -3672,11 +3692,29 @@ fun ThreadWorkspaceScreen(
 
                         Box(modifier = Modifier.fillMaxSize()) {
                             val timelineHorizontalPad = if (uiState.wideReadingMode) 10.dp else 16.dp
+                            val collapseOnBgTapModifier = if (composerExpanded) {
+                                Modifier.pointerInput(composerExpanded) {
+                                    detectTapGestures(
+                                        onTap = {
+                                            focusManager.clearFocus()
+                                            if (composerValue.text.isBlank() &&
+                                                composerAttachments.isEmpty() &&
+                                                activeSheet == ActiveComposerSheet.NONE
+                                            ) {
+                                                composerExpanded = false
+                                            }
+                                        },
+                                    )
+                                }
+                            } else {
+                                Modifier
+                            }
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .nestedScroll(autoScrollController.nestedScrollConnection),
+                                    .nestedScroll(autoScrollController.nestedScrollConnection)
+                                    .then(collapseOnBgTapModifier),
                                 contentPadding = PaddingValues(
                                     start = timelineHorizontalPad,
                                     end = timelineHorizontalPad,
@@ -3880,7 +3918,7 @@ fun ThreadWorkspaceScreen(
                             ) {
                                 SkeinTonalCircleButton(
                                     icon = Icons.Outlined.ArrowDownward,
-                                    contentDescription = null,
+                                    contentDescription = skeinString(SkeinStr.timeline_jump_latest_cd),
                                     onClick = { autoScrollController.jumpToBottom(coroutineScope) },
                                     size = 36.dp,
                                     iconSize = 17.dp,
@@ -3930,6 +3968,7 @@ fun ThreadWorkspaceScreen(
                                     queuedTurns = timeline?.queuedTurns.orEmpty(),
                                     lastError = timeline?.lastError,
                                     pendingApproval = pendingApproval,
+                                    pendingApprovalCount = pendingApprovals.size,
                                     approvalBoundary = approvalBoundary,
                                     isHostSyncing = isHostSyncing,
                                     syncProgressLabel = uiState.syncProgressLabelArg,
@@ -4131,6 +4170,10 @@ fun ThreadWorkspaceScreen(
                                     modelLabel = session.model,
                                     effort = session.reasoningEffort,
                                     contextUsage = sessionContextUsage,
+                                    composerExpanded = composerExpanded,
+                                    onComposerExpandedChange = { composerExpanded = it },
+                                    hasActiveSheet = activeSheet != ActiveComposerSheet.NONE,
+                                    onTypingActivity = actions.onRecordComposerTyping,
                                     onValueChange = { next ->
                                         val textChanged = next.text != composerValue.text
                                         if (textChanged) {
@@ -4168,6 +4211,7 @@ fun ThreadWorkspaceScreen(
                                             composerValue = TextFieldValue("")
                                             composerAttachments.clear()
                                             attachmentError = null
+                                            composerExpanded = false
                                         }
                                     },
                                     onInterruptAndSend = {
@@ -4186,6 +4230,7 @@ fun ThreadWorkspaceScreen(
                                             composerValue = TextFieldValue("")
                                             composerAttachments.clear()
                                             attachmentError = null
+                                            composerExpanded = false
                                         }
                                     },
                                     onQueueTurn = {
@@ -4204,6 +4249,7 @@ fun ThreadWorkspaceScreen(
                                             composerValue = TextFieldValue("")
                                             composerAttachments.clear()
                                             attachmentError = null
+                                            composerExpanded = false
                                         }
                                     },
                                     onStopTurn = { actions.onCancelTurn(sid) },
@@ -4384,8 +4430,13 @@ fun ThreadWorkspaceScreen(
                         composerValue = TextFieldValue("")
                         composerAttachments.clear()
                         attachmentError = null
+                        composerExpanded = false
                     }
                 },
+                composerExpanded = composerExpanded,
+                onComposerExpandedChange = { composerExpanded = it },
+                hasActiveSheet = activeSheet != ActiveComposerSheet.NONE,
+                onTypingActivity = actions.onRecordComposerTyping,
                 onOpenProjectModal = actions.onOpenProjectModal,
                 onOpenAccessSheet = {
                     focusManager.clearFocus()
@@ -4452,6 +4503,7 @@ fun ThreadWorkspaceScreen(
                     }
                     composerValue = insertAtMentionTokenValue(composerValue)
                     dismissedAutocompleteText = null
+                    composerExpanded = true
                     syncComposerDraft(nextText = composerValue.text)
                 },
                 onInsertSlashCommand = {
@@ -4459,6 +4511,7 @@ fun ThreadWorkspaceScreen(
                         actions.onRefreshSessionCommands(session.id)
                         composerValue = insertSlashCommandTokenValue(composerValue)
                         dismissedAutocompleteText = null
+                        composerExpanded = true
                         syncComposerDraft(nextText = composerValue.text)
                     }
                 },
@@ -7234,6 +7287,10 @@ private fun DraftWorkspaceContent(
     onOpenAccessSheet: () -> Unit,
     onOpenWhereSheet: () -> Unit,
     onOpenModelSheet: () -> Unit,
+    composerExpanded: Boolean = false,
+    onComposerExpandedChange: (Boolean) -> Unit = {},
+    hasActiveSheet: Boolean = false,
+    onTypingActivity: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
@@ -7544,6 +7601,10 @@ private fun DraftWorkspaceContent(
                 modelLabel = draft?.model.orEmpty(),
                 effort = draft?.reasoningEffort.orEmpty(),
                 contextUsage = draftContextUsage,
+                composerExpanded = composerExpanded,
+                onComposerExpandedChange = onComposerExpandedChange,
+                hasActiveSheet = hasActiveSheet,
+                onTypingActivity = onTypingActivity,
                 onValueChange = onValueChange,
                 onRemoveAttachment = onRemoveAttachment,
                 onDismissAttachmentError = onDismissAttachmentError,
@@ -7605,6 +7666,29 @@ internal fun resolveComposerActionPresentation(
         showAutoSteerHint = false,
     )
 }
+
+/**
+ * Pure state predicate for the foldable 48dp concentric pill composer (User Decision A3).
+ *
+ * The composer rests in its collapsed 48dp concentric pill when not explicitly expanded,
+ * unfocused, carrying no draft text or attachments, with no active composer sheet, not
+ * submitting a draft, and showing no attachment error banner.
+ */
+internal fun isComposerCollapsedPill(
+    composerExpanded: Boolean,
+    inputFocused: Boolean,
+    text: String,
+    hasAttachments: Boolean,
+    hasActiveSheet: Boolean,
+    isSubmittingDraft: Boolean = false,
+    hasAttachmentError: Boolean = false,
+): Boolean = !composerExpanded &&
+    !inputFocused &&
+    text.isBlank() &&
+    !hasAttachments &&
+    !hasActiveSheet &&
+    !isSubmittingDraft &&
+    !hasAttachmentError
 
 private enum class ComposerButtonVisual {
     STARTING,
@@ -7692,6 +7776,10 @@ private fun ExplicitFourVerbComposer(
     isCreatingWorktree: Boolean = false,
     movingBranchLabel: String = "",
     mentionLookup: MentionLookup = MentionLookup.Empty,
+    composerExpanded: Boolean = false,
+    onComposerExpandedChange: (Boolean) -> Unit = {},
+    hasActiveSheet: Boolean = false,
+    onTypingActivity: () -> Unit = {},
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -7699,6 +7787,9 @@ private fun ExplicitFourVerbComposer(
     val keyboardController = LocalSoftwareKeyboardController.current
     val reducedMotion = rememberReducedMotion()
     var inputFocused by remember { mutableStateOf(false) }
+    var pendingFocusRequest by remember { mutableStateOf(false) }
+    var hadFocusSinceExpand by remember { mutableStateOf(false) }
+    val inputFocusRequester = remember { FocusRequester() }
     var contextDetailExpanded by remember(isDraftMode) { mutableStateOf(false) }
     // When running:
     // - canSteer == true: default is STEER; toggling switches to QUEUE.
@@ -7722,6 +7813,26 @@ private fun ExplicitFourVerbComposer(
     val contextTrackColor = colors.textMuted.copy(alpha = 0.18f)
 
     val hasPayload = value.text.isNotBlank() || attachments.isNotEmpty()
+    val isCollapsedPill = isComposerCollapsedPill(
+        composerExpanded = composerExpanded,
+        inputFocused = inputFocused,
+        text = value.text,
+        hasAttachments = attachments.isNotEmpty(),
+        hasActiveSheet = hasActiveSheet,
+        isSubmittingDraft = isSubmittingDraft,
+        hasAttachmentError = !attachmentError.isNullOrBlank(),
+    )
+    LaunchedEffect(isCollapsedPill, pendingFocusRequest) {
+        if (isCollapsedPill) {
+            hadFocusSinceExpand = false
+            inputFocused = false
+        } else if (pendingFocusRequest) {
+            pendingFocusRequest = false
+            runCatching { inputFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+
     val canSubmitText = hasPayload && !isSubmittingDraft
     val presentation = resolveComposerActionPresentation(isRunning = isRunning, canSteer = canSteer)
     val canToggleDelivery = isRunning && (canSteer || supportsCancel)
@@ -7752,7 +7863,177 @@ private fun ExplicitFourVerbComposer(
         }
     }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    val containerMotionModifier = Modifier
+        .fillMaxWidth()
+        .animateContentSize(
+            animationSpec = if (reducedMotion) {
+                snap()
+            } else {
+                SkeinMotion.intSizeSpatialSpec(reducedMotion = false)
+            },
+        )
+
+    Column(modifier = containerMotionModifier) {
+        if (isCollapsedPill) {
+            // Collapsed 48dp Concentric Pill State (never auto-focuses keyboard on thread open)
+            val pillHeight = SkeinTokens.MobileComposerPillHeight
+            val pillInnerRadius = SkeinTokens.nestedRadius(pillHeight / 2, Space1)
+            val pillInnerShape = RoundedCornerShape(pillInnerRadius)
+            val pillPlaceholder = when {
+                isRunning -> skeinString(SkeinStr.composer_pill_running_hint)
+                isDraftMode -> skeinString(SkeinStr.composer_pill_ask_placeholder)
+                else -> skeinString(SkeinStr.composer_pill_reply_placeholder)
+            }
+            val expandAndFocus = {
+                pendingFocusRequest = true
+                onComposerExpandedChange(true)
+            }
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .heightIn(min = pillHeight)
+                    .drawComposerTopEdgeContextBar(
+                        usage = contextUsage,
+                        cornerRadius = pillHeight / 2,
+                        trackColor = contextTrackColor,
+                        fillColor = animatedContextFillColor,
+                        animatedRatio = animatedContextRatio,
+                    ),
+                shape = RoundedCornerShape(SkeinTokens.RadiusPill),
+                color = SkeinTheme.composerBg,
+                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = pillHeight),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // Left 40dp concentric "+" button inside a 48dp touch target
+                    val attachInteraction = remember { MutableInteractionSource() }
+                    val attachCd = skeinString(SkeinStr.composer_attach_sheet_title)
+                    Box(
+                        modifier = Modifier
+                            .size(pillHeight)
+                            .clickable(
+                                interactionSource = attachInteraction,
+                                indication = null,
+                                role = Role.Button,
+                                onClick = onOpenAttachSheet,
+                            )
+                            .semantics { contentDescription = attachCd },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .skeinPressScale(attachInteraction, pressedScale = 0.92f)
+                                .clip(pillInnerShape)
+                                .background(tokens.secondaryBtnBg),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Add,
+                                contentDescription = null,
+                                tint = colors.text,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+
+                    // Middle clickable prompt area (expands & focuses cleanly on explicit tap)
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = pillHeight)
+                            .clickable(
+                                role = Role.Button,
+                                onClick = expandAndFocus,
+                            )
+                            .padding(horizontal = Space2),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Space2),
+                    ) {
+                        if (isRunning) {
+                            BraidedThinkingIndicator(
+                                color = tokens.statusWorking,
+                                mutedColor = tokens.statusWorking.copy(alpha = 0.45f),
+                                strokeWidthDp = glyphStrokeWeight(!colors.isDark),
+                                modifier = Modifier.size(width = 16.dp, height = 11.dp),
+                            )
+                        }
+                        Text(
+                            text = pillPlaceholder,
+                            color = if (isRunning) colors.text else colors.textMuted,
+                            style = SkeinChatTypography.composerInput.copy(
+                                fontWeight = if (isRunning) FontWeight.Medium else FontWeight.Normal,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    // Right 40dp concentric Stop / Expand-Send button inside a 48dp touch target
+                    val pillRightInteraction = remember { MutableInteractionSource() }
+                    val isPillStop = isRunning && supportsCancel
+                    val pillRightCd = if (isPillStop) {
+                        skeinString(SkeinStr.timeline_action_stop)
+                    } else {
+                        skeinString(SkeinStr.timeline_action_send)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(pillHeight)
+                            .clickable(
+                                interactionSource = pillRightInteraction,
+                                indication = null,
+                                role = Role.Button,
+                                onClick = {
+                                    if (isPillStop) {
+                                        onStopTurn()
+                                    } else {
+                                        expandAndFocus()
+                                    }
+                                },
+                            )
+                            .semantics { contentDescription = pillRightCd },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .skeinPressScale(pillRightInteraction, pressedScale = 0.92f)
+                                .clip(pillInnerShape)
+                                .background(
+                                    if (isPillStop) tokens.primaryBtnBg else tokens.secondaryBtnBg,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isPillStop) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(11.dp)
+                                        .clip(RoundedCornerShape(2.5.dp))
+                                        .background(tokens.primaryBtnText),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.ArrowUpward,
+                                    contentDescription = null,
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            return@Column
+        }
+
         // 1. Redesigned non-scrolling top metadata bar: Access Mode (+ Plan) + Branch/Worktree | Percentage-only Context Readout
         ComposerTopMetaRow(
             baseAccessMode = baseAccessMode,
@@ -7770,19 +8051,19 @@ private fun ExplicitFourVerbComposer(
             movingBranchLabel = movingBranchLabel,
         )
 
-        // 2. Sleek Composer Card (RoundedCornerShape(18.dp), OMP-in-Term top-edge context bar)
+        // 2. Expanded Composer Card (SkeinTokens.RadiusComposer = 16.dp, OMP-in-Term top-edge context bar)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp)
                 .drawComposerTopEdgeContextBar(
                     usage = contextUsage,
-                    cornerRadius = 18.dp,
+                    cornerRadius = SkeinTokens.RadiusComposer,
                     trackColor = contextTrackColor,
                     fillColor = animatedContextFillColor,
                     animatedRatio = animatedContextRatio,
                 ),
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(SkeinTokens.RadiusComposer),
             color = SkeinTheme.composerBg,
             border = BorderStroke(
                 width = if (inputFocused) 1.dp else 0.5.dp,
@@ -8044,6 +8325,7 @@ private fun ExplicitFourVerbComposer(
                 }
                 val currentValue by rememberUpdatedState(value)
                 val currentOnValueChange by rememberUpdatedState(onValueChange)
+                val currentOnTypingActivity by rememberUpdatedState(onTypingActivity)
                 var lastEmitted by remember { mutableStateOf<Pair<String, TextRange>?>(null) }
 
                 LaunchedEffect(textFieldState) {
@@ -8056,6 +8338,9 @@ private fun ExplicitFourVerbComposer(
                     }.collect { (text, selection, composition) ->
                         val cur = currentValue
                         if (text != cur.text || selection != cur.selection || composition != cur.composition) {
+                            if (text != cur.text) {
+                                currentOnTypingActivity()
+                            }
                             lastEmitted = text to selection
                             currentOnValueChange(
                                 TextFieldValue(
@@ -8135,7 +8420,21 @@ private fun ExplicitFourVerbComposer(
                         enabled = !isSubmittingDraft,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onFocusChanged { inputFocused = it.isFocused }
+                            .focusRequester(inputFocusRequester)
+                            .onFocusChanged { focusState ->
+                                inputFocused = focusState.isFocused
+                                if (focusState.isFocused) {
+                                    hadFocusSinceExpand = true
+                                } else if (
+                                    hadFocusSinceExpand &&
+                                    !hasPayload &&
+                                    !hasActiveSheet &&
+                                    !isSubmittingDraft &&
+                                    attachmentError.isNullOrBlank()
+                                ) {
+                                    onComposerExpandedChange(false)
+                                }
+                            }
                             .platformImagePasteReceiver(
                                 onPasteAttachments = onPasteAttachments,
                                 onError = onAttachmentError,
@@ -8854,6 +9153,7 @@ fun ThreadTimelineScreen(
                             queuedTurns = queuedTurns,
                             lastError = null,
                             pendingApproval = pending,
+                            pendingApprovalCount = pendingApprovals.size,
                             approvalBoundary = pending?.boundary?.ifBlank { ProtocolConstants.BOUNDARY_COMMAND }.orEmpty(),
                             isHostSyncing = isHostSyncing,
                             syncProgressLabel = syncProgressLabel,
@@ -8871,6 +9171,7 @@ fun ThreadTimelineScreen(
                     }
 
                     if (session != null) {
+                        var legacyComposerExpanded by remember(session.id) { mutableStateOf(false) }
                         val legacyContextUsage = remember(session, timeline, isTurnActive) {
                             ContextWindowFallback.computeSessionContextUsage(
                                 harness = session.harness,
@@ -8899,6 +9200,8 @@ fun ThreadTimelineScreen(
                             modelLabel = session.model,
                             effort = session.reasoningEffort,
                             contextUsage = legacyContextUsage,
+                            composerExpanded = legacyComposerExpanded,
+                            onComposerExpandedChange = { legacyComposerExpanded = it },
                             onValueChange = { draftValue = it },
                             onRemoveAttachment = {},
                             onDismissAttachmentError = {},
@@ -8915,6 +9218,7 @@ fun ThreadTimelineScreen(
                                         onSendOrSteer(toSend)
                                     }
                                     draftValue = TextFieldValue("")
+                                    legacyComposerExpanded = false
                                 }
                             },
                             onQueueTurn = {
@@ -8925,6 +9229,7 @@ fun ThreadTimelineScreen(
                                     autoScrollController.onUserMessageSubmitted()
                                     onQueueTurn(toSend)
                                     draftValue = TextFieldValue("")
+                                    legacyComposerExpanded = false
                                 }
                             },
                             onStopTurn = onCancelTurn,

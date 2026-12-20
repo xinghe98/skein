@@ -35,6 +35,11 @@ val RadiusCard: Dp = SkeinGeneratedTokens.RadiusCard
 val RadiusComposer: Dp = SkeinGeneratedTokens.RadiusComposer
 val RadiusPill: Dp = SkeinGeneratedTokens.RadiusPill
 
+// Layout geometry constants derived from single-source design/tokens.json.
+val ProseMaxWidth: Dp = SkeinGeneratedTokens.ProseMaxWidth
+val ComposerMaxWidth: Dp = SkeinGeneratedTokens.ComposerMaxWidth
+val MobileComposerPillHeight: Dp = SkeinGeneratedTokens.MobileComposerPillHeight
+
 // Optical irradiation compensation weights derived from single-source design/tokens.json.
 const val GlyphStrokeDark: Float = SkeinGeneratedTokens.GlyphStrokeDark
 const val GlyphStrokeLight: Float = SkeinGeneratedTokens.GlyphStrokeLight
@@ -83,6 +88,10 @@ object SkeinTokens {
     val RadiusCard: Dp = io.github.xinghe98.skein.ui.theme.RadiusCard
     val RadiusComposer: Dp = io.github.xinghe98.skein.ui.theme.RadiusComposer
     val RadiusPill: Dp = io.github.xinghe98.skein.ui.theme.RadiusPill
+
+    val ProseMaxWidth: Dp = io.github.xinghe98.skein.ui.theme.ProseMaxWidth
+    val ComposerMaxWidth: Dp = io.github.xinghe98.skein.ui.theme.ComposerMaxWidth
+    val MobileComposerPillHeight: Dp = io.github.xinghe98.skein.ui.theme.MobileComposerPillHeight
 
     const val GlyphStrokeDark: Float = io.github.xinghe98.skein.ui.theme.GlyphStrokeDark
     const val GlyphStrokeLight: Float = io.github.xinghe98.skein.ui.theme.GlyphStrokeLight

@@ -343,6 +343,118 @@ func activityItemStatusBadge(m locales.Messages, spec ThemeSpec, status string) 
 	}
 }
 
+func activityItemAccessKind(item client.ActivityItem) string {
+	if ak := strings.TrimSpace(item.AccessKind); ak != "" {
+		return ak
+	}
+	return client.ClassifyActivityAccessKind(item.Kind, item.Name, string(item.Category))
+}
+
+// ActivityAccessDotColor returns the WCAG-safe semantic dot color for a tool
+// step's access classification ("read", "write", "execute", "subagent").
+func ActivityAccessDotColor(spec ThemeSpec, accessKind string) s.Color {
+	switch strings.ToLower(strings.TrimSpace(accessKind)) {
+	case client.ActivityAccessWrite:
+		if spec.Tokens.StatusNeedsInput.IsSet() {
+			return spec.Tokens.StatusNeedsInput
+		}
+		if spec.BadgeWarning.IsSet() {
+			return spec.BadgeWarning
+		}
+	case client.ActivityAccessExecute:
+		if spec.Tokens.StatusWorking.IsSet() {
+			return spec.Tokens.StatusWorking
+		}
+	case client.ActivityAccessSubagent:
+		if spec.UI != nil && spec.UI.Accent.IsSet() {
+			return spec.UI.Accent
+		}
+		if spec.Tokens.StatusPlan.IsSet() {
+			return spec.Tokens.StatusPlan
+		}
+	}
+	if spec.Tokens.StatusMuted.IsSet() {
+		return spec.Tokens.StatusMuted
+	}
+	if spec.UI != nil && spec.UI.TextMuted.IsSet() {
+		return spec.UI.TextMuted
+	}
+	return s.Palette.TextMuted
+}
+
+func activityAccessLabel(m locales.Messages, accessKind string) string {
+	switch strings.ToLower(strings.TrimSpace(accessKind)) {
+	case client.ActivityAccessWrite:
+		return m.ToolAccessWrite()
+	case client.ActivityAccessExecute:
+		return m.ToolAccessExecute()
+	default:
+		return m.ToolAccessRead()
+	}
+}
+
+// ActivityApprovalDecisionColors returns WCAG AA (>= 4.5:1) semantic foreground
+// and background colors for a resolved tool approval decision chip.
+func ActivityApprovalDecisionColors(spec ThemeSpec, decision string) (fg, bg s.Color) {
+	switch strings.ToLower(strings.TrimSpace(decision)) {
+	case client.ApprovalDecisionAllowedOnce:
+		fg = spec.Tokens.StatusMuted
+		if !fg.IsSet() {
+			fg = s.Palette.TextMuted
+		}
+		bg = spec.Tokens.TrayBg
+		if !bg.IsSet() {
+			bg = s.Palette.SurfaceHover
+		}
+		return fg, bg
+	case client.ApprovalDecisionAllowedSession:
+		col := spec.Tokens.StatusDone
+		if !col.IsSet() {
+			col = spec.BadgeSuccess
+		}
+		return col, col.Alpha(0.14)
+	case client.ApprovalDecisionDenied:
+		col := spec.Tokens.StatusFailed
+		if !col.IsSet() {
+			col = spec.BadgeDeletion
+		}
+		return col, col.Alpha(0.14)
+	default:
+		return s.Transparent, s.Transparent
+	}
+}
+
+func activityApprovalDecisionBadge(m locales.Messages, spec ThemeSpec, decision string) (string, s.Color, s.Color) {
+	norm := strings.ToLower(strings.TrimSpace(decision))
+	var label string
+	switch norm {
+	case client.ApprovalDecisionAllowedOnce:
+		label = m.ApprovalDecisionAllowedOnce()
+	case client.ApprovalDecisionAllowedSession:
+		label = m.ApprovalDecisionAllowedSession()
+	case client.ApprovalDecisionDenied:
+		label = m.ApprovalDecisionDenied()
+	default:
+		return "", s.Transparent, s.Transparent
+	}
+	fg, bg := ActivityApprovalDecisionColors(spec, norm)
+	return label, fg, bg
+}
+
+// shouldShowActivityDuration implements the <1s quiet duration rule: settled
+// sub-second tool steps hide noisy millisecond durations while their detail
+// drawer is collapsed unless hovered; opening the detail drawer or running >=1s
+// always displays the duration.
+func shouldShowActivityDuration(item client.ActivityItem, detailExpanded, hovered bool) bool {
+	if formatActivityDuration(item.DurationMs) == "" {
+		return false
+	}
+	if item.Active || detailExpanded || !client.IsFastActivityDuration(item.DurationMs) {
+		return true
+	}
+	return hovered
+}
+
 type indexedActivityItem struct {
 	idx  int
 	item client.ActivityItem
@@ -603,7 +715,7 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, threadID string, msgI
 							s.SingleLine(true),
 							s.NoShrink(true),
 							s.Padding(0, 5),
-							s.Radius(RadiusPill),
+							s.Radius(RadiusSM),
 							s.Dynamic(func() s.Attr {
 								app.themeRev.Get()
 								col := app.currentTheme().Tokens.StatusWorking
@@ -629,7 +741,7 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, threadID string, msgI
 							s.SingleLine(true),
 							s.NoShrink(true),
 							s.Padding(0, 5),
-							s.Radius(RadiusPill),
+							s.Radius(RadiusSM),
 							s.Dynamic(func() s.Attr {
 								app.themeRev.Get()
 								col := app.currentTheme().Tokens.StatusFailed
@@ -737,8 +849,10 @@ func (app *App) renderExpandedActivityPanel(
 						app.isActivityItemExpanded(activityDetailKey(curMsg.toolFoldKey(), itemID))
 				}
 
+				rowHovered := ui.NewSignal(false)
 				row := ui.Row().Key(fmt.Sprintf("tc-item-%d-%d", msgID, idx)).
 					Role(ui.RoleButton).
+					Group().
 					Expanded(itemExpandedFn).
 					Label(func() string {
 						app.timelineRev.Get()
@@ -747,6 +861,9 @@ func (app *App) renderExpandedActivityPanel(
 					Focusable().
 					KeepFocus().
 					TabStop(false).
+					OnHover(func(in bool) {
+						rowHovered.Set(in)
+					}).
 					Style(
 						s.Width(s.Fill),
 						s.MinHeight(activityExpandedRowMinH),
@@ -825,6 +942,27 @@ func (app *App) renderExpandedActivityPanel(
 							Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 					})
 
+					accessLabelFn := func() string {
+						app.timelineRev.Get()
+						app.themeRev.Get()
+						return activityAccessLabel(app.msgs(), activityItemAccessKind(resolveItem()))
+					}
+					ui.Box().Key(fmt.Sprintf("tc-access-dot-%d-%d", msgID, idx)).
+						Role(ui.RoleImage).
+						Label(accessLabelFn).
+						Tooltip(accessLabelFn).
+						Style(
+							s.Width(6),
+							s.Height(6),
+							s.Radius(RadiusPill),
+							s.NoShrink(true),
+							s.Background(func() s.Color {
+								app.timelineRev.Get()
+								app.themeRev.Get()
+								return ActivityAccessDotColor(app.currentTheme(), activityItemAccessKind(resolveItem()))
+							}),
+						)
+
 					ui.Text(func() string {
 						app.timelineRev.Get()
 						return resolveItem().Title
@@ -891,13 +1029,60 @@ func (app *App) renderExpandedActivityPanel(
 
 					ui.Show(func() bool {
 						app.timelineRev.Get()
-						return formatActivityDuration(resolveItem().DurationMs) != ""
+						return shouldShowActivityDuration(resolveItem(), itemExpandedFn(), rowHovered.Get())
 					}, func() {
+						durAttrs := []s.Attr{
+							s.Font(platformChatFont()),
+							s.FontSize(chatBadgeFontSize),
+							s.FontFeatures("tnum"),
+							s.SingleLine(true),
+							s.NoShrink(true),
+							s.TextColor(s.Palette.TextMuted),
+						}
+						isFastHoverReveal := ui.Untrack(func() bool {
+							it := resolveItem()
+							return !it.Active && !itemExpandedFn() && client.IsFastActivityDuration(it.DurationMs)
+						})
+						if isFastHoverReveal {
+							fastHoverTr := transitionHoverRevealAsymmetric()
+							fastHoverTr.Enter = fadePose(0, 0)
+							fastHoverTr.Exit = fadePose(0, 0)
+							durAttrs = append(durAttrs, fastHoverTr.attr())
+						}
 						ui.Text(func() string {
 							app.timelineRev.Get()
 							return formatActivityDuration(resolveItem().DurationMs)
-						}).
-							Style(s.FontSize(chatBadgeFontSize), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+						}).Key(fmt.Sprintf("tc-duration-%d-%d", msgID, idx)).
+							Style(durAttrs...)
+					})
+
+					ui.Show(func() bool {
+						app.timelineRev.Get()
+						app.themeRev.Get()
+						lbl, _, _ := activityApprovalDecisionBadge(app.msgs(), app.currentTheme(), resolveItem().ApprovalDecision)
+						return lbl != ""
+					}, func() {
+						ui.Text(func() string {
+							app.timelineRev.Get()
+							app.themeRev.Get()
+							lbl, _, _ := activityApprovalDecisionBadge(app.msgs(), app.currentTheme(), resolveItem().ApprovalDecision)
+							return lbl
+						}).Key(fmt.Sprintf("tc-approval-decision-%d-%d", msgID, idx)).
+							Style(
+								s.Font(platformChatFont()),
+								s.FontSize(chatBadgeFontSize),
+								s.FontWeight(s.Medium),
+								s.SingleLine(true),
+								s.NoShrink(true),
+								s.Padding(0, 5),
+								s.Radius(RadiusSM),
+								s.Dynamic(func() s.Attr {
+									app.timelineRev.Get()
+									app.themeRev.Get()
+									_, fg, bg := activityApprovalDecisionBadge(app.msgs(), app.currentTheme(), resolveItem().ApprovalDecision)
+									return s.Of(s.TextColor(fg), s.Background(bg))
+								}),
+							)
 					})
 
 					ui.Text(func() string {
@@ -972,30 +1157,33 @@ func (app *App) renderActivityDetailDrawer(
 		return app.pairCopyTarget == copyTarget && c.Now().Before(app.pairCopyUntil)
 	}
 
-	cardSurfaceStyle := s.Dynamic(func() s.Attr {
+	tonalWellStyle := s.Dynamic(func() s.Attr {
 		app.themeRev.Get()
 		spec := app.currentTheme()
 		return s.Of(
-			s.Background(spec.Tokens.CardBg),
-			s.BorderWidth(1),
-			s.BorderColor(spec.Tokens.HairlineBorder),
+			s.Background(spec.Tokens.InsetFrameBg),
+			s.BorderWidth(0),
 		)
 	})
 
 	ui.Column().Key(fmt.Sprintf("tc-detail-%d-%d", msgID, idx)).
 		Style(
 			s.Width(s.Fill),
-			s.Margin(0, 0, SpaceHair, Space4),
-			s.Padding(SpaceTight, Space2),
+			s.Margin(SpaceHair, 0, SpaceHair, 0),
+			s.Padding(SpaceTight, Space2, SpaceTight, Space4),
 			s.Gap(Space1),
-			s.Radius(RadiusSM),
+			s.Radius(0),
 			transitionDisclosureBody().attr(),
 			s.Dynamic(func() s.Attr {
 				app.themeRev.Get()
 				spec := app.currentTheme()
+				insetBg := spec.SidebarBg
+				if insetBg.A == 0 {
+					insetBg = spec.Tokens.TrayBg
+				}
 				return s.Of(
-					s.Background(spec.Tokens.TrayBg),
-					s.BorderWidth(1),
+					s.Background(insetBg),
+					s.BorderWidth(1, 0, 0, 0),
 					s.BorderColor(spec.Tokens.HairlineBorder),
 				)
 			}),
@@ -1023,7 +1211,7 @@ func (app *App) renderActivityDetailDrawer(
 								s.TextColor(s.Palette.TextMuted),
 								s.Padding(1, SpaceTight),
 								s.Radius(RadiusSM),
-								cardSurfaceStyle,
+								tonalWellStyle,
 							).TruncateMiddle()
 					}
 					ui.Spacer()
@@ -1046,16 +1234,14 @@ func (app *App) renderActivityDetailDrawer(
 								if copied {
 									return s.Of(
 										s.Background(spec.Tokens.StatusDone.Alpha(0.14)),
-										s.BorderWidth(1),
-										s.BorderColor(spec.Tokens.StatusDone.Alpha(0.35)),
+										s.BorderWidth(0),
 									)
 								}
 								return s.Of(
-									s.Background(spec.Tokens.CardBg),
-									s.BorderWidth(1),
-									s.BorderColor(spec.Tokens.HairlineBorder),
-									s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderWidth(1), s.BorderColor(spec.Tokens.HairlineBorder)),
-									s.Pressed(s.Background(spec.Tokens.MenuSelectedBg), s.BorderWidth(1), s.BorderColor(spec.Tokens.HairlineBorder)),
+									s.Background(spec.Tokens.SecondaryBtnBg),
+									s.BorderWidth(0),
+									s.Hover(s.Background(spec.Tokens.SecondaryBtnHover)),
+									s.Pressed(s.Background(spec.Tokens.SecondaryBtnActive)),
 								)
 							}),
 						)
@@ -1122,7 +1308,7 @@ func (app *App) renderActivityDetailDrawer(
 									s.TextColor(s.Palette.Text),
 									s.Padding(1, SpaceTight),
 									s.Radius(RadiusSM),
-									cardSurfaceStyle,
+									tonalWellStyle,
 								).TruncateMiddle().
 								Tooltip(f.tooltip)
 						}
@@ -1142,7 +1328,7 @@ func (app *App) renderActivityDetailDrawer(
 							s.MaxHeight(140),
 							s.Padding(Space1, SpaceTight),
 							s.Radius(RadiusSM),
-							cardSurfaceStyle,
+							tonalWellStyle,
 						).
 						Children(func() {
 							ui.Text(inputText).
@@ -1173,7 +1359,7 @@ func (app *App) renderActivityDetailDrawer(
 							s.MaxHeight(140),
 							s.Padding(Space1, SpaceTight),
 							s.Radius(RadiusSM),
-							cardSurfaceStyle,
+							tonalWellStyle,
 						).
 						Children(func() {
 							ui.Text(preview).

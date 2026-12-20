@@ -27,6 +27,7 @@
       "pkg/mobile/bridge.go",
       "pkg/mobile/pty.go",
       "internal/client/presenter.go",
+      "internal/client/attention_policy.go",
       "internal/client/activity_summary.go",
       "internal/client/sidebar_group.go",
       "internal/client/usage.go",
@@ -177,6 +178,8 @@
         "internal/daemon/project_browse_windows.go",
         "internal/daemon/project_browse_other.go",
         "internal/client/presenter.go",
+        "internal/client/attention_policy.go",
+        "internal/client/attention_policy_test.go",
         "internal/client/sidebar_group.go",
         "design/mascot/sidebar_working.png",
         "design/mascot/sidebar_needs_input.png",
@@ -188,6 +191,8 @@
         "apps/desktop/internal/gui/icons/pin.svg",
         "apps/desktop/internal/gui/icons/pin-off.svg",
         "apps/desktop/internal/gui/sidebar.go",
+        "apps/desktop/internal/gui/attention_runtime.go",
+        "apps/desktop/internal/gui/attention_runtime_test.go",
         "apps/desktop/internal/gui/project_reorder.go",
         "apps/desktop/internal/gui/project_reorder_test.go",
         "apps/desktop/internal/gui/sidebar_mascot_anim.go",
@@ -206,6 +211,8 @@
       ],
       "mobile": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/SidebarGroupingFallback.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/AttentionPolicy.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/AttentionParityTest.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SkeinAppScaffold.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionsScreen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ProjectReorderSupport.kt",
@@ -242,6 +249,7 @@
       "desktop": [
         "apps/desktop/internal/gui/timeline.go",
         "apps/desktop/internal/gui/timeline_activity.go",
+        "apps/desktop/internal/gui/timeline_craft_test.go",
         "apps/desktop/internal/gui/timeline_subagent.go",
         "apps/desktop/internal/gui/timeline_subagent_test.go",
         "apps/desktop/internal/gui/timeline_loaders.go",
@@ -362,12 +370,15 @@
       ],
       "desktop": [
         "apps/desktop/internal/gui/overlays.go",
+        "apps/desktop/internal/gui/peek_overlay.go",
+        "apps/desktop/internal/gui/peek_overlay_test.go",
         "apps/desktop/internal/gui/question_card.go",
         "apps/desktop/internal/gui/app.go"
       ],
       "mobile": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SkeinAppScaffold.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ApprovalsScreen.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/ApprovalPeekSheet.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/TelescopingTrays.kt"
       ]
     },
@@ -924,6 +935,8 @@
         "cmd/skeind/main.go",
         "internal/client/projection.go",
         "internal/client/presenter.go",
+        "internal/client/attention_policy.go",
+        "internal/client/attention_policy_test.go",
         "internal/client/sidebar_group.go",
         "internal/client/quota.go",
         "internal/client/usage.go",

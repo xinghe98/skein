@@ -153,6 +153,151 @@ fun effectiveSessionCompletedAtEpochMillis(
     return IsoTimeParser.parseEpochMillis(iso)
 }
 
+private fun parseUsableIsoEpochMillis(raw: String?): Long? {
+    if (!isUsableIsoTimestamp(raw)) return null
+    return IsoTimeParser.parseEpochMillis(raw!!.trim())
+}
+
+private fun isActiveToolCallStatus(status: String): Boolean =
+    when (status.trim().lowercase()) {
+        "", "running", "pending", "in_progress" -> true
+        else -> false
+    }
+
+/**
+ * Returns the authoritative start epoch millis of [session]'s current unresolved attention wait:
+ *  1. Earliest non-zero `ApprovalRequest.createdAt` among [approvals];
+ *  2. Else earliest non-zero `updatedAtMs` (falling back to `startedAtMs`) among [childSubagents]
+ *     with `waitingApproval == true`;
+ *  3. Else `session.updatedAt`;
+ *  4. Else `session.createdAt`.
+ *
+ * Mirrors Go `client.EffectiveSessionWaitingSince`.
+ */
+fun effectiveSessionWaitingSinceEpochMillis(
+    session: Session,
+    approvals: List<ApprovalRequest> = emptyList(),
+    childSubagents: List<ActiveSubagentItem> = emptyList(),
+): Long? {
+    var earliestApproval: Long? = null
+    for (req in approvals) {
+        val ts = parseUsableIsoEpochMillis(req.createdAt) ?: continue
+        if (earliestApproval == null || ts < earliestApproval) {
+            earliestApproval = ts
+        }
+    }
+    if (earliestApproval != null) return earliestApproval
+
+    var earliestSubMs = 0L
+    for (sub in childSubagents) {
+        if (!sub.waitingApproval) continue
+        val ms = if (sub.updatedAtMs > 0L) sub.updatedAtMs else sub.startedAtMs
+        if (ms <= 0L) continue
+        if (earliestSubMs == 0L || ms < earliestSubMs) {
+            earliestSubMs = ms
+        }
+    }
+    if (earliestSubMs > 0L) return earliestSubMs
+
+    return parseUsableIsoEpochMillis(session.updatedAt)
+        ?: parseUsableIsoEpochMillis(session.createdAt)
+}
+
+/**
+ * ISO-8601 string form of [effectiveSessionWaitingSinceEpochMillis], returning `""` when unavailable.
+ */
+fun effectiveSessionWaitingSinceIso(
+    session: Session,
+    approvals: List<ApprovalRequest> = emptyList(),
+    childSubagents: List<ActiveSubagentItem> = emptyList(),
+): String = effectiveSessionWaitingSinceEpochMillis(session, approvals, childSubagents)
+    ?.let(IsoTimeParser::formatEpochMillis)
+    .orEmpty()
+
+/**
+ * Returns the authoritative start epoch millis of [session]'s current active work:
+ *  1. Latest uncompleted `TurnSummary.startedAt` in `timeline.turns`, or else earliest active
+ *     `ToolCallState.timestamp` in `timeline.toolCalls`;
+ *  2. Else earliest non-zero `startedAtMs` among running (non-approval-waiting) [childSubagents];
+ *  3. Else `session.updatedAt`;
+ *  4. Else `session.createdAt`.
+ *
+ * Mirrors Go `client.EffectiveSessionWorkingSince`.
+ */
+fun effectiveSessionWorkingSinceEpochMillis(
+    session: Session,
+    timeline: SessionTimeline? = null,
+    childSubagents: List<ActiveSubagentItem> = emptyList(),
+): Long? {
+    if (timeline != null && (!timeline.timelineIncomplete || session.status == ProtocolConstants.SESSION_RUNNING)) {
+        var activeTurnStart: Long? = null
+        for (turn in timeline.turns.values) {
+            if (turn.completed) continue
+            val ts = parseUsableIsoEpochMillis(turn.startedAt) ?: continue
+            if (activeTurnStart == null || ts > activeTurnStart) {
+                activeTurnStart = ts
+            }
+        }
+        if (activeTurnStart != null) return activeTurnStart
+
+        var earliestTool: Long? = null
+        for (tc in timeline.toolCalls) {
+            if (!isActiveToolCallStatus(tc.status)) continue
+            val ts = parseUsableIsoEpochMillis(tc.timestamp) ?: continue
+            if (earliestTool == null || ts < earliestTool) {
+                earliestTool = ts
+            }
+        }
+        if (earliestTool != null) return earliestTool
+    }
+
+    var earliestSubStartMs = 0L
+    for (sub in childSubagents) {
+        if (sub.waitingApproval || sub.startedAtMs <= 0L) continue
+        if (earliestSubStartMs == 0L || sub.startedAtMs < earliestSubStartMs) {
+            earliestSubStartMs = sub.startedAtMs
+        }
+    }
+    if (earliestSubStartMs > 0L) return earliestSubStartMs
+
+    return parseUsableIsoEpochMillis(session.updatedAt)
+        ?: parseUsableIsoEpochMillis(session.createdAt)
+}
+
+/**
+ * ISO-8601 string form of [effectiveSessionWorkingSinceEpochMillis], returning `""` when unavailable.
+ */
+fun effectiveSessionWorkingSinceIso(
+    session: Session,
+    timeline: SessionTimeline? = null,
+    childSubagents: List<ActiveSubagentItem> = emptyList(),
+): String = effectiveSessionWorkingSinceEpochMillis(session, timeline, childSubagents)
+    ?.let(IsoTimeParser::formatEpochMillis)
+    .orEmpty()
+
+/**
+ * Decomposes `(nowEpochMs - tsIso)` into a deterministic elapsed-duration bucket for active
+ * waiting/running display (intended to be formatted without `"ago"`).
+ * Mirrors Go `client.ComputeElapsedDurationBucket`.
+ */
+fun computeElapsedDurationBucket(
+    tsIso: String?,
+    nowEpochMs: Long,
+): RelativeAgeBucket = computeRelativeAgeBucket(tsIso, nowEpochMs)
+
+/**
+ * Ascending epoch comparator with `null` (missing/zero timestamps) placed last.
+ * Mirrors Go `compareTimeAscZeroLast`.
+ */
+fun compareEpochAscNullLast(a: Long?, b: Long?): Int = when {
+    a == null && b == null -> 0
+    a == null -> 1
+    b == null -> -1
+    a < b -> -1
+    a > b -> 1
+    else -> 0
+}
+
 /**
  * Canonical display bucket for elapsed time since a session's last completion.
  * Mirrors Go `client.RelativeAgeUnit`.
@@ -1072,6 +1217,8 @@ object SidebarGroupingFallback {
                 else -> settled.add(sess)
             }
         }
+        sortSessionsByWaitingSinceAsc(needsYou, snap, activeSubsByParent)
+        sortSessionsByWorkingSinceAsc(working, snap, activeSubsByParent)
         val ordered = ArrayList<String>(sessions.size).apply {
             orderSessionsWithChildren(pinned).forEach { add(it.id) }
             orderSessionsWithChildren(needsYou).forEach { add(it.id) }
@@ -1109,6 +1256,17 @@ object SidebarGroupingFallback {
             val bucket = sessionStatusBucket(effStatus, hasAppr)
             buckets.getValue(bucket).add(sess)
         }
+
+        sortSessionsByWaitingSinceAsc(
+            buckets.getValue(ProtocolConstants.SIDEBAR_STATUS_NEEDS_YOU),
+            snap,
+            activeSubsByParent,
+        )
+        sortSessionsByWorkingSinceAsc(
+            buckets.getValue(ProtocolConstants.SIDEBAR_STATUS_WORKING),
+            snap,
+            activeSubsByParent,
+        )
 
         val out = ArrayList<SidebarGroup>(3)
         for (key in listOf(
@@ -1185,6 +1343,56 @@ object SidebarGroupingFallback {
             )
         }
         return out
+    }
+
+    private fun sortSessionsByWaitingSinceAsc(
+        list: MutableList<Session>,
+        snap: StateSnapshot,
+        activeSubsByParent: Map<String, List<ActiveSubagentItem>>,
+    ) {
+        if (list.size <= 1) return
+        val tsById = HashMap<String, Long?>(list.size)
+        for (sess in list) {
+            tsById[sess.id] = effectiveSessionWaitingSinceEpochMillis(
+                session = sess,
+                approvals = snap.approvals[sess.id].orEmpty(),
+                childSubagents = activeSubsByParent[sess.id].orEmpty(),
+            )
+        }
+        list.sortWith(
+            Comparator { a, b ->
+                val aPinned = a.pinned && !a.archived
+                val bPinned = b.pinned && !b.archived
+                if (aPinned != bPinned) return@Comparator if (aPinned) -1 else 1
+                val cmp = compareEpochAscNullLast(tsById[a.id], tsById[b.id])
+                if (cmp != 0) cmp else a.id.compareTo(b.id)
+            },
+        )
+    }
+
+    private fun sortSessionsByWorkingSinceAsc(
+        list: MutableList<Session>,
+        snap: StateSnapshot,
+        activeSubsByParent: Map<String, List<ActiveSubagentItem>>,
+    ) {
+        if (list.size <= 1) return
+        val tsById = HashMap<String, Long?>(list.size)
+        for (sess in list) {
+            tsById[sess.id] = effectiveSessionWorkingSinceEpochMillis(
+                session = sess,
+                timeline = snap.timelines[sess.id],
+                childSubagents = activeSubsByParent[sess.id].orEmpty(),
+            )
+        }
+        list.sortWith(
+            Comparator { a, b ->
+                val aPinned = a.pinned && !a.archived
+                val bPinned = b.pinned && !b.archived
+                if (aPinned != bPinned) return@Comparator if (aPinned) -1 else 1
+                val cmp = compareEpochAscNullLast(tsById[a.id], tsById[b.id])
+                if (cmp != 0) cmp else a.id.compareTo(b.id)
+            },
+        )
     }
 
     internal fun sortSessionsForSidebar(list: MutableList<Session>, order: SessionSortOrder) {

@@ -874,3 +874,169 @@ func TestTimelineFoldedSubagentChipExpandsOwnDetailWithoutOpeningToolList(t *tes
 		t.Fatalf("expected Collaboration Ledger collapsed on second click; texts=%v", tt.Texts())
 	}
 }
+
+func TestTimelineActivityAccessDotsApprovalChipsAndFastDurationRule(t *testing.T) {
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active smoke thread")
+	}
+
+	baseTS := time.Date(2026, 4, 2, 10, 0, 0, 0, time.UTC)
+	msg := &timelineMessage{
+		ID:      701,
+		MsgKey:  "msg-activity-craft",
+		Role:    protocol.RoleAssistant,
+		Harness: protocol.HarnessCodex,
+		ToolCalls: []client.ToolCallState{
+			{
+				ToolCallID:       "tc-read-fast",
+				Seq:              1,
+				TurnID:           "t-craft",
+				Name:             "read_file",
+				Kind:             "read",
+				Input:            json.RawMessage(`{"path":"apps/desktop/internal/gui/tokens.go"}`),
+				Output:           "package gui",
+				Status:           "done",
+				ApprovalDecision: client.ApprovalDecisionAllowedOnce,
+				Timestamp:        baseTS,
+				UpdatedAt:        baseTS.Add(120 * time.Millisecond), // < 1s fast!
+			},
+			{
+				ToolCallID:       "tc-write-slow",
+				Seq:              2,
+				TurnID:           "t-craft",
+				Name:             "edit_file",
+				Kind:             "edit",
+				Locations:        []protocol.FileLocation{{Path: "apps/desktop/internal/gui/motion.go", StartLine: 40}},
+				Output:           "applied patch",
+				Status:           "done",
+				ApprovalDecision: client.ApprovalDecisionAllowedSession,
+				Timestamp:        baseTS.Add(1 * time.Second),
+				UpdatedAt:        baseTS.Add(2500 * time.Millisecond), // >= 1s slow!
+			},
+			{
+				ToolCallID:       "tc-exec-denied",
+				Seq:              3,
+				TurnID:           "t-craft",
+				Name:             "bash",
+				Kind:             "execute",
+				Input:            json.RawMessage(`{"command":"rm -rf tmp_probe"}`),
+				Output:           "user denied command",
+				Status:           "failed",
+				ApprovalDecision: client.ApprovalDecisionDenied,
+				Timestamp:        baseTS.Add(3 * time.Second),
+				UpdatedAt:        baseTS.Add(3350 * time.Millisecond), // < 1s fast!
+			},
+		},
+		Content: "Inspected access classification and approvals.",
+		Done:    true,
+	}
+	populateMessageActivity(msg)
+
+	th.PendingApproval = nil
+	th.Messages = []*timelineMessage{
+		{ID: 700, MsgKey: "u-craft", Role: protocol.RoleUser, Content: "Verify craft metadata", Done: true},
+		msg,
+	}
+	app.focusedMsgIdx = 1
+
+	tt := ui.NewTester(app.View, 1380, 860)
+
+	summaryTitle := formatActivitySummaryText(app.msgs(), resolveMessageActivity(msg), msg.WorkLogFiles)
+	if err := tt.Click(summaryTitle); err != nil {
+		t.Fatalf("expand activity summary panel: %v", err)
+	}
+
+	// 1. Semantic access classification dots present for read, write, and execute (6x6 circle).
+	for _, wantAccess := range []string{"Read", "Write", "Execute"} {
+		rect, ok := tt.Find(wantAccess)
+		if !ok {
+			t.Fatalf("expected access dot label %q; texts=%v", wantAccess, tt.Texts())
+		}
+		if rect.W != 6 || rect.H != 6 {
+			t.Fatalf("expected 6x6 access dot for %q, got bounds=%+v", wantAccess, rect)
+		}
+	}
+
+	// 2. Resolved approval decision chips render cleanly in en-US.
+	for _, wantChip := range []string{"Allowed once", "Allowed session", "Denied"} {
+		if !tt.HasText(wantChip) {
+			t.Fatalf("expected en-US approval decision chip %q; texts=%v", wantChip, tt.Texts())
+		}
+	}
+
+	// 3. <1s fast durations ("120ms", "350ms") are hidden when settled & detail drawer is collapsed,
+	//    while >=1s duration ("1.5s") stays visible!
+	if tt.HasText("120ms") {
+		t.Fatalf("expected settled <1s duration '120ms' hidden while detail drawer collapsed; texts=%v", tt.Texts())
+	}
+	if tt.HasText("350ms") {
+		t.Fatalf("expected settled <1s duration '350ms' hidden while detail drawer collapsed; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("1.5s") {
+		t.Fatalf("expected settled >=1s duration '1.5s' visible; texts=%v", tt.Texts())
+	}
+
+	// 4. Hovering a collapsed fast row reveals its duration, and leaving hides it again.
+	if err := tt.Hover("read_file"); err != nil {
+		t.Fatalf("hover read_file row: %v", err)
+	}
+	if !tt.HasText("120ms") {
+		t.Fatalf("expected fast duration '120ms' revealed on row hover; texts=%v", tt.Texts())
+	}
+	tt.MoveTo(ui.Point{X: 2, Y: 2})
+	if tt.HasText("120ms") {
+		t.Fatalf("expected fast duration '120ms' hidden after pointer leaves collapsed row; texts=%v", tt.Texts())
+	}
+
+	// 5. Expanding the fast row's detail drawer keeps its "120ms" duration visible even when unhovered.
+	if err := tt.Click("read_file"); err != nil {
+		t.Fatalf("expand read_file detail drawer: %v", err)
+	}
+	tt.MoveTo(ui.Point{X: 2, Y: 2})
+	if !tt.HasText("120ms") {
+		t.Fatalf("expected fast duration '120ms' visible when detail drawer expanded; texts=%v", tt.Texts())
+	}
+	// Collapsing it again and moving pointer off the row hides "120ms".
+	if err := tt.Click("read_file"); err != nil {
+		t.Fatalf("collapse read_file detail drawer: %v", err)
+	}
+	tt.MoveTo(ui.Point{X: 2, Y: 2})
+	if tt.HasText("120ms") {
+		t.Fatalf("expected fast duration '120ms' hidden again after collapsing drawer and leaving hover; texts=%v", tt.Texts())
+	}
+
+	// 6. Switch to zh-CN: access dot labels and approval decision chips localize immediately.
+	app.localeOverride = "zh-CN"
+	app.notifyAll()
+	tt.Frame()
+
+	zh := locales.In("zh-CN")
+	for _, wantAccess := range []string{zh.ToolAccessRead(), zh.ToolAccessWrite(), zh.ToolAccessExecute()} {
+		rect, ok := tt.Find(wantAccess)
+		if !ok || rect.W != 6 || rect.H != 6 {
+			t.Fatalf("expected zh-CN 6x6 access dot %q; ok=%v rect=%+v texts=%v", wantAccess, ok, rect, tt.Texts())
+		}
+	}
+	for _, wantChip := range []string{zh.ApprovalDecisionAllowedOnce(), zh.ApprovalDecisionAllowedSession(), zh.ApprovalDecisionDenied()} {
+		if !tt.HasText(wantChip) {
+			t.Fatalf("expected zh-CN approval decision chip %q; texts=%v", wantChip, tt.Texts())
+		}
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("owned-scope signal writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("store writes: %v", sw)
+	}
+}

@@ -705,7 +705,7 @@ func (app *App) renderTimelineTurnMetricsChip(
 					}
 					return client.FormatThroughputTPS(m.TokensPerSec, m.IsEstimated)
 				}).Style(
-					style.Font("monospace"),
+					style.Font(platformChatFont()),
 					style.FontSize(chatDetailFontSize),
 					style.FontFeatures("tnum"),
 					style.SingleLine(true),
@@ -739,7 +739,7 @@ func (app *App) renderTimelineTurnMetricsChip(
 					}
 					return client.FormatTurnDurationMs(m.DurationMs)
 				}).Style(
-					style.Font("monospace"),
+					style.Font(platformChatFont()),
 					style.FontSize(chatDetailFontSize),
 					style.FontFeatures("tnum"),
 					style.SingleLine(true),
@@ -756,7 +756,7 @@ func (app *App) renderTimelineTurnMetricsChip(
 					}
 					return client.FormatTurnTokenTotal(m.TotalTokens, loc, m.IsEstimated)
 				}).Style(
-					style.Font("monospace"),
+					style.Font(platformChatFont()),
 					style.FontSize(chatDetailFontSize),
 					style.FontFeatures("tnum"),
 					style.SingleLine(true),
@@ -850,7 +850,7 @@ func (app *App) renderTimelineTurnMetricsDetailDrawer(
 									)
 								})
 								ui.Text(row.Value).Style(
-									style.Font("monospace"),
+									style.Font(platformChatFont()),
 									style.FontSize(chatDetailFontSize),
 									style.FontFeatures("tnum"),
 									style.SingleLine(true),

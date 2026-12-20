@@ -425,38 +425,45 @@ func TestBuildAttentionBuckets_PriorityTriageAndSettledOverflow(t *testing.T) {
 
 	buckets := client.BuildAttentionBuckets(snap)
 
-	// NeedsYou: 2 approvals (newest first) followed by 1 error.
+	// NeedsYou: 2 approvals (longest waiting first: s-appr-git at +10m before s-appr-secret at +20m) followed by 1 error.
 	if len(buckets.NeedsYou) != 3 {
 		t.Fatalf("NeedsYou len = %d, want 3: %+v", len(buckets.NeedsYou), buckets.NeedsYou)
 	}
-	if buckets.NeedsYou[0].SessionID != "s-appr-secret" ||
+	if buckets.NeedsYou[0].SessionID != "s-appr-git" ||
 		buckets.NeedsYou[0].ReasonKind != client.AttentionReasonApproval ||
-		buckets.NeedsYou[0].RiskBoundary != string(protocol.BoundarySecrets) ||
-		buckets.NeedsYou[0].ReasonSummary != ".env.local" ||
-		buckets.NeedsYou[0].UnreadApprovals != 2 ||
-		buckets.NeedsYou[0].Additions != 3 || buckets.NeedsYou[0].Deletions != 1 {
+		buckets.NeedsYou[0].RiskBoundary != string(protocol.BoundaryDestructiveGit) ||
+		buckets.NeedsYou[0].ReasonSummary != "git push --force origin main" ||
+		buckets.NeedsYou[0].SourceBranch != "feat/pinned-source" ||
+		buckets.NeedsYou[0].ProjectName != "skein" ||
+		buckets.NeedsYou[0].OverlapCount != 2 ||
+		buckets.NeedsYou[0].Additions != 42 || buckets.NeedsYou[0].Deletions != 9 ||
+		buckets.NeedsYou[0].WaitingSince == nil || !buckets.NeedsYou[0].WaitingSince.Equal(base.Add(10*time.Minute)) {
 		t.Fatalf("unexpected NeedsYou[0]: %+v", buckets.NeedsYou[0])
 	}
-	if buckets.NeedsYou[1].SessionID != "s-appr-git" ||
+	if buckets.NeedsYou[1].SessionID != "s-appr-secret" ||
 		buckets.NeedsYou[1].ReasonKind != client.AttentionReasonApproval ||
-		buckets.NeedsYou[1].RiskBoundary != string(protocol.BoundaryDestructiveGit) ||
-		buckets.NeedsYou[1].ReasonSummary != "git push --force origin main" ||
-		buckets.NeedsYou[1].SourceBranch != "feat/pinned-source" ||
-		buckets.NeedsYou[1].ProjectName != "skein" ||
-		buckets.NeedsYou[1].OverlapCount != 2 ||
-		buckets.NeedsYou[1].Additions != 42 || buckets.NeedsYou[1].Deletions != 9 {
+		buckets.NeedsYou[1].RiskBoundary != string(protocol.BoundarySecrets) ||
+		buckets.NeedsYou[1].ReasonSummary != ".env.local" ||
+		buckets.NeedsYou[1].UnreadApprovals != 2 ||
+		buckets.NeedsYou[1].Additions != 3 || buckets.NeedsYou[1].Deletions != 1 ||
+		buckets.NeedsYou[1].WaitingSince == nil || !buckets.NeedsYou[1].WaitingSince.Equal(base.Add(20*time.Minute)) {
 		t.Fatalf("unexpected NeedsYou[1]: %+v", buckets.NeedsYou[1])
 	}
 	if buckets.NeedsYou[2].SessionID != "s-err" ||
 		buckets.NeedsYou[2].ReasonKind != client.AttentionReasonError ||
 		buckets.NeedsYou[2].ReasonSummary != "harness crashed" ||
-		buckets.NeedsYou[2].SourceBranch != "wt/shared-branch" {
+		buckets.NeedsYou[2].SourceBranch != "wt/shared-branch" ||
+		buckets.NeedsYou[2].WaitingSince == nil || !buckets.NeedsYou[2].WaitingSince.Equal(base.Add(30*time.Minute)) {
 		t.Fatalf("unexpected NeedsYou[2]: %+v", buckets.NeedsYou[2])
 	}
 
-	// Working: 2 running sessions, newest first.
-	if len(buckets.Working) != 2 || buckets.Working[0].SessionID != "s-work-new" || buckets.Working[1].SessionID != "s-work-old" {
+	// Working: 2 running sessions, longest running first (s-work-old at +5m before s-work-new at +15m).
+	if len(buckets.Working) != 2 || buckets.Working[0].SessionID != "s-work-old" || buckets.Working[1].SessionID != "s-work-new" {
 		t.Fatalf("unexpected Working bucket: %+v", buckets.Working)
+	}
+	if buckets.Working[0].WorkingSince == nil || !buckets.Working[0].WorkingSince.Equal(base.Add(5*time.Minute)) ||
+		buckets.Working[1].WorkingSince == nil || !buckets.Working[1].WorkingSince.Equal(base.Add(15*time.Minute)) {
+		t.Fatalf("unexpected WorkingSince timestamps: %+v", buckets.Working)
 	}
 
 	// Ready (12) + Settled (3) split.
@@ -2102,5 +2109,150 @@ func TestBuildInterleavedTimeline_CompletedToolOnlyKeyedTurnStaysNonStreamingWhi
 	t2Pending := items[3]
 	if t2Pending.Kind != client.TimelineKindAssistantTurn || t2Pending.TurnID != "t2" || !t2Pending.IsStreaming {
 		t.Fatalf("expected streaming Turn 2 placeholder at index 3, got %+v", t2Pending)
+	}
+}
+
+func TestBuildAttentionBuckets_SubagentWaitingApprovalPinnedAscAndEnrichedFields(t *testing.T) {
+	base := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	doneAt := base.Add(-15 * time.Minute)
+
+	snap := client.StateSnapshot{
+		Hosts:    []client.HostState{{Host: protocol.HostInfo{ID: "h1", Name: "local"}}},
+		Projects: []protocol.Project{{ID: "p1", HostID: "h1", Name: "skein", RootPath: "/srv/skein"}},
+		Sessions: map[string]protocol.Session{
+			// Idle parent whose ephemeral child subagent awaits approval -> MUST land in NeedsYou!
+			"s-parent-subwait": {
+				ID: "s-parent-subwait", HostID: "h1", ProjectID: "p1", Title: "Parent with waiting child",
+				Harness: protocol.HarnessCodex, Status: protocol.SessionIdle,
+				UpdatedAt: base.Add(20 * time.Minute),
+			},
+			"s-child-wait": {
+				ID: "s-child-wait", ParentSessionID: "s-parent-subwait", HostID: "h1", ProjectID: "p1",
+				Title: "Child deployer", Harness: protocol.HarnessOMP, Ephemeral: true,
+				Status: protocol.SessionWaitingApproval, UnreadApprovals: 1,
+				CreatedAt: base.Add(1 * time.Minute), UpdatedAt: base.Add(2 * time.Minute),
+			},
+			// Pinned approval waiting shorter than unpinned still hoists first.
+			"s-appr-pinned-new": {
+				ID: "s-appr-pinned-new", HostID: "h1", ProjectID: "p1", Title: "Pinned approval newer",
+				Status: protocol.SessionWaitingApproval, UnreadApprovals: 1, Pinned: true,
+				UpdatedAt: base.Add(12 * time.Minute),
+			},
+			"s-appr-pinned-old": {
+				ID: "s-appr-pinned-old", HostID: "h1", ProjectID: "p1", Title: "Pinned approval older",
+				Status: protocol.SessionWaitingApproval, UnreadApprovals: 1, Pinned: true,
+				UpdatedAt: base.Add(8 * time.Minute),
+			},
+			// Working sessions: pinned hoists first; unpinned sorted ascending by active turn StartedAt.
+			"s-work-pinned": {
+				ID: "s-work-pinned", HostID: "h1", ProjectID: "p1", Title: "Pinned worker",
+				Status: protocol.SessionRunning, Pinned: true, UpdatedAt: base.Add(19 * time.Minute),
+			},
+			"s-work-turn-old": {
+				ID: "s-work-turn-old", HostID: "h1", ProjectID: "p1", Title: "Long running turn",
+				Status: protocol.SessionRunning, UpdatedAt: base.Add(18 * time.Minute),
+			},
+			"s-work-turn-new": {
+				ID: "s-work-turn-new", HostID: "h1", ProjectID: "p1", Title: "Fresh running turn",
+				Status: protocol.SessionRunning, UpdatedAt: base.Add(3 * time.Minute),
+			},
+			// Settled/ready session with Unread, Muted, and LastCompletedAt.
+			"s-ready-meta": {
+				ID: "s-ready-meta", HostID: "h1", ProjectID: "p1", Title: "Completed unread muted",
+				Status: protocol.SessionIdle, Unread: true, Muted: true,
+				LastCompletedAt: &doneAt, UpdatedAt: base.Add(1 * time.Minute),
+			},
+		},
+		Approvals: map[string][]protocol.ApprovalRequest{
+			"s-child-wait": {
+				{
+					ApprovalID: "ap-child-1", SessionID: "s-child-wait", Kind: protocol.ApprovalCommand,
+					Command: "git push --force", CreatedAt: base.Add(2 * time.Minute),
+				},
+			},
+			"s-appr-pinned-new": {
+				{ApprovalID: "ap-pn", SessionID: "s-appr-pinned-new", Kind: protocol.ApprovalCommand, Command: "echo new", CreatedAt: base.Add(12 * time.Minute)},
+			},
+			"s-appr-pinned-old": {
+				{ApprovalID: "ap-po", SessionID: "s-appr-pinned-old", Kind: protocol.ApprovalCommand, Command: "echo old", CreatedAt: base.Add(8 * time.Minute)},
+			},
+		},
+		Timelines: map[string]*client.SessionTimeline{
+			"s-work-turn-old": {
+				SessionID: "s-work-turn-old",
+				Turns: map[string]client.TurnSummary{
+					"t-old": {TurnID: "t-old", StartedAt: base.Add(1 * time.Minute), Completed: false},
+				},
+			},
+			"s-work-turn-new": {
+				SessionID: "s-work-turn-new",
+				Turns: map[string]client.TurnSummary{
+					"t-new": {TurnID: "t-new", StartedAt: base.Add(10 * time.Minute), Completed: false},
+				},
+			},
+		},
+	}
+
+	buckets := client.BuildAttentionBuckets(snap)
+
+	// NeedsYou order: pinned ascending [s-appr-pinned-old, s-appr-pinned-new], then unpinned ascending [s-child-wait, s-parent-subwait] (tie-break by ID at +2m).
+	wantNeeds := []string{"s-appr-pinned-old", "s-appr-pinned-new", "s-child-wait", "s-parent-subwait"}
+	if len(buckets.NeedsYou) != len(wantNeeds) {
+		t.Fatalf("NeedsYou len = %d, want %d: %+v", len(buckets.NeedsYou), len(wantNeeds), buckets.NeedsYou)
+	}
+	for i, wantID := range wantNeeds {
+		if buckets.NeedsYou[i].SessionID != wantID {
+			t.Fatalf("NeedsYou[%d] = %q, want %q (all=%+v)", i, buckets.NeedsYou[i].SessionID, wantID, buckets.NeedsYou)
+		}
+	}
+	parentEntry := buckets.NeedsYou[3]
+	if parentEntry.ReasonKind != client.AttentionReasonApproval ||
+		parentEntry.UnreadApprovals != 1 ||
+		parentEntry.RiskBoundary != string(protocol.BoundaryDestructiveGit) ||
+		parentEntry.ReasonSummary != "git push --force" ||
+		parentEntry.WaitingSince == nil || !parentEntry.WaitingSince.Equal(base.Add(2*time.Minute)) {
+		t.Fatalf("unexpected parent rollup NeedsYou entry: %+v", parentEntry)
+	}
+
+	// Working order: pinned first [s-work-pinned], then unpinned ascending by active turn StartedAt [s-work-turn-old (+1m), s-work-turn-new (+10m)].
+	wantWork := []string{"s-work-pinned", "s-work-turn-old", "s-work-turn-new"}
+	if len(buckets.Working) != len(wantWork) {
+		t.Fatalf("Working len = %d, want %d: %+v", len(buckets.Working), len(wantWork), buckets.Working)
+	}
+	for i, wantID := range wantWork {
+		if buckets.Working[i].SessionID != wantID {
+			t.Fatalf("Working[%d] = %q, want %q (all=%+v)", i, buckets.Working[i].SessionID, wantID, buckets.Working)
+		}
+	}
+	if buckets.Working[1].WorkingSince == nil || !buckets.Working[1].WorkingSince.Equal(base.Add(1*time.Minute)) ||
+		buckets.Working[2].WorkingSince == nil || !buckets.Working[2].WorkingSince.Equal(base.Add(10*time.Minute)) {
+		t.Fatalf("unexpected WorkingSince on turn-tracked working entries: %+v", buckets.Working)
+	}
+
+	// Ready entry preserves Unread, Muted, LastCompletedAt and omits WaitingSince/WorkingSince in JSON.
+	if len(buckets.Ready) != 1 || buckets.Ready[0].SessionID != "s-ready-meta" {
+		t.Fatalf("unexpected Ready bucket: %+v", buckets.Ready)
+	}
+	readyEntry := buckets.Ready[0]
+	if !readyEntry.Unread || !readyEntry.Muted || readyEntry.LastCompletedAt == nil || !readyEntry.LastCompletedAt.Equal(doneAt) ||
+		readyEntry.WaitingSince != nil || readyEntry.WorkingSince != nil {
+		t.Fatalf("unexpected Ready entry enriched fields: %+v", readyEntry)
+	}
+	rawJSON, err := json.Marshal(readyEntry)
+	if err != nil {
+		t.Fatalf("json.Marshal(readyEntry): %v", err)
+	}
+	var wire map[string]any
+	if err := json.Unmarshal(rawJSON, &wire); err != nil {
+		t.Fatalf("json.Unmarshal(readyEntry): %v", err)
+	}
+	if wire["unread"] != true || wire["muted"] != true || wire["last_completed_at"] == nil {
+		t.Fatalf("expected unread/muted/last_completed_at in JSON: %s", string(rawJSON))
+	}
+	if _, hasWait := wire["waiting_since"]; hasWait {
+		t.Fatalf("expected waiting_since omitted on Ready entry: %s", string(rawJSON))
+	}
+	if _, hasWork := wire["working_since"]; hasWork {
+		t.Fatalf("expected working_since omitted on Ready entry: %s", string(rawJSON))
 	}
 }

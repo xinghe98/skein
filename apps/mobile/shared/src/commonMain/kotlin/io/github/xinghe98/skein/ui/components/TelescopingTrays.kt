@@ -25,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
@@ -78,6 +79,8 @@ import io.github.xinghe98.skein.protocol.SessionErrorPayload
 import io.github.xinghe98.skein.protocol.canonicalHarnessKind
 import io.github.xinghe98.skein.protocol.isQuotaExhaustedRpcError
 import io.github.xinghe98.skein.ui.theme.ActivityCategoryLoader
+import io.github.xinghe98.skein.ui.theme.RadiusMD
+import io.github.xinghe98.skein.ui.theme.RadiusSM
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
@@ -204,6 +207,7 @@ fun TelescopingTraysStack(
     onLocateSubagent: (ActiveSubagentItem) -> Unit = {},
     onOpenModelHarnessPicker: () -> Unit = {},
     onDismissSessionError: () -> Unit = {},
+    pendingApprovalCount: Int = if (pendingApproval != null) 1 else 0,
 ) {
     val reducedMotion = rememberReducedMotion()
     var lastPlanSteps by remember { mutableStateOf(planSteps) }
@@ -338,6 +342,7 @@ fun TelescopingTraysStack(
                         ApprovalTelescopingBanner(
                             approval = activeApproval,
                             boundary = approvalBoundary,
+                            pendingApprovalCount = pendingApprovalCount.coerceAtLeast(1),
                             isSyncing = isHostSyncing,
                             syncProgressLabel = syncProgressLabel,
                             syncProgress = syncProgress,
@@ -1115,6 +1120,7 @@ internal fun SessionErrorTrayCard(
 private fun ApprovalTelescopingBanner(
     approval: ApprovalRequest,
     boundary: String,
+    pendingApprovalCount: Int = 1,
     isSyncing: Boolean,
     syncProgressLabel: String,
     syncProgress: Float?,
@@ -1128,6 +1134,16 @@ private fun ApprovalTelescopingBanner(
     val reducedMotion = rememberReducedMotion()
     val haptics = LocalHapticFeedback.current
     val targetLabel = approval.command.ifBlank { approval.filePath }.ifBlank { approval.kind }
+    var detailsExpanded by rememberSaveable(approval.approvalId) { mutableStateOf(false) }
+    val hasExpandableDetails = approval.command.isNotBlank() ||
+        approval.patch.isNotBlank() ||
+        approval.cwd.isNotBlank() ||
+        approval.filePath.isNotBlank() ||
+        approval.reasonCode.isNotBlank()
+    val detailsChevronDeg = SkeinMotion.rememberChevronRotation(
+        expanded = detailsExpanded,
+        label = "approval-details-chevron",
+    )
 
     Surface(
         modifier = modifier,
@@ -1150,6 +1166,25 @@ private fun ApprovalTelescopingBanner(
                 horizontalArrangement = Arrangement.spacedBy(SpaceTight),
             ) {
                 RiskBoundaryBadge(boundary = boundary)
+                if (pendingApprovalCount > 1) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(RadiusSM))
+                            .background(lerp(colors.surfaceInset, tokens.statusApproval, 0.14f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = skeinString(SkeinStr.approval_peek_counter, 1, pendingApprovalCount),
+                            color = tokens.statusApproval,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
                 Text(
                     text = skeinString(SkeinStr.timeline_pending_approval_title, targetLabel),
                     color = tokens.statusApproval,
@@ -1161,22 +1196,63 @@ private fun ApprovalTelescopingBanner(
                 )
             }
 
-            if (approval.filePath.isNotBlank() && approval.command.isNotBlank()) {
-                Text(
-                    text = skeinString(SkeinStr.approvals_file_label, approval.filePath),
-                    color = colors.textMuted,
-                    style = SkeinTypographyTokens.monoSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            } else if (approval.cwd.isNotBlank()) {
-                Text(
-                    text = skeinString(SkeinStr.approvals_cwd_label, approval.cwd),
-                    color = colors.textMuted,
-                    style = SkeinTypographyTokens.monoSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (hasExpandableDetails) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(RadiusMD))
+                        .clickable(role = Role.Button) { detailsExpanded = !detailsExpanded }
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Space1),
+                ) {
+                    Text(
+                        text = skeinString(
+                            if (detailsExpanded) SkeinStr.approval_details_hide else SkeinStr.approval_details_show,
+                        ),
+                        color = colors.textMuted,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Icon(
+                        imageVector = Icons.Outlined.ExpandMore,
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .rotate(detailsChevronDeg),
+                    )
+                    if (!detailsExpanded) {
+                        val quickMeta = when {
+                            approval.filePath.isNotBlank() && approval.command.isNotBlank() ->
+                                skeinString(SkeinStr.approvals_file_label, approval.filePath)
+                            approval.cwd.isNotBlank() ->
+                                skeinString(SkeinStr.approvals_cwd_label, approval.cwd)
+                            else -> ""
+                        }
+                        if (quickMeta.isNotEmpty()) {
+                            Text(
+                                text = "· $quickMeta",
+                                color = colors.textMuted,
+                                style = SkeinTypographyTokens.monoSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = detailsExpanded,
+                    enter = SkeinMotion.expandEnter(reducedMotion),
+                    exit = SkeinMotion.collapseExit(reducedMotion),
+                ) {
+                    ApprovalInlineDetailsWell(approval = approval)
+                }
             }
 
             if (isSyncing) {
@@ -1872,6 +1948,123 @@ private fun QuestionMentionedArtifactsRow(
                         maxLines = 1,
                         softWrap = false,
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ApprovalInlineDetailsWell(
+    approval: ApprovalRequest,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(RadiusMD))
+            .background(colors.surfaceInset)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(Space2),
+    ) {
+        if (approval.command.isNotBlank()) {
+            SelectionContainer {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 120.dp)
+                        .verticalScroll(rememberScrollState())
+                        .horizontalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = approval.command,
+                        color = colors.text,
+                        style = SkeinTypographyTokens.monoSmall,
+                    )
+                }
+            }
+        }
+
+        val hasMeta = approval.cwd.isNotBlank() ||
+            approval.filePath.isNotBlank() ||
+            approval.reasonCode.isNotBlank()
+        if (hasMeta) {
+            if (approval.command.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.5.dp)
+                        .background(tokens.hairlineBorder),
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (approval.cwd.isNotBlank()) {
+                    Text(
+                        text = skeinString(SkeinStr.approvals_cwd_label, approval.cwd),
+                        color = colors.textMuted,
+                        style = SkeinTypographyTokens.monoSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (approval.filePath.isNotBlank()) {
+                    Text(
+                        text = skeinString(SkeinStr.approvals_file_label, approval.filePath),
+                        color = colors.textMuted,
+                        style = SkeinTypographyTokens.monoSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (approval.reasonCode.isNotBlank()) {
+                    Text(
+                        text = skeinString(SkeinStr.approvals_reason_label, approval.reasonCode),
+                        color = colors.textMuted,
+                        style = SkeinTypographyTokens.monoSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        if (approval.patch.isNotBlank()) {
+            if (approval.command.isNotBlank() || hasMeta) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.5.dp)
+                        .background(tokens.hairlineBorder),
+                )
+            }
+            SelectionContainer {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 200.dp)
+                        .clip(RoundedCornerShape(RadiusSM))
+                        .background(colors.background.copy(alpha = if (colors.isDark) 0.45f else 0.72f))
+                        .verticalScroll(rememberScrollState())
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    Column {
+                        approval.patch.lines().forEach { line ->
+                            val lineColor = when {
+                                line.startsWith("+") && !line.startsWith("+++") -> colors.badgeAddition
+                                line.startsWith("-") && !line.startsWith("---") -> colors.badgeDeletion
+                                line.startsWith("@@") -> colors.statusInfo
+                                else -> colors.text
+                            }
+                            Text(
+                                text = line.ifEmpty { " " },
+                                color = lineColor,
+                                style = SkeinTypographyTokens.monoSmall,
+                            )
+                        }
+                    }
                 }
             }
         }

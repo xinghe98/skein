@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui/syntax"
 	"github.com/xinghe98/skein/apps/desktop/internal/gui"
+	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
@@ -60,6 +61,9 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 		spawnFg, spawnBg, _ := gui.PeerKindBadgeStyle(spec, protocol.PeerMsgSpawn)
 		peerWakeCol := gui.ApprovalBoundaryColor(spec, protocol.BoundaryPeerWake)
 		peerSpawnCol := gui.ApprovalBoundaryColor(spec, protocol.BoundaryPeerSpawn)
+		apprOnceFg, apprOnceBg := gui.ActivityApprovalDecisionColors(spec, client.ApprovalDecisionAllowedOnce)
+		apprSessFg, apprSessBg := gui.ActivityApprovalDecisionColors(spec, client.ApprovalDecisionAllowedSession)
+		apprDenyFg, apprDenyBg := gui.ActivityApprovalDecisionColors(spec, client.ApprovalDecisionDenied)
 		mdInlineFg, mdInlineBg := gui.MarkdownInlineCodeColors(spec)
 		mdCodeSurface := gui.MarkdownCodeBlockSurface(spec)
 		mdCodeSyntax := gui.MarkdownCodeSyntaxColors(spec)
@@ -165,6 +169,12 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"ActivityDetail/StatusWorking/CardPill", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), tok.CardBg)},
 			{"ActivityDetail/StatusDone/CardPill", tok.StatusDone, gui.BlendOver(tok.StatusDone.Alpha(0.14), tok.CardBg)},
 			{"ActivityDetail/StatusFailed/CardPill", tok.StatusFailed, gui.BlendOver(tok.StatusFailed.Alpha(0.14), tok.CardBg)},
+			{"ActivityApproval/AllowedOnce/CardBg", apprOnceFg, gui.BlendOver(apprOnceBg, tok.CardBg)},
+			{"ActivityApproval/AllowedOnce/HoverBg", apprOnceFg, gui.BlendOver(apprOnceBg, u.SurfaceHover)},
+			{"ActivityApproval/AllowedSession/CardBg", apprSessFg, gui.BlendOver(apprSessBg, tok.CardBg)},
+			{"ActivityApproval/AllowedSession/HoverBg", apprSessFg, gui.BlendOver(apprSessBg, u.SurfaceHover)},
+			{"ActivityApproval/Denied/CardBg", apprDenyFg, gui.BlendOver(apprDenyBg, tok.CardBg)},
+			{"ActivityApproval/Denied/HoverBg", apprDenyFg, gui.BlendOver(apprDenyBg, u.SurfaceHover)},
 			// ToolCallCard status pills on u.Surface
 			{"ToolCallCard/StatusWorking", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), u.Surface)},
 			{"ToolCallCard/StatusDone", tok.StatusDone, gui.BlendOver(tok.StatusDone.Alpha(0.14), u.Surface)},
@@ -335,6 +345,15 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			// Selvedge & Shuttle non-text glyphs (WCAG 2.1 SC 1.4.11 >= 3.0:1)
 			{"PeerSnag/Background", tok.StatusApproval.Alpha(0.90), u.Background},
 			{"PeerSnag/Surface", tok.StatusApproval.Alpha(0.90), u.Surface},
+			// Activity step row semantic access dots (WCAG 2.1 SC 1.4.11 >= 3.0:1)
+			{"ActivityAccessDot/Read/CardBg", gui.ActivityAccessDotColor(spec, client.ActivityAccessRead), tok.CardBg},
+			{"ActivityAccessDot/Write/CardBg", gui.ActivityAccessDotColor(spec, client.ActivityAccessWrite), tok.CardBg},
+			{"ActivityAccessDot/Execute/CardBg", gui.ActivityAccessDotColor(spec, client.ActivityAccessExecute), tok.CardBg},
+			{"ActivityAccessDot/Subagent/CardBg", gui.ActivityAccessDotColor(spec, client.ActivityAccessSubagent), tok.CardBg},
+			{"ActivityAccessDot/Read/SurfaceHover", gui.ActivityAccessDotColor(spec, client.ActivityAccessRead), u.SurfaceHover},
+			{"ActivityAccessDot/Write/SurfaceHover", gui.ActivityAccessDotColor(spec, client.ActivityAccessWrite), u.SurfaceHover},
+			{"ActivityAccessDot/Execute/SurfaceHover", gui.ActivityAccessDotColor(spec, client.ActivityAccessExecute), u.SurfaceHover},
+			{"ActivityAccessDot/Subagent/SurfaceHover", gui.ActivityAccessDotColor(spec, client.ActivityAccessSubagent), u.SurfaceHover},
 		}
 		for _, kh := range []struct {
 			name string

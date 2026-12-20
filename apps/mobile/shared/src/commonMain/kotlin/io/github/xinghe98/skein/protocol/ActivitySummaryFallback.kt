@@ -252,6 +252,7 @@ object ActivitySummaryFallback {
                 turnId = tc.turnId.trim(),
                 seq = tc.seq,
                 category = category,
+                accessKind = classifyActivityAccessKind(tc.kind, tc.name, category),
                 kind = normalizeActivityKind(tc.kind, category),
                 name = tc.name.trim(),
                 title = title,
@@ -263,6 +264,7 @@ object ActivitySummaryFallback {
                 additions = tc.additions.coerceAtLeast(0),
                 deletions = tc.deletions.coerceAtLeast(0),
                 status = status,
+                approvalDecision = tc.approvalDecision.trim(),
                 active = isStatusActive(status),
                 startedAt = tc.timestamp,
                 updatedAt = tc.updatedAt,
@@ -342,6 +344,7 @@ object ActivitySummaryFallback {
                     title = choosePreferredTitle(withCommand, wlTitle),
                     status = mergedStatus,
                     active = isStatusActive(mergedStatus),
+                    accessKind = classifyActivityAccessKind(withCommand.kind, withCommand.name, withCommand.category),
                 )
                 rawWLsByIdx.getOrPut(matchedIdx) { ArrayList() }.add(wl)
                 return@forEachIndexed
@@ -365,6 +368,7 @@ object ActivitySummaryFallback {
                 turnId = wl.turnId.trim(),
                 seq = wl.seq,
                 category = wlCat,
+                accessKind = classifyActivityAccessKind(wl.kind, "", wlCat),
                 kind = normalizeActivityKind(wl.kind, wlCat),
                 title = title,
                 command = cmd,
@@ -385,6 +389,13 @@ object ActivitySummaryFallback {
         }
 
         SubagentCollabFallback.finalizePostPass(items, rawTCByIdx, rawWLsByIdx)
+        for (i in items.indices) {
+            val it = items[i]
+            val resolvedAccess = classifyActivityAccessKind(it.kind, it.name, it.category)
+            if (it.accessKind != resolvedAccess) {
+                items[i] = it.copy(accessKind = resolvedAccess)
+            }
+        }
         return summarizeFromItems(items, runCollabFallbackIfMissing = false)
     }
 
@@ -509,6 +520,68 @@ object ActivitySummaryFallback {
             }
         }
     }
+
+    /**
+     * Pure KMP mirror of Go `client.ClassifyActivityAccessKind`: maps a tool call or worklog item
+     * into one of the four canonical access classes (`"read"`, `"write"`, `"execute"`, `"subagent"`).
+     */
+    fun classifyActivityAccessKind(kind: String, name: String, category: String = ""): String {
+        val cat = category.trim().lowercase()
+        val k = kind.trim().lowercase()
+        val baseName = normalizeToolBaseName(name)
+
+        if (cat == ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT) {
+            return ProtocolConstants.ACTIVITY_ACCESS_SUBAGENT
+        }
+        when (k) {
+            "subagent", "agent", "collab_agent" -> return ProtocolConstants.ACTIVITY_ACCESS_SUBAGENT
+            "command", "execute", "exec", "bash", "shell", "terminal",
+            "run_command", "run_shell_command",
+            -> return ProtocolConstants.ACTIVITY_ACCESS_EXECUTE
+            "edit", "write", "patch", "apply_patch", "create", "delete", "file_edit", "file_change",
+            "rm", "mv", "rename", "mkdir", "remove",
+            -> return ProtocolConstants.ACTIVITY_ACCESS_WRITE
+        }
+
+        if (cat == ProtocolConstants.ACTIVITY_CATEGORY_COMMAND) {
+            return ProtocolConstants.ACTIVITY_ACCESS_EXECUTE
+        }
+        if (cat == ProtocolConstants.ACTIVITY_CATEGORY_EDIT) {
+            return ProtocolConstants.ACTIVITY_ACCESS_WRITE
+        }
+
+        when (baseName) {
+            "subagent", "invoke_subagent", "spawn_agent", "task", "agent",
+            "sub_agent", "delegate", "dispatch_agent",
+            -> return ProtocolConstants.ACTIVITY_ACCESS_SUBAGENT
+            "command", "execute", "exec", "bash", "shell", "sh", "zsh", "pwsh", "powershell", "cmd",
+            "terminal", "run_command", "run_shell_command", "run_tests",
+            -> return ProtocolConstants.ACTIVITY_ACCESS_EXECUTE
+            "edit", "edit_file", "write", "write_file", "write_to_file",
+            "patch", "apply_patch", "str_replace", "replace_file_content", "multi_replace_file_content",
+            "create", "create_file", "delete", "delete_file", "remove", "remove_file",
+            "rm", "mv", "move", "move_file", "rename", "rename_file", "mkdir", "make_directory",
+            -> return ProtocolConstants.ACTIVITY_ACCESS_WRITE
+            "read", "read_file", "search", "grep", "grep_search", "glob", "find", "find_by_name",
+            "list", "list_dir", "ls", "view", "view_file", "fetch", "web", "web_search", "search_web",
+            "inspect", "think", "mcp",
+            -> return ProtocolConstants.ACTIVITY_ACCESS_READ
+        }
+
+        return when (classifyCategory(kind, name)) {
+            ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT -> ProtocolConstants.ACTIVITY_ACCESS_SUBAGENT
+            ProtocolConstants.ACTIVITY_CATEGORY_COMMAND -> ProtocolConstants.ACTIVITY_ACCESS_EXECUTE
+            ProtocolConstants.ACTIVITY_CATEGORY_EDIT -> ProtocolConstants.ACTIVITY_ACCESS_WRITE
+            else -> ProtocolConstants.ACTIVITY_ACCESS_READ
+        }
+    }
+
+    /**
+     * Pure KMP mirror of Go `client.IsFastActivityDuration`: reports whether [durationMs] represents
+     * a fast sub-second tool execution (`1..999` ms) eligible for quiet/collapsed display.
+     */
+    fun isFastActivityDuration(durationMs: Long): Boolean =
+        durationMs in 1L until ATTENTION_QUIET_WINDOW_MS
 
     fun isStatusActive(status: String): Boolean =
         when (status.trim().lowercase()) {
@@ -773,6 +846,14 @@ object ActivitySummaryFallback {
             additions = maxOf(base.additions, incoming.additions),
             deletions = maxOf(base.deletions, incoming.deletions),
             status = mergedStatus,
+            approvalDecision = incoming.approvalDecision.ifEmpty { base.approvalDecision },
+            accessKind = if (incoming.accessKind.isNotEmpty() &&
+                (base.accessKind.isEmpty() || base.accessKind == ProtocolConstants.ACTIVITY_ACCESS_READ)
+            ) {
+                incoming.accessKind
+            } else {
+                base.accessKind
+            },
             active = isStatusActive(mergedStatus),
             startedAt = startedAt,
             updatedAt = updatedAt,

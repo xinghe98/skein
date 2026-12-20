@@ -32,6 +32,7 @@ import io.github.xinghe98.skein.ui.components.isCollabLive
 import io.github.xinghe98.skein.ui.components.resolveCollabDisplayName
 import io.github.xinghe98.skein.ui.components.resolveCollabMetaTags
 import io.github.xinghe98.skein.ui.components.resolveCollabSummary
+import io.github.xinghe98.skein.ui.components.shouldShowCollapsedActivityDuration
 import io.github.xinghe98.skein.ui.components.toggleCollabRowSelection
 import io.github.xinghe98.skein.ui.components.truncateActivityOutput
 import io.github.xinghe98.skein.ui.screens.TimelineDisplayItem
@@ -1168,10 +1169,111 @@ class ActivitySummaryTest {
             cardSrc.contains("ActivitySummaryFallback.inlineActiveActivityPreview(summary)"),
         )
         assertTrue(
-            "ActivitySummaryCard.kt must use compact folded bar height (34.dp) and 12.dp shape",
-            cardSrc.contains("RoundedCornerShape(12.dp)") &&
+            "ActivitySummaryCard.kt must use compact folded bar height (34.dp) and RadiusXL (12.dp) shape",
+            (cardSrc.contains("RoundedCornerShape(RadiusXL)") || cardSrc.contains("RoundedCornerShape(12.dp)")) &&
                 cardSrc.contains("defaultMinSize(minHeight = 34.dp)") &&
                 cardSrc.contains("ActivitySummaryCompactBadge"),
         )
+    }
+
+    @Test
+    fun `wave 2 access kind classification, fast duration suppression, and approval decision propagation`() {
+        // 1. Access kind classification matches Go Layer 1 rules
+        assertEquals(
+            ProtocolConstants.ACTIVITY_ACCESS_SUBAGENT,
+            ActivitySummaryFallback.classifyActivityAccessKind("", "agent", ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT),
+        )
+        assertEquals(
+            ProtocolConstants.ACTIVITY_ACCESS_EXECUTE,
+            ActivitySummaryFallback.classifyActivityAccessKind("execute", "bash", ProtocolConstants.ACTIVITY_CATEGORY_COMMAND),
+        )
+        assertEquals(
+            ProtocolConstants.ACTIVITY_ACCESS_WRITE,
+            ActivitySummaryFallback.classifyActivityAccessKind("edit", "apply_patch", ProtocolConstants.ACTIVITY_CATEGORY_EDIT),
+        )
+        assertEquals(
+            ProtocolConstants.ACTIVITY_ACCESS_WRITE,
+            ActivitySummaryFallback.classifyActivityAccessKind("", "write_file", ProtocolConstants.ACTIVITY_CATEGORY_TOOL),
+        )
+        assertEquals(
+            ProtocolConstants.ACTIVITY_ACCESS_READ,
+            ActivitySummaryFallback.classifyActivityAccessKind("read", "read_file", ProtocolConstants.ACTIVITY_CATEGORY_TOOL),
+        )
+        assertEquals(
+            ProtocolConstants.ACTIVITY_ACCESS_READ,
+            ActivitySummaryFallback.classifyActivityAccessKind("", "grep_search", ProtocolConstants.ACTIVITY_CATEGORY_TOOL),
+        )
+
+        // 2. Fast duration (<1s) suppression on collapsed settled rows; revealed for >=1s
+        assertFalse(ActivitySummaryFallback.isFastActivityDuration(0L))
+        assertTrue(ActivitySummaryFallback.isFastActivityDuration(1L))
+        assertTrue(ActivitySummaryFallback.isFastActivityDuration(999L))
+        assertFalse(ActivitySummaryFallback.isFastActivityDuration(1_000L))
+
+        assertFalse(shouldShowCollapsedActivityDuration(0L))
+        assertFalse(shouldShowCollapsedActivityDuration(240L))
+        assertFalse(shouldShowCollapsedActivityDuration(999L))
+        assertTrue(shouldShowCollapsedActivityDuration(1_000L))
+        assertTrue(shouldShowCollapsedActivityDuration(1_450L))
+
+        // 3. ToolCallState approvalDecision & accessKind propagate through fallback summarization and JSON
+        val raw = """
+            {
+              "session_id": "sess-wave2-act",
+              "tool_calls": [
+                {
+                  "tool_call_id": "tc-exec",
+                  "seq": 1,
+                  "turn_id": "t1",
+                  "name": "bash",
+                  "kind": "execute",
+                  "input": {"command": "go test ./..."},
+                  "status": "done",
+                  "approval_decision": "allowed_once",
+                  "timestamp": "2026-12-20T10:00:00Z",
+                  "updated_at": "2026-12-20T10:00:02Z"
+                },
+                {
+                  "tool_call_id": "tc-edit",
+                  "seq": 2,
+                  "turn_id": "t1",
+                  "name": "edit_file",
+                  "kind": "edit",
+                  "status": "done",
+                  "approval_decision": "allowed_session"
+                },
+                {
+                  "tool_call_id": "tc-denied",
+                  "seq": 3,
+                  "turn_id": "t1",
+                  "name": "bash",
+                  "kind": "execute",
+                  "status": "error",
+                  "approval_decision": "denied"
+                }
+              ],
+              "work_log": [
+                {
+                  "entry_id": "tc-exec",
+                  "turn_id": "t1",
+                  "kind": "command",
+                  "title": "go test ./...",
+                  "status": "done"
+                }
+              ]
+            }
+        """.trimIndent()
+        val decoded = ProtocolJson.decodeFromString<SessionTimeline>(raw)
+        val summary = decoded.resolvedActivitySummary()
+        val execItem = summary.items.first { it.id == "tc-exec" }
+        val editItem = summary.items.first { it.id == "tc-edit" }
+        val deniedItem = summary.items.first { it.id == "tc-denied" }
+
+        assertEquals(ProtocolConstants.ACTIVITY_ACCESS_EXECUTE, execItem.accessKind)
+        assertEquals(ProtocolConstants.APPROVAL_DECISION_ALLOWED_ONCE, execItem.approvalDecision)
+        assertEquals(ProtocolConstants.ACTIVITY_ACCESS_WRITE, editItem.accessKind)
+        assertEquals(ProtocolConstants.APPROVAL_DECISION_ALLOWED_SESSION, editItem.approvalDecision)
+        assertEquals(ProtocolConstants.ACTIVITY_ACCESS_EXECUTE, deniedItem.accessKind)
+        assertEquals(ProtocolConstants.APPROVAL_DECISION_DENIED, deniedItem.approvalDecision)
     }
 }

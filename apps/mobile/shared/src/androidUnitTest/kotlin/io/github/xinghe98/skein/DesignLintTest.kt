@@ -1,5 +1,8 @@
 package io.github.xinghe98.skein
 
+import androidx.compose.ui.unit.dp
+import io.github.xinghe98.skein.ui.theme.SkeinGeneratedTokens
+import io.github.xinghe98.skein.ui.theme.SkeinTokens
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -342,6 +345,26 @@ class DesignLintTest {
             "Expected all 13 forbidden core library terms caught, got: $libViolations",
             forbiddenCoreLibraryTerms.size,
             libViolations.size,
+        )
+    }
+
+    @Test
+    fun `single-source layout tokens uphold 48dp pill touch target and prose-over-composer width hierarchy`() {
+        assertTrue(
+            "MobileComposerPillHeight must be >= 48.dp for touch target compliance, got ${SkeinTokens.MobileComposerPillHeight}",
+            SkeinTokens.MobileComposerPillHeight >= 48.dp,
+        )
+        assertEquals(
+            SkeinGeneratedTokens.MobileComposerPillHeight,
+            SkeinTokens.MobileComposerPillHeight,
+        )
+        assertTrue(
+            "ProseMaxWidth (${SkeinGeneratedTokens.ProseMaxWidth}) must exceed ComposerMaxWidth (${SkeinGeneratedTokens.ComposerMaxWidth})",
+            SkeinGeneratedTokens.ProseMaxWidth > SkeinGeneratedTokens.ComposerMaxWidth,
+        )
+        assertEquals(
+            20.dp,
+            SkeinTokens.nestedRadius(SkeinTokens.MobileComposerPillHeight / 2, SkeinTokens.Space1),
         )
     }
 }

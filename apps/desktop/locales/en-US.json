@@ -3414,5 +3414,83 @@
     "placeholders": {
       "count": { "type": "int" }
     }
-  }
+  },
+  "approvalPeekTitle": "Peek approvals",
+  "approvalPeekCounter": "{current} / {total}",
+  "@approvalPeekCounter": {
+    "placeholders": {
+      "current": { "type": "int" },
+      "total": { "type": "int" }
+    }
+  },
+  "approvalPeekNext": "Next",
+  "approvalPeekPrev": "Previous",
+  "approvalPeekDefer": "Defer",
+  "approvalPeekOpenSession": "Open session",
+  "approvalPeekAllHandled": "All approvals handled",
+  "approvalPeekBadgeLabel": "Peek pending approvals ({count})",
+  "@approvalPeekBadgeLabel": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "approvalPeekOtherSession": "Other session needs approval",
+  "approvalDetailsShow": "Details",
+  "approvalDetailsHide": "Hide details",
+  "actionDescApprovalPeek": "Peek pending approvals overlay",
+  "elapsedUnderMinute": "<1m",
+  "elapsedSeconds": "{count}s",
+  "@elapsedSeconds": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "elapsedMinutes": "{count}m",
+  "@elapsedMinutes": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "elapsedHours": "{count}h",
+  "@elapsedHours": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "elapsedDays": "{count}d",
+  "@elapsedDays": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "approvalDecisionAllowedOnce": "Allowed once",
+  "approvalDecisionAllowedSession": "Allowed session",
+  "approvalDecisionDenied": "Denied",
+  "toolAccessRead": "Read",
+  "toolAccessWrite": "Write",
+  "toolAccessExecute": "Execute",
+  "approvalWaitingElapsed": "Waiting {elapsed}",
+  "@approvalWaitingElapsed": {
+    "placeholders": {
+      "elapsed": { "type": "String" }
+    }
+  },
+  "notifyChattyTitle": "Frequent alerts from {session}",
+  "@notifyChattyTitle": {
+    "placeholders": {
+      "session": { "type": "String" }
+    }
+  },
+  "notifyChattyBody": "Mute this session to stay focused.",
+  "notifyChattyMuteAction": "Mute session",
+  "timelineJumpLatest": "Latest",
+  "timelineJumpLatestLabel": "Jump to latest",
+  "settingsRowAutoSummonPeek": "Auto-summon approvals",
+  "settingsRowAutoSummonPeekDesc": "Automatically bring pending approvals to the center after 1s of typing silence",
+  "settingsRowQuietWhenViewing": "Quiet when viewing",
+  "settingsRowQuietWhenViewingDesc": "Skip sound and system alerts when the active session finishes in view",
+  "settingsRowWaitingEscalation": "Waiting escalation",
+  "settingsRowWaitingEscalationDesc": "Escalate unanswered approvals after 30s and 2m",
+  "settingsRowChattyMuteSuggestion": "Suggest muting chatty sessions",
+  "settingsRowChattyMuteSuggestionDesc": "Offer a quick mute action when a background session pings repeatedly"
 }

@@ -372,7 +372,7 @@ func (app *App) renderComposerContextReadout(expanded *ui.Signal[bool]) {
 					_, readout, _ := readUsage()
 					return readout
 				}).Style(
-					style.Font("monospace"),
+					style.Font(platformChatFont()),
 					style.FontSize(10.5),
 					style.FontFeatures("tnum"),
 					style.SingleLine(true),
@@ -446,7 +446,7 @@ func (app *App) renderComposerContextDetailDrawer(expanded *ui.Signal[bool]) {
 							)
 						}
 						ui.Text(part).Style(
-							style.Font("monospace"),
+							style.Font(platformChatFont()),
 							style.FontSize(10.5),
 							style.FontFeatures("tnum"),
 							style.SingleLine(true),

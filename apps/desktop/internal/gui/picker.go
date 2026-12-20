@@ -1006,6 +1006,16 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescApprovalDeny()
 	case vim.ActionApprovalFocus:
 		return m.ActionDescApprovalFocus()
+	case vim.ActionApprovalPeekToggle:
+		return m.ActionDescApprovalPeek()
+	case vim.ActionApprovalPeekNext:
+		return m.ApprovalPeekTitle() + " · " + m.ApprovalPeekNext()
+	case vim.ActionApprovalPeekPrev:
+		return m.ApprovalPeekTitle() + " · " + m.ApprovalPeekPrev()
+	case vim.ActionApprovalPeekDefer:
+		return m.ApprovalPeekTitle() + " · " + m.ApprovalPeekDefer()
+	case vim.ActionApprovalPeekJumpSession:
+		return m.ApprovalPeekTitle() + " · " + m.ApprovalPeekOpenSession()
 	case vim.ActionToggleIME:
 		return m.ActionDescToggleIME()
 	case vim.ActionComposerQueue:

@@ -595,18 +595,19 @@ func TestAttentionRankAndLiveActivityEphemeralFilteringAndLastTurnHarness(t *tes
 		},
 	}
 
-	// 1. BuildAttentionBuckets skips running/done/error ephemeral sessions, keeps approval-waiting ones,
-	// and sets AttentionEntry.Harness = EffectiveLastTurnHarness(sess).
+	// 1. BuildAttentionBuckets skips running/done/error ephemeral sessions, keeps approval-waiting ones
+	// sorted ascending by EffectiveSessionWaitingSince (sess-ephem-unread-approval at now-6m before
+	// sess-ephem-approval whose approvalReq.CreatedAt is now), and sets AttentionEntry.Harness = EffectiveLastTurnHarness(sess).
 	buckets := BuildAttentionBuckets(snap)
 	if len(buckets.NeedsYou) != 2 {
 		t.Fatalf("NeedsYou len = %d, want 2 (only approval-waiting ephemeral sessions): %+v", len(buckets.NeedsYou), buckets.NeedsYou)
 	}
-	if buckets.NeedsYou[0].SessionID != "sess-ephem-approval" || buckets.NeedsYou[0].Harness != protocol.HarnessDroid {
-		t.Fatalf("NeedsYou[0] = (%q, harness=%q), want (%q, harness=%q)",
-			buckets.NeedsYou[0].SessionID, buckets.NeedsYou[0].Harness, "sess-ephem-approval", protocol.HarnessDroid)
+	if buckets.NeedsYou[0].SessionID != "sess-ephem-unread-approval" {
+		t.Fatalf("NeedsYou[0].SessionID = %q, want sess-ephem-unread-approval", buckets.NeedsYou[0].SessionID)
 	}
-	if buckets.NeedsYou[1].SessionID != "sess-ephem-unread-approval" {
-		t.Fatalf("NeedsYou[1].SessionID = %q, want sess-ephem-unread-approval", buckets.NeedsYou[1].SessionID)
+	if buckets.NeedsYou[1].SessionID != "sess-ephem-approval" || buckets.NeedsYou[1].Harness != protocol.HarnessDroid {
+		t.Fatalf("NeedsYou[1] = (%q, harness=%q), want (%q, harness=%q)",
+			buckets.NeedsYou[1].SessionID, buckets.NeedsYou[1].Harness, "sess-ephem-approval", protocol.HarnessDroid)
 	}
 	if len(buckets.Working) != 1 || buckets.Working[0].SessionID != "sess-regular-running" {
 		t.Fatalf("Working = %+v, want only sess-regular-running", buckets.Working)

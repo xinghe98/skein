@@ -121,17 +121,32 @@ type GeneratedMotionMetrics struct {
 	SpringStiffnessTrail float32
 }
 
+// GeneratedLayoutMetrics holds prose/composer column widths and mobile pill composer height from design/tokens.json.
+type GeneratedLayoutMetrics struct {
+	ProseMaxWidth            float32
+	ComposerMaxWidth         float32
+	MobileComposerPillHeight float32
+}
+
+// GeneratedInteractionMetrics holds hover intent delay timings from design/tokens.json.
+type GeneratedInteractionMetrics struct {
+	HoverEnterDelayMs int
+	HoverLeaveDelayMs int
+}
+
 // GeneratedTokenMetrics aggregates all non-color design tokens from design/tokens.json.
 type GeneratedTokenMetrics struct {
-	Spacing    GeneratedSpacingMetrics
-	Radius     GeneratedRadiusMetrics
-	Stroke     GeneratedStrokeMetrics
-	Optical    GeneratedOpticalMetrics
-	QR         GeneratedQRMetrics
-	Buttons    GeneratedButtonMetrics
-	Typography GeneratedTypographyMetrics
-	Toast      GeneratedToastMetrics
-	Motion     GeneratedMotionMetrics
+	Spacing     GeneratedSpacingMetrics
+	Radius      GeneratedRadiusMetrics
+	Stroke      GeneratedStrokeMetrics
+	Optical     GeneratedOpticalMetrics
+	QR          GeneratedQRMetrics
+	Buttons     GeneratedButtonMetrics
+	Typography  GeneratedTypographyMetrics
+	Toast       GeneratedToastMetrics
+	Motion      GeneratedMotionMetrics
+	Layout      GeneratedLayoutMetrics
+	Interaction GeneratedInteractionMetrics
 }
 
 // GeneratedThemePalette holds the canonical 30 hex color tokens for one built-in theme.
@@ -279,6 +294,15 @@ var generatedTokenMetrics = GeneratedTokenMetrics{
 		SpringStiffnessCrisp: 760,
 		SpringStiffnessLead:  920,
 		SpringStiffnessTrail: 560,
+	},
+	Layout: GeneratedLayoutMetrics{
+		ProseMaxWidth:            820,
+		ComposerMaxWidth:         780,
+		MobileComposerPillHeight: 48,
+	},
+	Interaction: GeneratedInteractionMetrics{
+		HoverEnterDelayMs: 400,
+		HoverLeaveDelayMs: 500,
 	},
 }
 

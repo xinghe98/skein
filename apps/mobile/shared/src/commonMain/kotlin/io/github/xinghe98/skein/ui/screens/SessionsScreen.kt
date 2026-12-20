@@ -146,6 +146,7 @@ import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.i18n.LocalSkeinLocale
 import io.github.xinghe98.skein.i18n.SkeinErrorLocalizer
 import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.i18n.SkeinStringCatalog
 import io.github.xinghe98.skein.i18n.resolve
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.IsoTimeParser
@@ -153,6 +154,7 @@ import io.github.xinghe98.skein.platform.currentEpochMillis
 import io.github.xinghe98.skein.protocol.ActiveSubagentItem
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.ComposerDraft
+import io.github.xinghe98.skein.protocol.EscalationTier
 import io.github.xinghe98.skein.protocol.HarnessRegistry
 import io.github.xinghe98.skein.protocol.HostState
 import io.github.xinghe98.skein.protocol.Project
@@ -177,7 +179,11 @@ import io.github.xinghe98.skein.protocol.draftProjectStorageKey
 import io.github.xinghe98.skein.protocol.effectiveLastTurnHarness
 import io.github.xinghe98.skein.protocol.effectiveSessionCompletedAtEpochMillis
 import io.github.xinghe98.skein.protocol.effectiveSessionCompletedAtIso
+import io.github.xinghe98.skein.protocol.effectiveSessionWaitingSinceEpochMillis
+import io.github.xinghe98.skein.protocol.effectiveSessionWorkingSinceEpochMillis
+import io.github.xinghe98.skein.protocol.evaluateEscalationTier
 import io.github.xinghe98.skein.protocol.formatComposerDraftSnippet
+import io.github.xinghe98.skein.protocol.formatElapsedCompact
 import io.github.xinghe98.skein.protocol.hasComposerDraftContent
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
 import io.github.xinghe98.skein.protocol.resolveSessionCardStatusDot
@@ -227,6 +233,8 @@ import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.components.skeinSegmentShape
 import io.github.xinghe98.skein.ui.theme.BraidedThinkingIndicator
+import io.github.xinghe98.skein.ui.theme.RadiusMD
+import io.github.xinghe98.skein.ui.theme.RadiusSM
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
@@ -904,17 +912,48 @@ fun SessionsScreen(
     }
 
     val sessionAgeClock = remember { SessionAgeClockState(currentEpochMillis()) }
-    LaunchedEffect(allUnarchived, uiState.digests) {
+    LaunchedEffect(allUnarchived, uiState.digests, approvalsBySession, uiState.timelines, activeSubagentsByParent) {
         sessionAgeClock.nowEpochMs = currentEpochMillis()
         while (true) {
             val now = currentEpochMillis()
-            val hasSubMinuteReadIdle = allUnarchived.any { s ->
-                !s.unread && s.status == ProtocolConstants.SESSION_IDLE && run {
-                    val tsMs = effectiveSessionCompletedAtEpochMillis(s, uiState.digests[s.id])
-                    tsMs != null && (now - tsMs) < 60_000L
+            var needsFastTick = false
+            var hasAnyActive = false
+            for (s in allUnarchived) {
+                val digest = uiState.digests[s.id]
+                val pending = approvalsBySession[s.id].orEmpty()
+                val childSubs = activeSubagentsByParent[s.id].orEmpty()
+                val isWaiting = s.status == ProtocolConstants.SESSION_WAITING_APPROVAL ||
+                    pending.isNotEmpty() ||
+                    s.unreadApprovals > 0 ||
+                    childSubs.any { it.waitingApproval }
+                if (isWaiting) {
+                    hasAnyActive = true
+                    val waitMs = effectiveSessionWaitingSinceEpochMillis(s, pending, childSubs)
+                    if (waitMs != null && (now - waitMs) < 120_000L) {
+                        needsFastTick = true
+                        break
+                    }
+                } else if (isSessionEffectivelyRunning(s, uiState.timelines[s.id]) || childSubs.isNotEmpty()) {
+                    hasAnyActive = true
+                    val workMs = effectiveSessionWorkingSinceEpochMillis(s, uiState.timelines[s.id], childSubs)
+                    if (workMs != null && (now - workMs) < 60_000L) {
+                        needsFastTick = true
+                        break
+                    }
+                } else if (!s.unread && s.status == ProtocolConstants.SESSION_IDLE) {
+                    val tsMs = effectiveSessionCompletedAtEpochMillis(s, digest)
+                    if (tsMs != null && (now - tsMs) < 60_000L) {
+                        needsFastTick = true
+                        break
+                    }
                 }
             }
-            delay(if (hasSubMinuteReadIdle) 1_000L else 30_000L)
+            val nextDelayMs = when {
+                needsFastTick -> 1_000L
+                hasAnyActive -> 15_000L
+                else -> 30_000L
+            }
+            delay(nextDelayMs)
             sessionAgeClock.nowEpochMs = currentEpochMillis()
         }
     }
@@ -1115,13 +1154,13 @@ fun SessionsScreen(
                         bottom = bottomContentPadding,
                     ),
                 ) {
-                // Compact single-row toolbar: Group/Sort dropdown pill + status filter pills
+                // Compact single-row toolbar: Group/Sort dropdown + flat RadiusMD status filter chips (48dp touch targets)
                 item(key = "toolbar-filters") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = horizontalPad, vertical = 4.dp),
+                        .padding(horizontal = horizontalPad),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1131,24 +1170,24 @@ fun SessionsScreen(
                         onSelectMode = actions.onSetGroupMode,
                         onSelectSort = actions.onSetSortOrder,
                     )
-                    SkeinActionPill(
+                    SessionsFlatFilterChip(
                         label = skeinString(SkeinStr.sessions_filter_all),
                         selected = uiState.sessionFilter == SessionFilter.ALL,
                         onClick = { actions.onSelectSessionFilter(SessionFilter.ALL) },
                     )
-                    SkeinActionPill(
+                    SessionsFlatFilterChip(
                         label = skeinString(SkeinStr.sessions_filter_needs_approval),
                         selected = uiState.sessionFilter == SessionFilter.NEEDS_APPROVAL,
                         onClick = { actions.onSelectSessionFilter(SessionFilter.NEEDS_APPROVAL) },
                         count = needsApprovalBadgeCount,
                     )
-                    SkeinActionPill(
+                    SessionsFlatFilterChip(
                         label = skeinString(SkeinStr.sessions_filter_running),
                         selected = uiState.sessionFilter == SessionFilter.RUNNING,
                         onClick = { actions.onSelectSessionFilter(SessionFilter.RUNNING) },
                         count = runningBadgeCount,
                     )
-                    SkeinActionPill(
+                    SessionsFlatFilterChip(
                         label = skeinString(SkeinStr.sessions_filter_idle),
                         selected = uiState.sessionFilter == SessionFilter.IDLE,
                         onClick = { actions.onSelectSessionFilter(SessionFilter.IDLE) },
@@ -2566,6 +2605,17 @@ private fun LazyListScope.skeinSessionBucketItems(
             SkeinTheme.cardBg
         }
 
+        val rowChildSubagents = activeSubagentsByParent[session.id].orEmpty()
+        val rowWaitingSinceMs = effectiveSessionWaitingSinceEpochMillis(
+            session = session,
+            approvals = pendingApprovals,
+            childSubagents = rowChildSubagents,
+        )
+        val rowWorkingSinceMs = effectiveSessionWorkingSinceEpochMillis(
+            session = session,
+            timeline = uiState.timelines[session.id],
+            childSubagents = rowChildSubagents,
+        )
         val rowContent: @Composable () -> Unit = {
             SwipeableSkeinSessionRow(
                 sessionId = session.id,
@@ -2613,6 +2663,9 @@ private fun LazyListScope.skeinSessionBucketItems(
                     activeSubagentCount = subRollup.count,
                     subagentNeedsApproval = subRollup.waitingApproval,
                     subagentApprovalCount = subRollup.approvalCount,
+                    waitingSinceEpochMs = rowWaitingSinceMs,
+                    workingSinceEpochMs = rowWorkingSinceMs,
+                    waitingEscalationEnabled = uiState.waitingEscalationEnabled,
                     shape = if (isSwipeOffset) RectangleShape else shape,
                     showBottomDivider = showDivider,
                     selected = isSelected,
@@ -3316,7 +3369,7 @@ private fun HostPartitionSectionHeader(
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 if (transportLabel.isNotBlank()) {
-                    SkeinPill(
+                    SessionsFlatTag(
                         label = transportLabel,
                         accentColor = colors.textMuted,
                         monospace = true,
@@ -3371,6 +3424,112 @@ private fun localizedHostScopeName(entry: SidebarHostScopeEntry): String {
 }
 
 @Composable
+private fun SessionsFlatTag(
+    label: String,
+    accentColor: Color,
+    monospace: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = SkeinTheme.tokens
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(RadiusSM),
+        color = SkeinTheme.chipBg,
+        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+    ) {
+        Text(
+            text = label,
+            color = accentColor,
+            style = if (monospace) {
+                SkeinTypographyTokens.monoSmall.copy(fontSize = 10.5.sp, lineHeight = 14.sp)
+            } else {
+                MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 14.sp)
+            },
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
+private fun SessionsFlatFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    count: Int = 0,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val interactionSource = remember { MutableInteractionSource() }
+    val bgColor = if (selected) tokens.primaryBtnBg else SkeinTheme.cardBg
+    val fgColor = if (selected) tokens.primaryBtnText else colors.text
+    val borderColor = if (selected) tokens.primaryBtnBg else tokens.hairlineBorder
+
+    Box(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Tab,
+                onClick = onClick,
+            )
+            .semantics { this.selected = selected },
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            modifier = Modifier.skeinPressScale(interactionSource, pressedScale = 0.96f),
+            shape = RoundedCornerShape(RadiusMD),
+            color = bgColor,
+            border = BorderStroke(0.5.dp, borderColor),
+        ) {
+            Row(
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 30.dp)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = label,
+                    color = fgColor,
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                if (count > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(RadiusSM),
+                        color = if (selected) {
+                            tokens.primaryBtnText.copy(alpha = 0.18f)
+                        } else {
+                            tokens.secondaryBtnBg
+                        },
+                    ) {
+                        Text(
+                            text = count.toString(),
+                            color = fgColor,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SkeinGroupSortTrigger(
     activeMode: SessionGroupMode,
     activeSort: SessionSortOrder,
@@ -3382,43 +3541,54 @@ private fun SkeinGroupSortTrigger(
     val tokens = SkeinTheme.tokens
     val displayMode = SidebarGroupingFallback.normalizeGroupMode(activeMode)
     var menuExpanded by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
 
     Box(modifier = modifier) {
-        SkeinCompactSurface(
-            onClick = { menuExpanded = true },
-            shape = CircleShape,
-            color = SkeinTheme.cardBg,
-            contentColor = colors.text,
-            border = BorderStroke(0.5.dp, tokens.hairlineBorder),
-            pressedScale = 0.98f,
+        Box(
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = { menuExpanded = true },
+                ),
+            contentAlignment = Alignment.Center,
         ) {
-            Row(
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 26.dp)
-                    .padding(horizontal = 9.dp, vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            Surface(
+                modifier = Modifier.skeinPressScale(interactionSource, pressedScale = 0.97f),
+                shape = RoundedCornerShape(RadiusMD),
+                color = SkeinTheme.cardBg,
+                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.SwapVert,
-                    contentDescription = null,
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(12.dp),
-                )
-                Text(
-                    text = localizedGroupModeLabel(displayMode),
-                    color = colors.text,
-                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-                Icon(
-                    imageVector = if (menuExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.KeyboardArrowDown,
-                    contentDescription = skeinString(SkeinStr.sidebar_group_menu_label),
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(14.dp),
-                )
+                Row(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 30.dp)
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.SwapVert,
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = localizedGroupModeLabel(displayMode),
+                        color = colors.text,
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Icon(
+                        imageVector = if (menuExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = skeinString(SkeinStr.sidebar_group_menu_label),
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
             }
         }
 
@@ -4079,6 +4249,9 @@ internal fun SkeinSessionRow(
     isLastInlineNestedBranch: Boolean = true,
     hasInlineNestedChildren: Boolean = false,
     isEffectivelyRunning: Boolean = isSessionEffectivelyRunning(session, null),
+    waitingSinceEpochMs: Long? = null,
+    workingSinceEpochMs: Long? = null,
+    waitingEscalationEnabled: Boolean = true,
     containerColor: Color = SkeinTheme.cardBg,
     selectedContainerColor: Color = SkeinTheme.tokens.insetSidebarSelectedBg,
     surfaceBackdropColor: Color = SkeinTheme.paneCanvas,
@@ -4146,6 +4319,35 @@ internal fun SkeinSessionRow(
     ) {
         effectiveSessionCompletedAtIso(session, digest)
     }
+    val nowEpochMs = LocalSessionAgeClock.current.nowEpochMs
+    val waitingElapsedMs = if (effectiveNeedsApproval && waitingSinceEpochMs != null) {
+        (nowEpochMs - waitingSinceEpochMs).coerceAtLeast(0L)
+    } else {
+        null
+    }
+    val workingElapsedMs = if (effectiveWorking && workingSinceEpochMs != null) {
+        (nowEpochMs - workingSinceEpochMs).coerceAtLeast(0L)
+    } else {
+        null
+    }
+    val escalationTier = if (waitingEscalationEnabled && waitingElapsedMs != null) {
+        evaluateEscalationTier(waitingElapsedMs)
+    } else {
+        EscalationTier.NONE
+    }
+    val escalationBorderModifier = when (escalationTier) {
+        EscalationTier.NUDGE -> Modifier.border(
+            width = 1.dp,
+            color = tokens.statusApproval.copy(alpha = 0.72f),
+            shape = shape,
+        )
+        EscalationTier.RING -> Modifier.border(
+            width = 0.75.dp,
+            color = tokens.statusApproval.copy(alpha = 0.45f),
+            shape = shape,
+        )
+        EscalationTier.NONE -> Modifier
+    }
 
     val additions = digest?.additions ?: session.additions
     val deletions = digest?.deletions ?: session.deletions
@@ -4169,6 +4371,7 @@ internal fun SkeinSessionRow(
             shape = shape,
             modifier = Modifier
                 .defaultMinSize(minHeight = 48.dp)
+                .then(escalationBorderModifier)
                 .then(
                     if (hasInlineNestedChildren) {
                         Modifier.drawWithContent {
@@ -4315,6 +4518,9 @@ internal fun SkeinSessionRow(
                             pendingApprovalCount = effectivePendingApprovalCount,
                             activeSubagentCount = visibleSubagentCount,
                             completedAtIso = completedAtIso,
+                            waitingElapsedMs = waitingElapsedMs,
+                            workingElapsedMs = workingElapsedMs,
+                            escalationTier = escalationTier,
                         )
                     }
 
@@ -5050,9 +5256,13 @@ private fun SessionStatusInline(
     pendingApprovalCount: Int,
     activeSubagentCount: Int = 0,
     completedAtIso: String = "",
+    waitingElapsedMs: Long? = null,
+    workingElapsedMs: Long? = null,
+    escalationTier: EscalationTier = EscalationTier.NONE,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val localeTag = LocalSkeinLocale.current
     when (trailingKind) {
         SidebarTrailingKind.APPROVAL_QUESTION,
         SidebarTrailingKind.APPROVAL,
@@ -5062,16 +5272,65 @@ private fun SessionStatusInline(
             val desc = skeinString(
                 if (isQuestion) SkeinStr.approval_boundary_question else SkeinStr.sidebar_badge_approval,
             )
-            if (pendingApprovalCount > 1) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    SkeinApprovalQuestionCircle(
-                        size = 16.dp,
-                        color = badgeColor,
-                        contentDescription = desc,
-                    )
+            val elapsedLabel = waitingElapsedMs?.let {
+                formatElapsedCompact(it, SkeinStringCatalog, localeTag)
+            }.orEmpty()
+            val showEscalatedChip = escalationTier >= EscalationTier.RING && elapsedLabel.isNotBlank()
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (elapsedLabel.isNotBlank()) {
+                    if (showEscalatedChip) {
+                        Surface(
+                            shape = RoundedCornerShape(RadiusSM),
+                            color = badgeColor.copy(
+                                alpha = if (escalationTier == EscalationTier.NUDGE) 0.18f else 0.10f,
+                            ),
+                            border = BorderStroke(
+                                width = 0.5.dp,
+                                color = badgeColor.copy(
+                                    alpha = if (escalationTier == EscalationTier.NUDGE) 0.55f else 0.35f,
+                                ),
+                            ),
+                        ) {
+                            Text(
+                                text = elapsedLabel,
+                                color = badgeColor,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 13.sp,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = elapsedLabel,
+                            color = badgeColor,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+                SkeinApprovalQuestionCircle(
+                    size = 16.dp,
+                    color = badgeColor,
+                    contentDescription = desc,
+                )
+                if (pendingApprovalCount > 1) {
                     Text(
                         text = pendingApprovalCount.toString(),
                         color = badgeColor,
@@ -5086,12 +5345,6 @@ private fun SessionStatusInline(
                         softWrap = false,
                     )
                 }
-            } else {
-                SkeinApprovalQuestionCircle(
-                    size = 16.dp,
-                    color = badgeColor,
-                    contentDescription = desc,
-                )
             }
         }
 
@@ -5111,17 +5364,56 @@ private fun SessionStatusInline(
         }
 
         SidebarTrailingKind.WORKING -> {
-            BraidedThinkingIndicator(
-                color = tokens.statusWorking,
-                modifier = Modifier.size(width = 16.dp, height = 10.dp),
-            )
-        }
-
-        SidebarTrailingKind.SUBAGENT_WORKING -> {
+            val elapsedLabel = workingElapsedMs?.let {
+                formatElapsedCompact(it, SkeinStringCatalog, localeTag)
+            }.orEmpty()
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                if (elapsedLabel.isNotBlank()) {
+                    Text(
+                        text = elapsedLabel,
+                        color = colors.textMuted,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                BraidedThinkingIndicator(
+                    color = tokens.statusWorking,
+                    modifier = Modifier.size(width = 16.dp, height = 10.dp),
+                )
+            }
+        }
+
+        SidebarTrailingKind.SUBAGENT_WORKING -> {
+            val elapsedLabel = workingElapsedMs?.let {
+                formatElapsedCompact(it, SkeinStringCatalog, localeTag)
+            }.orEmpty()
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (elapsedLabel.isNotBlank()) {
+                    Text(
+                        text = elapsedLabel,
+                        color = colors.textMuted,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
                 BraidedThinkingIndicator(
                     color = tokens.statusWorking,
                     modifier = Modifier.size(width = 14.dp, height = 10.dp),
@@ -5324,7 +5616,7 @@ private fun ProjectSectionHeader(
                 modifier = Modifier.weight(1f, fill = false),
             )
             if (!project.isGit) {
-                SkeinPill(
+                SessionsFlatTag(
                     label = skeinString(SkeinStr.workspace_kind_folder_badge),
                     accentColor = colors.textMuted,
                 )

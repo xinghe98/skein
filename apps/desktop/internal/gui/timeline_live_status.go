@@ -228,7 +228,7 @@ func (app *App) renderTimelineBottomLiveStatus(_ ThemeSpec, threadID string) {
 					if app.wideReading {
 						return style.Px(1120)
 					}
-					return style.Px(760)
+					return style.Px(ProseMaxWidth)
 				}),
 				style.Padding(0, 0, 0, timelineFocusSlotW),
 			).

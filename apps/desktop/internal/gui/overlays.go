@@ -552,7 +552,8 @@ func (app *App) renderWhichKeyOverlay(_ ThemeSpec) {
 			ensureBool(&app.wherePopoverOpen).Get() ||
 			ensureBool(&app.modelPickerOpen).Get() ||
 			ensureBool(&app.sidebarGroupMenuOpen).Get() ||
-			ensureBool(&app.newThreadProjPickerOpen).Get()
+			ensureBool(&app.newThreadProjPickerOpen).Get() ||
+			ensureBool(&app.peekOverlayOpen).Get()
 		if !app.vimEnabled || app.whichKeyRuntime == nil || !app.whichKeyRuntime.Enabled() {
 			return false
 		}
@@ -1141,6 +1142,7 @@ func (app *App) renderCommandBar(_ ThemeSpec) {
 							}
 						})
 						inp.OnChange(func() {
+							app.recordUserTyping(app.now())
 							if lastTabCompleted != "" && draftSig.Peek() == lastTabCompleted {
 								lastTabCompleted = ""
 								return
@@ -1955,15 +1957,15 @@ func (app *App) renderPairingQRSection(c *ui.Context, wrapQRRow bool, rightMinWi
 							btnAttrs := []style.Attr{
 								style.FontSize(11),
 								style.Padding(3, 8),
-								style.Radius(RadiusPill),
+								style.Radius(RadiusMD),
 								style.BorderWidth(1),
 							}
 							if selected {
 								btnAttrs = append(btnAttrs,
 									style.FontWeight(style.Bold),
-									style.Background(style.Palette.Accent.Alpha(0.16)),
-									style.BorderColor(style.Palette.Accent),
-									style.TextColor(style.Palette.Accent),
+									style.Background(spec.Tokens.MenuSelectedBg),
+									style.BorderColor(spec.Tokens.ActiveBorder),
+									style.TextColor(style.Palette.Text),
 								)
 							} else {
 								btnAttrs = append(btnAttrs,

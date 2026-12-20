@@ -2368,6 +2368,7 @@ class SkeinAppViewModelTest {
                 demoClientFactory = { demoClient },
                 soundPlayer = soundPlayer,
                 scope = this,
+                unreadDwellMs = 0L,
             )
 
             val target = vm.uiState.value.sessions.first()
@@ -2503,6 +2504,7 @@ class SkeinAppViewModelTest {
                 preferences = InMemoryAppPreferences(),
                 liveClientFactory = { client },
                 scope = this,
+                unreadDwellMs = 0L,
             )
 
             // 1. IDLE filter matches BOTH SESSION_IDLE and SESSION_STOPPED (and excludes RUNNING / WAITING_APPROVAL).
@@ -3041,6 +3043,7 @@ class SkeinAppViewModelTest {
                 preferences = InMemoryAppPreferences(),
                 liveClientFactory = { client },
                 scope = this,
+                unreadDwellMs = 0L,
             )
 
             // 1a. User is on Sessions list (detailRoute == null); background session finishes with unread = true.

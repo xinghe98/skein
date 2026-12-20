@@ -472,10 +472,43 @@ type App struct {
 	hookSessionError     map[string]bool
 	hookHostDisconnected map[string]bool
 	hookSeenApprovals    map[string]string
+	hookSeenApprovalIDs  map[string]bool
 	hookDiffPatches      map[string]string
 	hookSeenPeerMsgs     map[string]bool
 	hookLastPeerMsgSeq   map[string]uint64
 	hookSeenOverlaps     map[string]bool
+
+	// Wave 2 Attention Triage, In-Place Peek, Quiet Window, Read Dwell & Escalation
+	allPendingApprovals    []pendingApprovalItem
+	sessionWaitingSince    map[string]time.Time
+	sessionWorkingSince    map[string]time.Time
+	peekOverlayOpen        *ui.Signal[bool]
+	peekSelectedApprovalID string
+	peekDetailsExpanded    map[string]bool
+	peekDeferredIDs        map[string]bool
+	peekPrevCtx            vim.Context
+	peekPrevMode           vim.Mode
+	autoSummonPeek         bool
+	doneInSightQuiet       bool
+	escalationEnabled      bool
+	chattyMutePrompt       bool
+	attentionMu            sync.Mutex
+	lastUserTypingAt       time.Time
+	autoSummonTimer        *time.Timer
+	autoSummonGen          uint64
+	autoSummonDeadline     time.Time
+	autoSummonPending      bool
+	autoSummonTargetID     string
+	autoSummonSeenIDs      map[string]bool
+	unreadDwellTimer       *time.Timer
+	unreadDwellGen         uint64
+	unreadDwellThreadID    string
+	unreadDwellDeadline    time.Time
+	unreadDwellOverride    time.Duration
+	approvalEscalationTier map[string]client.EscalationTier
+	approvalNudged         map[string]bool
+	chattyPingHistory      map[string][]time.Time
+	chattyOfferSentAt      map[string]time.Time
 
 	peerPolicyMode      protocol.PeerPolicyMode
 	peerAmbientMode     protocol.PeerAmbientMode
@@ -890,10 +923,24 @@ func New(opts Options) *App {
 		hookSessionError:           make(map[string]bool),
 		hookHostDisconnected:       make(map[string]bool),
 		hookSeenApprovals:          make(map[string]string),
+		hookSeenApprovalIDs:        make(map[string]bool),
 		hookDiffPatches:            make(map[string]string),
 		hookSeenPeerMsgs:           make(map[string]bool),
 		hookLastPeerMsgSeq:         make(map[string]uint64),
 		hookSeenOverlaps:           make(map[string]bool),
+		sessionWaitingSince:        make(map[string]time.Time),
+		sessionWorkingSince:        make(map[string]time.Time),
+		peekDetailsExpanded:        make(map[string]bool),
+		peekDeferredIDs:            make(map[string]bool),
+		autoSummonSeenIDs:          make(map[string]bool),
+		approvalEscalationTier:     make(map[string]client.EscalationTier),
+		approvalNudged:             make(map[string]bool),
+		chattyPingHistory:          make(map[string][]time.Time),
+		chattyOfferSentAt:          make(map[string]time.Time),
+		autoSummonPeek:             false,
+		doneInSightQuiet:           true,
+		escalationEnabled:          true,
+		chattyMutePrompt:           true,
 		peerPolicyMode:             protocol.PeerPolicyAutoCollaborate,
 		peerAmbientMode:            protocol.PeerAmbientDelta,
 		peerSteerOnConflict:        true,
@@ -1001,11 +1048,13 @@ func New(opts Options) *App {
 	app.initSignals()
 	app.initRolesSignals()
 	app.usageQuotasDrawerOpen = ui.NewSignal(false)
+	app.peekOverlayOpen = ui.NewSignal(false)
 	if opts.InitialLocale != "" {
 		app.localePinnedByUser = true
 	}
 
 	app.rebuildFlatThreads()
+	app.rebuildLocalPendingApprovals()
 	defaultSelected := false
 	for i, th := range app.flatThreads {
 		if th.ID == "sess-ssh-pinning" {
@@ -1145,6 +1194,7 @@ func (app *App) BindWindow(win *mygo.Window) {
 			}),
 			win.OnBlur(func() {
 				app.windowFocused.Store(false)
+				app.cancelUnreadDwellClear()
 				syncNativeWindowChrome(win, app.currentTheme(), false)
 			}),
 		})
@@ -1175,7 +1225,7 @@ func (app *App) clearAutoUnreadOnFocusedActiveThread() {
 		return
 	}
 	if th := app.activeThread(); th != nil && th.Unread && app.autoUnreadThreads[th.ID] {
-		app.setThreadUnread(th, false)
+		app.armUnreadDwellClear(th)
 	}
 }
 
@@ -1186,6 +1236,10 @@ func (app *App) SetHeadlessWindowBlurredForTest(blurred bool) {
 	}
 	wasBlurred := app.headlessWindowBlurred
 	app.headlessWindowBlurred = blurred
+	if blurred {
+		app.cancelUnreadDwellClear()
+		return
+	}
 	if wasBlurred && !blurred {
 		app.clearAutoUnreadOnFocusedActiveThread()
 		app.refreshUsageIfStaleOnFocus()
@@ -1198,6 +1252,8 @@ func (app *App) Close() {
 	app.cancelPTYEscapeTimer()
 	app.cancelWhichKeyTimer()
 	app.cancelTimeoutTimer()
+	app.cancelUnreadDwellClear()
+	app.cancelAutoSummonTimer()
 	app.stopPairingTicker()
 	app.stopSidebarAgeTicker()
 	app.stopUsageAutoRefreshTicker()
@@ -1355,6 +1411,7 @@ func (app *App) isComposerInputBlocked() bool {
 	return app != nil && (app.isStrictModalOpen() ||
 		app.hasComposerNonModalPopoverOpen() ||
 		ensureBool(&app.newThreadProjPickerOpen).Peek() ||
+		ensureBool(&app.peekOverlayOpen).Peek() ||
 		app.settingsOpen || app.pickerOpen.Peek() ||
 		app.commandOpen || app.remoteModalOpen.Peek() ||
 		app.archivedModalOpen.Peek() ||
@@ -1676,6 +1733,9 @@ func (app *App) dismissAllTransientOverlays(keepSecurity bool) {
 	app.deleteConfirmOpen.Set(false)
 	app.deleteConfirmTargetID = ""
 	app.deleteConfirmTargetTitle = ""
+	ensureBool(&app.peekOverlayOpen).Set(false)
+	app.peekSelectedApprovalID = ""
+	app.questionInputFocus = false
 	app.sidebarGroupMenuOpen.Set(false)
 	ensureBool(&app.sidebarHostPanelOpen).Set(false)
 	app.resetNewThreadProjectPickerForDismiss()
@@ -1730,9 +1790,9 @@ func (app *App) selectActiveThread(th *threadItem) {
 	}
 	app.activeThreadID = th.ID
 	app.syncActiveThreadIDSig()
-	delete(app.autoUnreadThreads, th.ID)
+	app.cancelUnreadDwellClear()
 	if th.Unread {
-		app.setThreadUnread(th, false)
+		app.armUnreadDwellClear(th)
 	}
 	if th.ProjectID != "" {
 		app.selectedProjectID = th.ProjectID
@@ -1999,8 +2059,13 @@ func (app *App) startSidebarAgeTicker() {
 				ticks++
 				tickNow := ticks
 				app.postUI(func() {
-					if app.hasSubMinuteReadIdleThread(app.now()) || tickNow%30 == 0 {
+					now := app.now()
+					escChanged := app.evaluateApprovalEscalations(now)
+					if escChanged || app.hasSubMinuteReadIdleThread(now) || app.hasActiveAttentionOrWorkingThread() || tickNow%30 == 0 {
 						app.notifySidebarAgeTick()
+					}
+					if escChanged || app.IsPeekOverlayOpen() {
+						app.notifyOverlay()
 					}
 				})
 			}
@@ -2878,8 +2943,8 @@ func (app *App) rebuildFlatThreads() {
 			}
 		}
 		sortThreadsByOrder(pinned, sortOrder)
-		sortThreadsByOrder(needsYou, sortOrder)
-		sortThreadsByOrder(working, sortOrder)
+		sortThreadsByWaitingSinceAsc(app, needsYou)
+		sortThreadsByWorkingSinceAsc(app, working)
 		sortThreadsByOrder(ready, sortOrder)
 		pinned = orderThreadsWithChildren(pinned)
 		needsYou = orderThreadsWithChildren(needsYou)
@@ -4483,6 +4548,31 @@ func (app *App) registerActions() {
 		return nil
 	})
 
+	reg.Register(vim.ActionApprovalPeekToggle, "Peek pending approvals overlay", func(map[string]string) error {
+		app.TogglePeekOverlay()
+		return nil
+	})
+
+	reg.Register(vim.ActionApprovalPeekNext, "Next pending approval in Peek overlay", func(map[string]string) error {
+		app.StepPeekApproval(1)
+		return nil
+	})
+
+	reg.Register(vim.ActionApprovalPeekPrev, "Previous pending approval in Peek overlay", func(map[string]string) error {
+		app.StepPeekApproval(-1)
+		return nil
+	})
+
+	reg.Register(vim.ActionApprovalPeekDefer, "Defer pending approval in Peek overlay", func(map[string]string) error {
+		app.DeferPeekApproval()
+		return nil
+	})
+
+	reg.Register(vim.ActionApprovalPeekJumpSession, "Open pending approval session from Peek overlay", func(map[string]string) error {
+		app.JumpToPeekSession()
+		return nil
+	})
+
 	reg.Register(vim.ActionCycleTheme, "Cycle built-in and custom themes", func(map[string]string) error {
 		nextIdx := (app.themeIdx + 1) % len(app.themes)
 		app.setThemePreference(app.themes[nextIdx].Name)
@@ -5017,66 +5107,17 @@ func (app *App) spawnLocalPTY() {
 }
 
 func (app *App) resolveApproval(decision protocol.ApprovalDecision) {
-	if app.isActiveHostSyncing() {
-		app.showToastWarning(app.msgs().TooltipSyncingBlocked())
-		return
-	}
-	if app.approvalInFlight {
+	if app.IsPeekOverlayOpen() {
+		if item, idx := app.currentPeekItem(); idx >= 0 {
+			app.resolveApprovalForSession(item.SessionID, item.HostID, item.Request.ApprovalID, decision, "")
+		}
 		return
 	}
 	th := app.activeThread()
 	if th == nil || th.PendingApproval == nil {
 		return
 	}
-	req := *th.PendingApproval
-	if app.pool != nil {
-		if !app.hasLivePoolHost(th.HostID) {
-			app.showToastError(app.msgs().RemoteHostDisconnectedErr())
-			return
-		}
-		hostID := app.resolvePoolHostID(th.HostID)
-		app.approvalInFlight = true
-		app.notifyTimeline()
-		app.bgWG.Add(1)
-		go func() {
-			defer app.bgWG.Done()
-			ctx, cancel := context.WithTimeout(app.bgCtx, 5*time.Second)
-			defer cancel()
-			err := app.pool.RespondApproval(ctx, hostID, protocol.RespondApprovalParams{
-				ApprovalID: req.ApprovalID,
-				SessionID:  req.SessionID,
-				Decision:   decision,
-			})
-			app.poolMu.Lock()
-			app.pendingApprovalDone = true
-			app.poolMu.Unlock()
-			if err != nil {
-				app.enqueueActionError(err)
-			}
-			app.poolDirty.Store(true)
-			app.invalidateUI()
-		}()
-		return
-	}
-	cmd := req.Command
-	th.PendingApproval = nil
-	th.Status = protocol.SessionIdle
-	app.nextMsgID++
-	th.Messages = append(th.Messages, &timelineMessage{
-		ID:      app.nextMsgID,
-		Role:    protocol.RoleAssistant,
-		Content: app.msgs().ApprovalResolvedMessage(string(decision), cmd),
-		Done:    true,
-	})
-	app.rebuildFlatThreads()
-	app.drainNextQueuedTurn(th)
-	if app.vim.Context() == vim.CtxApproval {
-		app.returnToNormalFocus(vim.CtxTimeline)
-	}
-	app.notifySidebar()
-	app.notifyTimelineList()
-	app.notifyTimeline()
-	app.notifyComposer()
+	app.resolveApprovalForSession(th.ID, th.HostID, th.PendingApproval.ApprovalID, decision, "")
 }
 
 func (app *App) sleepThread(th *threadItem) {
@@ -5143,7 +5184,11 @@ func (app *App) setThreadMuted(th *threadItem, muted bool) {
 	sessionID := th.ID
 	hostID := app.resolvePoolHostID(th.HostID)
 	th.Muted = muted
+	if muted {
+		app.clearSessionAttentionState(sessionID)
+	}
 	app.notifySidebar()
+	app.notifyOverlay()
 	if app.pool != nil && hostID != "" {
 		mu := muted
 		app.bgWG.Add(1)
@@ -6476,6 +6521,7 @@ func (app *App) View() {
 				app.commitPopoverOpen.Get() ||
 				ensureBool(&app.newThreadProjPickerOpen).Get() ||
 				ensureBool(&app.attachMenuOpen).Get() ||
+				ensureBool(&app.peekOverlayOpen).Get() ||
 				app.commandOpen ||
 				app.timelineSearchOpen ||
 				app.keymapEditOpen
@@ -6548,6 +6594,7 @@ func (app *App) View() {
 	app.renderOpenProjectModal(spec)
 	app.renderDeleteSessionConfirmModal(spec)
 	app.renderKeymapRecorderModal(spec)
+	app.renderPeekOverlay(spec)
 	app.renderActionToast(spec)
 	app.renderSecurityBlockingModal(spec)
 	app.hasRenderedFrame = true
@@ -6802,7 +6849,7 @@ func (app *App) renderCenterColumn(_ ThemeSpec) {
 }
 
 func (app *App) bindWindowShortcuts() {
-	if app.isStrictModalOpen() || app.pickerOpen.Peek() || app.remoteModalOpen.Peek() || app.archivedModalOpen.Peek() || ensureBool(&app.usageQuotasDrawerOpen).Peek() || app.hasComposerNonModalPopoverOpen() || app.commandOpen || app.timelineSearchOpen || app.keymapEditOpen {
+	if app.isStrictModalOpen() || app.pickerOpen.Peek() || app.remoteModalOpen.Peek() || app.archivedModalOpen.Peek() || ensureBool(&app.usageQuotasDrawerOpen).Peek() || ensureBool(&app.peekOverlayOpen).Peek() || app.hasComposerNonModalPopoverOpen() || app.commandOpen || app.timelineSearchOpen || app.keymapEditOpen {
 		return
 	}
 	curMode := app.vim.Mode()
@@ -6992,6 +7039,10 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 			return true
 		}
 		return false
+	}
+
+	if !app.IsPeekOverlayOpen() && (ev.Kind == ui.InputKeyDown || (ev.Kind == ui.InputText && ev.Text != "")) {
+		app.recordUserTyping(now)
 	}
 
 	// Strict Open Project Modal gate: <Esc> dismisses, Tab cycles modal controls,
@@ -7188,6 +7239,12 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 			return true
 		}
 		return false
+	}
+
+	// Stacked In-Place Peek Approval Overlay gate: Esc defers, Tab/S-Tab navigate,
+	// Enter opens session, y/a/d resolve for the peeked session without changing activeThreadID.
+	if app.IsPeekOverlayOpen() {
+		return app.handlePeekOverlayInput(now, ev)
 	}
 
 	if app.vim.Mode() == vim.ModeTerminal {

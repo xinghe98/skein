@@ -1079,6 +1079,7 @@ func TestSidebarUnaffectedByUnrelatedVimKeysAndToasts(t *testing.T) {
 	// Verify Attention view Working/Settled scroll containers keep scroll state across unrelated Toasts & Vim events.
 	app.sidebarView = "attention"
 	if th := app.activeThread(); th != nil {
+		th.PendingApproval = nil
 		th.Status = protocol.SessionRunning
 	}
 	app.notifySidebar()

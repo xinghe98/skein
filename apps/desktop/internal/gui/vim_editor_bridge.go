@@ -904,7 +904,7 @@ func (ctrl *vimEditorController) onInput(ev editor.InputEvent) bool {
 		now = app.clockNow()
 	}
 
-	if app.isStrictModalOpen() || app.settingsOpen || app.pickerOpen.Peek() || app.commandOpen || app.remoteModalOpen.Peek() || app.archivedModalOpen.Peek() || app.isFlashActive() {
+	if app.isStrictModalOpen() || app.settingsOpen || app.pickerOpen.Peek() || app.commandOpen || app.remoteModalOpen.Peek() || app.archivedModalOpen.Peek() || app.isFlashActive() || app.IsPeekOverlayOpen() {
 		if ev.Kind == editor.InputText || ev.Kind == editor.InputCommand {
 			return true
 		}
@@ -985,6 +985,7 @@ func (ctrl *vimEditorController) onReadOnlyTimelineInput(now time.Time, ev edito
 		return true
 
 	case editor.InputKeyDown:
+		app.recordUserTyping(now)
 		if !ctrl.hasBufferPending() && app.vim.PendingSeq() == "" && isPrimaryPasteKeyEvent(ev.Key, ev.Mods) {
 			if app.tryDirectPasteAttachmentsIntoComposer() {
 				return true
@@ -1180,6 +1181,7 @@ func (ctrl *vimEditorController) onComposerStandardInput(now time.Time, ev edito
 		return false
 
 	case editor.InputCommand:
+		app.recordUserTyping(now)
 		if ev.Text == "paste" || ev.Text == "pasteAndMatchStyle" {
 			if app.tryDirectPasteAttachmentsIntoComposer() {
 				return true
@@ -1188,6 +1190,7 @@ func (ctrl *vimEditorController) onComposerStandardInput(now time.Time, ev edito
 		return false
 
 	case editor.InputKeyDown:
+		app.recordUserTyping(now)
 		if isComposerCtrlCKeyEvent(ev) {
 			return ctrl.handleComposerCtrlC(now, ev)
 		}
@@ -1261,6 +1264,7 @@ func (ctrl *vimEditorController) onComposerStandardInput(now time.Time, ev edito
 		return false
 
 	case editor.InputText:
+		app.recordUserTyping(now)
 		ctrl.disarmDoubleCtrlC()
 		if app.vim.Context() != vim.CtxComposer || app.vim.Mode() != vim.ModeInsert {
 			app.vim.SetContext(vim.CtxComposer)
@@ -1284,6 +1288,7 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.
 
 	switch ev.Kind {
 	case editor.InputCommand:
+		app.recordUserTyping(now)
 		if ev.Text == "paste" || ev.Text == "pasteAndMatchStyle" {
 			if app.tryDirectPasteAttachmentsIntoComposer() {
 				return true
@@ -1292,6 +1297,7 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.
 		return false
 
 	case editor.InputKeyDown:
+		app.recordUserTyping(now)
 		if app.handleComposerAutocompleteKey(editorToUIInput(ev)) {
 			ctrl.disarmDoubleCtrlC()
 			return true
@@ -1393,6 +1399,7 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.
 		return false
 
 	case editor.InputText:
+		app.recordUserTyping(now)
 		ctrl.disarmDoubleCtrlC()
 		if ev.Text == "" {
 			return false
@@ -1477,6 +1484,7 @@ func (ctrl *vimEditorController) onComposerModalInput(now time.Time, ev editor.I
 
 	switch ev.Kind {
 	case editor.InputCommand:
+		app.recordUserTyping(now)
 		switch ev.Text {
 		case "copy":
 			if ctrl.buf.Visual() != vim.VisualNone {
@@ -1510,6 +1518,7 @@ func (ctrl *vimEditorController) onComposerModalInput(now time.Time, ev editor.I
 		}
 
 	case editor.InputKeyDown:
+		app.recordUserTyping(now)
 		if !ctrl.hasBufferPending() && app.vim.PendingSeq() == "" && isPrimaryPasteKeyEvent(ev.Key, ev.Mods) {
 			if app.tryDirectPasteAttachmentsIntoComposer() {
 				return true
@@ -1526,6 +1535,7 @@ func (ctrl *vimEditorController) onComposerModalInput(now time.Time, ev editor.I
 		return ctrl.feedComposerModalChord(now, chord, &evKey)
 
 	case editor.InputText:
+		app.recordUserTyping(now)
 		if ev.Text == "" {
 			return true
 		}

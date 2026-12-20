@@ -278,6 +278,9 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 	if app.desktopNotifier != nil {
 		app.desktopNotifier.SetConfig(app.desktopNotifyConfig)
 	}
+	app.doneInSightQuiet = cfg.Notifications.DoneInSightQuiet
+	app.escalationEnabled = cfg.Notifications.EscalationEnabled
+	app.chattyMutePrompt = cfg.Notifications.ChattyMutePrompt
 
 	switch cfg.Approval.Mode {
 	case "boundary", "ask_all":
@@ -288,6 +291,7 @@ func (app *App) applyAppConfig(cfg config.AppConfig) {
 	app.autoApproveWorkspaceWrites = cfg.Approval.AutoApproveWorkspaceWrites
 	app.autoApproveSafeOfficeCommands = cfg.Approval.AutoApproveSafeOfficeCommands
 	app.backupBeforeOfficeOverwrite = cfg.Approval.BackupBeforeOfficeOverwrite
+	app.autoSummonPeek = cfg.Approval.AutoSummonPeek
 
 	if pol := protocol.PeerPolicyMode(strings.TrimSpace(cfg.Peer.Policy)); pol.Valid() {
 		app.peerPolicyMode = pol
@@ -1217,6 +1221,44 @@ func (app *App) setNotifyOnPeerAlertPreference(enabled bool) {
 	}
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "notifications", Key: "notify_on_peer_alert", Value: strconv.FormatBool(enabled)},
+	})
+	app.notifySettings()
+}
+
+func (app *App) setAutoSummonPeekPreference(enabled bool) {
+	app.autoSummonPeek = enabled
+	if !enabled {
+		app.cancelAutoSummonTimer()
+	}
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "approval", Key: "auto_summon_peek", Value: strconv.FormatBool(enabled)},
+	})
+	app.notifySettings()
+}
+
+func (app *App) setDoneInSightQuietPreference(enabled bool) {
+	app.doneInSightQuiet = enabled
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "notifications", Key: "done_in_sight_quiet", Value: strconv.FormatBool(enabled)},
+	})
+	app.notifySettings()
+}
+
+func (app *App) setEscalationEnabledPreference(enabled bool) {
+	app.escalationEnabled = enabled
+	app.evaluateApprovalEscalations(app.now())
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "notifications", Key: "escalation_enabled", Value: strconv.FormatBool(enabled)},
+	})
+	app.notifySidebar()
+	app.notifyOverlay()
+	app.notifySettings()
+}
+
+func (app *App) setChattyMutePromptPreference(enabled bool) {
+	app.chattyMutePrompt = enabled
+	app.persistConfigUpdates([]configFieldUpdate{
+		{Section: "notifications", Key: "chatty_mute_prompt", Value: strconv.FormatBool(enabled)},
 	})
 	app.notifySettings()
 }

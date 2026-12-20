@@ -16065,3 +16065,387 @@ func SidebarCompletedAgeDays(count int) string {
 func (msgs Messages) SidebarCompletedAgeDays(count int) string {
 	return Catalog.Format(msgs.locale, "sidebarCompletedAgeDays", map[string]any{"count": count})
 }
+
+// ApprovalPeekTitle says "Peek approvals"
+// in the language the app shows.
+func ApprovalPeekTitle() string { return In(i18n.Locale()).ApprovalPeekTitle() }
+
+// ApprovalPeekTitle says "Peek approvals"
+// in the language of msgs.
+func (msgs Messages) ApprovalPeekTitle() string {
+	return Catalog.Format(msgs.locale, "approvalPeekTitle", nil)
+}
+
+// ApprovalPeekCounter says "{current} / {total}"
+// in the language the app shows.
+func ApprovalPeekCounter(current int, total int) string {
+	return In(i18n.Locale()).ApprovalPeekCounter(current, total)
+}
+
+// ApprovalPeekCounter says "{current} / {total}"
+// in the language of msgs.
+func (msgs Messages) ApprovalPeekCounter(current int, total int) string {
+	return Catalog.Format(msgs.locale, "approvalPeekCounter", map[string]any{"current": current, "total": total})
+}
+
+// ApprovalPeekNext says "Next"
+// in the language the app shows.
+func ApprovalPeekNext() string { return In(i18n.Locale()).ApprovalPeekNext() }
+
+// ApprovalPeekNext says "Next"
+// in the language of msgs.
+func (msgs Messages) ApprovalPeekNext() string {
+	return Catalog.Format(msgs.locale, "approvalPeekNext", nil)
+}
+
+// ApprovalPeekPrev says "Previous"
+// in the language the app shows.
+func ApprovalPeekPrev() string { return In(i18n.Locale()).ApprovalPeekPrev() }
+
+// ApprovalPeekPrev says "Previous"
+// in the language of msgs.
+func (msgs Messages) ApprovalPeekPrev() string {
+	return Catalog.Format(msgs.locale, "approvalPeekPrev", nil)
+}
+
+// ApprovalPeekDefer says "Defer"
+// in the language the app shows.
+func ApprovalPeekDefer() string { return In(i18n.Locale()).ApprovalPeekDefer() }
+
+// ApprovalPeekDefer says "Defer"
+// in the language of msgs.
+func (msgs Messages) ApprovalPeekDefer() string {
+	return Catalog.Format(msgs.locale, "approvalPeekDefer", nil)
+}
+
+// ApprovalPeekOpenSession says "Open session"
+// in the language the app shows.
+func ApprovalPeekOpenSession() string { return In(i18n.Locale()).ApprovalPeekOpenSession() }
+
+// ApprovalPeekOpenSession says "Open session"
+// in the language of msgs.
+func (msgs Messages) ApprovalPeekOpenSession() string {
+	return Catalog.Format(msgs.locale, "approvalPeekOpenSession", nil)
+}
+
+// ApprovalPeekAllHandled says "All approvals handled"
+// in the language the app shows.
+func ApprovalPeekAllHandled() string { return In(i18n.Locale()).ApprovalPeekAllHandled() }
+
+// ApprovalPeekAllHandled says "All approvals handled"
+// in the language of msgs.
+func (msgs Messages) ApprovalPeekAllHandled() string {
+	return Catalog.Format(msgs.locale, "approvalPeekAllHandled", nil)
+}
+
+// ApprovalPeekBadgeLabel says "Peek pending approvals ({count})"
+// in the language the app shows.
+func ApprovalPeekBadgeLabel(count int) string { return In(i18n.Locale()).ApprovalPeekBadgeLabel(count) }
+
+// ApprovalPeekBadgeLabel says "Peek pending approvals ({count})"
+// in the language of msgs.
+func (msgs Messages) ApprovalPeekBadgeLabel(count int) string {
+	return Catalog.Format(msgs.locale, "approvalPeekBadgeLabel", map[string]any{"count": count})
+}
+
+// ApprovalPeekOtherSession says "Other session needs approval"
+// in the language the app shows.
+func ApprovalPeekOtherSession() string { return In(i18n.Locale()).ApprovalPeekOtherSession() }
+
+// ApprovalPeekOtherSession says "Other session needs approval"
+// in the language of msgs.
+func (msgs Messages) ApprovalPeekOtherSession() string {
+	return Catalog.Format(msgs.locale, "approvalPeekOtherSession", nil)
+}
+
+// ApprovalDetailsShow says "Details"
+// in the language the app shows.
+func ApprovalDetailsShow() string { return In(i18n.Locale()).ApprovalDetailsShow() }
+
+// ApprovalDetailsShow says "Details"
+// in the language of msgs.
+func (msgs Messages) ApprovalDetailsShow() string {
+	return Catalog.Format(msgs.locale, "approvalDetailsShow", nil)
+}
+
+// ApprovalDetailsHide says "Hide details"
+// in the language the app shows.
+func ApprovalDetailsHide() string { return In(i18n.Locale()).ApprovalDetailsHide() }
+
+// ApprovalDetailsHide says "Hide details"
+// in the language of msgs.
+func (msgs Messages) ApprovalDetailsHide() string {
+	return Catalog.Format(msgs.locale, "approvalDetailsHide", nil)
+}
+
+// ActionDescApprovalPeek says "Peek pending approvals overlay"
+// in the language the app shows.
+func ActionDescApprovalPeek() string { return In(i18n.Locale()).ActionDescApprovalPeek() }
+
+// ActionDescApprovalPeek says "Peek pending approvals overlay"
+// in the language of msgs.
+func (msgs Messages) ActionDescApprovalPeek() string {
+	return Catalog.Format(msgs.locale, "actionDescApprovalPeek", nil)
+}
+
+// ElapsedUnderMinute says "<1m"
+// in the language the app shows.
+func ElapsedUnderMinute() string { return In(i18n.Locale()).ElapsedUnderMinute() }
+
+// ElapsedUnderMinute says "<1m"
+// in the language of msgs.
+func (msgs Messages) ElapsedUnderMinute() string {
+	return Catalog.Format(msgs.locale, "elapsedUnderMinute", nil)
+}
+
+// ElapsedSeconds says "{count}s"
+// in the language the app shows.
+func ElapsedSeconds(count int) string { return In(i18n.Locale()).ElapsedSeconds(count) }
+
+// ElapsedSeconds says "{count}s"
+// in the language of msgs.
+func (msgs Messages) ElapsedSeconds(count int) string {
+	return Catalog.Format(msgs.locale, "elapsedSeconds", map[string]any{"count": count})
+}
+
+// ElapsedMinutes says "{count}m"
+// in the language the app shows.
+func ElapsedMinutes(count int) string { return In(i18n.Locale()).ElapsedMinutes(count) }
+
+// ElapsedMinutes says "{count}m"
+// in the language of msgs.
+func (msgs Messages) ElapsedMinutes(count int) string {
+	return Catalog.Format(msgs.locale, "elapsedMinutes", map[string]any{"count": count})
+}
+
+// ElapsedHours says "{count}h"
+// in the language the app shows.
+func ElapsedHours(count int) string { return In(i18n.Locale()).ElapsedHours(count) }
+
+// ElapsedHours says "{count}h"
+// in the language of msgs.
+func (msgs Messages) ElapsedHours(count int) string {
+	return Catalog.Format(msgs.locale, "elapsedHours", map[string]any{"count": count})
+}
+
+// ElapsedDays says "{count}d"
+// in the language the app shows.
+func ElapsedDays(count int) string { return In(i18n.Locale()).ElapsedDays(count) }
+
+// ElapsedDays says "{count}d"
+// in the language of msgs.
+func (msgs Messages) ElapsedDays(count int) string {
+	return Catalog.Format(msgs.locale, "elapsedDays", map[string]any{"count": count})
+}
+
+// ApprovalDecisionAllowedOnce says "Allowed once"
+// in the language the app shows.
+func ApprovalDecisionAllowedOnce() string { return In(i18n.Locale()).ApprovalDecisionAllowedOnce() }
+
+// ApprovalDecisionAllowedOnce says "Allowed once"
+// in the language of msgs.
+func (msgs Messages) ApprovalDecisionAllowedOnce() string {
+	return Catalog.Format(msgs.locale, "approvalDecisionAllowedOnce", nil)
+}
+
+// ApprovalDecisionAllowedSession says "Allowed session"
+// in the language the app shows.
+func ApprovalDecisionAllowedSession() string {
+	return In(i18n.Locale()).ApprovalDecisionAllowedSession()
+}
+
+// ApprovalDecisionAllowedSession says "Allowed session"
+// in the language of msgs.
+func (msgs Messages) ApprovalDecisionAllowedSession() string {
+	return Catalog.Format(msgs.locale, "approvalDecisionAllowedSession", nil)
+}
+
+// ApprovalDecisionDenied says "Denied"
+// in the language the app shows.
+func ApprovalDecisionDenied() string { return In(i18n.Locale()).ApprovalDecisionDenied() }
+
+// ApprovalDecisionDenied says "Denied"
+// in the language of msgs.
+func (msgs Messages) ApprovalDecisionDenied() string {
+	return Catalog.Format(msgs.locale, "approvalDecisionDenied", nil)
+}
+
+// ToolAccessRead says "Read"
+// in the language the app shows.
+func ToolAccessRead() string { return In(i18n.Locale()).ToolAccessRead() }
+
+// ToolAccessRead says "Read"
+// in the language of msgs.
+func (msgs Messages) ToolAccessRead() string {
+	return Catalog.Format(msgs.locale, "toolAccessRead", nil)
+}
+
+// ToolAccessWrite says "Write"
+// in the language the app shows.
+func ToolAccessWrite() string { return In(i18n.Locale()).ToolAccessWrite() }
+
+// ToolAccessWrite says "Write"
+// in the language of msgs.
+func (msgs Messages) ToolAccessWrite() string {
+	return Catalog.Format(msgs.locale, "toolAccessWrite", nil)
+}
+
+// ToolAccessExecute says "Execute"
+// in the language the app shows.
+func ToolAccessExecute() string { return In(i18n.Locale()).ToolAccessExecute() }
+
+// ToolAccessExecute says "Execute"
+// in the language of msgs.
+func (msgs Messages) ToolAccessExecute() string {
+	return Catalog.Format(msgs.locale, "toolAccessExecute", nil)
+}
+
+// ApprovalWaitingElapsed says "Waiting {elapsed}"
+// in the language the app shows.
+func ApprovalWaitingElapsed(elapsed string) string {
+	return In(i18n.Locale()).ApprovalWaitingElapsed(elapsed)
+}
+
+// ApprovalWaitingElapsed says "Waiting {elapsed}"
+// in the language of msgs.
+func (msgs Messages) ApprovalWaitingElapsed(elapsed string) string {
+	return Catalog.Format(msgs.locale, "approvalWaitingElapsed", map[string]any{"elapsed": elapsed})
+}
+
+// NotifyChattyTitle says "Frequent alerts from {session}"
+// in the language the app shows.
+func NotifyChattyTitle(session string) string { return In(i18n.Locale()).NotifyChattyTitle(session) }
+
+// NotifyChattyTitle says "Frequent alerts from {session}"
+// in the language of msgs.
+func (msgs Messages) NotifyChattyTitle(session string) string {
+	return Catalog.Format(msgs.locale, "notifyChattyTitle", map[string]any{"session": session})
+}
+
+// NotifyChattyBody says "Mute this session to stay focused."
+// in the language the app shows.
+func NotifyChattyBody() string { return In(i18n.Locale()).NotifyChattyBody() }
+
+// NotifyChattyBody says "Mute this session to stay focused."
+// in the language of msgs.
+func (msgs Messages) NotifyChattyBody() string {
+	return Catalog.Format(msgs.locale, "notifyChattyBody", nil)
+}
+
+// NotifyChattyMuteAction says "Mute session"
+// in the language the app shows.
+func NotifyChattyMuteAction() string { return In(i18n.Locale()).NotifyChattyMuteAction() }
+
+// NotifyChattyMuteAction says "Mute session"
+// in the language of msgs.
+func (msgs Messages) NotifyChattyMuteAction() string {
+	return Catalog.Format(msgs.locale, "notifyChattyMuteAction", nil)
+}
+
+// TimelineJumpLatest says "Latest"
+// in the language the app shows.
+func TimelineJumpLatest() string { return In(i18n.Locale()).TimelineJumpLatest() }
+
+// TimelineJumpLatest says "Latest"
+// in the language of msgs.
+func (msgs Messages) TimelineJumpLatest() string {
+	return Catalog.Format(msgs.locale, "timelineJumpLatest", nil)
+}
+
+// TimelineJumpLatestLabel says "Jump to latest"
+// in the language the app shows.
+func TimelineJumpLatestLabel() string { return In(i18n.Locale()).TimelineJumpLatestLabel() }
+
+// TimelineJumpLatestLabel says "Jump to latest"
+// in the language of msgs.
+func (msgs Messages) TimelineJumpLatestLabel() string {
+	return Catalog.Format(msgs.locale, "timelineJumpLatestLabel", nil)
+}
+
+// SettingsRowAutoSummonPeek says "Auto-summon approvals"
+// in the language the app shows.
+func SettingsRowAutoSummonPeek() string { return In(i18n.Locale()).SettingsRowAutoSummonPeek() }
+
+// SettingsRowAutoSummonPeek says "Auto-summon approvals"
+// in the language of msgs.
+func (msgs Messages) SettingsRowAutoSummonPeek() string {
+	return Catalog.Format(msgs.locale, "settingsRowAutoSummonPeek", nil)
+}
+
+// SettingsRowAutoSummonPeekDesc says "Automatically bring pending approvals to the center after 1s of typing silence"
+// in the language the app shows.
+func SettingsRowAutoSummonPeekDesc() string { return In(i18n.Locale()).SettingsRowAutoSummonPeekDesc() }
+
+// SettingsRowAutoSummonPeekDesc says "Automatically bring pending approvals to the center after 1s of typing silence"
+// in the language of msgs.
+func (msgs Messages) SettingsRowAutoSummonPeekDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowAutoSummonPeekDesc", nil)
+}
+
+// SettingsRowQuietWhenViewing says "Quiet when viewing"
+// in the language the app shows.
+func SettingsRowQuietWhenViewing() string { return In(i18n.Locale()).SettingsRowQuietWhenViewing() }
+
+// SettingsRowQuietWhenViewing says "Quiet when viewing"
+// in the language of msgs.
+func (msgs Messages) SettingsRowQuietWhenViewing() string {
+	return Catalog.Format(msgs.locale, "settingsRowQuietWhenViewing", nil)
+}
+
+// SettingsRowQuietWhenViewingDesc says "Skip sound and system alerts when the active session finishes in view"
+// in the language the app shows.
+func SettingsRowQuietWhenViewingDesc() string {
+	return In(i18n.Locale()).SettingsRowQuietWhenViewingDesc()
+}
+
+// SettingsRowQuietWhenViewingDesc says "Skip sound and system alerts when the active session finishes in view"
+// in the language of msgs.
+func (msgs Messages) SettingsRowQuietWhenViewingDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowQuietWhenViewingDesc", nil)
+}
+
+// SettingsRowWaitingEscalation says "Waiting escalation"
+// in the language the app shows.
+func SettingsRowWaitingEscalation() string { return In(i18n.Locale()).SettingsRowWaitingEscalation() }
+
+// SettingsRowWaitingEscalation says "Waiting escalation"
+// in the language of msgs.
+func (msgs Messages) SettingsRowWaitingEscalation() string {
+	return Catalog.Format(msgs.locale, "settingsRowWaitingEscalation", nil)
+}
+
+// SettingsRowWaitingEscalationDesc says "Escalate unanswered approvals after 30s and 2m"
+// in the language the app shows.
+func SettingsRowWaitingEscalationDesc() string {
+	return In(i18n.Locale()).SettingsRowWaitingEscalationDesc()
+}
+
+// SettingsRowWaitingEscalationDesc says "Escalate unanswered approvals after 30s and 2m"
+// in the language of msgs.
+func (msgs Messages) SettingsRowWaitingEscalationDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowWaitingEscalationDesc", nil)
+}
+
+// SettingsRowChattyMuteSuggestion says "Suggest muting chatty sessions"
+// in the language the app shows.
+func SettingsRowChattyMuteSuggestion() string {
+	return In(i18n.Locale()).SettingsRowChattyMuteSuggestion()
+}
+
+// SettingsRowChattyMuteSuggestion says "Suggest muting chatty sessions"
+// in the language of msgs.
+func (msgs Messages) SettingsRowChattyMuteSuggestion() string {
+	return Catalog.Format(msgs.locale, "settingsRowChattyMuteSuggestion", nil)
+}
+
+// SettingsRowChattyMuteSuggestionDesc says "Offer a quick mute action when a background session pings repeatedly"
+// in the language the app shows.
+func SettingsRowChattyMuteSuggestionDesc() string {
+	return In(i18n.Locale()).SettingsRowChattyMuteSuggestionDesc()
+}
+
+// SettingsRowChattyMuteSuggestionDesc says "Offer a quick mute action when a background session pings repeatedly"
+// in the language of msgs.
+func (msgs Messages) SettingsRowChattyMuteSuggestionDesc() string {
+	return Catalog.Format(msgs.locale, "settingsRowChattyMuteSuggestionDesc", nil)
+}

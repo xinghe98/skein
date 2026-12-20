@@ -164,14 +164,18 @@ type NotificationsConfig struct {
 	NotifyOnDone      bool `toml:"notify_on_done" json:"notify_on_done"`
 	NotifyOnError     bool `toml:"notify_on_error" json:"notify_on_error"`
 	NotifyOnPeerAlert bool `toml:"notify_on_peer_alert" json:"notify_on_peer_alert"`
+	DoneInSightQuiet  bool `toml:"done_in_sight_quiet" json:"done_in_sight_quiet"`
+	EscalationEnabled bool `toml:"escalation_enabled" json:"escalation_enabled"`
+	ChattyMutePrompt  bool `toml:"chatty_mute_prompt" json:"chatty_mute_prompt"`
 }
 
 // ApprovalConfig configures risk-boundary approval handling.
 type ApprovalConfig struct {
-	Mode                         string `toml:"mode" json:"mode"`
-	AutoApproveWorkspaceWrites   bool   `toml:"auto_approve_workspace_writes" json:"auto_approve_workspace_writes"`
+	Mode                          string `toml:"mode" json:"mode"`
+	AutoApproveWorkspaceWrites    bool   `toml:"auto_approve_workspace_writes" json:"auto_approve_workspace_writes"`
 	AutoApproveSafeOfficeCommands bool   `toml:"auto_approve_safe_office_commands" json:"auto_approve_safe_office_commands"`
-	BackupBeforeOfficeOverwrite  bool   `toml:"backup_before_office_overwrite" json:"backup_before_office_overwrite"`
+	BackupBeforeOfficeOverwrite   bool   `toml:"backup_before_office_overwrite" json:"backup_before_office_overwrite"`
+	AutoSummonPeek                bool   `toml:"auto_summon_peek" json:"auto_summon_peek"`
 }
 
 // PeerConfig configures workspace peer awareness, collision handling, and messaging guardrails.
@@ -261,12 +265,16 @@ func DefaultConfig() AppConfig {
 			NotifyOnDone:      true,
 			NotifyOnError:     true,
 			NotifyOnPeerAlert: true,
+			DoneInSightQuiet:  true,
+			EscalationEnabled: true,
+			ChattyMutePrompt:  true,
 		},
 		Approval: ApprovalConfig{
 			Mode:                          "boundary",
 			AutoApproveWorkspaceWrites:    true,
 			AutoApproveSafeOfficeCommands: true,
 			BackupBeforeOfficeOverwrite:   true,
+			AutoSummonPeek:                false,
 		},
 		Peer: PeerConfig{
 			Policy:          string(protocol.PeerPolicyAutoCollaborate),

@@ -1158,6 +1158,72 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := zh.SidebarHostCountsSummary(3, 5); got != "3 个项目 · 5 个会话" {
 		t.Fatalf("zh-CN SidebarHostCountsSummary(3, 5) = %q", got)
 	}
+
+	// Verify Peek / Stacked Approval Overlay, Active Elapsed Duration, Tool Activity Access,
+	// Resolved Approval Chips, Escalation & Chatty Mute, Jump to Latest, and new Settings toggles.
+	if got := en.ApprovalPeekTitle(); got != "Peek approvals" || zh.ApprovalPeekTitle() != "原地查看审批" {
+		t.Fatalf("ApprovalPeekTitle unexpected: en=%q zh=%q", en.ApprovalPeekTitle(), zh.ApprovalPeekTitle())
+	}
+	if got := en.ApprovalPeekCounter(2, 5); got != "2 / 5" || zh.ApprovalPeekCounter(2, 5) != "2 / 5" {
+		t.Fatalf("ApprovalPeekCounter unexpected: en=%q zh=%q", en.ApprovalPeekCounter(2, 5), zh.ApprovalPeekCounter(2, 5))
+	}
+	if got := en.ApprovalPeekBadgeLabel(3); got != "Peek pending approvals (3)" || zh.ApprovalPeekBadgeLabel(3) != "原地查看待审批（3）" {
+		t.Fatalf("ApprovalPeekBadgeLabel unexpected: en=%q zh=%q", en.ApprovalPeekBadgeLabel(3), zh.ApprovalPeekBadgeLabel(3))
+	}
+	if got := en.ElapsedUnderMinute(); got != "<1m" || zh.ElapsedUnderMinute() != "<1m" {
+		t.Fatalf("ElapsedUnderMinute unexpected: en=%q zh=%q", en.ElapsedUnderMinute(), zh.ElapsedUnderMinute())
+	}
+	if got := en.ElapsedSeconds(42); got != "42s" || zh.ElapsedSeconds(42) != "42s" {
+		t.Fatalf("ElapsedSeconds unexpected: en=%q zh=%q", en.ElapsedSeconds(42), zh.ElapsedSeconds(42))
+	}
+	if got := en.ElapsedMinutes(7); got != "7m" || zh.ElapsedMinutes(7) != "7m" {
+		t.Fatalf("ElapsedMinutes unexpected: en=%q zh=%q", en.ElapsedMinutes(7), zh.ElapsedMinutes(7))
+	}
+	if got := en.ElapsedHours(2); got != "2h" || zh.ElapsedHours(2) != "2h" {
+		t.Fatalf("ElapsedHours unexpected: en=%q zh=%q", en.ElapsedHours(2), zh.ElapsedHours(2))
+	}
+	if got := en.ElapsedDays(3); got != "3d" || zh.ElapsedDays(3) != "3d" {
+		t.Fatalf("ElapsedDays unexpected: en=%q zh=%q", en.ElapsedDays(3), zh.ElapsedDays(3))
+	}
+	if got := en.ApprovalWaitingElapsed("2m"); got != "Waiting 2m" || zh.ApprovalWaitingElapsed("2m") != "已等待 2m" {
+		t.Fatalf("ApprovalWaitingElapsed unexpected: en=%q zh=%q", en.ApprovalWaitingElapsed("2m"), zh.ApprovalWaitingElapsed("2m"))
+	}
+	if got := en.NotifyChattyTitle("feat/auth"); got != "Frequent alerts from feat/auth" || zh.NotifyChattyTitle("feat/auth") != "「feat/auth」提醒较频繁" {
+		t.Fatalf("NotifyChattyTitle unexpected: en=%q zh=%q", en.NotifyChattyTitle("feat/auth"), zh.NotifyChattyTitle("feat/auth"))
+	}
+	for _, pair := range [][2]string{
+		{en.ApprovalPeekNext(), zh.ApprovalPeekNext()},
+		{en.ApprovalPeekPrev(), zh.ApprovalPeekPrev()},
+		{en.ApprovalPeekDefer(), zh.ApprovalPeekDefer()},
+		{en.ApprovalPeekOpenSession(), zh.ApprovalPeekOpenSession()},
+		{en.ApprovalPeekAllHandled(), zh.ApprovalPeekAllHandled()},
+		{en.ApprovalPeekOtherSession(), zh.ApprovalPeekOtherSession()},
+		{en.ApprovalDetailsShow(), zh.ApprovalDetailsShow()},
+		{en.ApprovalDetailsHide(), zh.ApprovalDetailsHide()},
+		{en.ActionDescApprovalPeek(), zh.ActionDescApprovalPeek()},
+		{en.ApprovalDecisionAllowedOnce(), zh.ApprovalDecisionAllowedOnce()},
+		{en.ApprovalDecisionAllowedSession(), zh.ApprovalDecisionAllowedSession()},
+		{en.ApprovalDecisionDenied(), zh.ApprovalDecisionDenied()},
+		{en.ToolAccessRead(), zh.ToolAccessRead()},
+		{en.ToolAccessWrite(), zh.ToolAccessWrite()},
+		{en.ToolAccessExecute(), zh.ToolAccessExecute()},
+		{en.NotifyChattyBody(), zh.NotifyChattyBody()},
+		{en.NotifyChattyMuteAction(), zh.NotifyChattyMuteAction()},
+		{en.TimelineJumpLatest(), zh.TimelineJumpLatest()},
+		{en.TimelineJumpLatestLabel(), zh.TimelineJumpLatestLabel()},
+		{en.SettingsRowAutoSummonPeek(), zh.SettingsRowAutoSummonPeek()},
+		{en.SettingsRowAutoSummonPeekDesc(), zh.SettingsRowAutoSummonPeekDesc()},
+		{en.SettingsRowQuietWhenViewing(), zh.SettingsRowQuietWhenViewing()},
+		{en.SettingsRowQuietWhenViewingDesc(), zh.SettingsRowQuietWhenViewingDesc()},
+		{en.SettingsRowWaitingEscalation(), zh.SettingsRowWaitingEscalation()},
+		{en.SettingsRowWaitingEscalationDesc(), zh.SettingsRowWaitingEscalationDesc()},
+		{en.SettingsRowChattyMuteSuggestion(), zh.SettingsRowChattyMuteSuggestion()},
+		{en.SettingsRowChattyMuteSuggestionDesc(), zh.SettingsRowChattyMuteSuggestionDesc()},
+	} {
+		if pair[0] == "" || pair[1] == "" {
+			t.Fatalf("new desktop locale entry unexpectedly empty: en=%q zh=%q", pair[0], pair[1])
+		}
+	}
 }
 
 func TestCatalogContainsNoTelemetryMarketingCopy(t *testing.T) {

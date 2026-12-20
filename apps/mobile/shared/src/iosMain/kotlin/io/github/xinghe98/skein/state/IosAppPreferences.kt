@@ -156,6 +156,30 @@ class IosAppPreferences(
         defaults.setBool(prefs.remotePushEnabled, forKey = KEY_NOTIF_REMOTE_PUSH)
     }
 
+    override fun isAutoSummonPeek(): Boolean = readBool(KEY_AUTO_SUMMON_PEEK, false)
+
+    override fun setAutoSummonPeek(enabled: Boolean) {
+        defaults.setBool(enabled, forKey = KEY_AUTO_SUMMON_PEEK)
+    }
+
+    override fun isDoneInSightQuiet(): Boolean = readBool(KEY_DONE_IN_SIGHT_QUIET, true)
+
+    override fun setDoneInSightQuiet(enabled: Boolean) {
+        defaults.setBool(enabled, forKey = KEY_DONE_IN_SIGHT_QUIET)
+    }
+
+    override fun isWaitingEscalationEnabled(): Boolean = readBool(KEY_WAITING_ESCALATION_ENABLED, true)
+
+    override fun setWaitingEscalationEnabled(enabled: Boolean) {
+        defaults.setBool(enabled, forKey = KEY_WAITING_ESCALATION_ENABLED)
+    }
+
+    override fun isChattyMuteSuggestionEnabled(): Boolean = readBool(KEY_CHATTY_MUTE_SUGGESTION_ENABLED, true)
+
+    override fun setChattyMuteSuggestionEnabled(enabled: Boolean) {
+        defaults.setBool(enabled, forKey = KEY_CHATTY_MUTE_SUGGESTION_ENABLED)
+    }
+
     override fun getComposerDraftsJson(): String =
         defaults.stringForKey(KEY_COMPOSER_DRAFTS_JSON).orEmpty()
 
@@ -203,6 +227,10 @@ class IosAppPreferences(
         private const val KEY_NOTIF_ONLY_WHEN_BG = "skein.notif.only_when_background"
         private const val KEY_NOTIF_VIBRATE = "skein.notif.vibrate"
         private const val KEY_NOTIF_REMOTE_PUSH = "skein.notif.remote_push_enabled"
+        private const val KEY_AUTO_SUMMON_PEEK = "skein.notif.auto_summon_peek"
+        private const val KEY_DONE_IN_SIGHT_QUIET = "skein.notif.done_in_sight_quiet"
+        private const val KEY_WAITING_ESCALATION_ENABLED = "skein.notif.waiting_escalation_enabled"
+        private const val KEY_CHATTY_MUTE_SUGGESTION_ENABLED = "skein.notif.chatty_mute_suggestion_enabled"
         private const val KEY_PUSH_DEVICE_ID = "skein.push.device_id"
         private const val KEY_COMPOSER_DRAFTS_JSON = "skein.composer.drafts_json"
     }

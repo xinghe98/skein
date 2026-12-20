@@ -2,6 +2,7 @@ package gui
 
 import (
 	"math"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 )
@@ -36,6 +37,15 @@ const (
 const (
 	GlyphStrokeDark  float32 = 1.17
 	GlyphStrokeLight float32 = 1.45
+)
+
+// Single-source reading column hierarchy (prose > composer) and asymmetric
+// hover-intent reveal delays generated from design/tokens.json.
+var (
+	ProseMaxWidth    float32 = generatedTokenMetrics.Layout.ProseMaxWidth
+	ComposerMaxWidth float32 = generatedTokenMetrics.Layout.ComposerMaxWidth
+	HoverEnterDelay          = time.Duration(generatedTokenMetrics.Interaction.HoverEnterDelayMs) * time.Millisecond
+	HoverLeaveDelay          = time.Duration(generatedTokenMetrics.Interaction.HoverLeaveDelayMs) * time.Millisecond
 )
 
 const (

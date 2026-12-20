@@ -804,7 +804,7 @@ func (app *App) renderRemoteDirectoryBrowserPanel(
 									s.FontSize(11),
 									s.Padding(SpaceHair, Space2),
 									s.BorderWidth(1),
-									s.Radius(RadiusPill),
+									s.Radius(RadiusSM),
 									transitionInteractiveColors().attr(),
 									chipStyle,
 								).
@@ -1517,7 +1517,7 @@ func (app *App) renderOpenProjectModal(_ ThemeSpec) {
 														s.TextColor(spec.BadgeWarning),
 														s.Background(spec.BadgeWarning.Alpha(0.14)),
 														s.Padding(SpaceHair, SpaceTight),
-														s.Radius(RadiusPill),
+														s.Radius(RadiusMD),
 													).
 													OnClick(func() {
 														app.retryLocalConnect()

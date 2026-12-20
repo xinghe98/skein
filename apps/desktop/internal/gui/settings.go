@@ -28,7 +28,7 @@ const (
 	settingsPageUsage      = "usage"
 	settingsPageAbout      = "about"
 
-	desktopAppVersion = "0.1.21"
+	desktopAppVersion = "0.1.22"
 )
 
 type segmentedOption struct {
@@ -822,6 +822,30 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 			Render:   app.renderSettingRowApprovalPolicy,
 		},
 		{
+			ID:       "auto-summon-peek",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecNotifications() + " " + m.SettingsRowAutoSummonPeek() + " " + m.SettingsRowAutoSummonPeekDesc() + " approval peek auto summon quiet window 审批 浮层 自动 弹出 静默",
+			Render:   app.renderSettingRowAutoSummonPeek,
+		},
+		{
+			ID:       "done-in-sight-quiet",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecNotifications() + " " + m.SettingsRowQuietWhenViewing() + " " + m.SettingsRowQuietWhenViewingDesc() + " quiet viewing focus sound done 正在查看 静默 免打扰 完成",
+			Render:   app.renderSettingRowQuietWhenViewing,
+		},
+		{
+			ID:       "waiting-escalation",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecNotifications() + " " + m.SettingsRowWaitingEscalation() + " " + m.SettingsRowWaitingEscalationDesc() + " escalation waiting approval 30s 2m nudge 升级 提醒 等待 审批",
+			Render:   app.renderSettingRowWaitingEscalation,
+		},
+		{
+			ID:       "chatty-mute-prompt",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecNotifications() + " " + m.SettingsRowChattyMuteSuggestion() + " " + m.SettingsRowChattyMuteSuggestionDesc() + " chatty mute suggestion background session 高频 静音 建议 后台 会话",
+			Render:   app.renderSettingRowChattyMuteSuggestion,
+		},
+		{
 			ID:       "desktop-notify",
 			Page:     m.SettingsPageGeneral(),
 			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecNotifications() + " " + m.SettingsRowDesktopNotify() + " " + m.SettingsRowDesktopNotifyDesc() + " desktop system notification alert toast banner 系统 桌面 事件 通知 提醒",
@@ -1206,6 +1230,14 @@ func (app *App) renderSettingsGeneralPage(spec ThemeSpec) {
 			renderSettingsRule()
 			app.renderSettingRowApprovalPolicy(spec)
 			renderSettingsRule()
+			app.renderSettingRowAutoSummonPeek(spec)
+			renderSettingsRule()
+			app.renderSettingRowQuietWhenViewing(spec)
+			renderSettingsRule()
+			app.renderSettingRowWaitingEscalation(spec)
+			renderSettingsRule()
+			app.renderSettingRowChattyMuteSuggestion(spec)
+			renderSettingsRule()
 			app.renderSettingRowDesktopNotify(spec)
 			ui.Show(func() bool {
 				app.settingsRev.Get()
@@ -1582,6 +1614,58 @@ func (app *App) renderSettingRowApprovalPolicy(_ ThemeSpec) {
 		}, func(next string) {
 			app.setApprovalModePreference(next)
 		})
+	})
+}
+
+func (app *App) renderSettingRowAutoSummonPeek(_ ThemeSpec) {
+	m := app.msgs()
+	sig := boundSwitchSignal(app.autoSummonPeek, func() bool {
+		app.settingsRev.Get()
+		return app.autoSummonPeek
+	})
+	renderSettingsRow("auto-summon-peek", m.SettingsRowAutoSummonPeek(), m.SettingsRowAutoSummonPeekDesc(), func() {
+		ui.Switch(sig, "").Key("switch-settings-auto-summon-peek").
+			Label(m.SettingsRowAutoSummonPeek()).
+			OnChange(func() { app.setAutoSummonPeekPreference(sig.Peek()) })
+	})
+}
+
+func (app *App) renderSettingRowQuietWhenViewing(_ ThemeSpec) {
+	m := app.msgs()
+	sig := boundSwitchSignal(app.doneInSightQuiet, func() bool {
+		app.settingsRev.Get()
+		return app.doneInSightQuiet
+	})
+	renderSettingsRow("done-in-sight-quiet", m.SettingsRowQuietWhenViewing(), m.SettingsRowQuietWhenViewingDesc(), func() {
+		ui.Switch(sig, "").Key("switch-settings-quiet-when-viewing").
+			Label(m.SettingsRowQuietWhenViewing()).
+			OnChange(func() { app.setDoneInSightQuietPreference(sig.Peek()) })
+	})
+}
+
+func (app *App) renderSettingRowWaitingEscalation(_ ThemeSpec) {
+	m := app.msgs()
+	sig := boundSwitchSignal(app.escalationEnabled, func() bool {
+		app.settingsRev.Get()
+		return app.escalationEnabled
+	})
+	renderSettingsRow("waiting-escalation", m.SettingsRowWaitingEscalation(), m.SettingsRowWaitingEscalationDesc(), func() {
+		ui.Switch(sig, "").Key("switch-settings-waiting-escalation").
+			Label(m.SettingsRowWaitingEscalation()).
+			OnChange(func() { app.setEscalationEnabledPreference(sig.Peek()) })
+	})
+}
+
+func (app *App) renderSettingRowChattyMuteSuggestion(_ ThemeSpec) {
+	m := app.msgs()
+	sig := boundSwitchSignal(app.chattyMutePrompt, func() bool {
+		app.settingsRev.Get()
+		return app.chattyMutePrompt
+	})
+	renderSettingsRow("chatty-mute-prompt", m.SettingsRowChattyMuteSuggestion(), m.SettingsRowChattyMuteSuggestionDesc(), func() {
+		ui.Switch(sig, "").Key("switch-settings-chatty-mute-suggestion").
+			Label(m.SettingsRowChattyMuteSuggestion()).
+			OnChange(func() { app.setChattyMutePromptPreference(sig.Peek()) })
 	})
 }
 

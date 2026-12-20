@@ -1593,7 +1593,7 @@ func (app *App) renderRoleListRow(
 									s.Align(s.Center),
 									s.Gap(SpaceHair+1),
 									s.Padding(1, SpaceTight),
-									s.Radius(RadiusPill),
+									s.Radius(RadiusSM),
 									s.Background(spec.Tokens.CardBg),
 									s.BorderWidth(1),
 									s.BorderColor(spec.Tokens.HairlineBorder),
@@ -1629,7 +1629,7 @@ func (app *App) renderRoleListRow(
 								s.TextColor(spec.BadgeWarning),
 								s.Background(spec.BadgeWarning.Alpha(0.14)),
 								s.Padding(2, SpaceTight),
-								s.Radius(RadiusPill),
+								s.Radius(RadiusSM),
 							)
 					} else if !role.Available {
 						tip := app.roleUnavailableReasonTooltip(m, role)
@@ -1642,7 +1642,7 @@ func (app *App) renderRoleListRow(
 								s.TextColor(spec.Tokens.StatusFailed),
 								s.Background(spec.Tokens.StatusFailed.Alpha(0.12)),
 								s.Padding(2, SpaceTight),
-								s.Radius(RadiusPill),
+								s.Radius(RadiusSM),
 							)
 						if tip != "" {
 							badge.Tooltip(tip)
@@ -1795,7 +1795,7 @@ func (app *App) renderRoleInlineEditor(
 							s.Align(s.Center),
 							s.Gap(SpaceHair+1),
 							s.Padding(1, SpaceTight),
-							s.Radius(RadiusPill),
+							s.Radius(RadiusSM),
 							s.Background(spec.Tokens.TrayBg),
 							s.BorderWidth(1),
 							s.BorderColor(spec.Tokens.HairlineBorder),
@@ -2056,7 +2056,7 @@ func (app *App) renderRoleFallbackSlotRow(
 						s.Align(s.Center),
 						s.Gap(SpaceHair+1),
 						s.Padding(1, SpaceTight),
-						s.Radius(RadiusPill),
+						s.Radius(RadiusSM),
 						s.Background(spec.Tokens.TrayBg),
 						s.BorderWidth(1),
 						s.BorderColor(spec.Tokens.HairlineBorder),
@@ -2896,6 +2896,7 @@ func (app *App) renderRoleCatalogPickerPanel(
 												s.Opacity(0),
 												s.GroupHover(s.Opacity(1)),
 												s.GroupFocusWithin(s.Opacity(1)),
+												transitionHoverRevealAsymmetric().attr(),
 											)
 										}
 									})

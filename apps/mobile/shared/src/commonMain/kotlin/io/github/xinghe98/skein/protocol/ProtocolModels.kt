@@ -164,6 +164,17 @@ object ProtocolConstants {
     const val ACTIVITY_CATEGORY_TOOL = "tool"
     const val ACTIVITY_CATEGORY_SUBAGENT = "subagent"
 
+    // Activity access classifications (internal/client/activity_summary.go)
+    const val ACTIVITY_ACCESS_READ = "read"
+    const val ACTIVITY_ACCESS_WRITE = "write"
+    const val ACTIVITY_ACCESS_EXECUTE = "execute"
+    const val ACTIVITY_ACCESS_SUBAGENT = "subagent"
+
+    // Normalized approval decision markers on tool calls / activity items
+    const val APPROVAL_DECISION_ALLOWED_ONCE = "allowed_once"
+    const val APPROVAL_DECISION_ALLOWED_SESSION = "allowed_session"
+    const val APPROVAL_DECISION_DENIED = "denied"
+
     // Subagent collaboration kinds & phases (internal/client/subagent_collab.go)
     const val COLLAB_KIND_ASSIGNMENT = "assignment"
     const val COLLAB_KIND_FOLLOWUP = "followup"
@@ -1197,6 +1208,7 @@ data class ToolCallState(
     val additions: Int = 0,
     val deletions: Int = 0,
     val status: String = "",
+    @SerialName("approval_decision") val approvalDecision: String = "",
     val timestamp: String = "",
     @SerialName("updated_at") val updatedAt: String = "",
 )
@@ -1286,6 +1298,7 @@ data class ActivityItem(
     @SerialName("turn_id") val turnId: String = "",
     val seq: Long = 0L,
     val category: String = ProtocolConstants.ACTIVITY_CATEGORY_TOOL,
+    @SerialName("access_kind") val accessKind: String = "",
     val kind: String = "",
     val name: String = "",
     val title: String = "",
@@ -1298,6 +1311,7 @@ data class ActivityItem(
     val additions: Int = 0,
     val deletions: Int = 0,
     val status: String = "",
+    @SerialName("approval_decision") val approvalDecision: String = "",
     val active: Boolean = false,
     @SerialName("started_at") val startedAt: String = "",
     @SerialName("updated_at") val updatedAt: String = "",
@@ -1732,6 +1746,11 @@ data class AttentionEntryDto(
     val additions: Int = 0,
     val deletions: Int = 0,
     @SerialName("updated_at") val updatedAt: String = "",
+    @SerialName("waiting_since") val waitingSince: String? = null,
+    @SerialName("working_since") val workingSince: String? = null,
+    @SerialName("last_completed_at") val lastCompletedAt: String? = null,
+    val unread: Boolean = false,
+    val muted: Boolean = false,
 )
 
 @Serializable

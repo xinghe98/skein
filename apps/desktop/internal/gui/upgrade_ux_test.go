@@ -1374,13 +1374,15 @@ func TestThemesCraftSettingsPersistenceSoundAndCopyAuditBilingual(t *testing.T) 
 	// --- Part 1: SoundPlayer records done / needs_input / attention cues on real snapshot transitions & obeys mute ---
 	app.SoundPlayer().ClearRecentCues()
 
-	// Running -> Idle (EventTurnCompleted) => SoundCueDone.
+	// Running -> Idle (EventTurnCompleted) while unfocused => SoundCueDone (Done-in-Sight suppresses focused active thread).
+	app.SetHeadlessWindowBlurredForTest(true)
 	srv.pushEvent("sess-craft", "t1", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
 		TurnID: "t1", StopReason: "end_turn",
 	})
 	waitForCondition(t, tt, 3*time.Second, func() bool {
 		return slices.Contains(app.SoundPlayer().RecentCues(), gui.SoundCueDone)
 	}, "SoundCueDone recorded on turn completion")
+	app.SetHeadlessWindowBlurredForTest(false)
 
 	// ApprovalRequested => SoundCueNeedsInput.
 	srv.pushEvent("sess-craft", "t2", protocol.EventApprovalRequested, protocol.ApprovalRequest{

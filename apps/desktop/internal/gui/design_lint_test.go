@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/xinghe98/skein/apps/desktop/internal/gui"
@@ -208,6 +209,29 @@ func TestDesignSystemConcentricAndOpticalInvariants(t *testing.T) {
 	}
 	if got := gui.ControlTrayWidth(0, 1); got != 0 {
 		t.Fatalf("ControlTrayWidth(0, 1) = %v, want 0", got)
+	}
+
+	// 3b. Prose > Composer column hierarchy & asymmetric hover-intent reveal timing
+	genMetrics := gui.GeneratedMetrics()
+	if gui.ProseMaxWidth != genMetrics.Layout.ProseMaxWidth {
+		t.Fatalf("ProseMaxWidth = %v, want generated %v", gui.ProseMaxWidth, genMetrics.Layout.ProseMaxWidth)
+	}
+	if gui.ComposerMaxWidth != genMetrics.Layout.ComposerMaxWidth {
+		t.Fatalf("ComposerMaxWidth = %v, want generated %v", gui.ComposerMaxWidth, genMetrics.Layout.ComposerMaxWidth)
+	}
+	if !(gui.ProseMaxWidth > gui.ComposerMaxWidth) {
+		t.Fatalf("Design Rulebook hierarchy violated: ProseMaxWidth (%v) must be strictly > ComposerMaxWidth (%v)",
+			gui.ProseMaxWidth, gui.ComposerMaxWidth)
+	}
+	wantEnter := time.Duration(genMetrics.Interaction.HoverEnterDelayMs) * time.Millisecond
+	wantLeave := time.Duration(genMetrics.Interaction.HoverLeaveDelayMs) * time.Millisecond
+	if gui.HoverEnterDelay != wantEnter || gui.HoverLeaveDelay != wantLeave {
+		t.Fatalf("hover delays = (%v, %v), want generated (%v, %v)",
+			gui.HoverEnterDelay, gui.HoverLeaveDelay, wantEnter, wantLeave)
+	}
+	if !(gui.HoverEnterDelay > 0 && gui.HoverLeaveDelay >= gui.HoverEnterDelay) {
+		t.Fatalf("asymmetric hover delay invariant violated: enter=%v leave=%v (want enter>0 && leave>=enter)",
+			gui.HoverEnterDelay, gui.HoverLeaveDelay)
 	}
 
 	// 4. Optical irradiation parity

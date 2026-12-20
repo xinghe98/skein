@@ -1008,6 +1008,114 @@ notify_on_peer_alert = false
 	}
 }
 
+func TestAttentionPolicyAndApprovalPeekConfigDefaultsRoundTripAndTypos(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, config.ConfigFileName)
+
+	mgr, diags, err := config.NewManager(home)
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("NewManager default: err=%v diags=%+v", err, diags)
+	}
+
+	def := mgr.Current().Config
+	if !def.Notifications.DoneInSightQuiet ||
+		!def.Notifications.EscalationEnabled ||
+		!def.Notifications.ChattyMutePrompt {
+		t.Fatalf("expected new NotificationsConfig policy defaults true, got %+v", def.Notifications)
+	}
+	if def.Approval.AutoSummonPeek {
+		t.Fatalf("expected Approval.AutoSummonPeek default false, got true")
+	}
+
+	// Backward compatibility: legacy config omitting the 4 new keys keeps defaults.
+	legacyTOML := `[notifications]
+desktop_enabled = true
+
+[approval]
+mode = "boundary"
+`
+	if err := os.WriteFile(cfgPath, []byte(legacyTOML), 0o600); err != nil {
+		t.Fatalf("write legacy TOML: %v", err)
+	}
+	snapLegacy, diags, err := mgr.Reload()
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("Reload legacy TOML failed: err=%v diags=%+v", err, diags)
+	}
+	if !snapLegacy.Config.Notifications.DoneInSightQuiet ||
+		!snapLegacy.Config.Notifications.EscalationEnabled ||
+		!snapLegacy.Config.Notifications.ChattyMutePrompt ||
+		snapLegacy.Config.Approval.AutoSummonPeek {
+		t.Fatalf("legacy config lost new defaults: notif=%+v approval=%+v",
+			snapLegacy.Config.Notifications, snapLegacy.Config.Approval)
+	}
+
+	// Explicit overrides + TOML encode/reload round-trip with 0 diagnostics.
+	overrideTOML := `[notifications]
+done_in_sight_quiet = false
+escalation_enabled = false
+chatty_mute_prompt = false
+
+[approval]
+auto_summon_peek = true
+`
+	if err := os.WriteFile(cfgPath, []byte(overrideTOML), 0o600); err != nil {
+		t.Fatalf("write override TOML: %v", err)
+	}
+	snapCustom, diags, err := mgr.Reload()
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("Reload override TOML failed: err=%v diags=%+v", err, diags)
+	}
+	if snapCustom.Config.Notifications.DoneInSightQuiet ||
+		snapCustom.Config.Notifications.EscalationEnabled ||
+		snapCustom.Config.Notifications.ChattyMutePrompt ||
+		!snapCustom.Config.Approval.AutoSummonPeek {
+		t.Fatalf("unexpected override values: notif=%+v approval=%+v",
+			snapCustom.Config.Notifications, snapCustom.Config.Approval)
+	}
+
+	var buf bytes.Buffer
+	if err := toml.NewEncoder(&buf).Encode(snapCustom.Config); err != nil {
+		t.Fatalf("encode TOML: %v", err)
+	}
+	if err := os.WriteFile(cfgPath, buf.Bytes(), 0o600); err != nil {
+		t.Fatalf("write encoded TOML: %v", err)
+	}
+	snapRT, diags, err := mgr.Reload()
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("round-trip Reload failed: err=%v diags=%+v", err, diags)
+	}
+	if snapRT.Config.Notifications != snapCustom.Config.Notifications ||
+		snapRT.Config.Approval != snapCustom.Config.Approval {
+		t.Fatalf("round-trip mismatch: notif=%+v approval=%+v", snapRT.Config.Notifications, snapRT.Config.Approval)
+	}
+
+	// Typos in the new keys are rejected with DiagCodeUnknownKey and preserve previous valid Snapshot.
+	typoTOML := `[notifications]
+done_in_sight_quitet = true
+escalation_enabld = true
+chatty_mute_promt = true
+
+[approval]
+auto_summon_pek = true
+`
+	if err := os.WriteFile(cfgPath, []byte(typoTOML), 0o600); err != nil {
+		t.Fatalf("write typo TOML: %v", err)
+	}
+	gotSnap, diags, err := mgr.Reload()
+	if err == nil || len(diags) != 4 {
+		t.Fatalf("expected 4 unknown-key diagnostics for typos, got err=%v diags=%+v", err, diags)
+	}
+	wantLines := []int{2, 3, 4, 7}
+	for i, wantLine := range wantLines {
+		if diags[i].Code != config.DiagCodeUnknownKey || diags[i].Line != wantLine {
+			t.Fatalf("typo diag[%d] = %+v, want DiagCodeUnknownKey at line %d", i, diags[i], wantLine)
+		}
+	}
+	if gotSnap != snapRT || mgr.Current() != snapRT {
+		t.Fatal("expected atomic rollback to snapRT on notification/approval key typos")
+	}
+}
+
 func containsAll(haystack string, needles ...string) bool {
 	for _, n := range needles {
 		found := false

@@ -49,8 +49,12 @@ func TestDesktopSessionContextMenuActionsAndShortcut(t *testing.T) {
 		t.Fatal("expected thread.Unread=true after toggle")
 	}
 	app.selectActiveThread(th)
+	if !th.Unread {
+		t.Fatal("expected selecting active thread to preserve Unread before 1s dwell elapses")
+	}
+	app.FlushUnreadDwellForTest()
 	if th.Unread {
-		t.Fatal("expected selecting active thread to auto-clear Unread")
+		t.Fatal("expected selecting active thread to auto-clear Unread after 1s dwell")
 	}
 
 	// 2. Toggle mute on.

@@ -25,6 +25,23 @@ const (
 	ActivityCategorySubagent ActivityCategory = "subagent"
 )
 
+// Canonical activity access classifications surfaced on ActivityItem for
+// read/write/execute/subagent visual affordances across Desktop and Mobile.
+const (
+	ActivityAccessRead     = "read"
+	ActivityAccessWrite    = "write"
+	ActivityAccessExecute  = "execute"
+	ActivityAccessSubagent = "subagent"
+)
+
+// Canonical normalized approval decision markers stamped onto ToolCallState and
+// ActivityItem when an approval gate resolves.
+const (
+	ApprovalDecisionAllowedOnce    = "allowed_once"
+	ApprovalDecisionAllowedSession = "allowed_session"
+	ApprovalDecisionDenied         = "denied"
+)
+
 const (
 	defaultInputPreviewMaxRunes  = 1600
 	defaultOutputPreviewMaxRunes = 2400
@@ -35,27 +52,29 @@ const (
 // worklog entry (merged when ToolCallID == EntryID) ready for summary
 // aggregation and click-to-expand detail inspection across all platforms.
 type ActivityItem struct {
-	ID         string                  `json:"id"`
-	TurnID     string                  `json:"turn_id,omitempty"`
-	Seq        uint64                  `json:"seq,omitempty"`
-	Category   ActivityCategory        `json:"category"`
-	Kind       string                  `json:"kind"`
-	Name       string                  `json:"name,omitempty"`
-	Title      string                  `json:"title"`
-	Command    string                  `json:"command,omitempty"`
-	Summary    string                  `json:"summary,omitempty"`
-	InputText  string                  `json:"input_text,omitempty"`
-	Output     string                  `json:"output,omitempty"`
-	Locations  []protocol.FileLocation `json:"locations,omitempty"`
-	FilePaths  []string                `json:"file_paths,omitempty"`
-	Additions  int                     `json:"additions,omitempty"`
-	Deletions  int                     `json:"deletions,omitempty"`
-	Status     string                  `json:"status"`
-	Active     bool                    `json:"active,omitempty"`
-	StartedAt  time.Time               `json:"started_at,omitempty"`
-	UpdatedAt  time.Time               `json:"updated_at,omitempty"`
-	DurationMs int64                   `json:"duration_ms,omitempty"`
-	Collab     *SubagentCollab         `json:"collab,omitempty"`
+	ID               string                  `json:"id"`
+	TurnID           string                  `json:"turn_id,omitempty"`
+	Seq              uint64                  `json:"seq,omitempty"`
+	Category         ActivityCategory        `json:"category"`
+	AccessKind       string                  `json:"access_kind,omitempty"`
+	Kind             string                  `json:"kind"`
+	Name             string                  `json:"name,omitempty"`
+	Title            string                  `json:"title"`
+	Command          string                  `json:"command,omitempty"`
+	Summary          string                  `json:"summary,omitempty"`
+	InputText        string                  `json:"input_text,omitempty"`
+	Output           string                  `json:"output,omitempty"`
+	Locations        []protocol.FileLocation `json:"locations,omitempty"`
+	FilePaths        []string                `json:"file_paths,omitempty"`
+	Additions        int                     `json:"additions,omitempty"`
+	Deletions        int                     `json:"deletions,omitempty"`
+	Status           string                  `json:"status"`
+	ApprovalDecision string                  `json:"approval_decision,omitempty"`
+	Active           bool                    `json:"active,omitempty"`
+	StartedAt        time.Time               `json:"started_at,omitempty"`
+	UpdatedAt        time.Time               `json:"updated_at,omitempty"`
+	DurationMs       int64                   `json:"duration_ms,omitempty"`
+	Collab           *SubagentCollab         `json:"collab,omitempty"`
 }
 
 // ActivitySummary aggregates deduplicated tool calls and worklog entries into
@@ -194,6 +213,69 @@ func ClassifyActivityCategory(kind, name string) ActivityCategory {
 	}
 }
 
+// ClassifyActivityAccessKind classifies a tool call or worklog item into one of
+// the four canonical access classes ("read", "write", "execute", "subagent")
+// shared across Desktop and Mobile activity strips.
+func ClassifyActivityAccessKind(kind, name, category string) string {
+	cat := strings.ToLower(strings.TrimSpace(category))
+	k := strings.ToLower(strings.TrimSpace(kind))
+	baseName := normalizeToolBaseName(name)
+
+	if cat == string(ActivityCategorySubagent) {
+		return ActivityAccessSubagent
+	}
+	switch k {
+	case "subagent", "agent", "collab_agent":
+		return ActivityAccessSubagent
+	case "command", "execute", "exec", "bash", "shell", "terminal", "run_command", "run_shell_command":
+		return ActivityAccessExecute
+	case "edit", "write", "patch", "apply_patch", "create", "delete", "file_edit", "file_change",
+		"rm", "mv", "rename", "mkdir", "remove":
+		return ActivityAccessWrite
+	}
+
+	if cat == string(ActivityCategoryCommand) {
+		return ActivityAccessExecute
+	}
+	if cat == string(ActivityCategoryEdit) {
+		return ActivityAccessWrite
+	}
+
+	switch baseName {
+	case "subagent", "invoke_subagent", "spawn_agent", "task", "agent", "sub_agent", "delegate", "dispatch_agent":
+		return ActivityAccessSubagent
+	case "command", "execute", "exec", "bash", "shell", "sh", "zsh", "pwsh", "powershell", "cmd",
+		"terminal", "run_command", "run_shell_command", "run_tests":
+		return ActivityAccessExecute
+	case "edit", "edit_file", "write", "write_file", "write_to_file",
+		"patch", "apply_patch", "str_replace", "replace_file_content", "multi_replace_file_content",
+		"create", "create_file", "delete", "delete_file", "remove", "remove_file",
+		"rm", "mv", "move", "move_file", "rename", "rename_file", "mkdir", "make_directory":
+		return ActivityAccessWrite
+	case "read", "read_file", "search", "grep", "grep_search", "glob", "find", "find_by_name",
+		"list", "list_dir", "ls", "view", "view_file", "fetch", "web", "web_search", "search_web",
+		"inspect", "think", "mcp":
+		return ActivityAccessRead
+	}
+
+	switch ClassifyActivityCategory(kind, name) {
+	case ActivityCategorySubagent:
+		return ActivityAccessSubagent
+	case ActivityCategoryCommand:
+		return ActivityAccessExecute
+	case ActivityCategoryEdit:
+		return ActivityAccessWrite
+	default:
+		return ActivityAccessRead
+	}
+}
+
+// IsFastActivityDuration reports whether durationMs represents a fast sub-second
+// tool execution (0 < durationMs < 1000ms) eligible for quiet/collapsed display.
+func IsFastActivityDuration(durationMs int64) bool {
+	return durationMs > 0 && durationMs < AttentionQuietWindowMs
+}
+
 // SummarizeActivity merges and deduplicates tool calls and worklog entries into
 // a single deterministic ActivitySummary. Entries sharing ToolCallID == EntryID
 // are merged into one item rather than double-counted, and edited file paths are
@@ -228,25 +310,27 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 		}
 
 		item := ActivityItem{
-			ID:         id,
-			TurnID:     strings.TrimSpace(tc.TurnID),
-			Seq:        tc.Seq,
-			Category:   cat,
-			Kind:       normalizeActivityKind(tc.Kind, cat),
-			Name:       strings.TrimSpace(tc.Name),
-			Title:      title,
-			Command:    cmd,
-			InputText:  inputPreview,
-			Output:     FormatOutputPreview(tc.Output, defaultOutputPreviewMaxRunes),
-			Locations:  locs,
-			FilePaths:  paths,
-			Additions:  max(0, tc.Additions),
-			Deletions:  max(0, tc.Deletions),
-			Status:     status,
-			Active:     IsActivityStatusActive(status),
-			StartedAt:  tc.Timestamp,
-			UpdatedAt:  tc.UpdatedAt,
-			DurationMs: durMs,
+			ID:               id,
+			TurnID:           strings.TrimSpace(tc.TurnID),
+			Seq:              tc.Seq,
+			Category:         cat,
+			AccessKind:       ClassifyActivityAccessKind(tc.Kind, tc.Name, string(cat)),
+			Kind:             normalizeActivityKind(tc.Kind, cat),
+			Name:             strings.TrimSpace(tc.Name),
+			Title:            title,
+			Command:          cmd,
+			InputText:        inputPreview,
+			Output:           FormatOutputPreview(tc.Output, defaultOutputPreviewMaxRunes),
+			Locations:        locs,
+			FilePaths:        paths,
+			Additions:        max(0, tc.Additions),
+			Deletions:        max(0, tc.Deletions),
+			Status:           status,
+			ApprovalDecision: strings.TrimSpace(tc.ApprovalDecision),
+			Active:           IsActivityStatusActive(status),
+			StartedAt:        tc.Timestamp,
+			UpdatedAt:        tc.UpdatedAt,
+			DurationMs:       durMs,
 		}
 
 		if existingIdx, ok := indexByID[id]; ok {
@@ -330,6 +414,7 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 			existing.Title = choosePreferredTitle(existing, wlTitle)
 			existing.Status = mergeActivityStatus(existing.Status, wlStatus)
 			existing.Active = IsActivityStatusActive(existing.Status)
+			existing.AccessKind = ClassifyActivityAccessKind(existing.Kind, existing.Name, string(existing.Category))
 			items[matchedIdx] = existing
 			rawWLsByIdx[matchedIdx] = append(rawWLsByIdx[matchedIdx], wl)
 			continue
@@ -357,6 +442,7 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 			TurnID:     strings.TrimSpace(wl.TurnID),
 			Seq:        wl.Seq,
 			Category:   wlCat,
+			AccessKind: ClassifyActivityAccessKind(wl.Kind, "", string(wlCat)),
 			Kind:       normalizeActivityKind(wl.Kind, wlCat),
 			Title:      title,
 			Command:    cmd,
@@ -378,6 +464,10 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 	}
 
 	finalizeCollabPostPass(items, rawTCByIdx, rawWLsByIdx)
+
+	for i := range items {
+		items[i].AccessKind = ClassifyActivityAccessKind(items[i].Kind, items[i].Name, string(items[i].Category))
+	}
 
 	summary := ActivitySummary{
 		Items: items,
@@ -760,6 +850,12 @@ func mergeActivityItems(base, incoming ActivityItem) ActivityItem {
 	}
 	out.Status = mergeActivityStatus(out.Status, incoming.Status)
 	out.Active = IsActivityStatusActive(out.Status)
+	if incoming.ApprovalDecision != "" {
+		out.ApprovalDecision = incoming.ApprovalDecision
+	}
+	if incoming.AccessKind != "" && (out.AccessKind == "" || out.AccessKind == ActivityAccessRead) {
+		out.AccessKind = incoming.AccessKind
+	}
 	if out.StartedAt.IsZero() || (!incoming.StartedAt.IsZero() && incoming.StartedAt.Before(out.StartedAt)) {
 		out.StartedAt = incoming.StartedAt
 	}

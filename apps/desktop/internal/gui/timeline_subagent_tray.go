@@ -895,6 +895,7 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 									style.Font(platformChatFont()),
 									style.FontSize(12),
 									style.FontWeight(style.Medium),
+									style.FontFeatures("tnum"),
 									style.SingleLine(true),
 									style.Ellipsis("…"),
 									style.MinWidth(0),
@@ -958,10 +959,9 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 							Style(
 								style.NoShrink(true),
 								style.Padding(SpaceHair, Space2),
-								style.Radius(RadiusPill),
+								style.Radius(RadiusMD),
 								style.Cursor(style.CursorPointer),
-								style.BorderWidth(1),
-								style.BorderColor(spec.Tokens.StatusApproval.Alpha(0.42)),
+								style.BorderWidth(0),
 								style.Background(spec.Tokens.StatusApproval.Alpha(0.16)),
 								style.Hover(style.Background(spec.Tokens.StatusApproval.Alpha(0.24))),
 								style.Pressed(style.Background(spec.Tokens.StatusApproval.Alpha(0.30))),
@@ -995,7 +995,7 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 					Style(style.Width(style.Fill), style.MaxHeight(180), transitionDisclosureBody().attr()).
 					Children(func() {
 						ui.Column().Key("subagent-tray-list").
-							Style(style.Width(style.Fill), style.Gap(Space1)).
+							Style(style.Width(style.Fill), style.Gap(0)).
 							Children(func() {
 								ui.Dynamic(func() {
 									app.themeRev.Get()
@@ -1012,10 +1012,8 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 										if dotCol.A == 0 && spec.UI != nil {
 											dotCol = spec.UI.Accent
 										}
-										rowBorder := spec.Tokens.HairlineBorder
 										if item.WaitingApproval {
 											dotCol = spec.Tokens.StatusApproval
-											rowBorder = spec.Tokens.StatusApproval.Alpha(0.35)
 										}
 										inspectable := item.ChildSessionID != "" && app.canInspectChildSubagent(item.ChildSessionID)
 										titleText := strings.TrimSpace(item.Title)
@@ -1027,13 +1025,15 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 										ui.Row().Key("subagent-tray-item-"+item.ID).
 											Style(
 												style.Width(style.Fill),
-												style.Padding(Space1, Space2),
+												style.Padding(SpaceTight, Space1),
 												style.Gap(Space2),
 												style.Align(style.Center),
-												style.Radius(NestedRadius(RadiusXL, SpaceTight)),
-												style.Background(spec.Tokens.CardBg),
-												style.BorderWidth(1),
-												style.BorderColor(rowBorder),
+												style.Radius(0),
+												transitionInteractiveColors().attr(),
+												style.Background(spec.Transparent),
+												style.BorderWidth(1, 0, 0, 0),
+												style.BorderColor(spec.Tokens.HairlineBorder),
+												style.Hover(style.Background(style.Palette.SurfaceHover)),
 											).
 											Children(func() {
 												// Left: semantic dot + harness logo
@@ -1050,7 +1050,7 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 													}
 												})
 
-												// Middle: title + role pill, and muted model·effort·detail line
+												// Middle: title + role chip, and muted model·effort·detail line
 												ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(SpaceHair)).Children(func() {
 													ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(SpaceTight)).Children(func() {
 														ui.Text(titleText).
@@ -1066,16 +1066,15 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 															)
 														if role := strings.TrimSpace(item.Role); role != "" {
 															ui.Text(role).Style(
-																style.Font("monospace"),
+																style.Font(platformChatFont()),
 																style.FontSize(10.5),
 																style.SingleLine(true),
 																style.NoShrink(true),
 																style.Padding(1, SpaceTight),
 																style.Radius(RadiusSM),
 																style.TextColor(style.Palette.TextMuted),
-																style.Background(spec.Tokens.TrayBg),
-																style.BorderWidth(1),
-																style.BorderColor(spec.Tokens.HairlineBorder),
+																style.Background(spec.Tokens.CardBg),
+																style.BorderWidth(0),
 															)
 														}
 													})
@@ -1085,6 +1084,7 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 															Style(
 																style.Font(platformChatFont()),
 																style.FontSize(11),
+																style.FontFeatures("tnum"),
 																style.SingleLine(true),
 																style.Ellipsis("…"),
 																style.MinWidth(0),
@@ -1105,25 +1105,18 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 													isInspect = true
 												}
 
-												var btnBg, btnHover, btnPress, btnBorder, btnText style.Color
+												var btnBg, btnHover, btnPress, btnText style.Color
 												switch {
 												case isReview:
 													btnBg = spec.Tokens.StatusApproval.Alpha(0.16)
 													btnHover = spec.Tokens.StatusApproval.Alpha(0.24)
 													btnPress = spec.Tokens.StatusApproval.Alpha(0.30)
-													btnBorder = spec.Tokens.StatusApproval.Alpha(0.42)
 													btnText = spec.Tokens.StatusApproval
-												case isInspect:
-													btnBg = spec.UI.Accent.Alpha(0.14)
-													btnHover = spec.UI.Accent.Alpha(0.22)
-													btnPress = spec.UI.Accent.Alpha(0.28)
-													btnBorder = spec.UI.Accent.Alpha(0.36)
-													btnText = style.Palette.Accent
 												default:
+													// Neutral secondary button plate for Inspect and Locate.
 													btnBg = spec.Tokens.SecondaryBtnBg
 													btnHover = spec.Tokens.SecondaryBtnHover
 													btnPress = spec.Tokens.SecondaryBtnActive
-													btnBorder = spec.Tokens.HairlineBorder
 													btnText = style.Palette.Text
 												}
 
@@ -1140,8 +1133,7 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 														style.Align(style.Center),
 														style.Justify(style.Center),
 														style.Cursor(style.CursorPointer),
-														style.BorderWidth(1),
-														style.BorderColor(btnBorder),
+														style.BorderWidth(0),
 														style.Background(btnBg),
 														style.Hover(style.Background(btnHover)),
 														style.Pressed(style.Background(btnPress)),
@@ -1266,11 +1258,6 @@ func (app *App) renderEphemeralChildBanner(_ ThemeSpec) {
 						app.themeRev.Get()
 						return app.msgs().SubagentTrayBackToParent()
 					}).
-					Tooltip(func() string {
-						app.shellRev.Get()
-						app.themeRev.Get()
-						return app.msgs().SubagentTrayBackToParent()
-					}).
 					KeepFocus().
 					Style(
 						style.Height(26),
@@ -1281,12 +1268,18 @@ func (app *App) renderEphemeralChildBanner(_ ThemeSpec) {
 						style.Justify(style.Center),
 						style.Cursor(style.CursorPointer),
 						style.NoShrink(true),
-						style.BorderWidth(1),
-						style.BorderColor(style.Palette.Accent.Alpha(0.35)),
-						style.Background(style.Palette.Accent.Alpha(0.14)),
-						style.Hover(style.Background(style.Palette.Accent.Alpha(0.22))),
-						style.Pressed(style.Background(style.Palette.Accent.Alpha(0.26))),
 						transitionInteractiveColors().attr(),
+						style.Dynamic(func() style.Attr {
+							app.themeRev.Get()
+							spec := app.currentTheme()
+							return style.Of(
+								style.BorderWidth(1),
+								style.BorderColor(spec.Tokens.HairlineBorder),
+								style.Background(spec.Tokens.SecondaryBtnBg),
+								style.Hover(style.Background(spec.Tokens.SecondaryBtnHover)),
+								style.Pressed(style.Background(spec.Tokens.SecondaryBtnActive)),
+							)
+						}),
 					)
 				backBtn.Children(func() {
 					ui.Text("←").Style(
@@ -1294,7 +1287,7 @@ func (app *App) renderEphemeralChildBanner(_ ThemeSpec) {
 						style.FontWeight(style.Medium),
 						style.SingleLine(true),
 						style.NoShrink(true),
-						style.TextColor(style.Palette.Accent),
+						style.TextColor(style.Palette.Text),
 					)
 					ui.Text(func() string {
 						app.shellRev.Get()
@@ -1306,7 +1299,7 @@ func (app *App) renderEphemeralChildBanner(_ ThemeSpec) {
 						style.FontWeight(style.Medium),
 						style.SingleLine(true),
 						style.NoShrink(true),
-						style.TextColor(style.Palette.Accent),
+						style.TextColor(style.Palette.Text),
 					)
 				})
 				backBtn.OnClick(func() {

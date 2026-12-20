@@ -606,7 +606,7 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 									style.TextColor(style.Palette.TextMuted),
 									style.Background(style.Palette.TextMuted.Alpha(0.14)),
 									style.Padding(0, 5),
-									style.Radius(RadiusPill),
+									style.Radius(RadiusSM),
 								).
 								Tooltip(func() string {
 									app.diffRev.Get()
@@ -1898,6 +1898,7 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 		})
 
 		timelineRow.Children(func() {
+			detachedSig := ui.NewSignal(app.timelineScrollDetached)
 			ui.Box().Key("messages-timeline-viewport").
 				Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).
 				Children(func() {
@@ -1981,7 +1982,7 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 												style.Gap(SpaceTight),
 												style.Background(style.Palette.Accent.Alpha(0.14)),
 												style.Padding(4, 10),
-												style.Radius(RadiusPill),
+												style.Radius(RadiusMD),
 											).
 											Children(func() {
 												renderInlineSpinnerBox(
@@ -2030,6 +2031,91 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 						return timelineShowsTurnRail(logicalTimelineRowCount(listItems.Get()), app.timelineScroll.MaxY())
 					}, func() {
 						app.renderTimelineTurnRail(app.currentTheme(), listItems)
+					})
+
+					// Floating "↓ Latest" jump pill anchored cleanly right above the Composer dock
+					// only when scrolled away from the live tail (app.timelineScrollDetached == true).
+					ui.Show(func() bool {
+						detachedSig.Get()
+						ensureInt(&app.focusedMsgIdxSig).Get()
+						app.timelineRev.Get()
+						app.sidebarRev.Get()
+						app.shellRev.Get()
+						items := listItems.Get()
+						_ = app.timelineScroll.Y()
+						_ = app.timelineScroll.MaxY()
+						_ = app.timelineList.AtEnd()
+						return len(items) > 0 && app.timelineScrollDetached
+					}, func() {
+						ui.Row().Key("timeline-jump-latest-wrap").
+							PassThrough(true).
+							Style(
+								style.Position(style.Absolute),
+								style.Left(0),
+								style.Right(0),
+								style.Bottom(Space2),
+								style.Justify(style.Center),
+								style.ZIndex(3),
+							).
+							Children(func() {
+								jumpBtn := ui.ButtonBase().Key("btn-timeline-jump-latest").
+									Role(ui.RoleButton).
+									Label(func() string {
+										app.shellRev.Get()
+										app.themeRev.Get()
+										return app.msgs().TimelineJumpLatestLabel()
+									}).
+									KeepFocus().
+									TabStop(false).
+									Style(
+										style.Height(28),
+										style.Padding(0, SpaceSnug),
+										style.Gap(Space1),
+										style.Align(style.Center),
+										style.Justify(style.Center),
+										style.Radius(RadiusLG),
+										style.Cursor(style.CursorPointer),
+										transitionInlineTray().attr(),
+										style.Dynamic(func() style.Attr {
+											app.themeRev.Get()
+											spec := app.currentTheme()
+											return style.Of(
+												style.Background(spec.Tokens.PopoverBg),
+												style.BorderWidth(1),
+												style.BorderColor(spec.Tokens.HairlineBorder),
+												style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 12, Spread: 0, Color: spec.Tokens.ComposerShadow}),
+												style.Hover(style.Background(style.Palette.SurfaceHover), style.BorderWidth(1), style.BorderColor(spec.Tokens.HairlineBorder)),
+												style.Pressed(style.Background(spec.Tokens.MenuSelectedBg), style.BorderWidth(1), style.BorderColor(spec.Tokens.HairlineBorder)),
+											)
+										}),
+									)
+								jumpBtn.OnClick(func() {
+									app.scrollTimelineToLatestOnSend()
+									detachedSig.Set(false)
+									app.notifyTimeline()
+								})
+								jumpBtn.Children(func() {
+									ui.Text("↓").
+										AccessHidden(true).
+										Style(
+											style.FontSize(12),
+											style.FontWeight(style.Medium),
+											style.SingleLine(true),
+											style.TextColor(style.Palette.TextMuted),
+										)
+									ui.Text(func() string {
+										app.shellRev.Get()
+										app.themeRev.Get()
+										return app.msgs().TimelineJumpLatest()
+									}).Style(
+										style.Font(platformChatFont()),
+										style.FontSize(12),
+										style.FontWeight(style.Medium),
+										style.SingleLine(true),
+										style.TextColor(style.Palette.Text),
+									)
+								})
+							})
 					})
 				})
 
@@ -2233,6 +2319,9 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 				} else if app.focusedMsgIdxSig != nil && app.focusedMsgIdxSig.Peek() != nextFocused {
 					app.focusedMsgIdxSig.Set(nextFocused)
 				}
+				if detachedSig.Peek() != app.timelineScrollDetached {
+					detachedSig.Set(app.timelineScrollDetached)
+				}
 				if app.timelineVisualMsgIdx != prevVisual {
 					app.notifyTimeline()
 				}
@@ -2240,7 +2329,7 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 		})
 
 		// Centered floating Composer dock with telescoping step-narrower trays above
-		const composerMaxW float32 = 780
+		composerMaxW := ComposerMaxWidth
 		ui.Row().
 			Style(
 				style.Width(style.Fill),
@@ -2606,7 +2695,7 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 					if app.wideReading {
 						return style.Px(1120)
 					}
-					return style.Px(760)
+					return style.Px(ProseMaxWidth)
 				}),
 				style.Gap(colGap),
 				style.Padding(0, 0, 0, timelineFocusSlotW),
@@ -3287,7 +3376,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 							style.Gap(SpaceTight),
 							style.Align(style.Center),
 							style.Padding(Space1+1, SpaceSnug),
-							style.Radius(RadiusPill),
+							style.Radius(RadiusMD),
 							style.Cursor(style.CursorPointer),
 							transitionInteractiveColors().attr(),
 							style.Dynamic(func() style.Attr {
@@ -3620,8 +3709,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 													style.Radius(RadiusSM),
 													style.TextColor(style.Palette.TextMuted),
 													style.Background(spec.Tokens.TrayBg),
-													style.BorderWidth(1),
-													style.BorderColor(spec.Tokens.HairlineBorder),
+													style.BorderWidth(0),
 												)
 										}
 										if k.toLabel != "" {
@@ -3662,8 +3750,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 														style.Radius(RadiusSM),
 														style.TextColor(style.Palette.TextMuted),
 														style.Background(spec.Tokens.TrayBg),
-														style.BorderWidth(1),
-														style.BorderColor(spec.Tokens.HairlineBorder),
+														style.BorderWidth(0),
 													)
 											}
 										}
@@ -3691,32 +3778,17 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 											style.Width(style.Fill),
 											style.MinWidth(0),
 											style.Align(style.Center),
-											style.Padding(Space1, Space2, Space1, Space3),
+											style.Padding(Space1, Space2),
 											style.Radius(RadiusSM),
 											style.Dynamic(func() style.Attr {
 												app.themeRev.Get()
 												spec := app.currentTheme()
 												return style.Of(
 													style.Background(spec.Tokens.TrayBg),
-													style.BorderWidth(1),
-													style.BorderColor(spec.Tokens.HairlineBorder),
+													style.BorderWidth(0),
 												)
 											}),
 										)
-									quoteStitchCol := style.Transparent
-									ui.Effect(func() {
-										app.themeRev.Get()
-										spec := app.currentTheme()
-										if spec.UI != nil {
-											quoteStitchCol = spec.UI.TextMuted.Alpha(0.55)
-										} else {
-											quoteStitchCol = style.Palette.TextMuted.Alpha(0.55)
-										}
-										quoteRow.Repaint()
-									})
-									quoteRow.Draw(func(p *ui.Painter, r ui.Rect) {
-										drawPeerQuoteStitch(p, r, quoteStitchCol)
-									})
 									quoteRow.Children(func() {
 										ui.Text(replyQuoteFn).
 											Style(style.FontSize(11), style.SingleLine(true), style.MinWidth(0), style.Grow(1), style.TextColor(style.Palette.TextMuted)).
@@ -3824,8 +3896,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 												spec := app.currentTheme()
 												return style.Of(
 													style.Background(spec.Tokens.TrayBg),
-													style.BorderWidth(1),
-													style.BorderColor(spec.Tokens.HairlineBorder),
+													style.BorderWidth(0),
 												)
 											})
 											for ai, art := range artifacts {
@@ -4004,7 +4075,7 @@ func (app *App) renderTimelineVisualCardBody(_ ThemeSpec, threadID string, msgID
 				style.SingleLine(true),
 				style.MinWidth(0),
 				style.Padding(2, 8),
-				style.Radius(999),
+				style.Radius(RadiusSM),
 				style.Dynamic(func() style.Attr {
 					app.themeRev.Get()
 					bg := app.currentTheme().StatusVisual
@@ -4058,7 +4129,7 @@ func (app *App) renderTimelineCodeFocusedPill(msgID int) {
 				style.BorderWidth(1),
 				style.BorderColor(style.Palette.Accent.Alpha(0.55)),
 				style.Padding(2, 8),
-				style.Radius(999),
+				style.Radius(RadiusSM),
 			)
 	})
 }
@@ -4331,7 +4402,7 @@ func (app *App) renderQueueTray(_ ThemeSpec, _ *threadItem, maxW float32) {
 				Style(style.Width(style.Fill), style.MaxHeight(180)).
 				Children(func() {
 					ui.Column().
-						Style(style.Width(style.Fill), style.Gap(SpaceTight)).
+						Style(style.Width(style.Fill), style.Gap(0)).
 						Children(func() {
 							ui.For(func() []indexedQueuedTurn {
 								app.timelineRev.Get()
@@ -4354,17 +4425,19 @@ func (app *App) renderQueueTray(_ ThemeSpec, _ *threadItem, maxW float32) {
 								ui.Row().Key("queue-item-"+q.QueueID).
 									Style(
 										style.Width(style.Fill),
-										style.Padding(Space1, Space2),
+										style.Padding(SpaceTight, Space1),
 										style.Gap(Space2),
 										style.Align(style.Center),
-										style.Radius(NestedRadius(RadiusXL, Space2)),
+										style.Radius(0),
+										transitionInteractiveColors().attr(),
 										style.Dynamic(func() style.Attr {
 											app.themeRev.Get()
 											spec := app.currentTheme()
 											return style.Of(
-												style.Background(spec.Tokens.CardBg),
-												style.BorderWidth(1),
+												style.Background(spec.Transparent),
+												style.BorderWidth(1, 0, 0, 0),
 												style.BorderColor(spec.Tokens.HairlineBorder),
+												style.Hover(style.Background(style.Palette.SurfaceHover)),
 											)
 										}),
 									).
@@ -4530,7 +4603,7 @@ func (app *App) renderSessionErrorCard(_ ThemeSpec, th *threadItem, maxW float32
 						}).
 						Style(
 							style.Padding(Space1, SpaceSnug),
-							style.Radius(RadiusPill),
+							style.Radius(RadiusMD),
 							style.FontSize(11),
 							style.FontWeight(style.Medium),
 							style.SingleLine(true),
@@ -4731,7 +4804,7 @@ func (app *App) renderApprovalBanner(_ ThemeSpec, _ *threadItem, _ *protocol.App
 							style.FontWeight(style.Bold),
 							style.SingleLine(true),
 							style.Padding(SpaceHair, SpaceTight),
-							style.Radius(NestedRadius(RadiusXL, Space2)),
+							style.Radius(RadiusSM),
 							style.Dynamic(func() style.Attr {
 								app.timelineRev.Get()
 								app.sidebarRev.Get()
@@ -4741,8 +4814,7 @@ func (app *App) renderApprovalBanner(_ ThemeSpec, _ *threadItem, _ *protocol.App
 								return style.Of(
 									style.TextColor(boundaryCol),
 									style.Background(spec.Tokens.CardBg),
-									style.BorderWidth(1),
-									style.BorderColor(boundaryCol.Alpha(0.55)),
+									style.BorderWidth(0),
 								)
 							}),
 						)
@@ -5066,7 +5138,7 @@ func composerPrimaryPill(
 			style.Padding(0, SpaceSnug),
 			style.Gap(Space1),
 			style.NoShrink(true),
-			style.Radius(RadiusPill),
+			style.Radius(RadiusMD),
 			style.Align(style.Center),
 			style.Justify(style.Center),
 			transitionComposerActionPrimary(composerPrimaryActionMatchKey{}).attr(),
@@ -5157,7 +5229,7 @@ func composerSecondaryPill(
 			style.Height(composerControlH),
 			style.Padding(0, SpaceSnug),
 			style.NoShrink(true),
-			style.Radius(RadiusPill),
+			style.Radius(RadiusMD),
 			style.Align(style.Center),
 			style.Justify(style.Center),
 			transitionComposerActionSecondary().attr(),
@@ -5404,7 +5476,7 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 						style.SingleLine(true),
 						style.MinWidth(0),
 						style.Padding(2, 8),
-						style.Radius(999),
+						style.Radius(RadiusSM),
 						style.Dynamic(func() style.Attr {
 							app.vimRev.Get()
 							app.composerRev.Get()
@@ -5454,9 +5526,9 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 					centerW := app.estimatedCenterWidth(winW)
 					dockCenterW := centerW
 					if dockCenterW <= 0 {
-						dockCenterW = 780
+						dockCenterW = ComposerMaxWidth
 					}
-					dockW := min(float32(780), max(float32(220), dockCenterW-40))
+					dockW := min(ComposerMaxWidth, max(float32(220), dockCenterW-40))
 					textW := max(float32(160), dockW-44)
 					colsPerRow := max(16, int(textW/8.4))
 
@@ -5574,7 +5646,7 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 								style.MinWidth(0),
 								style.Background(style.Palette.Accent.Alpha(0.14)),
 								style.Padding(SpaceHair, Space2),
-								style.Radius(RadiusPill),
+								style.Radius(RadiusMD),
 							).
 							Children(func() {
 								renderInlineSpinnerBox(
@@ -5635,7 +5707,7 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 							style.TextColor(style.Palette.Accent),
 							style.Background(style.Palette.Accent.Alpha(0.14)),
 							style.Padding(SpaceHair, Space2),
-							style.Radius(RadiusPill),
+							style.Radius(RadiusSM),
 						)
 				})
 			})

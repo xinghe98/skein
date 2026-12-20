@@ -9,6 +9,7 @@ import io.github.xinghe98.skein.bridge.SecurityAlertEvent
 import io.github.xinghe98.skein.bridge.SkeinMobileClient
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.SkeinStringCatalog
+import io.github.xinghe98.skein.protocol.ActiveSubagentItem
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.HostInfo
 import io.github.xinghe98.skein.protocol.HostState
@@ -30,7 +31,10 @@ import io.github.xinghe98.skein.protocol.SidebarTreeRowMeta
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.ThoughtBlock
 import io.github.xinghe98.skein.protocol.TimelineMessage
+import io.github.xinghe98.skein.protocol.TurnSummary
 import io.github.xinghe98.skein.protocol.buildSidebarTreeRows
+import io.github.xinghe98.skein.protocol.effectiveSessionWaitingSinceEpochMillis
+import io.github.xinghe98.skein.protocol.effectiveSessionWorkingSinceEpochMillis
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
 import io.github.xinghe98.skein.protocol.orderSessionsWithChildren
 import io.github.xinghe98.skein.protocol.orderSidebarTreeIndices
@@ -991,7 +995,8 @@ class SidebarGroupingTest {
             approvals = mapOf(sAppr.id to listOf(ApprovalRequest(approvalId = "ap-1", sessionId = sAppr.id))),
         )
 
-        // 1. SidebarGroupingFallback: ATTENTION & STATUS modes promote streaming-idle to working
+        // 1. SidebarGroupingFallback: ATTENTION & STATUS modes promote streaming-idle to working,
+        //    sorting needs_you & working ascending (longest waiting/running first) and settled descending.
         val attentionGroups = SidebarGroupingFallback.groupSessions(
             snap = snap,
             mode = SessionGroupMode.ATTENTION,
@@ -999,7 +1004,7 @@ class SidebarGroupingTest {
         )
         assertEquals(1, attentionGroups.size)
         assertEquals(
-            listOf(sAppr.id, sErr.id, sStreamMsg.id, sStreamThought.id, sSettled.id, sStopped.id),
+            listOf(sErr.id, sAppr.id, sStreamThought.id, sStreamMsg.id, sSettled.id, sStopped.id),
             attentionGroups[0].sessionIds,
         )
 
@@ -1012,14 +1017,14 @@ class SidebarGroupingTest {
             listOf("status:needs_you", "status:working", "status:settled"),
             statusGroups.map { it.key },
         )
-        assertEquals(listOf(sAppr.id, sErr.id), statusGroups[0].sessionIds)
-        assertEquals(listOf(sStreamMsg.id, sStreamThought.id), statusGroups[1].sessionIds)
+        assertEquals(listOf(sErr.id, sAppr.id), statusGroups[0].sessionIds)
+        assertEquals(listOf(sStreamThought.id, sStreamMsg.id), statusGroups[1].sessionIds)
         assertEquals(listOf(sSettled.id, sStopped.id), statusGroups[2].sessionIds)
 
         // 2. LocalPresenterRules.buildAttentionBuckets
         val buckets = LocalPresenterRules.buildAttentionBuckets(snap)
         assertEquals(listOf(sAppr.id, sErr.id), buckets.needsYou.map { it.sessionId })
-        assertEquals(listOf(sStreamMsg.id, sStreamThought.id), buckets.working.map { it.sessionId })
+        assertEquals(listOf(sStreamThought.id, sStreamMsg.id), buckets.working.map { it.sessionId })
         assertEquals(listOf(sSettled.id, sStopped.id), buckets.ready.map { it.sessionId })
 
         // 3. LocalPresenterRules.computeLiveActivityState (full + streaming-only)
@@ -1079,7 +1084,7 @@ class SidebarGroupingTest {
             mode = SessionGroupMode.STATUS,
             sortOrder = SessionSortOrder.UPDATED,
         )
-        assertEquals(listOf(sStreamMsg.id, sStreamThought.id), uiStatusGroups[1].sessionIds)
+        assertEquals(listOf(sStreamThought.id, sStreamMsg.id), uiStatusGroups[1].sessionIds)
     }
 
     @Test
@@ -1940,4 +1945,233 @@ class SidebarGroupingTest {
             assertEquals("", vm.uiState.value.selectedHostFilterId)
             vm.close()
         }
+
+    @Test
+    fun `wave 2 attention and status modes sort needs_you and working ascending while settled and projects stay descending`() {
+        val snap = StateSnapshot(
+            hosts = listOf(
+                HostState(
+                    host = HostInfo(id = "host-1", name = "dev", connected = true),
+                    phase = ProtocolConstants.PHASE_LIVE,
+                ),
+            ),
+            projects = listOf(Project(id = "proj-1", hostId = "host-1", name = "skein")),
+            sessions = linkedMapOf(
+                // Waiting longest (09:00) vs waiting shorter (09:05) vs pinned waiting (09:08)
+                "w-old" to Session(
+                    id = "w-old",
+                    projectId = "proj-1",
+                    hostId = "host-1",
+                    title = "Oldest wait",
+                    status = ProtocolConstants.SESSION_WAITING_APPROVAL,
+                    unreadApprovals = 1,
+                    updatedAt = "2026-12-20T09:09:00Z",
+                ),
+                "w-new" to Session(
+                    id = "w-new",
+                    projectId = "proj-1",
+                    hostId = "host-1",
+                    title = "Newer wait",
+                    status = ProtocolConstants.SESSION_WAITING_APPROVAL,
+                    unreadApprovals = 1,
+                    updatedAt = "2026-12-20T09:08:00Z",
+                ),
+                "w-pinned" to Session(
+                    id = "w-pinned",
+                    projectId = "proj-1",
+                    hostId = "host-1",
+                    title = "Pinned wait",
+                    status = ProtocolConstants.SESSION_WAITING_APPROVAL,
+                    unreadApprovals = 1,
+                    pinned = true,
+                    updatedAt = "2026-12-20T09:09:30Z",
+                ),
+                // Working longest (08:30) vs working newer (08:50)
+                "r-old" to Session(
+                    id = "r-old",
+                    projectId = "proj-1",
+                    hostId = "host-1",
+                    title = "Longest run",
+                    status = ProtocolConstants.SESSION_RUNNING,
+                    updatedAt = "2026-12-20T08:55:00Z",
+                ),
+                "r-new" to Session(
+                    id = "r-new",
+                    projectId = "proj-1",
+                    hostId = "host-1",
+                    title = "Shorter run",
+                    status = ProtocolConstants.SESSION_RUNNING,
+                    updatedAt = "2026-12-20T08:50:00Z",
+                ),
+                // Settled: newest first (descending)
+                "i-old" to Session(
+                    id = "i-old",
+                    projectId = "proj-1",
+                    hostId = "host-1",
+                    title = "Older idle",
+                    status = ProtocolConstants.SESSION_IDLE,
+                    updatedAt = "2026-12-20T07:00:00Z",
+                ),
+                "i-new" to Session(
+                    id = "i-new",
+                    projectId = "proj-1",
+                    hostId = "host-1",
+                    title = "Newer idle",
+                    status = ProtocolConstants.SESSION_IDLE,
+                    updatedAt = "2026-12-20T09:30:00Z",
+                ),
+            ),
+            approvals = mapOf(
+                "w-old" to listOf(
+                    ApprovalRequest(approvalId = "ap-old", sessionId = "w-old", createdAt = "2026-12-20T09:00:00Z"),
+                ),
+                "w-new" to listOf(
+                    ApprovalRequest(approvalId = "ap-new", sessionId = "w-new", createdAt = "2026-12-20T09:05:00Z"),
+                ),
+                "w-pinned" to listOf(
+                    ApprovalRequest(approvalId = "ap-pin", sessionId = "w-pinned", createdAt = "2026-12-20T09:08:00Z"),
+                ),
+            ),
+            timelines = mapOf(
+                "r-old" to SessionTimeline(
+                    sessionId = "r-old",
+                    turns = mapOf(
+                        "t1" to TurnSummary(turnId = "t1", startedAt = "2026-12-20T08:30:00Z", completed = false),
+                    ),
+                ),
+                "r-new" to SessionTimeline(
+                    sessionId = "r-new",
+                    turns = mapOf(
+                        "t1" to TurnSummary(turnId = "t1", startedAt = "2026-12-20T08:50:00Z", completed = false),
+                    ),
+                ),
+            ),
+        )
+
+        // 1. STATUS mode: pinned group hoisted first, needs_you & working ascending, settled descending
+        val statusGroups = SidebarGroupingFallback.groupSessions(
+            snap = snap,
+            mode = SessionGroupMode.STATUS,
+            sortOrder = SessionSortOrder.UPDATED,
+            query = "",
+        ).associateBy { it.key }
+        assertEquals(
+            listOf("w-pinned"),
+            statusGroups["pinned"]?.sessionIds,
+        )
+        assertEquals(
+            listOf("w-old", "w-new"),
+            statusGroups["status:needs_you"]?.sessionIds,
+        )
+        assertEquals(
+            listOf("r-old", "r-new"),
+            statusGroups["status:working"]?.sessionIds,
+        )
+        assertEquals(
+            listOf("i-new", "i-old"),
+            statusGroups["status:settled"]?.sessionIds,
+        )
+
+        // 2. ATTENTION mode: single attention group ordering pinned -> needs_you (asc) -> working (asc) -> settled (desc)
+        val attentionGroups = SidebarGroupingFallback.groupSessions(
+            snap = snap,
+            mode = SessionGroupMode.ATTENTION,
+            sortOrder = SessionSortOrder.UPDATED,
+            query = "",
+        )
+        assertEquals(1, attentionGroups.size)
+        assertEquals("attention", attentionGroups.single().key)
+        assertEquals(
+            listOf("w-pinned", "w-old", "w-new", "r-old", "r-new", "i-new", "i-old"),
+            attentionGroups.single().sessionIds,
+        )
+
+        // 3. PROJECTS mode remains descending (pinned first, then updated descending)
+        val projectGroups = SidebarGroupingFallback.groupSessions(
+            snap = snap,
+            mode = SessionGroupMode.PROJECTS,
+            sortOrder = SessionSortOrder.UPDATED,
+            query = "",
+        )
+        val projSessions = projectGroups.first { it.key == "project:proj-1" }.sessionIds
+        assertEquals("i-new", projSessions.first())
+
+        // 4. LocalPresenterRules.buildAttentionBuckets mirrors ascending order and rolls child subagent approval into needsYou
+        val parentWithWaitingChild = Session(
+            id = "p-sub",
+            projectId = "proj-1",
+            hostId = "host-1",
+            title = "Parent with waiting child",
+            status = ProtocolConstants.SESSION_RUNNING,
+            updatedAt = "2026-12-20T09:07:00Z",
+        )
+        val waitingChild = Session(
+            id = "c-sub",
+            parentSessionId = "p-sub",
+            projectId = "proj-1",
+            hostId = "host-1",
+            title = "Child awaiting approval",
+            status = ProtocolConstants.SESSION_WAITING_APPROVAL,
+            unreadApprovals = 1,
+            updatedAt = "2026-12-20T09:03:00Z",
+        )
+        val snapWithSub = snap.copy(
+            sessions = snap.sessions + (parentWithWaitingChild.id to parentWithWaitingChild) + (waitingChild.id to waitingChild),
+            approvals = snap.approvals + (
+                waitingChild.id to listOf(
+                    ApprovalRequest(approvalId = "ap-child", sessionId = waitingChild.id, createdAt = "2026-12-20T09:03:00Z"),
+                )
+                ),
+        )
+        val buckets = LocalPresenterRules.buildAttentionBuckets(snapWithSub)
+        assertEquals(
+            listOf("w-pinned", "w-old", "c-sub", "p-sub", "w-new"),
+            buckets.needsYou.map { it.sessionId },
+        )
+        assertEquals(
+            listOf("r-old", "r-new"),
+            buckets.working.map { it.sessionId },
+        )
+        assertTrue(buckets.needsYou.first { it.sessionId == "w-old" }.waitingSince.orEmpty().isNotBlank())
+        assertTrue(buckets.working.first { it.sessionId == "r-old" }.workingSince.orEmpty().isNotBlank())
+
+        // 5. Effective waiting/working helpers prefer approval/turn timestamps & child subagent timestamps
+        val waitOldMs = effectiveSessionWaitingSinceEpochMillis(
+            session = snap.sessions.getValue("w-old"),
+            approvals = snap.approvals.getValue("w-old"),
+        )
+        val waitNewMs = effectiveSessionWaitingSinceEpochMillis(
+            session = snap.sessions.getValue("w-new"),
+            approvals = snap.approvals.getValue("w-new"),
+        )
+        assertNotNull(waitOldMs)
+        assertNotNull(waitNewMs)
+        assertTrue(waitOldMs!! < waitNewMs!!)
+
+        val subWaitMs = effectiveSessionWaitingSinceEpochMillis(
+            session = parentWithWaitingChild,
+            childSubagents = listOf(
+                ActiveSubagentItem(
+                    id = waitingChild.id,
+                    childSessionId = waitingChild.id,
+                    title = waitingChild.title,
+                    waitingApproval = true,
+                    updatedAtMs = 1_700_000_000_000L,
+                ),
+            ),
+        )
+        assertEquals(1_700_000_000_000L, subWaitMs)
+
+        val workOldMs = effectiveSessionWorkingSinceEpochMillis(
+            session = snap.sessions.getValue("r-old"),
+            timeline = snap.timelines.getValue("r-old"),
+        )
+        val workNewMs = effectiveSessionWorkingSinceEpochMillis(
+            session = snap.sessions.getValue("r-new"),
+            timeline = snap.timelines.getValue("r-new"),
+        )
+        assertNotNull(workOldMs)
+        assertNotNull(workNewMs)
+        assertTrue(workOldMs!! < workNewMs!!)
+    }
 }

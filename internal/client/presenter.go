@@ -119,6 +119,11 @@ type AttentionEntry struct {
 	Additions       int                    `json:"additions"`
 	Deletions       int                    `json:"deletions"`
 	UpdatedAt       time.Time              `json:"updated_at"`
+	WaitingSince    *time.Time             `json:"waiting_since,omitempty"`
+	WorkingSince    *time.Time             `json:"working_since,omitempty"`
+	LastCompletedAt *time.Time             `json:"last_completed_at,omitempty"`
+	Unread          bool                   `json:"unread,omitempty"`
+	Muted           bool                   `json:"muted,omitempty"`
 }
 
 // AttentionBuckets partitions active sessions by attention priority for desktop
@@ -1234,22 +1239,39 @@ func BuildAttentionBuckets(snap StateSnapshot) AttentionBuckets {
 
 	activeSubsByParent := BuildActiveSubagentsByParent(snap)
 
+	type sortableAttentionRow struct {
+		entry      AttentionEntry
+		pinned     bool
+		isApproval bool
+		sortTS     time.Time
+	}
+
 	var (
-		needsApprovalEntries []AttentionEntry
-		needsErrorEntries    []AttentionEntry
-		workingEntries       []AttentionEntry
-		otherEntries         []AttentionEntry
+		needsYouRows []sortableAttentionRow
+		workingRows  []sortableAttentionRow
+		otherEntries []AttentionEntry
 	)
 
 	for _, sess := range sessions {
 		approvals := sortedSessionApprovals(snap.Approvals[sess.ID])
+		childSubagents := activeSubsByParent[sess.ID]
+		subRollup := RollupParentActiveSubagents(activeSubsByParent, sess.ID)
 		unreadApprovals := max(sess.UnreadApprovals, len(approvals))
-		needsApproval := sess.Status == protocol.SessionWaitingApproval || unreadApprovals > 0
+		if subRollup.WaitingApproval {
+			unreadApprovals += subRollup.ApprovalCount
+		}
+		needsApproval := sess.Status == protocol.SessionWaitingApproval || unreadApprovals > 0 || subRollup.WaitingApproval
 		if sess.Ephemeral && !needsApproval {
 			continue
 		}
 		isError := sess.Status == protocol.SessionError
-		subRollup := RollupParentActiveSubagents(activeSubsByParent, sess.ID)
+		pinned := sess.Pinned && !sess.Archived
+
+		var lastCompletedPtr *time.Time
+		if sess.LastCompletedAt != nil && !sess.LastCompletedAt.IsZero() {
+			t := sess.LastCompletedAt.UTC()
+			lastCompletedPtr = &t
+		}
 
 		additions, deletions := resolveSessionDiffCounts(snap, sess)
 		entry := AttentionEntry{
@@ -1266,6 +1288,9 @@ func BuildAttentionBuckets(snap StateSnapshot) AttentionBuckets {
 			Additions:       additions,
 			Deletions:       deletions,
 			UpdatedAt:       sess.UpdatedAt,
+			LastCompletedAt: lastCompletedPtr,
+			Unread:          sess.Unread,
+			Muted:           sess.Muted,
 		}
 
 		switch {
@@ -1276,29 +1301,104 @@ func BuildAttentionBuckets(snap StateSnapshot) AttentionBuckets {
 				wsRoot := resolveSessionWorkspaceRoot(sess, projectMap, worktreeMap)
 				entry.RiskBoundary = string(protocol.ClassifyApprovalBoundary(top, wsRoot))
 				entry.ReasonSummary = summarizeApprovalRequest(top)
+			} else if subRollup.WaitingApproval {
+				for _, sub := range childSubagents {
+					if !sub.WaitingApproval {
+						continue
+					}
+					if childApprs := sortedSessionApprovals(snap.Approvals[sub.ChildSessionID]); len(childApprs) > 0 {
+						top := childApprs[0]
+						wsRoot := resolveSessionWorkspaceRoot(sess, projectMap, worktreeMap)
+						if childSess, ok := snap.Sessions[sub.ChildSessionID]; ok {
+							wsRoot = resolveSessionWorkspaceRoot(childSess, projectMap, worktreeMap)
+						}
+						entry.RiskBoundary = string(protocol.ClassifyApprovalBoundary(top, wsRoot))
+						entry.ReasonSummary = summarizeApprovalRequest(top)
+					} else if strings.TrimSpace(sub.Title) != "" {
+						entry.ReasonSummary = strings.TrimSpace(sub.Title)
+					}
+					break
+				}
 			}
-			needsApprovalEntries = append(needsApprovalEntries, entry)
+			waitTS := EffectiveSessionWaitingSince(sess, approvals, childSubagents)
+			if !waitTS.IsZero() {
+				t := waitTS
+				entry.WaitingSince = &t
+			}
+			needsYouRows = append(needsYouRows, sortableAttentionRow{
+				entry:      entry,
+				pinned:     pinned,
+				isApproval: true,
+				sortTS:     waitTS,
+			})
 
 		case isError:
 			entry.ReasonKind = AttentionReasonError
 			if tl := snap.Timelines[sess.ID]; tl != nil && tl.LastError != nil {
 				entry.ReasonSummary = summarizeSessionError(tl.LastError)
 			}
-			needsErrorEntries = append(needsErrorEntries, entry)
+			waitTS := EffectiveSessionWaitingSince(sess, approvals, childSubagents)
+			if !waitTS.IsZero() {
+				t := waitTS
+				entry.WaitingSince = &t
+			}
+			needsYouRows = append(needsYouRows, sortableAttentionRow{
+				entry:      entry,
+				pinned:     pinned,
+				isApproval: false,
+				sortTS:     waitTS,
+			})
 
 		case IsSessionEffectivelyRunning(sess, snap.Timelines[sess.ID]) || subRollup.Count > 0:
-			workingEntries = append(workingEntries, entry)
+			workTS := EffectiveSessionWorkingSince(sess, snap.Timelines[sess.ID], childSubagents)
+			if !workTS.IsZero() {
+				t := workTS
+				entry.WorkingSince = &t
+			}
+			workingRows = append(workingRows, sortableAttentionRow{
+				entry:  entry,
+				pinned: pinned,
+				sortTS: workTS,
+			})
 
 		default:
 			otherEntries = append(otherEntries, entry)
 		}
 	}
 
-	buckets.NeedsYou = make([]AttentionEntry, 0, len(needsApprovalEntries)+len(needsErrorEntries))
-	buckets.NeedsYou = append(buckets.NeedsYou, needsApprovalEntries...)
-	buckets.NeedsYou = append(buckets.NeedsYou, needsErrorEntries...)
-	if len(workingEntries) > 0 {
-		buckets.Working = workingEntries
+	sort.Slice(needsYouRows, func(i, j int) bool {
+		a, b := needsYouRows[i], needsYouRows[j]
+		if a.pinned != b.pinned {
+			return a.pinned
+		}
+		if a.isApproval != b.isApproval {
+			return a.isApproval
+		}
+		if cmp := compareTimeAscZeroLast(a.sortTS, b.sortTS); cmp != 0 {
+			return cmp < 0
+		}
+		return a.entry.SessionID < b.entry.SessionID
+	})
+	sort.Slice(workingRows, func(i, j int) bool {
+		a, b := workingRows[i], workingRows[j]
+		if a.pinned != b.pinned {
+			return a.pinned
+		}
+		if cmp := compareTimeAscZeroLast(a.sortTS, b.sortTS); cmp != 0 {
+			return cmp < 0
+		}
+		return a.entry.SessionID < b.entry.SessionID
+	})
+
+	buckets.NeedsYou = make([]AttentionEntry, len(needsYouRows))
+	for i, row := range needsYouRows {
+		buckets.NeedsYou[i] = row.entry
+	}
+	if len(workingRows) > 0 {
+		buckets.Working = make([]AttentionEntry, len(workingRows))
+		for i, row := range workingRows {
+			buckets.Working[i] = row.entry
+		}
 	}
 	if len(otherEntries) <= DefaultAttentionReadyLimit {
 		if len(otherEntries) > 0 {

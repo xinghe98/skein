@@ -33,6 +33,11 @@ import io.github.xinghe98.skein.platform.currentIsoTimestamp
 import io.github.xinghe98.skein.platform.currentTimezoneOffsetMinutes
 import io.github.xinghe98.skein.platform.preCacheOptimisticImageAttachments
 import io.github.xinghe98.skein.platform.randomUuidString
+import io.github.xinghe98.skein.protocol.ATTENTION_CHATTY_WINDOW_MS
+import io.github.xinghe98.skein.protocol.ATTENTION_ESCALATE_NUDGE_MS
+import io.github.xinghe98.skein.protocol.ATTENTION_ESCALATE_RING_MS
+import io.github.xinghe98.skein.protocol.ATTENTION_QUIET_WINDOW_MS
+import io.github.xinghe98.skein.protocol.ATTENTION_READ_DWELL_MS
 import io.github.xinghe98.skein.protocol.ActiveSubagentItem
 import io.github.xinghe98.skein.protocol.ActivitySummaryFallback
 import io.github.xinghe98.skein.protocol.AppUpdateCheckResult
@@ -44,12 +49,17 @@ import io.github.xinghe98.skein.protocol.BranchRef
 import io.github.xinghe98.skein.protocol.BrowseProjectDirsResult
 import io.github.xinghe98.skein.protocol.ComposerDraft
 import io.github.xinghe98.skein.protocol.ContextAttachment
+import io.github.xinghe98.skein.protocol.EscalationTier
 import io.github.xinghe98.skein.protocol.PersistedComposerDrafts
 import io.github.xinghe98.skein.protocol.PersistedNewSessionDraft
 import io.github.xinghe98.skein.protocol.decodeComposerDrafts
 import io.github.xinghe98.skein.protocol.draftProjectStorageKey
 import io.github.xinghe98.skein.protocol.encodeComposerDrafts
+import io.github.xinghe98.skein.protocol.evaluateEscalationTier
+import io.github.xinghe98.skein.protocol.formatElapsedCompact
 import io.github.xinghe98.skein.protocol.hasComposerDraftContent
+import io.github.xinghe98.skein.protocol.recordAttentionPing
+import io.github.xinghe98.skein.protocol.shouldSuppressDoneInSight
 import io.github.xinghe98.skein.protocol.ContextHandoffPacket
 import io.github.xinghe98.skein.protocol.DiffFileStat
 import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
@@ -701,6 +711,14 @@ data class SkeinUiState(
     val soundPrefs: NotificationSoundPrefs = NotificationSoundPrefs(),
     val liveUpdatesEnabled: Boolean = true,
     val notificationPrefs: MobileNotificationPrefs = MobileNotificationPrefs(),
+    val autoSummonPeek: Boolean = false,
+    val doneInSightQuiet: Boolean = true,
+    val waitingEscalationEnabled: Boolean = true,
+    val chattyMuteSuggestionEnabled: Boolean = true,
+    val peekSheetOpen: Boolean = false,
+    val peekIndex: Int = 0,
+    val deferredApprovalIds: Set<String> = emptySet(),
+    val escalatedApprovalTiers: Map<String, EscalationTier> = emptyMap(),
     val pushTokens: PlatformPushTokens = PlatformPushTokens(),
     val pushStatusByHost: Map<String, PushStatusResultDto> = emptyMap(),
     val commitConflictFiles: List<String> = emptyList(),
@@ -865,6 +883,26 @@ data class SkeinUiState(
 
     val visibleSessions: List<Session>
         get() = sessions.filterNot { it.ephemeral || (!showArchivedSessions && it.archived) }
+
+    val activeThreadSessionId: String?
+        get() = (detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
+
+    val peekApprovalQueue: List<ApprovalRequest>
+        get() {
+            val nonDeferred = approvals.filterNot { it.approvalId in deferredApprovalIds }
+            val activeSid = activeThreadSessionId?.trim().orEmpty()
+            if (activeSid.isEmpty()) return nonDeferred
+            val otherSession = nonDeferred.filter { it.sessionId != activeSid }
+            val sameSession = nonDeferred.filter { it.sessionId == activeSid }
+            return otherSession + sameSession
+        }
+
+    val otherSessionPendingApprovals: List<ApprovalRequest>
+        get() {
+            val activeSid = activeThreadSessionId?.trim().orEmpty()
+            if (activeSid.isEmpty()) return emptyList()
+            return approvals.filter { it.sessionId != activeSid && it.approvalId !in deferredApprovalIds }
+        }
 
     fun activeSubagentsByParent(): Map<String, List<ActiveSubagentItem>> =
         buildActiveSubagentsByParent(sessions, timelines, approvals, peerPresences)
@@ -1046,6 +1084,14 @@ interface AppPreferences {
     fun setLiveUpdatesEnabled(enabled: Boolean) = Unit
     fun getNotificationPrefs(): MobileNotificationPrefs = MobileNotificationPrefs()
     fun setNotificationPrefs(prefs: MobileNotificationPrefs) = Unit
+    fun isAutoSummonPeek(): Boolean = false
+    fun setAutoSummonPeek(enabled: Boolean) = Unit
+    fun isDoneInSightQuiet(): Boolean = true
+    fun setDoneInSightQuiet(enabled: Boolean) = Unit
+    fun isWaitingEscalationEnabled(): Boolean = true
+    fun setWaitingEscalationEnabled(enabled: Boolean) = Unit
+    fun isChattyMuteSuggestionEnabled(): Boolean = true
+    fun setChattyMuteSuggestionEnabled(enabled: Boolean) = Unit
     fun getComposerDraftsJson(): String = ""
     fun setComposerDraftsJson(raw: String) = Unit
     fun getOrCreateDeviceId(): String = "skein-mobile-default"
@@ -1067,6 +1113,10 @@ class InMemoryAppPreferences(
     private var soundPrefs: NotificationSoundPrefs = NotificationSoundPrefs(),
     private var liveUpdatesEnabled: Boolean = true,
     private var notificationPrefs: MobileNotificationPrefs = MobileNotificationPrefs(),
+    private var autoSummonPeek: Boolean = false,
+    private var doneInSightQuiet: Boolean = true,
+    private var waitingEscalationEnabled: Boolean = true,
+    private var chattyMuteSuggestionEnabled: Boolean = true,
     private var composerDraftsJson: String = "",
     private var deviceId: String = "",
 ) : AppPreferences {
@@ -1147,6 +1197,26 @@ class InMemoryAppPreferences(
         this.notificationPrefs = prefs
     }
 
+    override fun isAutoSummonPeek(): Boolean = autoSummonPeek
+    override fun setAutoSummonPeek(enabled: Boolean) {
+        this.autoSummonPeek = enabled
+    }
+
+    override fun isDoneInSightQuiet(): Boolean = doneInSightQuiet
+    override fun setDoneInSightQuiet(enabled: Boolean) {
+        this.doneInSightQuiet = enabled
+    }
+
+    override fun isWaitingEscalationEnabled(): Boolean = waitingEscalationEnabled
+    override fun setWaitingEscalationEnabled(enabled: Boolean) {
+        this.waitingEscalationEnabled = enabled
+    }
+
+    override fun isChattyMuteSuggestionEnabled(): Boolean = chattyMuteSuggestionEnabled
+    override fun setChattyMuteSuggestionEnabled(enabled: Boolean) {
+        this.chattyMuteSuggestionEnabled = enabled
+    }
+
     override fun getComposerDraftsJson(): String = composerDraftsJson
     override fun setComposerDraftsJson(raw: String) {
         this.composerDraftsJson = raw
@@ -1189,6 +1259,7 @@ class SkeinAppViewModel(
     private val pushTokenSource: PushTokenSource = NoOpPushTokenSource,
     private val usageAutoRefreshIntervalMs: Long = USAGE_AUTO_REFRESH_INTERVAL_MS,
     private val connectRetryDelaysMs: LongArray = DEFAULT_CONNECT_RETRY_DELAYS_MS,
+    private val unreadDwellMs: Long = ATTENTION_READ_DWELL_MS,
 ) {
     private val initialGroupMode: SessionGroupMode =
         SidebarGroupingFallback.normalizeGroupMode(preferences.getSessionGroupMode())
@@ -1213,6 +1284,10 @@ class SkeinAppViewModel(
             soundPrefs = preferences.getSoundPrefs(),
             liveUpdatesEnabled = preferences.isLiveUpdatesEnabled(),
             notificationPrefs = preferences.getNotificationPrefs(),
+            autoSummonPeek = preferences.isAutoSummonPeek(),
+            doneInSightQuiet = preferences.isDoneInSightQuiet(),
+            waitingEscalationEnabled = preferences.isWaitingEscalationEnabled(),
+            chattyMuteSuggestionEnabled = preferences.isChattyMuteSuggestionEnabled(),
             pushTokens = pushTokenSource.tokens.value,
             sessionDrafts = initialPersistedDrafts.sessionDrafts,
             newSessionDrafts = initialPersistedDrafts.newSessionDrafts.mapValues { (_, persisted) ->
@@ -1238,6 +1313,16 @@ class SkeinAppViewModel(
     private var inviteCountdownJob: Job? = null
     private var updateDownloadJob: Job? = null
     private var usageAutoRefreshJob: Job? = null
+    private var unreadDwellJob: Job? = null
+    private var unreadDwellSessionId: String? = null
+    private var autoSummonPeekJob: Job? = null
+    private var escalationJob: Job? = null
+    @kotlin.concurrent.Volatile
+    private var lastComposerTypingAtMs: Long = 0L
+    private val approvalFirstSeenMsById = HashMap<String, Long>()
+    private val escalationTierByApprovalId = HashMap<String, EscalationTier>()
+    private val attentionPingHistoryBySession = HashMap<String, List<Long>>()
+    private val chattyOfferShownAtBySession = HashMap<String, Long>()
     private val toastJobs = mutableMapOf<Long, Job>()
     private var nextToastId = 0L
 
@@ -1382,7 +1467,41 @@ class SkeinAppViewModel(
         }
     }
 
+    private fun cancelPendingUnreadDwell() {
+        unreadDwellJob?.cancel()
+        unreadDwellJob = null
+        unreadDwellSessionId = null
+    }
+
+    private fun scheduleUnreadReadDwell(sessionId: String) {
+        cancelPendingUnreadDwell()
+        if (!appInForeground) return
+        val curRoute = _uiState.value.detailRoute as? DetailRoute.ThreadTimeline
+        if (curRoute?.sessionId != sessionId) return
+        val sess = _uiState.value.findSession(sessionId) ?: return
+        if (!sess.unread) return
+        if (unreadDwellMs <= 0L) {
+            setSessionUnread(sessionId, false)
+            return
+        }
+        unreadDwellSessionId = sessionId
+        unreadDwellJob = vmScope.launch {
+            delay(unreadDwellMs)
+            val stillForeground = appInForeground
+            val stillViewing = (_uiState.value.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId == sessionId
+            val stillUnread = _uiState.value.findSession(sessionId)?.unread == true
+            if (stillForeground && stillViewing && stillUnread) {
+                setSessionUnread(sessionId, false)
+            }
+            if (unreadDwellSessionId == sessionId) {
+                unreadDwellJob = null
+                unreadDwellSessionId = null
+            }
+        }
+    }
+
     fun selectTab(tab: MainTab) {
+        cancelPendingUnreadDwell()
         returnSettingsCategoryAfterPairing = null
         updateArchivingActiveDraft { cur, archivedNewDrafts ->
             cur.copy(
@@ -1403,6 +1522,7 @@ class SkeinAppViewModel(
     }
 
     fun openThread(sessionId: String) {
+        cancelPendingUnreadDwell()
         returnSettingsCategoryAfterPairing = null
         updateArchivingActiveDraft { cur, archivedNewDrafts ->
             cur.copy(
@@ -1418,7 +1538,7 @@ class SkeinAppViewModel(
         val state = _uiState.value
         val sess = state.findSession(sessionId)
         if (sess != null && sess.unread) {
-            setSessionUnread(sessionId, false)
+            scheduleUnreadReadDwell(sessionId)
         }
         val hostState = state.resolveHostState(sess?.hostId.orEmpty())
         if (hostState != null && hostState.host.id.isNotBlank()) {
@@ -1434,6 +1554,7 @@ class SkeinAppViewModel(
     }
 
     fun openPairing() {
+        cancelPendingUnreadDwell()
         val currentSettingsCat = (_uiState.value.detailRoute as? DetailRoute.SettingsCategoryDetail)?.category
         returnSettingsCategoryAfterPairing = currentSettingsCat
         updateArchivingActiveDraft { cur, archivedNewDrafts ->
@@ -1462,6 +1583,7 @@ class SkeinAppViewModel(
     }
 
     fun openApprovals() {
+        cancelPendingUnreadDwell()
         returnSettingsCategoryAfterPairing = null
         updateArchivingActiveDraft { cur, archivedNewDrafts ->
             cur.copy(
@@ -1477,6 +1599,7 @@ class SkeinAppViewModel(
     }
 
     fun openArchivedSessions() {
+        cancelPendingUnreadDwell()
         returnSettingsCategoryAfterPairing = null
         updateArchivingActiveDraft { cur, archivedNewDrafts ->
             cur.copy(
@@ -1492,6 +1615,7 @@ class SkeinAppViewModel(
     }
 
     fun openSettingsCategory(category: SettingsCategory) {
+        cancelPendingUnreadDwell()
         returnSettingsCategoryAfterPairing = null
         updateArchivingActiveDraft { cur, archivedNewDrafts ->
             cur.copy(
@@ -1848,6 +1972,7 @@ class SkeinAppViewModel(
     }
 
     fun closeDetail() {
+        cancelPendingUnreadDwell()
         val currentState = _uiState.value
         val prevRoute = currentState.detailRoute
         val restoredSettingsCategory = if (prevRoute is DetailRoute.QrPairing) {
@@ -2058,6 +2183,10 @@ class SkeinAppViewModel(
                 appUpdate = AppUpdateUiState(),
                 retryingHostAttempts = emptyMap(),
                 connectionFailedHostIds = emptySet(),
+                peekSheetOpen = false,
+                peekIndex = 0,
+                deferredApprovalIds = emptySet(),
+                escalatedApprovalTiers = emptyMap(),
                 projectDirBrowser = ProjectDirBrowserState(),
             )
         }
@@ -3155,10 +3284,15 @@ class SkeinAppViewModel(
         runCatching { notificationBridge.setAppInForeground(inForeground) }
         if (inForeground) {
             when (val route = _uiState.value.detailRoute) {
-                is DetailRoute.ThreadTimeline -> runCatching { notificationBridge.cancelForSession(route.sessionId) }
+                is DetailRoute.ThreadTimeline -> {
+                    runCatching { notificationBridge.cancelForSession(route.sessionId) }
+                    scheduleUnreadReadDwell(route.sessionId)
+                }
                 is DetailRoute.Approvals -> runCatching { notificationBridge.cancelApprovals() }
                 else -> Unit
             }
+        } else {
+            cancelPendingUnreadDwell()
         }
         syncUsageAutoRefreshTicker()
     }
@@ -3572,6 +3706,270 @@ class SkeinAppViewModel(
         _uiState.update { it.copy(notificationPrefs = prefs) }
         syncNotificationForegroundPolicy()
         syncPushRegistrationAllHosts(unregisterWhenDisabled = prevRemote && !prefs.remotePushEnabled)
+    }
+
+    fun setAutoSummonPeek(enabled: Boolean) {
+        preferences.setAutoSummonPeek(enabled)
+        _uiState.update { it.copy(autoSummonPeek = enabled) }
+        if (!enabled) {
+            autoSummonPeekJob?.cancel()
+            autoSummonPeekJob = null
+        }
+    }
+
+    fun setDoneInSightQuiet(enabled: Boolean) {
+        preferences.setDoneInSightQuiet(enabled)
+        _uiState.update { it.copy(doneInSightQuiet = enabled) }
+    }
+
+    fun setWaitingEscalationEnabled(enabled: Boolean) {
+        preferences.setWaitingEscalationEnabled(enabled)
+        _uiState.update { it.copy(waitingEscalationEnabled = enabled) }
+        if (!enabled) {
+            escalationJob?.cancel()
+            escalationJob = null
+            escalationTierByApprovalId.clear()
+            _uiState.update { it.copy(escalatedApprovalTiers = emptyMap()) }
+        } else {
+            evaluateWaitingEscalations(nowMs = nowMsProvider(), isBaseline = false)
+        }
+    }
+
+    fun setChattyMuteSuggestionEnabled(enabled: Boolean) {
+        preferences.setChattyMuteSuggestionEnabled(enabled)
+        _uiState.update { it.copy(chattyMuteSuggestionEnabled = enabled) }
+    }
+
+    fun recordComposerTyping() {
+        lastComposerTypingAtMs = nowMsProvider()
+        if (autoSummonPeekJob?.isActive == true) {
+            scheduleAutoSummonPeekIfEligible()
+        }
+    }
+
+    fun openApprovalPeek() {
+        autoSummonPeekJob?.cancel()
+        autoSummonPeekJob = null
+        _uiState.update { cur ->
+            if (cur.approvals.isEmpty()) {
+                cur.copy(peekSheetOpen = false, peekIndex = 0)
+            } else {
+                val effectiveDeferred = if (cur.peekApprovalQueue.isEmpty()) emptySet() else cur.deferredApprovalIds
+                cur.copy(
+                    deferredApprovalIds = effectiveDeferred,
+                    peekSheetOpen = true,
+                    peekIndex = 0,
+                )
+            }
+        }
+    }
+
+    fun closeApprovalPeek() {
+        autoSummonPeekJob?.cancel()
+        autoSummonPeekJob = null
+        _uiState.update { it.copy(peekSheetOpen = false) }
+    }
+
+    fun deferCurrentPeekApproval() {
+        _uiState.update { cur ->
+            val queue = cur.peekApprovalQueue
+            if (queue.isEmpty()) {
+                cur.copy(peekSheetOpen = false, peekIndex = 0)
+            } else {
+                val safeIdx = cur.peekIndex.coerceIn(0, queue.lastIndex)
+                val target = queue[safeIdx]
+                val nextDeferred = cur.deferredApprovalIds + target.approvalId
+                val updated = cur.copy(deferredApprovalIds = nextDeferred)
+                val remaining = updated.peekApprovalQueue
+                if (remaining.isEmpty()) {
+                    updated.copy(peekSheetOpen = false, peekIndex = 0)
+                } else {
+                    updated.copy(peekIndex = safeIdx.coerceIn(0, remaining.lastIndex))
+                }
+            }
+        }
+    }
+
+    fun nextPeekApproval() {
+        _uiState.update { cur ->
+            val queue = cur.peekApprovalQueue
+            if (queue.size <= 1) {
+                cur.copy(peekIndex = 0)
+            } else {
+                val nextIdx = (cur.peekIndex.coerceIn(0, queue.lastIndex) + 1) % queue.size
+                cur.copy(peekIndex = nextIdx)
+            }
+        }
+    }
+
+    fun prevPeekApproval() {
+        _uiState.update { cur ->
+            val queue = cur.peekApprovalQueue
+            if (queue.size <= 1) {
+                cur.copy(peekIndex = 0)
+            } else {
+                val curIdx = cur.peekIndex.coerceIn(0, queue.lastIndex)
+                val prevIdx = (curIdx - 1 + queue.size) % queue.size
+                cur.copy(peekIndex = prevIdx)
+            }
+        }
+    }
+
+    fun openPeekedSession() {
+        val state = _uiState.value
+        val queue = state.peekApprovalQueue
+        val target = queue.getOrNull(state.peekIndex.coerceIn(0, (queue.size - 1).coerceAtLeast(0)))
+        _uiState.update { it.copy(peekSheetOpen = false) }
+        if (target != null && target.sessionId.isNotBlank()) {
+            openThread(target.sessionId)
+        }
+    }
+
+    private fun scheduleAutoSummonPeekIfEligible() {
+        autoSummonPeekJob?.cancel()
+        autoSummonPeekJob = null
+        val state = _uiState.value
+        if (!state.autoSummonPeek || !appInForeground || state.securityAlert != null) return
+        if (state.detailRoute is DetailRoute.Approvals || state.peekSheetOpen) return
+        val viewedSid = state.activeThreadSessionId
+        val eligible = state.peekApprovalQueue.any { req ->
+            val sess = state.findSession(req.sessionId)
+            sess?.muted != true && sess?.archived != true && req.sessionId != viewedSid
+        }
+        if (!eligible) return
+        val nowMs = nowMsProvider()
+        val lastTyping = lastComposerTypingAtMs
+        val elapsedSinceTyping = if (lastTyping > 0L) (nowMs - lastTyping).coerceAtLeast(0L) else ATTENTION_QUIET_WINDOW_MS
+        if (elapsedSinceTyping >= ATTENTION_QUIET_WINDOW_MS) {
+            _uiState.update { cur ->
+                if (cur.autoSummonPeek && cur.peekApprovalQueue.isNotEmpty() && cur.detailRoute !is DetailRoute.Approvals) {
+                    cur.copy(peekSheetOpen = true, peekIndex = 0)
+                } else {
+                    cur
+                }
+            }
+            return
+        }
+        val waitMs = (ATTENTION_QUIET_WINDOW_MS - elapsedSinceTyping).coerceAtLeast(1L)
+        autoSummonPeekJob = vmScope.launch {
+            delay(waitMs)
+            val cur = _uiState.value
+            val latestElapsed = if (lastComposerTypingAtMs > 0L) {
+                (nowMsProvider() - lastComposerTypingAtMs).coerceAtLeast(0L)
+            } else {
+                ATTENTION_QUIET_WINDOW_MS
+            }
+            val stillEligible = cur.autoSummonPeek &&
+                appInForeground &&
+                cur.securityAlert == null &&
+                cur.detailRoute !is DetailRoute.Approvals &&
+                !cur.peekSheetOpen &&
+                cur.peekApprovalQueue.any { req ->
+                    val sess = cur.findSession(req.sessionId)
+                    sess?.muted != true && sess?.archived != true && req.sessionId != cur.activeThreadSessionId
+                }
+            if (stillEligible && latestElapsed >= ATTENTION_QUIET_WINDOW_MS) {
+                _uiState.update { s -> s.copy(peekSheetOpen = true, peekIndex = 0) }
+            }
+            autoSummonPeekJob = null
+        }
+    }
+
+    fun evaluateWaitingEscalations(
+        nowMs: Long = nowMsProvider(),
+        isBaseline: Boolean = false,
+    ) {
+        val state = _uiState.value
+        if (!state.waitingEscalationEnabled) {
+            escalationJob?.cancel()
+            escalationJob = null
+            if (escalationTierByApprovalId.isNotEmpty() || state.escalatedApprovalTiers.isNotEmpty()) {
+                escalationTierByApprovalId.clear()
+                _uiState.update { it.copy(escalatedApprovalTiers = emptyMap()) }
+            }
+            return
+        }
+
+        val currentIds = HashSet<String>(state.approvals.size)
+        var minNextDelayMs: Long? = null
+        var shouldNudgeSound = false
+        val nudgeToasts = mutableListOf<Pair<ApprovalRequest, Long>>()
+
+        for (req in state.approvals) {
+            val id = req.approvalId
+            if (id.isBlank()) continue
+            currentIds.add(id)
+            val sess = state.findSession(req.sessionId)
+            if (sess?.muted == true || sess?.archived == true) continue
+
+            val createdMs = IsoTimeParser.parseEpochMillis(req.createdAt)
+                ?: approvalFirstSeenMsById.getOrPut(id) { nowMs }
+            val waitingMs = (nowMs - createdMs).coerceAtLeast(0L)
+            val tier = evaluateEscalationTier(waitingMs)
+            val prevTier = escalationTierByApprovalId[id] ?: EscalationTier.NONE
+            if (tier.ordinal > prevTier.ordinal) {
+                escalationTierByApprovalId[id] = tier
+                if (!isBaseline && tier == EscalationTier.NUDGE) {
+                    shouldNudgeSound = true
+                    nudgeToasts += req to waitingMs
+                }
+            } else if (id !in escalationTierByApprovalId && tier != EscalationTier.NONE) {
+                escalationTierByApprovalId[id] = tier
+            }
+
+            val nextDelay = when {
+                waitingMs < ATTENTION_ESCALATE_RING_MS -> ATTENTION_ESCALATE_RING_MS - waitingMs
+                waitingMs < ATTENTION_ESCALATE_NUDGE_MS -> ATTENTION_ESCALATE_NUDGE_MS - waitingMs
+                else -> null
+            }
+            if (nextDelay != null && (minNextDelayMs == null || nextDelay < minNextDelayMs)) {
+                minNextDelayMs = nextDelay
+            }
+        }
+
+        approvalFirstSeenMsById.keys.retainAll(currentIds)
+        escalationTierByApprovalId.keys.retainAll(currentIds)
+
+        val nextTierMap = escalationTierByApprovalId.filterValues { it != EscalationTier.NONE }
+        if (nextTierMap != _uiState.value.escalatedApprovalTiers) {
+            _uiState.update { it.copy(escalatedApprovalTiers = nextTierMap) }
+        }
+
+        if (shouldNudgeSound) {
+            soundPlayer.play(SkeinSoundCue.NEEDS_INPUT)
+        }
+        val localeTag = resolveEffectiveLocaleTag(_uiState.value.language.tag)
+        nudgeToasts.forEach { (req, waitingMs) ->
+            val elapsedText = formatElapsedCompact(waitingMs, SkeinStringCatalog, localeTag)
+            showToast(
+                title = UiMessageSpec.StringKeySpec(SkeinStr.approval_waiting_elapsed, listOf(elapsedText)),
+                body = _uiState.value.findSession(req.sessionId)?.title?.takeIf { it.isNotBlank() }
+                    ?.let { UiMessageSpec.PlainText(it) },
+                tone = SkeinToastTone.WARNING,
+                key = "approval-escalation:${req.approvalId}",
+                action = SkeinToastAction(
+                    label = UiMessageSpec.StringKeySpec(SkeinStr.approval_peek_open_session),
+                    onClick = {
+                        if (req.sessionId.isNotBlank()) openThread(req.sessionId) else openApprovalPeek()
+                    },
+                ),
+            )
+        }
+
+        escalationJob?.cancel()
+        escalationJob = null
+        val delayMs = minNextDelayMs
+        if (delayMs != null && delayMs > 0L) {
+            val scheduledAt = nowMs
+            escalationJob = vmScope.launch {
+                delay(delayMs)
+                val wokeMs = nowMsProvider()
+                // Guard against unit tests advancing virtual time with a frozen/wall-clock nowMsProvider.
+                if (wokeMs - scheduledAt >= delayMs) {
+                    evaluateWaitingEscalations(nowMs = wokeMs, isBaseline = false)
+                }
+            }
+        }
     }
 
     fun refreshPushStatus() {
@@ -4498,6 +4896,7 @@ class SkeinAppViewModel(
         projectId: String = "",
         worktreeId: String = "",
     ) {
+        cancelPendingUnreadDwell()
         val state = _uiState.value
         val candidateHostId = hostId.ifBlank {
             state.projects.firstOrNull { it.id == projectId }?.hostId.orEmpty()
@@ -5142,6 +5541,31 @@ class SkeinAppViewModel(
     fun setSessionUnread(sessionId: String, unread: Boolean) {
         val session = _uiState.value.findSession(sessionId) ?: return
         val client = activeClient ?: return
+        if (unread && unreadDwellSessionId == sessionId) {
+            cancelPendingUnreadDwell()
+        }
+        val previousUnread = session.unread
+        _uiState.update { cur ->
+            val nextSessions = if (cur.sessions.any { it.id == sessionId && it.unread != unread }) {
+                cur.sessions.map { s ->
+                    if (s.id == sessionId) s.copy(unread = unread) else s
+                }
+            } else {
+                cur.sessions
+            }
+            val nextArchived = if (cur.archivedSessions.any { it.id == sessionId && it.unread != unread }) {
+                cur.archivedSessions.map { s ->
+                    if (s.id == sessionId) s.copy(unread = unread) else s
+                }
+            } else {
+                cur.archivedSessions
+            }
+            if (nextSessions === cur.sessions && nextArchived === cur.archivedSessions) {
+                cur
+            } else {
+                cur.copy(sessions = nextSessions, archivedSessions = nextArchived)
+            }
+        }
         vmScope.launch {
             client.setSessionState(session.hostId, sessionId, unread = unread).onSuccess { updated ->
                 if (activeClient !== client) return@onSuccess
@@ -5168,7 +5592,27 @@ class SkeinAppViewModel(
                     }
                 }
             }.onFailure { err ->
-                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
+                if (activeClient !== client) return@onFailure
+                updateStateWithToast(
+                    title = SkeinErrorLocalizer.fromThrowable(err),
+                    tone = SkeinToastTone.DANGER,
+                ) { cur ->
+                    val rolledSessions = if (cur.sessions.any { it.id == sessionId && it.unread != previousUnread }) {
+                        cur.sessions.map { s ->
+                            if (s.id == sessionId) s.copy(unread = previousUnread) else s
+                        }
+                    } else {
+                        cur.sessions
+                    }
+                    val rolledArchived = if (cur.archivedSessions.any { it.id == sessionId && it.unread != previousUnread }) {
+                        cur.archivedSessions.map { s ->
+                            if (s.id == sessionId) s.copy(unread = previousUnread) else s
+                        }
+                    } else {
+                        cur.archivedSessions
+                    }
+                    cur.copy(sessions = rolledSessions, archivedSessions = rolledArchived)
+                }
             }
         }
     }
@@ -5176,6 +5620,32 @@ class SkeinAppViewModel(
     fun setSessionMuted(sessionId: String, muted: Boolean) {
         val session = _uiState.value.findSession(sessionId) ?: return
         val client = activeClient ?: return
+        val previousMuted = session.muted
+        if (muted) {
+            attentionPingHistoryBySession.remove(sessionId)
+            chattyOfferShownAtBySession.remove(sessionId)
+        }
+        _uiState.update { cur ->
+            val nextSessions = if (cur.sessions.any { it.id == sessionId && it.muted != muted }) {
+                cur.sessions.map { s ->
+                    if (s.id == sessionId) s.copy(muted = muted) else s
+                }
+            } else {
+                cur.sessions
+            }
+            val nextArchived = if (cur.archivedSessions.any { it.id == sessionId && it.muted != muted }) {
+                cur.archivedSessions.map { s ->
+                    if (s.id == sessionId) s.copy(muted = muted) else s
+                }
+            } else {
+                cur.archivedSessions
+            }
+            if (nextSessions === cur.sessions && nextArchived === cur.archivedSessions) {
+                cur
+            } else {
+                cur.copy(sessions = nextSessions, archivedSessions = nextArchived)
+            }
+        }
         vmScope.launch {
             client.setSessionState(session.hostId, sessionId, muted = muted).onSuccess { updated ->
                 if (activeClient !== client) return@onSuccess
@@ -5202,7 +5672,27 @@ class SkeinAppViewModel(
                     }
                 }
             }.onFailure { err ->
-                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
+                if (activeClient !== client) return@onFailure
+                updateStateWithToast(
+                    title = SkeinErrorLocalizer.fromThrowable(err),
+                    tone = SkeinToastTone.DANGER,
+                ) { cur ->
+                    val rolledSessions = if (cur.sessions.any { it.id == sessionId && it.muted != previousMuted }) {
+                        cur.sessions.map { s ->
+                            if (s.id == sessionId) s.copy(muted = previousMuted) else s
+                        }
+                    } else {
+                        cur.sessions
+                    }
+                    val rolledArchived = if (cur.archivedSessions.any { it.id == sessionId && it.muted != previousMuted }) {
+                        cur.archivedSessions.map { s ->
+                            if (s.id == sessionId) s.copy(muted = previousMuted) else s
+                        }
+                    } else {
+                        cur.archivedSessions
+                    }
+                    cur.copy(sessions = rolledSessions, archivedSessions = rolledArchived)
+                }
             }
         }
     }
@@ -7056,6 +7546,11 @@ class SkeinAppViewModel(
         updateDownloadJob?.cancel()
         usageAutoRefreshJob?.cancel()
         usageAutoRefreshJob = null
+        cancelPendingUnreadDwell()
+        autoSummonPeekJob?.cancel()
+        autoSummonPeekJob = null
+        escalationJob?.cancel()
+        escalationJob = null
         cancelAllHostConnectJobs()
         cancelAllToastJobs()
         pushTokenJob?.cancel()
@@ -7070,6 +7565,16 @@ class SkeinAppViewModel(
         updateDownloadJob = null
         usageAutoRefreshJob?.cancel()
         usageAutoRefreshJob = null
+        cancelPendingUnreadDwell()
+        autoSummonPeekJob?.cancel()
+        autoSummonPeekJob = null
+        escalationJob?.cancel()
+        escalationJob = null
+        approvalFirstSeenMsById.clear()
+        escalationTierByApprovalId.clear()
+        attentionPingHistoryBySession.clear()
+        chattyOfferShownAtBySession.clear()
+        lastComposerTypingAtMs = 0L
         cancelAllHostConnectJobs()
         lastUsageRefreshAtMs = 0L
         lastSnapshotUpdatesKey = ""
@@ -7112,6 +7617,10 @@ class SkeinAppViewModel(
                 worktreeMoveError = null,
                 retryingHostAttempts = emptyMap(),
                 connectionFailedHostIds = emptySet(),
+                peekSheetOpen = false,
+                peekIndex = 0,
+                deferredApprovalIds = emptySet(),
+                escalatedApprovalTiers = emptyMap(),
                 projectDirBrowser = ProjectDirBrowserState(),
             )
         }
@@ -7753,6 +8262,9 @@ class SkeinAppViewModel(
         val hostsWithTurnCompletion = mutableSetOf<String>()
         val autoClearUnreadSessionIds = mutableListOf<String>()
         val pendingNotifications = mutableListOf<MobileNotificationEvent>()
+        val pingedBackgroundSessions = LinkedHashMap<String, String>()
+        val newUnmutedApprovalsForPeek = mutableListOf<ApprovalRequest>()
+        val wasSeenInitialSnapshot = hasSeenInitialSnapshot
 
         var unmutedApprovalAdded = false
         var sawDone = false
@@ -7764,6 +8276,7 @@ class SkeinAppViewModel(
             if (sess?.muted == true || sess?.archived == true) continue
             if (!isHostBaselined(sess?.hostId.orEmpty())) continue
             unmutedApprovalAdded = true
+            newUnmutedApprovalsForPeek += req
 
             val isInput = req.isQuestion || req.boundary == ProtocolConstants.BOUNDARY_QUESTION
             val kind = if (isInput) MobileNotificationKind.INPUT else MobileNotificationKind.APPROVAL
@@ -7774,6 +8287,9 @@ class SkeinAppViewModel(
                 .ifBlank { projectName }
                 .ifBlank { hostName }
                 .ifBlank { "Skein" }
+            if (req.sessionId.isNotBlank() && (req.sessionId != viewedSessionId || !appInForeground)) {
+                pingedBackgroundSessions[req.sessionId] = sessionLabel
+            }
             val boundary = req.boundary.ifBlank { LocalProtocolRules.classifyApprovalBoundary(req, "") }
             val summary = summarizeApprovalForNotification(req)
             val titleKey = if (isInput) SkeinStr.notif_title_input else SkeinStr.notif_title_approval
@@ -7814,12 +8330,20 @@ class SkeinAppViewModel(
                 sess.status == ProtocolConstants.SESSION_IDLE
             ) {
                 hostsWithTurnCompletion += sess.hostId
-                val currentlyViewing = viewedSessionId == sid
-                if (sess.unread && currentlyViewing) {
+                val currentlyViewingInForeground = viewedSessionId == sid && appInForeground
+                if (sess.unread && currentlyViewingInForeground) {
                     autoClearUnreadSessionIds += sid
                 }
-                if (!sess.muted && !sess.archived && !sess.ephemeral) {
+                val suppressDone = shouldSuppressDoneInSight(
+                    viewingThread = viewedSessionId == sid,
+                    appFocused = appInForeground,
+                    doneInSightQuiet = curUiState.doneInSightQuiet,
+                )
+                if (!sess.muted && !sess.archived && !sess.ephemeral && !suppressDone) {
                     sawDone = true
+                    if (!currentlyViewingInForeground) {
+                        pingedBackgroundSessions[sid] = sessionLabel
+                    }
                     val lastAssistantSnippet = snap.timelines[sid]?.messages
                         ?.lastOrNull { it.role == ProtocolConstants.ROLE_ASSISTANT && it.content.isNotBlank() }
                         ?.content
@@ -7854,6 +8378,9 @@ class SkeinAppViewModel(
             val newErrorAdded = newErr.isNotEmpty() && newErr != oldErr
             if ((transitionedToError || newErrorAdded) && !sess.muted && !sess.archived && !sess.ephemeral) {
                 sawAttention = true
+                if (sid != viewedSessionId || !appInForeground) {
+                    pingedBackgroundSessions[sid] = sessionLabel
+                }
                 val errBody = snap.timelines[sid]?.lastError?.error?.let { rpcErr ->
                     SkeinErrorLocalizer.fromRpcError(rpcErr).resolve(effectiveLocale)
                 }?.let(::summarizeTextSnippet).orEmpty()
@@ -7941,6 +8468,9 @@ class SkeinAppViewModel(
                 .ifBlank { projectName }
                 .ifBlank { hostName }
                 .ifBlank { "Skein" }
+            if (sid.isNotBlank() && (sid != viewedSessionId || !appInForeground)) {
+                pingedBackgroundSessions[sid] = label
+            }
             val body = summarizeTextSnippet(pm.body).ifBlank {
                 SkeinStringCatalog.resolve(effectiveLocale, SkeinStr.notif_body_peer_alert_fallback)
             }
@@ -8372,6 +8902,18 @@ class SkeinAppViewModel(
                 hostId = cur.selectedHostFilterId,
                 entries = nextHostScopeEntries,
             )
+            val prunedDeferredApprovalIds = if (cur.deferredApprovalIds.isEmpty()) {
+                emptySet()
+            } else {
+                cur.deferredApprovalIds.intersect(currentApprovalIds)
+            }
+            val nextNonDeferredCount = allApprovals.count { it.approvalId !in prunedDeferredApprovalIds }
+            val nextPeekOpen = cur.peekSheetOpen && nextNonDeferredCount > 0
+            val nextPeekIndex = if (nextNonDeferredCount <= 0) {
+                0
+            } else {
+                cur.peekIndex.coerceIn(0, nextNonDeferredCount - 1)
+            }
             cur.copy(
                 hosts = resolvedHosts,
                 projects = snap.projects,
@@ -8390,6 +8932,9 @@ class SkeinAppViewModel(
                 plans = snap.plans,
                 digests = bridgeState.digests,
                 approvals = allApprovals,
+                deferredApprovalIds = prunedDeferredApprovalIds,
+                peekSheetOpen = nextPeekOpen,
+                peekIndex = nextPeekIndex,
                 peerOverlaps = snap.peerOverlaps,
                 peerPresences = snap.peerPresences,
                 peerPolicies = mergedPeerPolicies,
@@ -8419,6 +8964,36 @@ class SkeinAppViewModel(
         autoClearUnreadSessionIds.forEach { sid ->
             setSessionUnread(sid, false)
         }
+        if (pingedBackgroundSessions.isNotEmpty()) {
+            val chattyEnabled = _uiState.value.chattyMuteSuggestionEnabled
+            pingedBackgroundSessions.forEach { (sid, sessionLabel) ->
+                val (pruned, shouldOfferMute) = recordAttentionPing(
+                    historyMs = attentionPingHistoryBySession[sid].orEmpty(),
+                    nowMs = nowMs,
+                )
+                attentionPingHistoryBySession[sid] = pruned
+                if (shouldOfferMute && chattyEnabled) {
+                    val lastOfferedAt = chattyOfferShownAtBySession[sid] ?: 0L
+                    if (lastOfferedAt <= 0L || nowMs - lastOfferedAt >= ATTENTION_CHATTY_WINDOW_MS) {
+                        chattyOfferShownAtBySession[sid] = nowMs
+                        showToast(
+                            title = UiMessageSpec.StringKeySpec(SkeinStr.notify_chatty_title, listOf(sessionLabel)),
+                            body = UiMessageSpec.StringKeySpec(SkeinStr.notify_chatty_body),
+                            tone = SkeinToastTone.INFO,
+                            key = "chatty-mute:$sid",
+                            action = SkeinToastAction(
+                                label = UiMessageSpec.StringKeySpec(SkeinStr.notify_chatty_mute_action),
+                                onClick = { setSessionMuted(sid, true) },
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        if (newUnmutedApprovalsForPeek.isNotEmpty() && _uiState.value.autoSummonPeek) {
+            scheduleAutoSummonPeekIfEligible()
+        }
+        evaluateWaitingEscalations(nowMs = nowMs, isBaseline = !wasSeenInitialSnapshot)
         val postState = _uiState.value
         if (!postState.demoMode) {
             val openSid = (postState.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
@@ -8485,6 +9060,15 @@ class SkeinAppViewModel(
     ) {
         val prefs = _uiState.value.notificationPrefs
         if (!prefs.isEnabledFor(event.kind)) return
+        if (event.kind == MobileNotificationKind.DONE &&
+            shouldSuppressDoneInSight(
+                viewingThread = event.sessionId.isNotBlank() && viewedSessionId != null && viewedSessionId == event.sessionId,
+                appFocused = appInForeground,
+                doneInSightQuiet = _uiState.value.doneInSightQuiet,
+            )
+        ) {
+            return
+        }
         if (event.kind != MobileNotificationKind.SECURITY_ALERT) {
             if (appInForeground && prefs.onlyWhenBackground) return
             if (appInForeground &&

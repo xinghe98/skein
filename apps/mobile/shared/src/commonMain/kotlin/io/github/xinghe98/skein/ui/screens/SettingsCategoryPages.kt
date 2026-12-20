@@ -792,6 +792,72 @@ private fun LazyListScope.notificationsCategoryItems(
         }
     }
 
+    // 2A-2. Attention Triage & Focus Controls (4-Layer Desktop Parity)
+    item(key = "cat-notifications-attention-group") {
+        val colors = SkeinTheme.colors
+        SkeinSegmentedGroup(count = 4, outerRadius = 16.dp) { index, shape ->
+            val (titleKey, descKey, checked, onChange) = when (index) {
+                0 -> AttentionToggleSpec(
+                    titleKey = SkeinStr.settings_notif_auto_summon_peek,
+                    descKey = SkeinStr.settings_notif_auto_summon_peek_desc,
+                    checked = uiState.autoSummonPeek,
+                    onChange = actions.onSetAutoSummonPeek,
+                )
+                1 -> AttentionToggleSpec(
+                    titleKey = SkeinStr.settings_notif_quiet_when_viewing,
+                    descKey = SkeinStr.settings_notif_quiet_when_viewing_desc,
+                    checked = uiState.doneInSightQuiet,
+                    onChange = actions.onSetDoneInSightQuiet,
+                )
+                2 -> AttentionToggleSpec(
+                    titleKey = SkeinStr.settings_notif_waiting_escalation,
+                    descKey = SkeinStr.settings_notif_waiting_escalation_desc,
+                    checked = uiState.waitingEscalationEnabled,
+                    onChange = actions.onSetWaitingEscalationEnabled,
+                )
+                else -> AttentionToggleSpec(
+                    titleKey = SkeinStr.settings_notif_chatty_mute_suggestion,
+                    descKey = SkeinStr.settings_notif_chatty_mute_suggestion_desc,
+                    checked = uiState.chattyMuteSuggestionEnabled,
+                    onChange = actions.onSetChattyMuteSuggestionEnabled,
+                )
+            }
+            SkeinSegmentedRow(
+                shape = shape,
+                showBottomDivider = index < 3,
+                onClick = { onChange(!checked) },
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Space2),
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = skeinString(titleKey),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.text,
+                        )
+                        Text(
+                            text = skeinString(descKey),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textMuted,
+                        )
+                    }
+                    SkeinSwitch(
+                        checked = checked,
+                        onCheckedChange = onChange,
+                    )
+                }
+            }
+        }
+    }
+
     // 2B. Agent Live Updates / Fluid Cloud
     item(key = "cat-notifications-live-header") {
         SkeinSectionHeader(title = skeinString(SkeinStr.settings_live_updates_label))
@@ -3069,3 +3135,10 @@ private fun SettingsKeyValueRow(
         )
     }
 }
+
+private data class AttentionToggleSpec(
+    val titleKey: String,
+    val descKey: String,
+    val checked: Boolean,
+    val onChange: (Boolean) -> Unit,
+)
