@@ -344,9 +344,11 @@ func turnMetricsFromKey(k turnMetricsKey) *client.TurnMetrics {
 // IDs across pool snapshot syncs:
 //  1. Matches by MsgKey first (falling back to ID), preserving pm.ID on nm before
 //     updating *pm in-place so previously adopted IDs stay invariant forever.
-//  2. Adopts any unmatched "turn-pending-*" assistant placeholder for the FIRST
-//     assistant segment of that turn when the first message.delta arrives, keeping
-//     nm.MsgKey == m.ID while preventing virtual-list row teardown and height-cache wipes.
+//  2. Adopts any unused "turn-pending-*" assistant placeholder in the same turn
+//     (including post-steer / post-intermediate-message placeholders such as
+//     "turn-pending-*-seg-N" or "turn-pending-*-steer-*") when the next assistant
+//     segment arrives, keeping nm.MsgKey while preventing virtual-list row teardown
+//     and height-cache wipes.
 func reconcileTimelineMessages(prevMsgs, msgs []*timelineMessage) {
 	if len(prevMsgs) == 0 || len(msgs) == 0 {
 		return
@@ -402,21 +404,16 @@ func reconcileTimelineMessages(prevMsgs, msgs []*timelineMessage) {
 		}
 	}
 
-	adoptedTurns := make(map[string]bool)
 	for i, nm := range msgs {
 		if nm == nil || nextMatched[i] {
-			if nm != nil && nm.Role == protocol.RoleAssistant && nm.PeerCard == nil && nm.TurnID != "" {
-				adoptedTurns[nm.TurnID] = true
-			}
 			continue
 		}
 		if nm.Role != protocol.RoleAssistant || nm.PeerCard != nil {
 			continue
 		}
-		if nm.TurnID != "" && adoptedTurns[nm.TurnID] {
-			continue
-		}
 		bestPi := -1
+		bestExact := false
+		bestDist := 0
 		for pi, pm := range prevMsgs {
 			if prevUsed[pi] || pm == nil || pm.Role != protocol.RoleAssistant || pm.PeerCard != nil {
 				continue
@@ -426,12 +423,18 @@ func reconcileTimelineMessages(prevMsgs, msgs []*timelineMessage) {
 			if !isPendingPlaceholder {
 				continue
 			}
-			if nm.TurnID != "" && pm.TurnID == nm.TurnID {
-				bestPi = pi
-				break
+			exact := nm.TurnID != "" && pm.TurnID == nm.TurnID
+			if !exact && pm.TurnID != "" && nm.TurnID != "" {
+				continue
 			}
-			if bestPi < 0 && (pm.TurnID == "" || nm.TurnID == "") {
+			dist := pi - i
+			if dist < 0 {
+				dist = -dist
+			}
+			if bestPi < 0 || (exact && !bestExact) || (exact == bestExact && dist < bestDist) {
 				bestPi = pi
+				bestExact = exact
+				bestDist = dist
 			}
 		}
 		if bestPi >= 0 {
@@ -441,9 +444,6 @@ func reconcileTimelineMessages(prevMsgs, msgs []*timelineMessage) {
 			msgs[i] = pm
 			prevUsed[bestPi] = true
 			nextMatched[i] = true
-			if nm.TurnID != "" {
-				adoptedTurns[nm.TurnID] = true
-			}
 		}
 	}
 }

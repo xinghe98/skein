@@ -43,4 +43,4 @@
 ## 项目上下文
 
 - 模块：`github.com/xinghe98/skein`
-- 完整架构、界面排布（高密度工作台布局）、自定义体系与分波次实施步骤见根目录 `PLAN.md`。
+- 完整架构与跨端同步流程见 `docs/cross-platform-workflow.md`；自定义体系见 `docs/customization.md`；Harness 协议见 `docs/harness-protocols.md`。

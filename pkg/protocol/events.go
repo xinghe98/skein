@@ -175,6 +175,7 @@ type ThoughtDeltaPayload struct {
 type WorkLogPayload struct {
 	EntryID   string           `json:"entry_id"`
 	TurnID    string           `json:"turn_id,omitempty"`
+	Seq       uint64           `json:"seq,omitempty"`
 	Kind      string           `json:"kind"` // "edit" | "read" | "search" | "command" | "subagent"
 	Title     string           `json:"title"`
 	Summary   string           `json:"summary,omitempty"`

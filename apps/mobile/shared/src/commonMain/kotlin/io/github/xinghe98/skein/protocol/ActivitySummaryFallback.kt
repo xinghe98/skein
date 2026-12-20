@@ -88,11 +88,17 @@ object ActivitySummaryFallback {
         turnWorkLogs: List<WorkLogPayload>,
         canonicalTimelineSummary: ActivitySummary? = null,
         isSoleActivityTurn: Boolean = false,
+        allowTurnSummaryWithoutRaw: Boolean = true,
+        restrictToRawIds: Boolean = false,
     ): ActivitySummary {
         val cleanTurnId = turnId.trim()
         val hasRaw = turnToolCalls.isNotEmpty() || turnWorkLogs.isNotEmpty()
 
-        if (isSoleActivityTurn && canonicalTimelineSummary != null && canonicalTimelineSummary.hasActivity) {
+        if (!hasRaw && !allowTurnSummaryWithoutRaw) {
+            return ActivitySummary()
+        }
+
+        if (isSoleActivityTurn && !restrictToRawIds && canonicalTimelineSummary != null && canonicalTimelineSummary.hasActivity) {
             val otherTurnPresent = cleanTurnId.isNotEmpty() &&
                 (itemsByTurn.size > 1 || (itemsByTurn.size == 1 && cleanTurnId !in itemsByTurn))
             if (!otherTurnPresent) {
@@ -103,20 +109,17 @@ object ActivitySummaryFallback {
         if (cleanTurnId.isNotEmpty()) {
             val turnScopedItems = itemsByTurn[cleanTurnId]
             if (!turnScopedItems.isNullOrEmpty()) {
-                val allCovered = if (!hasRaw) {
-                    true
-                } else {
-                    val coveredIds = turnScopedItems.mapTo(HashSet(turnScopedItems.size)) { it.id }
-                    turnToolCalls.all { tc ->
-                        val id = tc.toolCallId.trim()
-                        id.isEmpty() || id in coveredIds
-                    } && turnWorkLogs.all { wl ->
-                        val id = wl.entryId.trim()
-                        id.isEmpty() || id in coveredIds
-                    }
-                }
-                if (allCovered) {
+                if (!hasRaw) {
                     return fromItems(turnScopedItems)
+                }
+                val resolved = resolveTurnScopedItemsForRaw(
+                    turnScopedItems = turnScopedItems,
+                    turnToolCalls = turnToolCalls,
+                    turnWorkLogs = turnWorkLogs,
+                    restrictToRawIds = restrictToRawIds,
+                )
+                if (resolved != null) {
+                    return resolved
                 }
             }
         }
@@ -141,28 +144,38 @@ object ActivitySummaryFallback {
         turnToolCalls: List<ToolCallState>,
         turnWorkLogs: List<WorkLogPayload>,
         isSoleActivityTurn: Boolean,
+        allowTurnSummaryWithoutRaw: Boolean = true,
+        restrictToRawIds: Boolean = false,
     ): ActivitySummary {
         val cleanTurnId = turnId.trim()
         val hasRaw = turnToolCalls.isNotEmpty() || turnWorkLogs.isNotEmpty()
 
+        if (!hasRaw && !allowTurnSummaryWithoutRaw) {
+            return ActivitySummary()
+        }
+
         if (canonicalTimelineSummary != null && canonicalTimelineSummary.hasActivity) {
-            if (isSoleActivityTurn) {
+            if (isSoleActivityTurn && !restrictToRawIds) {
                 val otherTurnPresent = cleanTurnId.isNotEmpty() &&
-                    canonicalTimelineSummary.items.any { it.turnId.isNotBlank() && it.turnId != cleanTurnId }
+                    canonicalTimelineSummary.items.any { it.turnId.isNotBlank() && it.turnId.trim() != cleanTurnId }
                 if (!otherTurnPresent) {
                     return canonicalTimelineSummary
                 }
             }
             if (cleanTurnId.isNotEmpty() && canonicalTimelineSummary.items.isNotEmpty()) {
-                val turnScopedItems = canonicalTimelineSummary.items.filter { it.turnId == cleanTurnId }
+                val turnScopedItems = canonicalTimelineSummary.items.filter { it.turnId.trim() == cleanTurnId }
                 if (turnScopedItems.isNotEmpty()) {
-                    val expectedRawIds = buildSet {
-                        turnToolCalls.forEach { tc -> tc.toolCallId.trim().takeIf { it.isNotEmpty() }?.let(::add) }
-                        turnWorkLogs.forEach { wl -> wl.entryId.trim().takeIf { it.isNotEmpty() }?.let(::add) }
-                    }
-                    val coveredIds = turnScopedItems.mapTo(HashSet()) { it.id }
-                    if (expectedRawIds.isEmpty() || expectedRawIds.all { it in coveredIds }) {
+                    if (!hasRaw) {
                         return fromItems(turnScopedItems)
+                    }
+                    val resolved = resolveTurnScopedItemsForRaw(
+                        turnScopedItems = turnScopedItems,
+                        turnToolCalls = turnToolCalls,
+                        turnWorkLogs = turnWorkLogs,
+                        restrictToRawIds = restrictToRawIds,
+                    )
+                    if (resolved != null) {
+                        return resolved
                     }
                 }
             }
@@ -173,6 +186,38 @@ object ActivitySummaryFallback {
         } else {
             ActivitySummary()
         }
+    }
+
+    private fun resolveTurnScopedItemsForRaw(
+        turnScopedItems: List<ActivityItem>,
+        turnToolCalls: List<ToolCallState>,
+        turnWorkLogs: List<WorkLogPayload>,
+        restrictToRawIds: Boolean,
+    ): ActivitySummary? {
+        val rawIds = HashSet<String>(turnToolCalls.size + turnWorkLogs.size)
+        var hasBlankRawId = false
+        for (tc in turnToolCalls) {
+            val id = tc.toolCallId.trim()
+            if (id.isNotEmpty()) rawIds.add(id) else hasBlankRawId = true
+        }
+        for (wl in turnWorkLogs) {
+            val id = wl.entryId.trim()
+            if (id.isNotEmpty()) rawIds.add(id) else hasBlankRawId = true
+        }
+        if (restrictToRawIds) {
+            if (rawIds.isEmpty() || hasBlankRawId) return null
+            val filtered = turnScopedItems.filter { item ->
+                val itemId = item.id.trim()
+                itemId in rawIds ||
+                    (item.collab?.kind == ProtocolConstants.COLLAB_KIND_FOLLOWUP &&
+                        item.collab.linkedItemId.trim() in rawIds)
+            }
+            if (filtered.isEmpty()) return null
+            val coveredIds = filtered.mapTo(HashSet(filtered.size)) { it.id.trim() }
+            return if (rawIds.all { it in coveredIds }) fromItems(filtered) else null
+        }
+        val coveredIds = turnScopedItems.mapTo(HashSet(turnScopedItems.size)) { it.id.trim() }
+        return if (rawIds.all { it in coveredIds }) fromItems(turnScopedItems) else null
     }
 
     fun summarize(
@@ -260,6 +305,9 @@ object ActivitySummaryFallback {
                 if (existing.turnId.isEmpty() && wl.turnId.trim().isNotEmpty()) {
                     existing = existing.copy(turnId = wl.turnId.trim())
                 }
+                if (existing.seq == 0L && wl.seq > 0L) {
+                    existing = existing.copy(seq = wl.seq)
+                }
                 if (wlCat == ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT ||
                     (existing.category == ProtocolConstants.ACTIVITY_CATEGORY_TOOL &&
                         wlCat != ProtocolConstants.ACTIVITY_CATEGORY_TOOL &&
@@ -315,6 +363,7 @@ object ActivitySummaryFallback {
             val item = ActivityItem(
                 id = id,
                 turnId = wl.turnId.trim(),
+                seq = wl.seq,
                 category = wlCat,
                 kind = normalizeActivityKind(wl.kind, wlCat),
                 title = title,

@@ -407,3 +407,231 @@ func TestProjection_UpsertPeerMessagePreservesDeliveredSeqOnZeroHydration(t *tes
 		t.Fatalf("expected FromBranch preserved across sparse upsert, got %q", pm.FromBranch)
 	}
 }
+
+func TestPresenter_PostSteerAndPostQuestionActivityRendersBelowBarrierNotAboveMsg1(t *testing.T) {
+	base := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	sid := "sess-post-steer-activity"
+	turnID := "turn-1"
+
+	// Reproduces the real Antigravity session lifecycle:
+	//   User -> thought-1 -> msg-1(completed, ask_question lead-in) -> ask_question -> post-answer tools
+	//   -> Steer1 -> post-steer thoughts/tools -> Steer2 -> waiting placeholder -> tools -> msg-2 -> subagents -> msg-3
+	ps := newProjectionStore()
+	apply := func(seq uint64, offsetSec int, typ protocol.EventType, payload any) {
+		ps.applyEvent("host-local", mustTestEventEnvelope(t, seq, sid, turnID, base.Add(time.Duration(offsetSec)*time.Second), typ, payload))
+	}
+
+	ps.applyEvent("host-local", mustTestEventEnvelope(t, 1, sid, "", base, protocol.EventSessionCreated, protocol.Session{
+		ID:        sid,
+		ProjectID: "proj-1",
+		Harness:   protocol.HarnessAntigravity,
+		Status:    protocol.SessionRunning,
+		CreatedAt: base,
+		UpdatedAt: base,
+	}))
+	apply(2, 1, protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID:  turnID,
+		Prompt:  "未见修复范围",
+		Harness: protocol.HarnessAntigravity,
+	})
+	apply(3, 2, protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+		ThoughtID:  "th-1",
+		Delta:      "Previous message omitted ask_question.",
+		DurationMs: 1200,
+		Completed:  true,
+	})
+	apply(4, 3, protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+		MessageID: "msg-1",
+		Role:      protocol.RoleAssistant,
+		Delta:     "抱歉，上一轮漏发了选项卡片，现补上请直接点选：",
+	})
+	apply(5, 4, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "msg-1",
+		Role:      protocol.RoleAssistant,
+		Content:   "抱歉，上一轮漏发了选项卡片，现补上请直接点选：",
+	})
+	apply(6, 5, protocol.EventToolCallStarted, protocol.ToolCallPayload{
+		ToolCallID: "tc-ask",
+		Name:       "ask_question",
+		Kind:       "other",
+		Status:     "done",
+	})
+	apply(7, 5, protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+		EntryID: "tc-ask",
+		TurnID:  turnID,
+		Kind:    "tool",
+		Title:   "Run ask_question",
+		Status:  "done",
+	})
+
+	// Phase 1 (before any steer): post-answer thinking & tools must render BELOW msg-1, NOT above it.
+	apply(8, 20, protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+		ThoughtID:  "th-2",
+		Delta:      "Checking tests after option 1 selected.",
+		DurationMs: 2500,
+		Completed:  true,
+	})
+	apply(9, 22, protocol.EventToolCallStarted, protocol.ToolCallPayload{
+		ToolCallID: "tc-read-pre",
+		Name:       "read_file",
+		Kind:       "read",
+		Status:     "done",
+	})
+
+	tlPhase1 := ps.cloneTimeline(sid, ps.timelines[sid])
+	items1 := BuildInterleavedTimeline(tlPhase1, protocol.HarnessAntigravity, nil, true)
+	if len(items1) != 3 {
+		t.Fatalf("Phase 1: expected [User, msg-1, live-post-msg1-activity], got %d: %+v", len(items1), items1)
+	}
+	if items1[1].Message == nil || items1[1].Message.ID != "msg-1" {
+		t.Fatalf("Phase 1: expected msg-1 at index 1, got %+v", items1[1])
+	}
+	if len(items1[1].Thoughts) != 1 || items1[1].Thoughts[0].ThoughtID != "th-1" || len(items1[1].ToolCalls) != 0 {
+		t.Fatalf("Phase 1: msg-1 must keep only pre-msg-1 thought and zero post-msg-1 tools, got thoughts=%+v tools=%+v", items1[1].Thoughts, items1[1].ToolCalls)
+	}
+	if !items1[2].IsSyntheticPlaceholder || !items1[2].IsStreaming || len(items1[2].ToolCalls) != 2 {
+		t.Fatalf("Phase 1: expected live post-msg-1 activity block below msg-1 with 2 tools, got %+v", items1[2])
+	}
+
+	// Phase 2: Human steer arrives, followed by post-steer thinking and commands.
+	apply(10, 25, protocol.EventTurnSteered, protocol.TurnSteeredPayload{
+		TurnID:      turnID,
+		Instruction: "具体代码交给 @task，你只负责审核是否完成",
+	})
+	apply(11, 30, protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+		ThoughtID: "th-3",
+		Delta:     "Checking skeind peer roles for @task...",
+		Completed: false,
+	})
+	apply(12, 32, protocol.EventToolCallStarted, protocol.ToolCallPayload{
+		ToolCallID: "tc-roles",
+		Name:       "run_command",
+		Kind:       "execute",
+		Status:     "running",
+	})
+	apply(13, 32, protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+		EntryID: "tc-roles",
+		TurnID:  turnID,
+		Kind:    "command",
+		Title:   "skeind peer roles --json",
+		Status:  "running",
+	})
+
+	tlPhase2 := ps.cloneTimeline(sid, ps.timelines[sid])
+	items2 := BuildInterleavedTimeline(tlPhase2, protocol.HarnessAntigravity, nil, true)
+	// Expected: [User(0), msg-1(1), pre-steer activity(2), Steer1(3), live post-steer activity(4)]
+	if len(items2) != 5 {
+		t.Fatalf("Phase 2: expected 5 items [User, msg-1, pre-steer, Steer1, live-post-steer], got %d: %+v", len(items2), items2)
+	}
+	if items2[1].Message == nil || len(items2[1].ToolCalls) != 0 || items2[1].TurnMetrics != nil {
+		t.Fatalf("Phase 2: msg-1 must NOT absorb post-steer tools or live TurnMetrics: %+v", items2[1])
+	}
+	if !items2[2].IsSyntheticPlaceholder || items2[2].IsStreaming || len(items2[2].ToolCalls) != 2 {
+		t.Fatalf("Phase 2: pre-steer activity card must be settled above Steer1 with 2 tools, got %+v", items2[2])
+	}
+	if items2[3].Kind != TimelineKindUser || items2[3].Message == nil || !items2[3].Message.Steered {
+		t.Fatalf("Phase 2: expected Steer1 user bubble at index 3, got %+v", items2[3])
+	}
+	postSteer := items2[4]
+	if postSteer.Kind != TimelineKindAssistantTurn || !postSteer.IsSyntheticPlaceholder || !postSteer.IsStreaming {
+		t.Fatalf("Phase 2: expected live post-steer assistant block at index 4, got %+v", postSteer)
+	}
+	if len(postSteer.Thoughts) != 1 || postSteer.Thoughts[0].ThoughtID != "th-3" || len(postSteer.ActiveToolCalls) != 1 || postSteer.ActiveToolCalls[0].ToolCallID != "tc-roles" {
+		t.Fatalf("Phase 2: post-steer block missing live thought/tool: thoughts=%+v tools=%+v", postSteer.Thoughts, postSteer.ToolCalls)
+	}
+	if postSteer.TurnMetrics == nil || !postSteer.TurnMetrics.IsLive {
+		t.Fatalf("Phase 2: expected live TurnMetrics on bottom post-steer block, got %+v", postSteer.TurnMetrics)
+	}
+
+	// Phase 3: Post-steer tools settle, then user sends Steer2 ("怎么还没反应") while model is silent.
+	apply(14, 120, protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+		ThoughtID:  "th-3",
+		DurationMs: 90000,
+		Completed:  true,
+	})
+	apply(15, 120, protocol.EventToolCallUpdated, protocol.ToolCallUpdatePayload{
+		ToolCallID: "tc-roles",
+		Status:     "done",
+	})
+	apply(16, 120, protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+		EntryID: "tc-roles",
+		TurnID:  turnID,
+		Kind:    "command",
+		Title:   "skeind peer roles --json",
+		Status:  "done",
+	})
+	apply(17, 150, protocol.EventTurnSteered, protocol.TurnSteeredPayload{
+		TurnID:      turnID,
+		Instruction: "怎么还没反应",
+	})
+
+	tlPhase3 := ps.cloneTimeline(sid, ps.timelines[sid])
+	items3 := BuildInterleavedTimeline(tlPhase3, protocol.HarnessAntigravity, nil, true)
+	// Expected: [User(0), msg-1(1), pre-steer1(2), Steer1(3), pre-steer2(4), Steer2(5), live waiting placeholder(6)]
+	if len(items3) != 7 {
+		t.Fatalf("Phase 3: expected 7 items with live waiting placeholder below Steer2, got %d: %+v", len(items3), items3)
+	}
+	if items3[4].IsStreaming || len(items3[4].ToolCalls) != 1 {
+		t.Fatalf("Phase 3: pre-steer2 card should be settled above Steer2, got %+v", items3[4])
+	}
+	if items3[5].Kind != TimelineKindUser || items3[5].Message == nil || !items3[5].Message.Steered || items3[5].Message.Content != "怎么还没反应" {
+		t.Fatalf("Phase 3: expected Steer2 at index 5, got %+v", items3[5])
+	}
+	if items3[6].Kind != TimelineKindAssistantTurn || !items3[6].IsSyntheticPlaceholder || !items3[6].IsStreaming {
+		t.Fatalf("Phase 3: expected live streaming placeholder below Steer2 at index 6, got %+v", items3[6])
+	}
+
+	// Phase 4: Agent writes prompt files, sends msg-2, spawns subagent worklog (with Seq=21), sends msg-3, completes turn.
+	apply(18, 165, protocol.EventToolCallStarted, protocol.ToolCallPayload{
+		ToolCallID: "tc-write-prompt",
+		Name:       "write_file",
+		Kind:       "edit",
+		Status:     "done",
+	})
+	apply(19, 170, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "msg-2",
+		Role:      protocol.RoleAssistant,
+		Content:   "现已并行派发 @task 子任务：",
+	})
+	apply(20, 171, protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+		EntryID: "peer_spawn_sess_child_1",
+		TurnID:  turnID,
+		Kind:    "subagent",
+		Title:   "task-dewarp",
+		Status:  "running",
+		Subagent: &protocol.SubagentRunMeta{
+			ChildSessionID: "sess_child_1",
+			Role:           "task",
+			Harness:        protocol.HarnessDroid,
+		},
+	})
+	apply(21, 175, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "msg-3",
+		Role:      protocol.RoleAssistant,
+		Content:   "子任务已在后台运行中。",
+	})
+	apply(22, 180, protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID:     turnID,
+		StopReason: "end_turn",
+		DurationMs: 179000,
+	})
+
+	tlPhase4 := ps.cloneTimeline(sid, ps.timelines[sid])
+	if len(tlPhase4.WorkLog) == 0 || tlPhase4.WorkLog[len(tlPhase4.WorkLog)-1].Seq != 20 {
+		t.Fatalf("Phase 4: expected subagent WorkLogPayload.Seq=20 preserved in projection, got %+v", tlPhase4.WorkLog)
+	}
+	items4 := BuildInterleavedTimeline(tlPhase4, protocol.HarnessAntigravity, nil, false)
+	// Expected: [User(0), msg-1(1), pre-steer1(2), Steer1(3), pre-steer2(4), Steer2(5), msg-2(6), msg-3(7)]
+	if len(items4) != 8 {
+		t.Fatalf("Phase 4: expected 8 items after completion, got %d: %+v", len(items4), items4)
+	}
+	if items4[6].Message == nil || items4[6].Message.ID != "msg-2" || len(items4[6].ToolCalls) != 1 || items4[6].ToolCalls[0].ToolCallID != "tc-write-prompt" {
+		t.Fatalf("Phase 4: expected msg-2 to own post-steer2 write_file tool, got %+v", items4[6])
+	}
+	if items4[7].Message == nil || items4[7].Message.ID != "msg-3" || len(items4[7].PinnedSubagents) != 1 || items4[7].PinnedSubagents[0].EntryID != "peer_spawn_sess_child_1" {
+		t.Fatalf("Phase 4: expected msg-3 at bottom to own spawned subagent card, got %+v", items4[7])
+	}
+	if len(items4[1].PinnedSubagents) != 0 || len(items4[1].ToolCalls) != 0 {
+		t.Fatalf("Phase 4: msg-1 must remain clean without post-steer tools or subagents, got %+v", items4[1])
+	}
+}

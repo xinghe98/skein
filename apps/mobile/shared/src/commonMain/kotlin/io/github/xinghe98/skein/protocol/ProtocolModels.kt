@@ -1171,6 +1171,7 @@ data class WorkLogPayload(
     val deletions: Int = 0,
     val status: String = "",
     val subagent: SubagentRunMeta? = null,
+    val seq: Long = 0L,
 )
 
 @Serializable

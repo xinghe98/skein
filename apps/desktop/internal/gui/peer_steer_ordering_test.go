@@ -283,3 +283,477 @@ func TestDesktopTimeline_MidStreamPeerCardStaysAboveFinalCompletedReply(t *testi
 		t.Fatalf("expected mid-stream peer card (%d) above completed final assistant reply (%d); texts=%v", idxPeer, idxReply, texts)
 	}
 }
+
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestDesktopTimeline_PostSteerAndPostQuestionActivityRendersBelowBarrierNotAboveMsg1(t *testing.T) {
+	mock := newPeerMockDaemon("host-local")
+	baseTS := time.Now().UTC().Add(-3 * time.Minute).Truncate(time.Millisecond)
+	sid := "sess-beta"
+	turnID := "turn-1"
+
+	for i := range mock.sessions {
+		if mock.sessions[i].ID == sid {
+			mock.sessions[i].Harness = protocol.HarnessAntigravity
+			mock.sessions[i].Status = protocol.SessionRunning
+			mock.sessions[i].UpdatedAt = baseTS
+		}
+	}
+
+	mustMarshal := func(v any) json.RawMessage {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("json.Marshal: %v", err)
+		}
+		return b
+	}
+
+	pool := connectPeerMockPool(t, mock)
+	defer pool.Close()
+	hydratePeerWorkspace(t, pool, "host-local")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 1800)
+	app.SyncFromPool()
+	if !app.JumpToThread("host-local", sid) {
+		t.Fatalf("expected JumpToThread(%s) to succeed", sid)
+	}
+	tt.Frame()
+
+	push := func(seq uint64, offsetSec int, typ protocol.EventType, payload any) {
+		mock.PushEvent(protocol.EventEnvelope{
+			Seq:       seq,
+			SessionID: sid,
+			TurnID:    turnID,
+			Type:      typ,
+			Timestamp: baseTS.Add(time.Duration(offsetSec) * time.Second),
+			Payload:   mustMarshal(payload),
+		})
+	}
+	waitSeq := func(wantSeq uint64, desc string) []gui.TimelineMessageDebugForTest {
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			hs, ok := pool.HostState("host-local")
+			return ok && hs.SyncLocalSeq >= wantSeq
+		}, desc)
+		app.SyncFromPool()
+		tt.Frame()
+		return app.InspectThreadTimelineForTest("host-local", sid)
+	}
+
+	// Phase 1: User -> thought-1 -> completed msg-1 (ask_question lead-in) -> ask_question
+	// + post-answer thought-2 & read_file while session is still running.
+	push(1, 1, protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID:  turnID,
+		Prompt:  "未见修复范围",
+		Harness: protocol.HarnessAntigravity,
+	})
+	push(2, 2, protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+		ThoughtID:  "th-1",
+		Delta:      "Previous message omitted ask_question.",
+		DurationMs: 1200,
+		Completed:  true,
+	})
+	push(3, 3, protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+		MessageID: "msg-1",
+		Role:      protocol.RoleAssistant,
+		Delta:     "抱歉，上一轮漏发了选项卡片，现补上请直接点选：",
+	})
+	push(4, 4, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "msg-1",
+		Role:      protocol.RoleAssistant,
+		Content:   "抱歉，上一轮漏发了选项卡片，现补上请直接点选：",
+	})
+	push(5, 5, protocol.EventToolCallStarted, protocol.ToolCallPayload{
+		ToolCallID: "tc-ask",
+		Name:       "ask_question",
+		Kind:       "other",
+		Status:     "done",
+	})
+	push(6, 5, protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+		EntryID: "tc-ask",
+		TurnID:  turnID,
+		Kind:    "tool",
+		Title:   "Run ask_question",
+		Status:  "done",
+	})
+	push(7, 20, protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+		ThoughtID:  "th-2",
+		Delta:      "Checking tests after option 1 selected.",
+		DurationMs: 2500,
+		Completed:  true,
+	})
+	push(8, 22, protocol.EventToolCallStarted, protocol.ToolCallPayload{
+		ToolCallID: "tc-read-pre",
+		Name:       "read_file",
+		Kind:       "read",
+		Status:     "done",
+	})
+
+	rows1 := waitSeq(8, "Phase 1 post-ask_question live activity")
+	if len(rows1) != 3 {
+		t.Fatalf("Phase 1: expected 3 rows [User, msg-1, live-post-msg1], got %d: %+v", len(rows1), rows1)
+	}
+	if rows1[1].MsgKey != "msg-1" || !rows1[1].Done {
+		t.Fatalf("Phase 1: expected settled msg-1 at index 1, got %+v", rows1[1])
+	}
+	if !strings.Contains(rows1[1].ThoughtText, "Previous message omitted ask_question.") ||
+		strings.Contains(rows1[1].ThoughtText, "Checking tests after option 1 selected.") {
+		t.Fatalf("Phase 1: msg-1 thought must contain ONLY pre-msg-1 thought, got %q", rows1[1].ThoughtText)
+	}
+	if len(rows1[1].ToolCallIDs) != 0 || len(rows1[1].WorkLogIDs) != 0 || len(rows1[1].ActivityItemIDs) != 0 {
+		t.Fatalf("Phase 1: msg-1 must NOT absorb post-msg-1 tools/activity, got %+v", rows1[1])
+	}
+	if rows1[1].HasTurnMetrics {
+		t.Fatalf("Phase 1: msg-1 must NOT hold live TurnMetrics while post-msg-1 card is active, got %+v", rows1[1])
+	}
+	if rows1[2].MsgKey != "turn-pending-sess-beta-turn-1" || rows1[2].Done {
+		t.Fatalf("Phase 1: expected live post-msg-1 pending card below msg-1, got %+v", rows1[2])
+	}
+	if !stringSlicesEqual(rows1[2].ToolCallIDs, []string{"tc-ask", "tc-read-pre"}) ||
+		!stringSlicesEqual(rows1[2].ActivityItemIDs, []string{"tc-ask", "tc-read-pre"}) {
+		t.Fatalf("Phase 1: post-msg-1 pending card tools/activity mismatch: %+v", rows1[2])
+	}
+
+	// Phase 2: Human steer arrives, followed by post-steer streaming thought & running command.
+	push(9, 25, protocol.EventTurnSteered, protocol.TurnSteeredPayload{
+		TurnID:      turnID,
+		Instruction: "具体代码交给 @task，你只负责审核是否完成",
+	})
+	push(10, 30, protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+		ThoughtID: "th-3",
+		Delta:     "Checking skeind peer roles for @task...",
+		Completed: false,
+	})
+	push(11, 32, protocol.EventToolCallStarted, protocol.ToolCallPayload{
+		ToolCallID: "tc-roles",
+		Name:       "run_command",
+		Kind:       "execute",
+		Status:     "running",
+	})
+	push(12, 32, protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+		EntryID: "tc-roles",
+		TurnID:  turnID,
+		Kind:    "command",
+		Title:   "skeind peer roles --json",
+		Status:  "running",
+	})
+
+	rows2 := waitSeq(12, "Phase 2 post-Steer1 live activity")
+	// Expected: [User(0), msg-1(1), pre-steer1(2), Steer1(3), live-post-steer1(4)]
+	if len(rows2) != 5 {
+		t.Fatalf("Phase 2: expected 5 rows [User, msg-1, pre-steer1, Steer1, live-post-steer1], got %d: %+v", len(rows2), rows2)
+	}
+	if len(rows2[1].ToolCallIDs) != 0 || len(rows2[1].ActivityItemIDs) != 0 || rows2[1].HasTurnMetrics {
+		t.Fatalf("Phase 2: msg-1 must stay clean without post-steer tools/activity/TurnMetrics: %+v", rows2[1])
+	}
+	if rows2[2].MsgKey != "turn-pending-sess-beta-turn-1" || !rows2[2].Done ||
+		!stringSlicesEqual(rows2[2].ActivityItemIDs, []string{"tc-ask", "tc-read-pre"}) || rows2[2].HasTurnMetrics {
+		t.Fatalf("Phase 2: pre-steer1 card must be settled above Steer1 with scoped activity only, got %+v", rows2[2])
+	}
+	if rows2[3].Role != protocol.RoleUser || !rows2[3].Steered || !strings.Contains(rows2[3].Content, "@task") {
+		t.Fatalf("Phase 2: expected Steer1 bubble at index 3, got %+v", rows2[3])
+	}
+	postSteer := rows2[4]
+	if postSteer.MsgKey != "turn-pending-sess-beta-turn-1-seg-1" || postSteer.Done || !postSteer.ThoughtStreaming {
+		t.Fatalf("Phase 2: expected live post-steer1 card at index 4, got %+v", postSteer)
+	}
+	if !strings.Contains(postSteer.ThoughtText, "Checking skeind peer roles for @task...") ||
+		strings.Contains(postSteer.ThoughtText, "Checking tests after option 1 selected.") {
+		t.Fatalf("Phase 2: post-steer1 thought must contain ONLY post-steer thought, got %q", postSteer.ThoughtText)
+	}
+	if !stringSlicesEqual(postSteer.ToolCallIDs, []string{"tc-roles"}) ||
+		!stringSlicesEqual(postSteer.ActivityItemIDs, []string{"tc-roles"}) ||
+		postSteer.ActivityActiveCount != 1 {
+		t.Fatalf("Phase 2: post-steer1 activity must be scoped strictly to tc-roles (active=1), got %+v", postSteer)
+	}
+	if !postSteer.HasTurnMetrics || !postSteer.TurnMetricsIsLive {
+		t.Fatalf("Phase 2: expected live TurnMetrics on bottom post-steer1 card, got %+v", postSteer)
+	}
+
+	// Phase 3: Post-steer1 activity finishes, then user sends Steer2 while model is silent.
+	push(13, 120, protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+		ThoughtID:  "th-3",
+		DurationMs: 90000,
+		Completed:  true,
+	})
+	push(14, 120, protocol.EventToolCallUpdated, protocol.ToolCallUpdatePayload{
+		ToolCallID: "tc-roles",
+		Status:     "done",
+	})
+	push(15, 120, protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+		EntryID: "tc-roles",
+		TurnID:  turnID,
+		Kind:    "command",
+		Title:   "skeind peer roles --json",
+		Status:  "done",
+	})
+	push(16, 150, protocol.EventTurnSteered, protocol.TurnSteeredPayload{
+		TurnID:      turnID,
+		Instruction: "怎么还没反应",
+	})
+
+	rows3 := waitSeq(16, "Phase 3 live waiting placeholder below Steer2")
+	// Expected: [User(0), msg-1(1), pre-steer1(2), Steer1(3), pre-steer2(4), Steer2(5), waiting-placeholder(6)]
+	if len(rows3) != 7 {
+		t.Fatalf("Phase 3: expected 7 rows with live waiting placeholder below Steer2, got %d: %+v", len(rows3), rows3)
+	}
+	if !rows3[4].Done || rows3[4].ThoughtStreaming || !stringSlicesEqual(rows3[4].ActivityItemIDs, []string{"tc-roles"}) || rows3[4].HasTurnMetrics {
+		t.Fatalf("Phase 3: pre-steer2 card should be settled above Steer2 without stale TurnMetrics, got %+v", rows3[4])
+	}
+	if rows3[5].Role != protocol.RoleUser || !rows3[5].Steered || rows3[5].Content != "怎么还没反应" {
+		t.Fatalf("Phase 3: expected Steer2 at index 5, got %+v", rows3[5])
+	}
+	waitPlaceholder := rows3[6]
+	if waitPlaceholder.Role != protocol.RoleAssistant || waitPlaceholder.Done || !waitPlaceholder.ThoughtStreaming ||
+		!strings.HasPrefix(waitPlaceholder.MsgKey, "turn-pending-sess-beta-turn-1-steer-") {
+		t.Fatalf("Phase 3: expected live Thinking placeholder below Steer2 at index 6, got %+v", waitPlaceholder)
+	}
+	if !waitPlaceholder.HasTurnMetrics || !waitPlaceholder.TurnMetricsIsLive {
+		t.Fatalf("Phase 3: expected live TurnMetrics on trailing steer placeholder, got %+v", waitPlaceholder)
+	}
+	adoptedRowID := waitPlaceholder.ID
+
+	// Phase 4a: Post-Steer2 tool arrives first -> creates turn-pending-...-seg-2 adopting the waiting placeholder's row ID.
+	push(17, 165, protocol.EventToolCallStarted, protocol.ToolCallPayload{
+		ToolCallID: "tc-write-prompt",
+		Name:       "write_file",
+		Kind:       "edit",
+		Status:     "done",
+	})
+	rows4a := waitSeq(17, "Phase 4a post-Steer2 tool card")
+	if len(rows4a) != 7 {
+		t.Fatalf("Phase 4a: expected 7 rows, got %d: %+v", len(rows4a), rows4a)
+	}
+	if rows4a[6].MsgKey != "turn-pending-sess-beta-turn-1-seg-2" || rows4a[6].Done {
+		t.Fatalf("Phase 4a: expected live seg-2 pending card at index 6, got %+v", rows4a[6])
+	}
+	if rows4a[6].ID != adoptedRowID {
+		t.Fatalf("Phase 4a: expected seg-2 pending card to adopt waiting placeholder row ID %d, got %d", adoptedRowID, rows4a[6].ID)
+	}
+	if !stringSlicesEqual(rows4a[6].ActivityItemIDs, []string{"tc-write-prompt"}) {
+		t.Fatalf("Phase 4a: expected seg-2 activity scoped to tc-write-prompt, got %+v", rows4a[6])
+	}
+
+	// Phase 4b: msg-2 arrives -> reconcileTimelineMessages must adopt the post-steer seg-2 pending card's row ID
+	// even though msg-1 in the same turn already matched by MsgKey!
+	push(18, 170, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "msg-2",
+		Role:      protocol.RoleAssistant,
+		Content:   "现已并行派发 @task 子任务：",
+	})
+	rows4b := waitSeq(18, "Phase 4b msg-2 adopts post-steer pending card")
+	if len(rows4b) != 7 {
+		t.Fatalf("Phase 4b: expected 7 rows after msg-2 adopts seg-2 pending card, got %d: %+v", len(rows4b), rows4b)
+	}
+	if rows4b[6].MsgKey != "msg-2" {
+		t.Fatalf("Phase 4b: expected msg-2 at index 6, got %+v", rows4b[6])
+	}
+	if rows4b[6].ID != adoptedRowID {
+		t.Fatalf("Phase 4b: expected msg-2 to preserve adopted post-steer row ID %d, got %d", adoptedRowID, rows4b[6].ID)
+	}
+	if !stringSlicesEqual(rows4b[6].ToolCallIDs, []string{"tc-write-prompt"}) ||
+		!stringSlicesEqual(rows4b[6].ActivityItemIDs, []string{"tc-write-prompt"}) {
+		t.Fatalf("Phase 4b: expected msg-2 to own ONLY tc-write-prompt, got %+v", rows4b[6])
+	}
+
+	// Phase 4c: Subagent worklog (Seq=19) + msg-3 (Seq=20) + TurnCompleted + SessionIdle.
+	push(19, 171, protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+		EntryID: "peer_spawn_sess_child_1",
+		TurnID:  turnID,
+		Kind:    "subagent",
+		Title:   "task-dewarp",
+		Status:  "running",
+		Subagent: &protocol.SubagentRunMeta{
+			ChildSessionID: "sess_child_1",
+			Role:           "task",
+			Harness:        protocol.HarnessDroid,
+		},
+	})
+	push(20, 175, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "msg-3",
+		Role:      protocol.RoleAssistant,
+		Content:   "子任务已在后台运行中。",
+	})
+	push(21, 180, protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID:     turnID,
+		StopReason: "end_turn",
+		DurationMs: 179000,
+	})
+	mock.PushEvent(protocol.EventEnvelope{
+		Seq:       22,
+		SessionID: sid,
+		Type:      protocol.EventSessionUpdated,
+		Timestamp: baseTS.Add(181 * time.Second),
+		Payload: mustMarshal(protocol.Session{
+			ID:         sid,
+			ProjectID:  "proj-peer",
+			WorktreeID: "wt-beta",
+			HostID:     "host-local",
+			Title:      "Beta Handler Tests",
+			Harness:    protocol.HarnessAntigravity,
+			Status:     protocol.SessionIdle,
+			UpdatedAt:  baseTS.Add(181 * time.Second),
+		}),
+	})
+
+	rows4 := waitSeq(22, "Phase 4c completed multi-segment turn")
+	// Expected: [User(0), msg-1(1), pre-steer1(2), Steer1(3), pre-steer2(4), Steer2(5), msg-2(6), msg-3(7)]
+	if len(rows4) != 8 {
+		t.Fatalf("Phase 4: expected 8 rows after completion, got %d: %+v", len(rows4), rows4)
+	}
+	if len(rows4[1].ToolCallIDs) != 0 || len(rows4[1].WorkLogIDs) != 0 || len(rows4[1].ActivityItemIDs) != 0 || rows4[1].ActivitySubagentCount != 0 {
+		t.Fatalf("Phase 4: msg-1 must remain clean without post-steer tools/subagents, got %+v", rows4[1])
+	}
+	if !rows4[2].Done || !stringSlicesEqual(rows4[2].ActivityItemIDs, []string{"tc-ask", "tc-read-pre"}) {
+		t.Fatalf("Phase 4: pre-steer1 card activity mismatch: %+v", rows4[2])
+	}
+	if !rows4[4].Done || !stringSlicesEqual(rows4[4].ActivityItemIDs, []string{"tc-roles"}) {
+		t.Fatalf("Phase 4: pre-steer2 card activity mismatch: %+v", rows4[4])
+	}
+	if rows4[6].MsgKey != "msg-2" || rows4[6].ID != adoptedRowID || !rows4[6].Done ||
+		!stringSlicesEqual(rows4[6].ToolCallIDs, []string{"tc-write-prompt"}) ||
+		!stringSlicesEqual(rows4[6].ActivityItemIDs, []string{"tc-write-prompt"}) ||
+		rows4[6].ActivitySubagentCount != 0 {
+		t.Fatalf("Phase 4: msg-2 must keep adopted ID=%d and ONLY tc-write-prompt activity, got %+v", adoptedRowID, rows4[6])
+	}
+	if rows4[7].MsgKey != "msg-3" || rows4[7].ID == adoptedRowID || !rows4[7].Done ||
+		len(rows4[7].ToolCallIDs) != 0 ||
+		!stringSlicesEqual(rows4[7].WorkLogIDs, []string{"peer_spawn_sess_child_1"}) ||
+		!stringSlicesEqual(rows4[7].ActivityItemIDs, []string{"peer_spawn_sess_child_1"}) ||
+		rows4[7].ActivitySubagentCount != 1 {
+		t.Fatalf("Phase 4: msg-3 must be distinct from msg-2 and own ONLY peer_spawn_sess_child_1 subagent activity, got %+v", rows4[7])
+	}
+	if !rows4[7].HasTurnMetrics || rows4[7].TurnMetricsIsLive {
+		t.Fatalf("Phase 4: final completed msg-3 should hold settled TurnMetrics, got %+v", rows4[7])
+	}
+
+	// Verify rendered UI text order matches chronological segment layout.
+	texts := tt.Texts()
+	idxMsg1 := indexInTexts(texts, "抱歉，上一轮漏发了选项卡片")
+	idxSteer1 := indexInTexts(texts, "具体代码交给 @task")
+	idxSteer2 := indexInTexts(texts, "怎么还没反应")
+	idxMsg2 := indexInTexts(texts, "现已并行派发 @task 子任务")
+	idxMsg3 := indexInTexts(texts, "子任务已在后台运行中")
+	if idxMsg1 < 0 || idxSteer1 < 0 || idxSteer2 < 0 || idxMsg2 < 0 || idxMsg3 < 0 {
+		t.Fatalf("Phase 4 UI: missing rendered segment text; idx=(msg1=%d steer1=%d steer2=%d msg2=%d msg3=%d) texts=%v",
+			idxMsg1, idxSteer1, idxSteer2, idxMsg2, idxMsg3, texts)
+	}
+	if !(idxMsg1 < idxSteer1 && idxSteer1 < idxSteer2 && idxSteer2 < idxMsg2 && idxMsg2 < idxMsg3) {
+		t.Fatalf("Phase 4 UI: expected msg1(%d) < steer1(%d) < steer2(%d) < msg2(%d) < msg3(%d)",
+			idxMsg1, idxSteer1, idxSteer2, idxMsg2, idxMsg3)
+	}
+}
+
+func TestDesktopTimeline_PeerSteerBarrierFlushesPreSteerAndProjectsLivePlaceholder(t *testing.T) {
+	mock := newPeerMockDaemon("host-local")
+	baseTS := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Millisecond)
+	sid := "sess-beta"
+	turnID := "turn-peer-steer-1"
+
+	for i := range mock.sessions {
+		if mock.sessions[i].ID == sid {
+			mock.sessions[i].Harness = protocol.HarnessAntigravity
+			mock.sessions[i].Status = protocol.SessionRunning
+			mock.sessions[i].UpdatedAt = baseTS
+		}
+	}
+
+	mustMarshal := func(v any) json.RawMessage {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("json.Marshal: %v", err)
+		}
+		return b
+	}
+
+	mock.timelines[sid] = []protocol.EventEnvelope{
+		{
+			Seq:       1,
+			SessionID: sid,
+			TurnID:    turnID,
+			Type:      protocol.EventTurnStarted,
+			Timestamp: baseTS,
+			Payload: mustMarshal(protocol.TurnStartedPayload{
+				TurnID:  turnID,
+				Prompt:  "Edit router.go",
+				Harness: protocol.HarnessAntigravity,
+			}),
+		},
+		{
+			Seq:       2,
+			SessionID: sid,
+			TurnID:    turnID,
+			Type:      protocol.EventToolCallStarted,
+			Timestamp: baseTS.Add(2 * time.Second),
+			Payload: mustMarshal(protocol.ToolCallPayload{
+				ToolCallID: "tc-pre-peer",
+				Name:       "read_file",
+				Kind:       "read",
+				Status:     "done",
+			}),
+		},
+		{
+			Seq:       3,
+			SessionID: sid,
+			TurnID:    turnID,
+			Type:      protocol.EventTurnSteered,
+			Timestamp: baseTS.Add(5 * time.Second),
+			Payload: mustMarshal(protocol.TurnSteeredPayload{
+				TurnID:      turnID,
+				Instruction: "[skein peer overlap] router.go also edited by sess-alpha",
+			}),
+		},
+	}
+
+	pool := connectPeerMockPool(t, mock)
+	defer pool.Close()
+	hydratePeerWorkspace(t, pool, "host-local")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 1400)
+	app.SyncFromPool()
+	if !app.JumpToThread("host-local", sid) {
+		t.Fatalf("expected JumpToThread(%s) to succeed", sid)
+	}
+	tt.Frame()
+
+	rows := app.InspectThreadTimelineForTest("host-local", sid)
+	// Expected: [User(0), pre-peer-steer settled tool card(1), PeerSteeredTurn alert card(2), live Thinking placeholder(3)]
+	if len(rows) != 4 {
+		t.Fatalf("expected 4 rows [User, pre-steer-tool, peer-steer-card, live-placeholder], got %d: %+v", len(rows), rows)
+	}
+	if !rows[1].Done || !stringSlicesEqual(rows[1].ToolCallIDs, []string{"tc-pre-peer"}) {
+		t.Fatalf("expected settled pre-peer-steer tool card at index 1, got %+v", rows[1])
+	}
+	if !rows[2].PeerSteeredTurn {
+		t.Fatalf("expected PeerSteeredTurn card at index 2, got %+v", rows[2])
+	}
+	if rows[3].Role != protocol.RoleAssistant || rows[3].Done || !rows[3].ThoughtStreaming ||
+		!strings.HasPrefix(rows[3].MsgKey, "turn-pending-sess-beta-turn-peer-steer-1-peersteer-") {
+		t.Fatalf("expected live peer-steer waiting placeholder at index 3, got %+v", rows[3])
+	}
+}

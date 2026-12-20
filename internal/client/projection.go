@@ -2263,6 +2263,9 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 		if strings.TrimSpace(p.TurnID) == "" && strings.TrimSpace(ev.TurnID) != "" {
 			p.TurnID = strings.TrimSpace(ev.TurnID)
 		}
+		if p.Seq == 0 && ev.Seq > 0 {
+			p.Seq = ev.Seq
+		}
 		p.FilePaths = slices.Clone(p.FilePaths)
 		p.Subagent = cloneSubagentRunMeta(p.Subagent)
 		tl := ps.ensureTimeline(sid)

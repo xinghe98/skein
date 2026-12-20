@@ -355,6 +355,7 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 		item := ActivityItem{
 			ID:         id,
 			TurnID:     strings.TrimSpace(wl.TurnID),
+			Seq:        wl.Seq,
 			Category:   wlCat,
 			Kind:       normalizeActivityKind(wl.Kind, wlCat),
 			Title:      title,

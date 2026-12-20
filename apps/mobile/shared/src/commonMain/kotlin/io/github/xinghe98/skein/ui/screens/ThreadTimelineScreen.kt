@@ -551,6 +551,80 @@ private data class IndexedTimelineEntry(
     val tsMs: Long,
 )
 
+private class TurnSeqBucket<T>(
+    private val seqOf: (T) -> Long,
+) {
+    private val items = ArrayList<T>()
+    private var consumed: BooleanArray = BooleanArray(0)
+    private var start: Int = 0
+
+    fun add(item: T) {
+        items.add(item)
+    }
+
+    fun hasRemaining(): Boolean = start < items.size
+
+    fun drain(maxSeq: Long, takeAll: Boolean): List<T> {
+        if (start >= items.size) return emptyList()
+        if (consumed.size < items.size) {
+            consumed = consumed.copyOf(items.size)
+        }
+        val out = ArrayList<T>()
+        if (takeAll || maxSeq <= 0L) {
+            for (i in start until items.size) {
+                if (consumed[i]) continue
+                consumed[i] = true
+                out.add(items[i])
+            }
+            start = items.size
+            return out
+        }
+        for (i in start until items.size) {
+            if (consumed[i]) continue
+            val seq = seqOf(items[i])
+            if (seq <= 0L || seq <= maxSeq) {
+                consumed[i] = true
+                out.add(items[i])
+            }
+        }
+        while (start < items.size && consumed[start]) {
+            start++
+        }
+        return out
+    }
+
+    fun hasRemainingAfter(cutoffSeq: Long, pred: (T) -> Boolean): Boolean {
+        if (start >= items.size) return false
+        for (i in start until items.size) {
+            if (i < consumed.size && consumed[i]) continue
+            if (seqOf(items[i]) > cutoffSeq && pred(items[i])) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+private fun hasStreamingAssistantForTurn(items: List<TimelineDisplayItem>, rawTurnId: String): Boolean {
+    val tid = rawTurnId.trim()
+    for (item in items) {
+        if (item !is TimelineDisplayItem.AssistantTurnBlock || !item.isStreaming) continue
+        if (tid.isEmpty() || item.turnId.trim() == tid) return true
+    }
+    return false
+}
+
+private fun clearLiveTurnMetricsForTurn(items: MutableList<TimelineDisplayItem>, rawTurnId: String) {
+    val tid = rawTurnId.trim()
+    if (tid.isEmpty()) return
+    for (i in items.indices) {
+        val blk = items[i] as? TimelineDisplayItem.AssistantTurnBlock ?: continue
+        if (blk.turnId.trim() == tid && blk.turnMetrics?.isLive == true) {
+            items[i] = blk.copy(turnMetrics = null)
+        }
+    }
+}
+
 private fun parseTimelineTimestampMs(raw: String): Long {
     if (raw.isBlank()) return 0L
     return IsoTimeParser.parseEpochMillis(raw) ?: 0L
@@ -681,31 +755,53 @@ internal fun buildInterleavedTimelineItems(
         timeline.toolCalls
     }
 
-    val thoughtsByTurn = LinkedHashMap<String, MutableList<ThoughtBlock>>()
+    val thoughtsByTurn = LinkedHashMap<String, TurnSeqBucket<ThoughtBlock>>()
     val unkeyedThoughts = mutableListOf<ThoughtBlock>()
     orderedThoughts.forEach { tb ->
-        if (tb.turnId.isNotBlank()) {
-            thoughtsByTurn.getOrPut(tb.turnId) { mutableListOf() }.add(tb)
+        val tid = tb.turnId.trim()
+        if (tid.isNotEmpty()) {
+            thoughtsByTurn.getOrPut(tid) { TurnSeqBucket { it.seq } }.add(tb)
         } else {
             unkeyedThoughts.add(tb)
         }
     }
 
-    val toolsByTurn = LinkedHashMap<String, MutableList<ToolCallState>>()
+    val toolsByTurn = LinkedHashMap<String, TurnSeqBucket<ToolCallState>>()
+    val toolTurnById = HashMap<String, String>(orderedTools.size)
+    val toolSeqById = HashMap<String, Long>(orderedTools.size)
     val unkeyedTools = mutableListOf<ToolCallState>()
     orderedTools.forEach { tc ->
-        if (tc.turnId.isNotBlank()) {
-            toolsByTurn.getOrPut(tc.turnId) { mutableListOf() }.add(tc)
+        val tcId = tc.toolCallId.trim()
+        val tid = tc.turnId.trim()
+        if (tcId.isNotEmpty()) {
+            if (tc.seq > 0L) {
+                toolSeqById[tcId] = tc.seq
+            }
+            if (tid.isNotEmpty()) {
+                toolTurnById[tcId] = tid
+            }
+        }
+        if (tid.isNotEmpty()) {
+            toolsByTurn.getOrPut(tid) { TurnSeqBucket { it.seq } }.add(tc)
         } else {
             unkeyedTools.add(tc)
         }
     }
 
-    val workLogsByTurn = LinkedHashMap<String, MutableList<WorkLogPayload>>()
+    fun workLogEffectiveSeq(wl: WorkLogPayload): Long {
+        if (wl.seq > 0L) return wl.seq
+        val id = wl.entryId.trim()
+        return if (id.isNotEmpty()) toolSeqById[id] ?: 0L else 0L
+    }
+
+    val workLogsByTurn = LinkedHashMap<String, TurnSeqBucket<WorkLogPayload>>()
     val unkeyedWorkLogs = mutableListOf<WorkLogPayload>()
     timeline.workLog.forEach { wl ->
-        if (wl.turnId.isNotBlank()) {
-            workLogsByTurn.getOrPut(wl.turnId) { mutableListOf() }.add(wl)
+        val tid = wl.turnId.trim().ifEmpty {
+            wl.entryId.trim().takeIf { it.isNotEmpty() }?.let { toolTurnById[it] }.orEmpty()
+        }
+        if (tid.isNotEmpty()) {
+            workLogsByTurn.getOrPut(tid) { TurnSeqBucket(::workLogEffectiveSeq) }.add(wl)
         } else {
             unkeyedWorkLogs.add(wl)
         }
@@ -713,8 +809,34 @@ internal fun buildInterleavedTimelineItems(
 
     val harnessByTurn = mutableMapOf<String, String>()
     orderedMessages.forEach { msg ->
-        if (msg.turnId.isNotBlank() && msg.harness.isNotBlank()) {
-            harnessByTurn[msg.turnId] = msg.harness
+        val tid = msg.turnId.trim()
+        if (tid.isNotEmpty() && msg.harness.isNotBlank()) {
+            harnessByTurn[tid] = msg.harness
+        }
+    }
+
+    // Pre-scan per-message lookahead inside each turnId so completed assistant
+    // segments never swallow thoughts/tools/worklogs occurring after a steer
+    // barrier or belonging to a later assistant segment.
+    val nextSteerSeqAfter = LongArray(orderedMessages.size)
+    val hasLaterAssistantInTurn = BooleanArray(orderedMessages.size)
+    val seenSteerSeqByTurn = HashMap<String, Long>()
+    val seenAsstByTurn = HashSet<String>()
+    for (i in orderedMessages.lastIndex downTo 0) {
+        val m = orderedMessages[i]
+        val tid = m.turnId.trim()
+        if (tid.isEmpty()) continue
+        nextSteerSeqAfter[i] = seenSteerSeqByTurn[tid] ?: 0L
+        hasLaterAssistantInTurn[i] = tid in seenAsstByTurn
+        when (m.role) {
+            ProtocolConstants.ROLE_USER -> {
+                if (m.steered && m.seq > 0L) {
+                    seenSteerSeqByTurn[tid] = m.seq
+                }
+            }
+            ProtocolConstants.ROLE_ASSISTANT -> {
+                seenAsstByTurn.add(tid)
+            }
         }
     }
 
@@ -741,15 +863,13 @@ internal fun buildInterleavedTimelineItems(
     val syntheticPeerEntries = mutableListOf<IndexedTimelineEntry>()
     var pendingPeerWake: PendingPeerWakeState? = null
 
-    val usedThoughtTurns = mutableSetOf<String>()
-    val usedToolTurns = mutableSetOf<String>()
-    val usedWorkLogTurns = mutableSetOf<String>()
     val assistantTurnSeen = mutableSetOf<String>()
     val assistantSegmentCountByTurn: MutableMap<String, Int> = HashMap()
     val normalEntries = mutableListOf<IndexedTimelineEntry>()
     var lastAssistantIdx = -1
     var lastUserIdx = -1
     var lastUserTurnId = ""
+    var lastActiveTurnId = ""
     var lastUserHarness = ""
     var lastUserSeq = 0L
     var lastUserTsMs = 0L
@@ -758,6 +878,15 @@ internal fun buildInterleavedTimelineItems(
     fun isTurnCompleted(rawTurnId: String): Boolean {
         val tid = rawTurnId.trim()
         return tid.isNotEmpty() && timeline.turns[tid]?.completed == true
+    }
+
+    fun hasActiveRemainingAfter(rawTurnId: String, cutoffSeq: Long): Boolean {
+        val tid = rawTurnId.trim()
+        if (tid.isEmpty()) return false
+        if (thoughtsByTurn[tid]?.hasRemainingAfter(cutoffSeq) { !it.completed } == true) return true
+        if (toolsByTurn[tid]?.hasRemainingAfter(cutoffSeq) { isToolCallActive(it.status) } == true) return true
+        if (workLogsByTurn[tid]?.hasRemainingAfter(cutoffSeq) { isToolCallActive(it.status) } == true) return true
+        return false
     }
 
     fun nextAssistantTurnKey(rawTurnId: String, fallbackKey: String): String {
@@ -772,47 +901,50 @@ internal fun buildInterleavedTimelineItems(
         }
     }
 
-    fun emitSyntheticAssistantForTurn(turnId: String) {
-        val turnThoughts = if (turnId !in usedThoughtTurns) {
-            thoughtsByTurn[turnId].orEmpty().also { if (it.isNotEmpty()) usedThoughtTurns += turnId }
-        } else {
-            emptyList()
-        }
-        val turnTools = if (turnId !in usedToolTurns) {
-            toolsByTurn[turnId].orEmpty().also { if (it.isNotEmpty()) usedToolTurns += turnId }
-        } else {
-            emptyList()
-        }
-        val turnWorkLogs = if (turnId !in usedWorkLogTurns) {
-            workLogsByTurn[turnId].orEmpty().also { if (it.isNotEmpty()) usedWorkLogTurns += turnId }
-        } else {
-            emptyList()
-        }
+    fun emitSyntheticAssistantForTurn(
+        rawTurnId: String,
+        maxSeq: Long,
+        takeAll: Boolean,
+        settledByBarrier: Boolean,
+    ) {
+        val tid = rawTurnId.trim()
+        if (tid.isEmpty()) return
+        val turnThoughts = thoughtsByTurn[tid]?.drain(maxSeq, takeAll).orEmpty()
+        val turnTools = toolsByTurn[tid]?.drain(maxSeq, takeAll).orEmpty()
+        val turnWorkLogs = workLogsByTurn[tid]?.drain(maxSeq, takeAll).orEmpty()
         if (turnThoughts.isEmpty() && turnTools.isEmpty() && turnWorkLogs.isEmpty()) return
 
         val turnSubagents = turnWorkLogs.filter { it.kind.equals("subagent", ignoreCase = true) }
         val turnRegularLogs = turnWorkLogs.filterNot { it.kind.equals("subagent", ignoreCase = true) }
-        val resolvedHarness = harnessByTurn[turnId].orEmpty().ifBlank { sessionHarness }
+        val resolvedHarness = harnessByTurn[tid].orEmpty().ifBlank { sessionHarness }
         val streaming = turnThoughts.any { !it.completed } ||
             turnTools.any { isToolCallActive(it.status) } ||
             turnWorkLogs.any { isToolCallActive(it.status) } ||
-            (isSessionRunning && !isTurnCompleted(turnId))
+            (!settledByBarrier && isSessionRunning && !isTurnCompleted(tid))
+
+        var wlSeq = 0L
+        for (wl in turnWorkLogs) {
+            val s = workLogEffectiveSeq(wl)
+            if (s > 0L && (wlSeq == 0L || s < wlSeq)) {
+                wlSeq = s
+            }
+        }
         val seq = listOfNotNull(
-            turnThoughts.firstOrNull()?.seq?.takeIf { it > 0L },
-            turnTools.firstOrNull()?.seq?.takeIf { it > 0L },
+            turnThoughts.firstOrNull { it.seq > 0L }?.seq,
+            turnTools.firstOrNull { it.seq > 0L }?.seq,
+            wlSeq.takeIf { it > 0L },
         ).minOrNull() ?: 0L
         val tsMs = listOfNotNull(
-            turnThoughts.firstOrNull()?.timestamp?.let(::parseTimelineTimestampMs)?.takeIf { it > 0L },
-            turnTools.firstOrNull()?.timestamp?.let(::parseTimelineTimestampMs)?.takeIf { it > 0L },
+            turnThoughts.firstOrNull { parseTimelineTimestampMs(it.timestamp) > 0L }
+                ?.let { parseTimelineTimestampMs(it.timestamp) },
+            turnTools.firstOrNull { parseTimelineTimestampMs(it.timestamp) > 0L }
+                ?.let { parseTimelineTimestampMs(it.timestamp) },
         ).minOrNull() ?: 0L
 
-        val trimmedTurnId = turnId.trim()
-        if (trimmedTurnId.isNotEmpty()) {
-            assistantTurnSeen += trimmedTurnId
-        }
+        assistantTurnSeen += tid
         val block = TimelineDisplayItem.AssistantTurnBlock(
-            key = nextAssistantTurnKey(trimmedTurnId, "asst-pending-${timeline.sessionId}-$turnId"),
-            turnId = turnId,
+            key = nextAssistantTurnKey(tid, "asst-pending-${timeline.sessionId}-$tid"),
+            turnId = rawTurnId,
             harness = resolvedHarness,
             message = null,
             thoughts = turnThoughts,
@@ -826,9 +958,9 @@ internal fun buildInterleavedTimelineItems(
             diffFilesCount = 0,
             diffAdditions = 0,
             diffDeletions = 0,
-            peerTrigger = peerTriggerByTurn[trimmedTurnId],
+            peerTrigger = peerTriggerByTurn[tid],
         )
-        if (pendingPeerWake != null && (pendingPeerWake!!.turnId.isEmpty() || pendingPeerWake!!.turnId == trimmedTurnId)) {
+        if (pendingPeerWake != null && (pendingPeerWake!!.turnId.isEmpty() || pendingPeerWake!!.turnId == tid)) {
             pendingPeerWake = null
         }
         lastAssistantIdx = normalEntries.size
@@ -840,10 +972,30 @@ internal fun buildInterleavedTimelineItems(
         val msgTsMs = parseTimelineTimestampMs(msg.timestamp)
         when (msg.role) {
             ProtocolConstants.ROLE_USER -> {
-                // If the previous user turn had pending thoughts/tools without an assistant reply,
-                // flush its synthetic placeholder right before this new turn so turns never cross-wire.
-                if (pendingUserTurnId.isNotBlank() && pendingUserTurnId != msg.turnId) {
-                    emitSyntheticAssistantForTurn(pendingUserTurnId)
+                val tid = msg.turnId.trim()
+                if (msg.steered) {
+                    // Flush any thoughts/tools/worklogs that happened BEFORE this steer barrier
+                    // so pre-steer activity stays above the steer bubble and post-steer activity
+                    // renders live below it.
+                    if (tid.isNotEmpty() && msg.seq > 0L) {
+                        emitSyntheticAssistantForTurn(tid, maxSeq = msg.seq, takeAll = false, settledByBarrier = true)
+                    }
+                    if (tid.isNotEmpty()) {
+                        lastActiveTurnId = tid
+                    }
+                } else {
+                    // If the previous user turn had pending thoughts/tools without an assistant reply,
+                    // flush its synthetic placeholder right before this new turn so turns never cross-wire.
+                    val pendingTid = pendingUserTurnId.trim()
+                    if (pendingTid.isNotEmpty() && pendingTid != tid) {
+                        emitSyntheticAssistantForTurn(pendingUserTurnId, maxSeq = 0L, takeAll = true, settledByBarrier = true)
+                    }
+                    if (lastActiveTurnId.isNotEmpty() && lastActiveTurnId != tid && lastActiveTurnId != pendingTid) {
+                        emitSyntheticAssistantForTurn(lastActiveTurnId, maxSeq = 0L, takeAll = true, settledByBarrier = true)
+                    }
+                    if (tid.isNotEmpty()) {
+                        lastActiveTurnId = tid
+                    }
                 }
                 val parsedTrigger = parsePeerTurnPrompt(msg.content, msg.steered)
                 if (parsedTrigger != null) {
@@ -888,7 +1040,6 @@ internal fun buildInterleavedTimelineItems(
                         )
                     }
 
-                    val tid = msg.turnId.trim()
                     if (tid.isNotEmpty()) {
                         if (!effectiveTrigger.overlapNotice || tid !in peerTriggerByTurn) {
                             peerTriggerByTurn[tid] = effectiveTrigger
@@ -951,28 +1102,61 @@ internal fun buildInterleavedTimelineItems(
                 val trimmedTurnId = turnId.trim()
                 if (trimmedTurnId.isNotEmpty()) {
                     assistantTurnSeen += trimmedTurnId
+                    lastActiveTurnId = trimmedTurnId
                 }
-                val turnThoughts = if (turnId.isNotBlank() && turnId !in usedThoughtTurns) {
-                    usedThoughtTurns += turnId
-                    thoughtsByTurn[turnId].orEmpty()
+                val effEndSeq = maxOf(msg.seq, msg.lastSeq)
+                val cutoffSeq: Long
+                val takeAll: Boolean
+                if (msg.streaming) {
+                    when {
+                        nextSteerSeqAfter[idx] > 0L -> {
+                            cutoffSeq = nextSteerSeqAfter[idx]
+                            takeAll = false
+                        }
+                        hasLaterAssistantInTurn[idx] && effEndSeq > 0L -> {
+                            cutoffSeq = effEndSeq
+                            takeAll = false
+                        }
+                        else -> {
+                            cutoffSeq = 0L
+                            takeAll = true
+                        }
+                    }
+                } else {
+                    val hasProse = msg.content.isNotBlank()
+                    val shouldSplit = effEndSeq > 0L && (
+                        nextSteerSeqAfter[idx] > 0L ||
+                            hasLaterAssistantInTurn[idx] ||
+                            (hasProse && ((isSessionRunning && !isTurnCompleted(trimmedTurnId)) ||
+                                hasActiveRemainingAfter(trimmedTurnId, effEndSeq)))
+                        )
+                    if (shouldSplit) {
+                        cutoffSeq = effEndSeq
+                        takeAll = false
+                    } else {
+                        cutoffSeq = 0L
+                        takeAll = true
+                    }
+                }
+
+                val turnThoughts = if (trimmedTurnId.isNotEmpty()) {
+                    thoughtsByTurn[trimmedTurnId]?.drain(cutoffSeq, takeAll).orEmpty()
                 } else {
                     emptyList()
                 }
-                val turnTools = if (turnId.isNotBlank() && turnId !in usedToolTurns) {
-                    usedToolTurns += turnId
-                    toolsByTurn[turnId].orEmpty()
+                val turnTools = if (trimmedTurnId.isNotEmpty()) {
+                    toolsByTurn[trimmedTurnId]?.drain(cutoffSeq, takeAll).orEmpty()
                 } else {
                     emptyList()
                 }
-                val turnWorkLogs = if (turnId.isNotBlank() && turnId !in usedWorkLogTurns) {
-                    usedWorkLogTurns += turnId
-                    workLogsByTurn[turnId].orEmpty()
+                val turnWorkLogs = if (trimmedTurnId.isNotEmpty()) {
+                    workLogsByTurn[trimmedTurnId]?.drain(cutoffSeq, takeAll).orEmpty()
                 } else {
                     emptyList()
                 }
                 val turnSubagents = turnWorkLogs.filter { it.kind.equals("subagent", ignoreCase = true) }
                 val turnRegularLogs = turnWorkLogs.filterNot { it.kind.equals("subagent", ignoreCase = true) }
-                if (turnId.isNotBlank() && turnId == pendingUserTurnId) {
+                if (trimmedTurnId.isNotEmpty() && pendingUserTurnId.trim() == trimmedTurnId) {
                     pendingUserTurnId = ""
                 }
                 if (pendingPeerWake != null &&
@@ -981,7 +1165,7 @@ internal fun buildInterleavedTimelineItems(
                     pendingPeerWake = null
                 }
                 val resolvedHarness = msg.harness.ifBlank {
-                    harnessByTurn[turnId].orEmpty()
+                    harnessByTurn[trimmedTurnId].orEmpty()
                 }.ifBlank { sessionHarness }
                 val streaming = msg.streaming ||
                     turnThoughts.any { !it.completed } ||
@@ -1022,13 +1206,22 @@ internal fun buildInterleavedTimelineItems(
     }
 
     // Flush any remaining unattached thoughts/tools/worklogs by turnId into synthetic AssistantTurnBlocks
-    // (critical for Turn 2+ before assistant message.delta arrives!)
-    val unattachedTurns = LinkedHashSet<String>()
-    thoughtsByTurn.keys.filter { it !in usedThoughtTurns }.forEach { unattachedTurns += it }
-    toolsByTurn.keys.filter { it !in usedToolTurns }.forEach { unattachedTurns += it }
-    workLogsByTurn.keys.filter { it !in usedWorkLogTurns }.forEach { unattachedTurns += it }
-    unattachedTurns.forEach { turnId ->
-        emitSyntheticAssistantForTurn(turnId)
+    // (critical for Turn 2+ before assistant message.delta arrives, as well as post-steer and
+    // post-intermediate-message activity within an ongoing turn).
+    val seenUnattached = HashSet<String>()
+    fun flushRemainingTurn(tid: String) {
+        if (!seenUnattached.add(tid)) return
+        val settled = lastActiveTurnId.isNotEmpty() && tid != lastActiveTurnId
+        emitSyntheticAssistantForTurn(tid, maxSeq = 0L, takeAll = true, settledByBarrier = settled)
+    }
+    thoughtsByTurn.forEach { (tid, bucket) ->
+        if (bucket.hasRemaining()) flushRemainingTurn(tid)
+    }
+    toolsByTurn.forEach { (tid, bucket) ->
+        if (bucket.hasRemaining()) flushRemainingTurn(tid)
+    }
+    workLogsByTurn.forEach { (tid, bucket) ->
+        if (bucket.hasRemaining()) flushRemainingTurn(tid)
     }
 
     // Unkeyed thoughts / tool calls also project into their own synthetic AssistantTurnBlock
@@ -1127,10 +1320,24 @@ internal fun buildInterleavedTimelineItems(
     val assistantIndices = normalEntries.indices.filter {
         normalEntries[it].item is TimelineDisplayItem.AssistantTurnBlock
     }
-    val blocksWithRawActivity = assistantIndices.count { idx ->
+    val rawActivityBlockCountByTurn = HashMap<String, Int>()
+    val lastAssistantIndexByTurn = HashMap<String, Int>()
+    var blocksWithRawActivity = 0
+    assistantIndices.forEach { idx ->
         val blk = normalEntries[idx].item as TimelineDisplayItem.AssistantTurnBlock
-        blk.toolCalls.isNotEmpty() || blk.pinnedSubagents.isNotEmpty() || blk.regularWorkLogs.isNotEmpty()
+        val tid = blk.turnId.trim()
+        if (tid.isNotEmpty()) {
+            lastAssistantIndexByTurn[tid] = idx
+        }
+        val hasRaw = blk.toolCalls.isNotEmpty() || blk.pinnedSubagents.isNotEmpty() || blk.regularWorkLogs.isNotEmpty()
+        if (hasRaw) {
+            blocksWithRawActivity++
+            if (tid.isNotEmpty()) {
+                rawActivityBlockCountByTurn[tid] = (rawActivityBlockCountByTurn[tid] ?: 0) + 1
+            }
+        }
     }
+    val turnsWithRawActivity = rawActivityBlockCountByTurn.keys
     val canonicalSummary = timeline.activitySummary
     if (blocksWithRawActivity == 0 && canonicalSummary != null && canonicalSummary.hasActivity) {
         if (lastAssistantIdx < 0 || lastUserIdx > lastAssistantIdx) {
@@ -1176,13 +1383,21 @@ internal fun buildInterleavedTimelineItems(
                 blk.regularWorkLogs.isEmpty() -> blk.pinnedSubagents
                 else -> blk.pinnedSubagents + blk.regularWorkLogs
             }
+            val cleanTurnId = blk.turnId.trim()
+            val blkHasRaw = blk.toolCalls.isNotEmpty() || turnWorkLogs.isNotEmpty()
+            val allowTurnSummaryWithoutRaw = cleanTurnId !in turnsWithRawActivity &&
+                (cleanTurnId.isEmpty() || lastAssistantIndexByTurn[cleanTurnId] == idx)
+            val restrictToRawIds = cleanTurnId.isNotEmpty() &&
+                (rawActivityBlockCountByTurn[cleanTurnId] ?: 0) > 1
             val summary = ActivitySummaryFallback.resolveForTurnIndexed(
                 turnId = blk.turnId,
                 itemsByTurn = canonicalItemsByTurn,
                 turnToolCalls = blk.toolCalls,
                 turnWorkLogs = turnWorkLogs,
                 canonicalTimelineSummary = canonicalSummary,
-                isSoleActivityTurn = blocksWithRawActivity == 1 && (blk.toolCalls.isNotEmpty() || turnWorkLogs.isNotEmpty()),
+                isSoleActivityTurn = blocksWithRawActivity == 1 && blkHasRaw,
+                allowTurnSummaryWithoutRaw = allowTurnSummaryWithoutRaw,
+                restrictToRawIds = restrictToRawIds,
             )
             if (summary.hasActivity) {
                 normalEntries[idx] = existingEntry.copy(
@@ -1424,6 +1639,91 @@ internal fun buildInterleavedTimelineItems(
                         ),
                     )
                 }
+            }
+        } else if (lastTail is TimelineDisplayItem.UserTurnItem && lastTail.message.steered) {
+            val turnId = lastTail.message.turnId.trim()
+            if ((turnId.isEmpty() || !isTurnCompleted(turnId)) && !hasStreamingAssistantForTurn(merged, turnId)) {
+                val keySeed = turnId.ifEmpty { lastTail.key }
+                val candidateKey = "asst-pending-${timeline.sessionId}-$keySeed-steer-${lastTail.message.seq}"
+                if (merged.none { it.key == candidateKey }) {
+                    val resolvedHarness = lastTail.message.harness
+                        .ifBlank { harnessByTurn[turnId].orEmpty() }
+                        .ifBlank { sessionHarness }
+                    val turnMetrics = if (turnId.isNotEmpty()) {
+                        timeline.turns[turnId]?.let { summary ->
+                            TurnMetricsFallback.computeTurnMetrics(
+                                harness = resolvedHarness,
+                                summary = summary,
+                                message = null,
+                                thoughts = emptyList(),
+                                isStreaming = true,
+                            )
+                        }
+                    } else {
+                        null
+                    }
+                    clearLiveTurnMetricsForTurn(merged, turnId)
+                    merged.add(
+                        TimelineDisplayItem.AssistantTurnBlock(
+                            key = candidateKey,
+                            turnId = turnId,
+                            harness = resolvedHarness,
+                            message = null,
+                            thoughts = emptyList(),
+                            toolCalls = emptyList(),
+                            pinnedSubagents = emptyList(),
+                            regularWorkLogs = emptyList(),
+                            isStreaming = true,
+                            isSyntheticPlaceholder = true,
+                            thinkingStartedAtMs = parseTimelineTimestampMs(lastTail.message.timestamp),
+                            showDiffSummary = false,
+                            diffFilesCount = 0,
+                            diffAdditions = 0,
+                            diffDeletions = 0,
+                            turnMetrics = turnMetrics,
+                        ),
+                    )
+                }
+            }
+        } else if (lastTail is TimelineDisplayItem.PeerMessageItem &&
+            lastTail.steeredTurn &&
+            lastActiveTurnId.isNotEmpty() &&
+            !isTurnCompleted(lastActiveTurnId) &&
+            !hasStreamingAssistantForTurn(merged, lastActiveTurnId)
+        ) {
+            val candidateKey = "asst-pending-${timeline.sessionId}-$lastActiveTurnId-peersteer-${lastTail.key}"
+            if (merged.none { it.key == candidateKey }) {
+                val resolvedHarness = harnessByTurn[lastActiveTurnId].orEmpty().ifBlank { sessionHarness }
+                val turnMetrics = timeline.turns[lastActiveTurnId]?.let { summary ->
+                    TurnMetricsFallback.computeTurnMetrics(
+                        harness = resolvedHarness,
+                        summary = summary,
+                        message = null,
+                        thoughts = emptyList(),
+                        isStreaming = true,
+                    )
+                }
+                clearLiveTurnMetricsForTurn(merged, lastActiveTurnId)
+                merged.add(
+                    TimelineDisplayItem.AssistantTurnBlock(
+                        key = candidateKey,
+                        turnId = lastActiveTurnId,
+                        harness = resolvedHarness,
+                        message = null,
+                        thoughts = emptyList(),
+                        toolCalls = emptyList(),
+                        pinnedSubagents = emptyList(),
+                        regularWorkLogs = emptyList(),
+                        isStreaming = true,
+                        isSyntheticPlaceholder = true,
+                        thinkingStartedAtMs = parseTimelineTimestampMs(lastTail.peerMessage.createdAt),
+                        showDiffSummary = false,
+                        diffFilesCount = 0,
+                        diffAdditions = 0,
+                        diffDeletions = 0,
+                        turnMetrics = turnMetrics,
+                    ),
+                )
             }
         } else if (pendingPeerWake != null) {
             val wake = pendingPeerWake!!
@@ -2120,6 +2420,7 @@ internal fun computeTimelineContentFingerprint(timeline: SessionTimeline): Timel
         if (active) activeWorkLogCount++
         workLogsMetaHash = 31 * workLogsMetaHash + wl.entryId.hashCode()
         workLogsMetaHash = 31 * workLogsMetaHash + wl.turnId.hashCode()
+        workLogsMetaHash = 31 * workLogsMetaHash + wl.seq.hashCode()
         workLogsMetaHash = 31 * workLogsMetaHash + wl.kind.hashCode()
         workLogsMetaHash = 31 * workLogsMetaHash + wl.status.hashCode()
         workLogsMetaHash = 31 * workLogsMetaHash + wl.title.length

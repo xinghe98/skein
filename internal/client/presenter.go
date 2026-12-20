@@ -235,48 +235,121 @@ func BuildInterleavedTimeline(
 	orderedThoughts := orderThoughtsForPresenter(tl.Thoughts)
 	orderedTools := orderToolCallsForPresenter(tl.ToolCalls)
 
-	thoughtsByTurn := make(map[string][]ThoughtBlock)
+	thoughtsByTurn := make(map[string]*turnSeqBucket[ThoughtBlock])
 	var thoughtTurnOrder []string
 	var unkeyedThoughts []ThoughtBlock
 	for _, tb := range orderedThoughts {
-		if strings.TrimSpace(tb.TurnID) != "" {
-			if _, exists := thoughtsByTurn[tb.TurnID]; !exists {
-				thoughtTurnOrder = append(thoughtTurnOrder, tb.TurnID)
+		if tid := strings.TrimSpace(tb.TurnID); tid != "" {
+			b, exists := thoughtsByTurn[tid]
+			if !exists {
+				b = &turnSeqBucket[ThoughtBlock]{seqOf: func(x ThoughtBlock) uint64 { return x.Seq }}
+				thoughtsByTurn[tid] = b
+				thoughtTurnOrder = append(thoughtTurnOrder, tid)
 			}
-			thoughtsByTurn[tb.TurnID] = append(thoughtsByTurn[tb.TurnID], tb)
+			b.items = append(b.items, tb)
 		} else {
 			unkeyedThoughts = append(unkeyedThoughts, tb)
 		}
 	}
 
-	toolsByTurn := make(map[string][]ToolCallState)
+	toolsByTurn := make(map[string]*turnSeqBucket[ToolCallState])
+	toolTurnByID := make(map[string]string, len(orderedTools))
+	toolSeqByID := make(map[string]uint64, len(orderedTools))
 	var toolTurnOrder []string
 	var unkeyedTools []ToolCallState
 	for _, tc := range orderedTools {
-		if strings.TrimSpace(tc.TurnID) != "" {
-			if _, exists := toolsByTurn[tc.TurnID]; !exists {
-				toolTurnOrder = append(toolTurnOrder, tc.TurnID)
+		if tcID := strings.TrimSpace(tc.ToolCallID); tcID != "" {
+			if tc.Seq > 0 {
+				toolSeqByID[tcID] = tc.Seq
 			}
-			toolsByTurn[tc.TurnID] = append(toolsByTurn[tc.TurnID], tc)
+			if tid := strings.TrimSpace(tc.TurnID); tid != "" {
+				toolTurnByID[tcID] = tid
+			}
+		}
+		if tid := strings.TrimSpace(tc.TurnID); tid != "" {
+			b, exists := toolsByTurn[tid]
+			if !exists {
+				b = &turnSeqBucket[ToolCallState]{seqOf: func(x ToolCallState) uint64 { return x.Seq }}
+				toolsByTurn[tid] = b
+				toolTurnOrder = append(toolTurnOrder, tid)
+			}
+			b.items = append(b.items, tc)
 		} else {
 			unkeyedTools = append(unkeyedTools, tc)
 		}
 	}
 
-	harnessByTurn := make(map[string]protocol.HarnessKind)
-	for _, msg := range orderedMessages {
-		if strings.TrimSpace(msg.TurnID) != "" && msg.Harness != "" {
-			harnessByTurn[msg.TurnID] = msg.Harness
+	workLogEffectiveSeq := func(wl protocol.WorkLogPayload) uint64 {
+		if wl.Seq > 0 {
+			return wl.Seq
+		}
+		if id := strings.TrimSpace(wl.EntryID); id != "" {
+			return toolSeqByID[id]
+		}
+		return 0
+	}
+	workLogsByTurn := make(map[string]*turnSeqBucket[protocol.WorkLogPayload])
+	var workLogTurnOrder []string
+	var unkeyedWorkLogs []protocol.WorkLogPayload
+	for _, wl := range tl.WorkLog {
+		tid := strings.TrimSpace(wl.TurnID)
+		if tid == "" {
+			if id := strings.TrimSpace(wl.EntryID); id != "" {
+				tid = toolTurnByID[id]
+			}
+		}
+		if tid != "" {
+			b, exists := workLogsByTurn[tid]
+			if !exists {
+				b = &turnSeqBucket[protocol.WorkLogPayload]{seqOf: workLogEffectiveSeq}
+				workLogsByTurn[tid] = b
+				workLogTurnOrder = append(workLogTurnOrder, tid)
+			}
+			b.items = append(b.items, wl)
+		} else {
+			unkeyedWorkLogs = append(unkeyedWorkLogs, wl)
 		}
 	}
 
-	usedThoughtTurns := make(map[string]bool)
-	usedToolTurns := make(map[string]bool)
+	harnessByTurn := make(map[string]protocol.HarnessKind)
+	for _, msg := range orderedMessages {
+		if tid := strings.TrimSpace(msg.TurnID); tid != "" && msg.Harness != "" {
+			harnessByTurn[tid] = msg.Harness
+		}
+	}
+
+	// Pre-scan per-message lookahead inside each turnID so completed assistant
+	// segments never swallow thoughts/tools/worklogs occurring after a steer
+	// barrier or belonging to a later assistant segment.
+	nextSteerSeqAfter := make([]uint64, len(orderedMessages))
+	hasLaterAssistantInTurn := make([]bool, len(orderedMessages))
+	seenSteerSeqByTurn := make(map[string]uint64)
+	seenAsstByTurn := make(map[string]bool)
+	for i := len(orderedMessages) - 1; i >= 0; i-- {
+		m := orderedMessages[i]
+		tid := strings.TrimSpace(m.TurnID)
+		if tid == "" {
+			continue
+		}
+		nextSteerSeqAfter[i] = seenSteerSeqByTurn[tid]
+		hasLaterAssistantInTurn[i] = seenAsstByTurn[tid]
+		switch m.Role {
+		case protocol.RoleUser:
+			if m.Steered && m.Seq > 0 {
+				seenSteerSeqByTurn[tid] = m.Seq
+			}
+		case protocol.RoleAssistant:
+			seenAsstByTurn[tid] = true
+		}
+	}
+
+	synthCountByTurn := make(map[string]int)
 	assistantTurnSeen := make(map[string]bool)
 	normalEntries := make([]indexedTimelineEntry, 0, len(orderedMessages)+2)
 	lastAssistantIdx := -1
 	lastUserIdx := -1
 	lastUserTurnID := ""
+	lastActiveTurnID := ""
 	var lastUserHarness protocol.HarnessKind
 	var lastUserSeq uint64
 	var lastUserTS time.Time
@@ -312,52 +385,85 @@ func BuildInterleavedTimeline(
 		return ok && summary.Completed
 	}
 
-	emitSyntheticAssistantForTurn := func(turnID string) {
+	hasActiveRemainingAfter := func(turnID string, cutoffSeq uint64) bool {
+		tid := strings.TrimSpace(turnID)
+		if tid == "" {
+			return false
+		}
+		if b := thoughtsByTurn[tid]; b != nil && b.hasRemainingAfter(cutoffSeq, func(tb ThoughtBlock) bool { return !tb.Completed }) {
+			return true
+		}
+		if b := toolsByTurn[tid]; b != nil && b.hasRemainingAfter(cutoffSeq, func(tc ToolCallState) bool { return IsActivityStatusActive(tc.Status) }) {
+			return true
+		}
+		if b := workLogsByTurn[tid]; b != nil && b.hasRemainingAfter(cutoffSeq, func(wl protocol.WorkLogPayload) bool { return IsActivityStatusActive(wl.Status) }) {
+			return true
+		}
+		return false
+	}
+
+	emitSyntheticAssistantForTurn := func(turnID string, maxSeq uint64, takeAll bool, settledByBarrier bool) {
+		tid := strings.TrimSpace(turnID)
+		if tid == "" {
+			return
+		}
 		var turnThoughts []ThoughtBlock
-		if !usedThoughtTurns[turnID] {
-			if list := thoughtsByTurn[turnID]; len(list) > 0 {
-				turnThoughts = slices.Clone(list)
-				usedThoughtTurns[turnID] = true
-			}
+		if b := thoughtsByTurn[tid]; b != nil {
+			turnThoughts = slices.Clone(b.drain(maxSeq, takeAll))
 		}
 		var turnTools []ToolCallState
-		if !usedToolTurns[turnID] {
-			if list := toolsByTurn[turnID]; len(list) > 0 {
-				turnTools = cloneToolCallSlice(list)
-				usedToolTurns[turnID] = true
-			}
+		if b := toolsByTurn[tid]; b != nil {
+			turnTools = cloneToolCallSlice(b.drain(maxSeq, takeAll))
 		}
-		if len(turnThoughts) == 0 && len(turnTools) == 0 {
+		var turnWorkLogs []protocol.WorkLogPayload
+		if b := workLogsByTurn[tid]; b != nil {
+			turnWorkLogs = b.drain(maxSeq, takeAll)
+		}
+		if len(turnThoughts) == 0 && len(turnTools) == 0 && len(turnWorkLogs) == 0 {
 			return
 		}
 
 		activeTools, completedTools := splitToolCallsByActivity(turnTools)
-		resolvedHarness := resolveHarness(harnessByTurn[turnID], sessionHarness)
+		pinnedSubagents, regularWorkLogs, hasActiveWorkLog := splitWorkLogs(turnWorkLogs)
+		resolvedHarness := resolveHarness(harnessByTurn[tid], sessionHarness)
 		streaming := hasUncompletedThought(turnThoughts) ||
 			len(activeTools) > 0 ||
-			(isSessionRunning && !isTurnCompleted(turnID))
+			hasActiveWorkLog ||
+			(!settledByBarrier && isSessionRunning && !isTurnCompleted(tid))
 
-		seq := minPositiveSeq(firstThoughtSeq(turnThoughts), firstToolSeq(turnTools))
+		wlSeq := uint64(0)
+		for _, wl := range turnWorkLogs {
+			if s := workLogEffectiveSeq(wl); s > 0 && (wlSeq == 0 || s < wlSeq) {
+				wlSeq = s
+			}
+		}
+		seq := minPositiveSeq(minPositiveSeq(firstThoughtSeq(turnThoughts), firstToolSeq(turnTools)), wlSeq)
 		ts := earliestNonZeroTime(firstThoughtTime(turnThoughts), firstToolTime(turnTools))
 
-		if tid := strings.TrimSpace(turnID); tid != "" {
-			assistantTurnSeen[tid] = true
+		assistantTurnSeen[tid] = true
+		segIdx := synthCountByTurn[tid]
+		synthCountByTurn[tid] = segIdx + 1
+		key := fmt.Sprintf("asst-pending-%s-%s", tl.SessionID, tid)
+		if segIdx > 0 {
+			key = fmt.Sprintf("asst-pending-%s-%s-seg-%d", tl.SessionID, tid, segIdx)
 		}
 
 		block := TimelineRenderItem{
-			Key:                    fmt.Sprintf("asst-pending-%s-%s", tl.SessionID, turnID),
+			Key:                    key,
 			Kind:                   TimelineKindAssistantTurn,
-			TurnID:                 turnID,
+			TurnID:                 tid,
 			Harness:                resolvedHarness,
 			Thoughts:               turnThoughts,
 			ToolCalls:              turnTools,
 			ActiveToolCalls:        activeTools,
 			CompletedToolCalls:     completedTools,
+			PinnedSubagents:        pinnedSubagents,
+			RegularWorkLogs:        regularWorkLogs,
 			IsStreaming:            streaming,
 			IsSyntheticPlaceholder: true,
-			PeerTrigger:            clonePeerTurnTrigger(peerTriggerByTurn[strings.TrimSpace(turnID)]),
+			PeerTrigger:            clonePeerTurnTrigger(peerTriggerByTurn[tid]),
 		}
-		if pendingPeerWake != nil && (pendingPeerWake.turnID == "" || pendingPeerWake.turnID == strings.TrimSpace(turnID)) {
+		if pendingPeerWake != nil && (pendingPeerWake.turnID == "" || pendingPeerWake.turnID == tid) {
 			pendingPeerWake = nil
 		}
 		lastAssistantIdx = len(normalEntries)
@@ -373,8 +479,27 @@ func BuildInterleavedTimeline(
 
 		switch msg.Role {
 		case protocol.RoleUser:
-			if strings.TrimSpace(pendingUserTurnID) != "" && pendingUserTurnID != msg.TurnID {
-				emitSyntheticAssistantForTurn(pendingUserTurnID)
+			tid := strings.TrimSpace(msg.TurnID)
+			if msg.Steered {
+				// Flush any thoughts/tools/worklogs that happened BEFORE this steer barrier
+				// so pre-steer activity stays above the steer bubble and post-steer activity
+				// renders live below it.
+				if tid != "" && msg.Seq > 0 {
+					emitSyntheticAssistantForTurn(tid, msg.Seq, false, true)
+				}
+				if tid != "" {
+					lastActiveTurnID = tid
+				}
+			} else {
+				if strings.TrimSpace(pendingUserTurnID) != "" && strings.TrimSpace(pendingUserTurnID) != tid {
+					emitSyntheticAssistantForTurn(pendingUserTurnID, 0, true, true)
+				}
+				if lastActiveTurnID != "" && lastActiveTurnID != tid && lastActiveTurnID != strings.TrimSpace(pendingUserTurnID) {
+					emitSyntheticAssistantForTurn(lastActiveTurnID, 0, true, true)
+				}
+				if tid != "" {
+					lastActiveTurnID = tid
+				}
 			}
 			if trigger, isPeer := ParsePeerTurnPrompt(msg.Content, msg.Steered); isPeer {
 				peerID := strings.TrimSpace(trigger.MessageID)
@@ -431,7 +556,7 @@ func BuildInterleavedTimeline(
 					})
 				}
 
-				if tid := strings.TrimSpace(msg.TurnID); tid != "" {
+				if tid != "" {
 					if !trigger.OverlapNotice || peerTriggerByTurn[tid] == nil {
 						peerTriggerByTurn[tid] = clonePeerTurnTrigger(trigger)
 					}
@@ -443,12 +568,12 @@ func BuildInterleavedTimeline(
 					lastUserSeq = msg.Seq
 					lastUserTS = msg.Timestamp
 					lastUserIdx = len(normalEntries)
-					keySeed := strings.TrimSpace(msg.TurnID)
+					keySeed := tid
 					if keySeed == "" {
 						keySeed = stableMsgKey
 					}
 					pendingPeerWake = &pendingPeerWakeState{
-						turnID:  strings.TrimSpace(msg.TurnID),
+						turnID:  tid,
 						keySeed: keySeed,
 						harness: msg.Harness,
 						trigger: clonePeerTurnTrigger(trigger),
@@ -492,28 +617,66 @@ func BuildInterleavedTimeline(
 
 		default:
 			turnID := msg.TurnID
-			if tid := strings.TrimSpace(turnID); tid != "" {
+			tid := strings.TrimSpace(turnID)
+			if tid != "" {
 				assistantTurnSeen[tid] = true
+				lastActiveTurnID = tid
 			}
+			effEndSeq := msg.Seq
+			if msg.LastSeq > effEndSeq {
+				effEndSeq = msg.LastSeq
+			}
+			var cutoffSeq uint64
+			var takeAll bool
+			if msg.Streaming {
+				if nextSteerSeqAfter[idx] > 0 {
+					cutoffSeq = nextSteerSeqAfter[idx]
+				} else if hasLaterAssistantInTurn[idx] && effEndSeq > 0 {
+					cutoffSeq = effEndSeq
+				} else {
+					takeAll = true
+				}
+			} else {
+				hasProse := strings.TrimSpace(msg.Content) != ""
+				shouldSplit := effEndSeq > 0 && (nextSteerSeqAfter[idx] > 0 ||
+					hasLaterAssistantInTurn[idx] ||
+					(hasProse && ((isSessionRunning && !isTurnCompleted(tid)) ||
+						hasActiveRemainingAfter(tid, effEndSeq))))
+				if shouldSplit {
+					cutoffSeq = effEndSeq
+				} else {
+					takeAll = true
+				}
+			}
+
 			var turnThoughts []ThoughtBlock
-			if strings.TrimSpace(turnID) != "" && !usedThoughtTurns[turnID] {
-				usedThoughtTurns[turnID] = true
-				turnThoughts = slices.Clone(thoughtsByTurn[turnID])
+			if tid != "" {
+				if b := thoughtsByTurn[tid]; b != nil {
+					turnThoughts = slices.Clone(b.drain(cutoffSeq, takeAll))
+				}
 			}
 			var turnTools []ToolCallState
-			if strings.TrimSpace(turnID) != "" && !usedToolTurns[turnID] {
-				usedToolTurns[turnID] = true
-				turnTools = cloneToolCallSlice(toolsByTurn[turnID])
+			if tid != "" {
+				if b := toolsByTurn[tid]; b != nil {
+					turnTools = cloneToolCallSlice(b.drain(cutoffSeq, takeAll))
+				}
 			}
-			if strings.TrimSpace(turnID) != "" && turnID == pendingUserTurnID {
+			var turnWorkLogs []protocol.WorkLogPayload
+			if tid != "" {
+				if b := workLogsByTurn[tid]; b != nil {
+					turnWorkLogs = b.drain(cutoffSeq, takeAll)
+				}
+			}
+			if tid != "" && turnID == pendingUserTurnID {
 				pendingUserTurnID = ""
 			}
-			if pendingPeerWake != nil && (pendingPeerWake.turnID == "" || strings.TrimSpace(turnID) == "" || pendingPeerWake.turnID == strings.TrimSpace(turnID)) {
+			if pendingPeerWake != nil && (pendingPeerWake.turnID == "" || tid == "" || pendingPeerWake.turnID == tid) {
 				pendingPeerWake = nil
 			}
 			activeTools, completedTools := splitToolCallsByActivity(turnTools)
-			resolvedHarness := resolveHarness(msg.Harness, harnessByTurn[turnID], sessionHarness)
-			streaming := msg.Streaming || hasUncompletedThought(turnThoughts) || len(activeTools) > 0
+			pinnedSubagents, regularWorkLogs, hasActiveWorkLog := splitWorkLogs(turnWorkLogs)
+			resolvedHarness := resolveHarness(msg.Harness, harnessByTurn[tid], sessionHarness)
+			streaming := msg.Streaming || hasUncompletedThought(turnThoughts) || len(activeTools) > 0 || hasActiveWorkLog
 
 			block := TimelineRenderItem{
 				Key:                    fmt.Sprintf("a-%s-%d", stableMsgKey, msg.Seq),
@@ -525,9 +688,11 @@ func BuildInterleavedTimeline(
 				ToolCalls:              turnTools,
 				ActiveToolCalls:        activeTools,
 				CompletedToolCalls:     completedTools,
+				PinnedSubagents:        pinnedSubagents,
+				RegularWorkLogs:        regularWorkLogs,
 				IsStreaming:            streaming,
 				IsSyntheticPlaceholder: false,
-				PeerTrigger:            clonePeerTurnTrigger(peerTriggerByTurn[strings.TrimSpace(turnID)]),
+				PeerTrigger:            clonePeerTurnTrigger(peerTriggerByTurn[tid]),
 			}
 			lastAssistantIdx = len(normalEntries)
 			effSeq, effTS := effectiveMessageOrderAnchor(msg)
@@ -539,19 +704,31 @@ func BuildInterleavedTimeline(
 		}
 	}
 
-	// Flush remaining unattached keyed thoughts/tools into synthetic placeholder turns
-	// (critical for Turn 2+ before the assistant's first message.delta arrives).
+	// Flush remaining unattached keyed thoughts/tools/worklogs into synthetic placeholder turns
+	// (critical for Turn 2+ before the assistant's first message.delta arrives, as well as
+	// post-steer and post-intermediate-message activity within an ongoing turn).
 	seenUnattached := make(map[string]bool)
+	flushRemainingTurn := func(turnID string) {
+		if seenUnattached[turnID] {
+			return
+		}
+		seenUnattached[turnID] = true
+		settled := lastActiveTurnID != "" && turnID != lastActiveTurnID
+		emitSyntheticAssistantForTurn(turnID, 0, true, settled)
+	}
 	for _, turnID := range thoughtTurnOrder {
-		if !usedThoughtTurns[turnID] && !seenUnattached[turnID] {
-			seenUnattached[turnID] = true
-			emitSyntheticAssistantForTurn(turnID)
+		if b := thoughtsByTurn[turnID]; b != nil && b.hasRemaining() {
+			flushRemainingTurn(turnID)
 		}
 	}
 	for _, turnID := range toolTurnOrder {
-		if !usedToolTurns[turnID] && !seenUnattached[turnID] {
-			seenUnattached[turnID] = true
-			emitSyntheticAssistantForTurn(turnID)
+		if b := toolsByTurn[turnID]; b != nil && b.hasRemaining() {
+			flushRemainingTurn(turnID)
+		}
+	}
+	for _, turnID := range workLogTurnOrder {
+		if b := workLogsByTurn[turnID]; b != nil && b.hasRemaining() {
+			flushRemainingTurn(turnID)
 		}
 	}
 
@@ -599,15 +776,15 @@ func BuildInterleavedTimeline(
 		normalEntries = append(normalEntries, indexedTimelineEntry{item: block, seq: seq, ts: ts})
 	}
 
-	// Attach WorkLog entries (splitting subagent entries into PinnedSubagents).
+	// Attach unkeyed WorkLog entries (splitting subagent entries into PinnedSubagents).
 	// When a trailing user turn arrived after the previous assistant turn, synthesize a
 	// new streaming placeholder so WorkLogs never attach back onto an earlier turn.
-	if len(tl.WorkLog) > 0 {
-		pinnedSubagents, regularWorkLogs, hasActiveWorkLog := splitWorkLogs(tl.WorkLog)
+	if len(unkeyedWorkLogs) > 0 {
+		pinnedSubagents, regularWorkLogs, hasActiveWorkLog := splitWorkLogs(unkeyedWorkLogs)
 		if lastAssistantIdx < 0 || lastUserIdx > lastAssistantIdx {
 			turnKey := strings.TrimSpace(lastUserTurnID)
 			if turnKey == "" {
-				turnKey = fmt.Sprintf("wl-%d", len(tl.WorkLog))
+				turnKey = fmt.Sprintf("wl-%d", len(unkeyedWorkLogs))
 			}
 			synthBlock := TimelineRenderItem{
 				Key:                    fmt.Sprintf("asst-worklog-%s-%s", tl.SessionID, turnKey),
@@ -625,8 +802,8 @@ func BuildInterleavedTimeline(
 			normalEntries = append(normalEntries, indexedTimelineEntry{item: synthBlock, seq: lastUserSeq, ts: lastUserTS})
 		} else {
 			existing := &normalEntries[lastAssistantIdx].item
-			existing.PinnedSubagents = pinnedSubagents
-			existing.RegularWorkLogs = regularWorkLogs
+			existing.PinnedSubagents = append(existing.PinnedSubagents, pinnedSubagents...)
+			existing.RegularWorkLogs = append(existing.RegularWorkLogs, regularWorkLogs...)
 			if hasActiveWorkLog {
 				existing.IsStreaming = true
 			}
@@ -815,6 +992,58 @@ func BuildInterleavedTimeline(
 					})
 				}
 			}
+		} else if last.Kind == TimelineKindUser && last.Message != nil && last.Message.Steered {
+			turnID := strings.TrimSpace(last.Message.TurnID)
+			if (turnID == "" || !isTurnCompleted(turnID)) && !hasStreamingAssistantForTurn(merged, turnID) {
+				keySeed := turnID
+				if keySeed == "" {
+					keySeed = last.Key
+				}
+				candKey := fmt.Sprintf("asst-pending-%s-%s-steer-%d", tl.SessionID, keySeed, last.Message.Seq)
+				if !hasTimelineRenderKey(merged, candKey) {
+					resolvedHarness := resolveHarness(last.Message.Harness, harnessByTurn[turnID], sessionHarness)
+					var turnMetrics *TurnMetrics
+					if turnID != "" && len(tl.Turns) > 0 {
+						if s, ok := tl.Turns[turnID]; ok {
+							sCopy := s
+							turnMetrics = ComputeTurnMetrics(resolvedHarness, &sCopy, nil, nil, true)
+						}
+					}
+					clearLiveTurnMetricsForTurn(merged, turnID)
+					merged = append(merged, TimelineRenderItem{
+						Key:                    candKey,
+						Kind:                   TimelineKindAssistantTurn,
+						TurnID:                 turnID,
+						Harness:                resolvedHarness,
+						IsStreaming:            true,
+						IsSyntheticPlaceholder: true,
+						TurnMetrics:            turnMetrics,
+					})
+				}
+			}
+		} else if last.Kind == TimelineKindPeer && last.PeerSteeredTurn && lastActiveTurnID != "" &&
+			!isTurnCompleted(lastActiveTurnID) && !hasStreamingAssistantForTurn(merged, lastActiveTurnID) {
+			candKey := fmt.Sprintf("asst-pending-%s-%s-peersteer-%s", tl.SessionID, lastActiveTurnID, last.Key)
+			if !hasTimelineRenderKey(merged, candKey) {
+				resolvedHarness := resolveHarness(harnessByTurn[lastActiveTurnID], sessionHarness)
+				var turnMetrics *TurnMetrics
+				if len(tl.Turns) > 0 {
+					if s, ok := tl.Turns[lastActiveTurnID]; ok {
+						sCopy := s
+						turnMetrics = ComputeTurnMetrics(resolvedHarness, &sCopy, nil, nil, true)
+					}
+				}
+				clearLiveTurnMetricsForTurn(merged, lastActiveTurnID)
+				merged = append(merged, TimelineRenderItem{
+					Key:                    candKey,
+					Kind:                   TimelineKindAssistantTurn,
+					TurnID:                 lastActiveTurnID,
+					Harness:                resolvedHarness,
+					IsStreaming:            true,
+					IsSyntheticPlaceholder: true,
+					TurnMetrics:            turnMetrics,
+				})
+			}
 		} else if pendingPeerWake != nil && (pendingPeerWake.turnID == "" || !isTurnCompleted(pendingPeerWake.turnID)) {
 			candKey := fmt.Sprintf("asst-pending-%s-%s", tl.SessionID, pendingPeerWake.keySeed)
 			if !hasTimelineRenderKey(merged, candKey) {
@@ -841,6 +1070,100 @@ func BuildInterleavedTimeline(
 
 	ensureUniqueTimelineKeys(merged)
 	return merged
+}
+
+type turnSeqBucket[T any] struct {
+	items    []T
+	consumed []bool
+	start    int
+	seqOf    func(T) uint64
+}
+
+func (b *turnSeqBucket[T]) hasRemaining() bool {
+	if b == nil {
+		return false
+	}
+	return b.start < len(b.items)
+}
+
+func (b *turnSeqBucket[T]) drain(maxSeq uint64, takeAll bool) []T {
+	if b == nil || b.start >= len(b.items) {
+		return nil
+	}
+	if len(b.consumed) < len(b.items) {
+		grown := make([]bool, len(b.items))
+		copy(grown, b.consumed)
+		b.consumed = grown
+	}
+	var out []T
+	if takeAll || maxSeq == 0 {
+		for i := b.start; i < len(b.items); i++ {
+			if b.consumed[i] {
+				continue
+			}
+			b.consumed[i] = true
+			out = append(out, b.items[i])
+		}
+		b.start = len(b.items)
+		return out
+	}
+	for i := b.start; i < len(b.items); i++ {
+		if b.consumed[i] {
+			continue
+		}
+		seq := b.seqOf(b.items[i])
+		if seq == 0 || seq <= maxSeq {
+			b.consumed[i] = true
+			out = append(out, b.items[i])
+		}
+	}
+	for b.start < len(b.items) && b.consumed[b.start] {
+		b.start++
+	}
+	return out
+}
+
+func (b *turnSeqBucket[T]) hasRemainingAfter(cutoffSeq uint64, pred func(T) bool) bool {
+	if b == nil || b.start >= len(b.items) {
+		return false
+	}
+	for i := b.start; i < len(b.items); i++ {
+		if i < len(b.consumed) && b.consumed[i] {
+			continue
+		}
+		if b.seqOf(b.items[i]) > cutoffSeq && pred(b.items[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasStreamingAssistantForTurn(items []TimelineRenderItem, turnID string) bool {
+	tid := strings.TrimSpace(turnID)
+	for i := range items {
+		if items[i].Kind != TimelineKindAssistantTurn || !items[i].IsStreaming {
+			continue
+		}
+		if tid == "" || strings.TrimSpace(items[i].TurnID) == tid {
+			return true
+		}
+	}
+	return false
+}
+
+func clearLiveTurnMetricsForTurn(items []TimelineRenderItem, turnID string) {
+	tid := strings.TrimSpace(turnID)
+	if tid == "" {
+		return
+	}
+	for i := range items {
+		if items[i].Kind == TimelineKindAssistantTurn &&
+			strings.TrimSpace(items[i].TurnID) == tid &&
+			items[i].TurnMetrics != nil &&
+			items[i].TurnMetrics.IsLive {
+			items[i].TurnMetrics = nil
+		}
+	}
 }
 
 func hasTimelineRenderKey(items []TimelineRenderItem, key string) bool {

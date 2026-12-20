@@ -580,6 +580,9 @@ func mergeWorkLogPayload(existing, incoming protocol.WorkLogPayload) protocol.Wo
 	if strings.TrimSpace(incoming.TurnID) != "" {
 		out.TurnID = incoming.TurnID
 	}
+	if out.Seq == 0 && incoming.Seq > 0 {
+		out.Seq = incoming.Seq
+	}
 	if strings.TrimSpace(incoming.Kind) != "" {
 		out.Kind = incoming.Kind
 	}
