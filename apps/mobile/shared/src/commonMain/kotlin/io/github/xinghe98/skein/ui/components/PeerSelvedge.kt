@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -17,8 +18,10 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.ui.theme.RadiusCard
 import io.github.xinghe98.skein.ui.theme.SkeinColors
 import io.github.xinghe98.skein.ui.theme.SkeinSurfaceTokens
 
@@ -156,6 +159,11 @@ data class PeerSelvedgeSpec(
     val relayLive: Boolean,
     val hopKnots: Int,
     val strokeDp: Float,
+    val direction: PeerDirection = PeerDirection.INCOMING,
+    val isOutgoing: Boolean = false,
+    val isBroadcast: Boolean = false,
+    val headerCenterY: Dp = 24.dp,
+    val headerBottomY: Dp = 48.dp,
 )
 
 /**
@@ -173,14 +181,16 @@ internal fun DrawScope.drawPeerSelvedge(
     if (size.width < edge - 1.dp.toPx() || size.height < 8.dp.toPx()) return
 
     val cx = 11.dp.toPx()
-    val headerH = 48.dp.toPx()
     val bottom = size.height
-    val cy = 24.dp.toPx().coerceAtMost(bottom * 0.5f)
+    val headerBottom = spec.headerBottomY.toPx().coerceIn(0f, bottom)
+    val cy = spec.headerCenterY.toPx().coerceIn(0f, headerBottom)
     val kr = 3.dp.toPx()
     val rr = 3.5.dp.toPx()
     val ringStroke = 1.4.dp.toPx()
     val lo = 5.dp.toPx()
     val sw = spec.strokeDp.dp.toPx()
+    val outgoing = spec.isOutgoing || isPeerDirectionOutgoing(spec.direction)
+    val broadcast = spec.isBroadcast || isPeerDirectionBroadcast(spec.direction)
 
     // 0. Breathing halo behind the knot only while the coupled assistant turn is live.
     if (spec.relayLive && haloAlpha > 0f) {
@@ -192,7 +202,13 @@ internal fun DrawScope.drawPeerSelvedge(
     }
 
     // 1. Lane below the knot: running stitch when coupled, or solid thread + 6dp tie-off when expanded.
-    val belowTop = cy + kr + 1.dp.toPx()
+    val markHalf = when {
+        spec.mark == PeerSelvedgeMark.DEPART ||
+            spec.mark == PeerSelvedgeMark.SPAN_OUT ||
+            (spec.mark == PeerSelvedgeMark.SNAG && outgoing) -> rr
+        else -> kr
+    }
+    val belowTop = cy + markHalf + 1.dp.toPx()
     when {
         spec.coupled -> {
             if (bottom > belowTop) {
@@ -234,11 +250,8 @@ internal fun DrawScope.drawPeerSelvedge(
         }
     }
 
-    // 2. Horizontal weft tying the mark to the capsule's left edge.
-    val weftStart = when (spec.mark) {
-        PeerSelvedgeMark.DEPART, PeerSelvedgeMark.SPAN_OUT -> cx + rr + 0.5.dp.toPx()
-        else -> cx + kr + 0.5.dp.toPx()
-    }
+    // 2. Horizontal weft tying the mark to the card's left edge.
+    val weftStart = cx + markHalf + 0.5.dp.toPx()
     drawLine(
         color = spec.thread,
         start = Offset(weftStart, cy),
@@ -246,6 +259,7 @@ internal fun DrawScope.drawPeerSelvedge(
         strokeWidth = 1.dp.toPx(),
         cap = StrokeCap.Round,
     )
+    drawPeerWeftArrows(cy = cy, edge = edge, color = spec.thread, outgoing = outgoing, broadcast = broadcast)
     if (settleSweep in 0.001f..0.999f) {
         val fade = (1f - settleSweep).coerceIn(0f, 1f)
         val glideEnd = weftStart + (edge - weftStart) * settleSweep
@@ -262,6 +276,41 @@ internal fun DrawScope.drawPeerSelvedge(
             center = Offset(cx, cy),
             style = Stroke(width = 1.dp.toPx()),
         )
+    }
+
+    // 2b. Broadcast warp dashed stitch inside the header band only, split around
+    // the centre knot/ring so hollow rings remain crisp.
+    if ((broadcast || spec.mark == PeerSelvedgeMark.SPAN_IN || spec.mark == PeerSelvedgeMark.SPAN_OUT) &&
+        headerBottom > 0.5.dp.toPx()
+    ) {
+        val gap = markHalf + 1.5.dp.toPx()
+        val warpEffect = PathEffect.dashPathEffect(
+            intervals = floatArrayOf(2.5.dp.toPx(), 3.dp.toPx()),
+            phase = 0f,
+        )
+        val topEnd = cy - gap
+        if (topEnd > 0.5.dp.toPx()) {
+            drawLine(
+                color = spec.thread,
+                start = Offset(cx, 0.5.dp.toPx()),
+                end = Offset(cx, topEnd),
+                strokeWidth = sw,
+                cap = StrokeCap.Round,
+                pathEffect = warpEffect,
+            )
+        }
+        val botStart = cy + gap
+        val botEnd = headerBottom - 0.5.dp.toPx()
+        if (botEnd > botStart) {
+            drawLine(
+                color = spec.thread,
+                start = Offset(cx, botStart),
+                end = Offset(cx, botEnd),
+                strokeWidth = sw,
+                cap = StrokeCap.Round,
+                pathEffect = warpEffect,
+            )
+        }
     }
 
     // 3. Directional selvedge mark (painted last so knots and rings sit cleanly on top).
@@ -307,7 +356,7 @@ internal fun DrawScope.drawPeerSelvedge(
         }
 
         PeerSelvedgeMark.DEPART -> {
-            val departEndY = (headerH - 0.5.dp.toPx()).coerceAtMost(bottom).coerceAtLeast(cy + 1f)
+            val departEndY = (headerBottom - 0.5.dp.toPx()).coerceAtMost(bottom).coerceAtLeast(cy + 1f)
             val departPath = Path().apply {
                 moveTo(cx - rr, cy)
                 quadraticTo(cx - lo, cy, cx - lo, departEndY)
@@ -330,18 +379,6 @@ internal fun DrawScope.drawPeerSelvedge(
         }
 
         PeerSelvedgeMark.SPAN_IN, PeerSelvedgeMark.SPAN_OUT -> {
-            val warpEndY = headerH.coerceAtMost(bottom)
-            drawLine(
-                color = spec.thread,
-                start = Offset(cx, 0f),
-                end = Offset(cx, warpEndY),
-                strokeWidth = sw,
-                cap = StrokeCap.Round,
-                pathEffect = PathEffect.dashPathEffect(
-                    intervals = floatArrayOf(2.5.dp.toPx(), 3.dp.toPx()),
-                    phase = 0f,
-                ),
-            )
             if (spec.mark == PeerSelvedgeMark.SPAN_IN) {
                 drawCircle(
                     color = spec.knot,
@@ -386,15 +423,16 @@ internal fun DrawScope.drawPeerSelvedge(
 }
 
 /**
- * Draws the dashed basting-stitch pill outline (`[3.5, 3]dp`, `1.dp` width)
- * around a resting collapsed peer capsule.
+ * Draws the dashed basting-stitch rounded-rectangle outline (`RadiusCard=14`,
+ * inset `0.5dp`, `[3.5, 3]dp` dash, `1.dp` width) around an outgoing peer card.
  */
-internal fun Modifier.peerBastingBorder(color: Color): Modifier = this.drawBehind {
+internal fun Modifier.peerCardBastingBorder(color: Color): Modifier = this.drawWithContent {
+    drawContent()
     val inset = 0.5.dp.toPx()
     val w = (size.width - 2f * inset).coerceAtLeast(0f)
     val h = (size.height - 2f * inset).coerceAtLeast(0f)
-    if (w <= 0f || h <= 0f) return@drawBehind
-    val corner = h * 0.5f
+    if (w <= 0f || h <= 0f) return@drawWithContent
+    val corner = RadiusCard.toPx().coerceAtMost(minOf(w, h) * 0.5f)
     drawRoundRect(
         color = color,
         topLeft = Offset(inset, inset),
@@ -409,6 +447,43 @@ internal fun Modifier.peerBastingBorder(color: Color): Modifier = this.drawBehin
             ),
         ),
     )
+}
+
+private fun DrawScope.drawPeerWeftArrows(
+    cy: Float,
+    edge: Float,
+    color: Color,
+    outgoing: Boolean,
+    broadcast: Boolean,
+) {
+    if (edge < 8.dp.toPx()) return
+    val arrowLen = 3.dp.toPx()
+    val arrowHalf = 3.dp.toPx()
+    val stroke = 1.dp.toPx()
+    val tips = when {
+        !outgoing && broadcast -> floatArrayOf(edge - 0.5.dp.toPx(), edge - 4.dp.toPx())
+        !outgoing -> floatArrayOf(edge - 0.5.dp.toPx())
+        broadcast -> floatArrayOf(edge - 7.dp.toPx(), edge - 3.5.dp.toPx())
+        else -> floatArrayOf(edge - 3.5.dp.toPx())
+    }
+    tips.forEach { tip ->
+        val path = Path().apply {
+            if (!outgoing) {
+                moveTo(tip - arrowLen, cy - arrowHalf)
+                lineTo(tip, cy)
+                lineTo(tip - arrowLen, cy + arrowHalf)
+            } else {
+                moveTo(tip + arrowLen, cy - arrowHalf)
+                lineTo(tip, cy)
+                lineTo(tip + arrowLen, cy + arrowHalf)
+            }
+        }
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
 }
 
 /**

@@ -4013,3 +4013,122 @@ func TestOMPUnsolicitedExtensionTurns(t *testing.T) {
 		})
 	})
 }
+
+func TestOMPToolUseDotAndWhitespaceFillerSuppression(t *testing.T) {
+	sink := newRecordingSink()
+	h := newSessionHandle("omp", adapter.SessionConfig{
+		SessionID:    "sess-omp-filler",
+		WorktreePath: t.TempDir(),
+		Sink:         sink,
+	}, protocol.AccessFullAuto)
+
+	ts := &activeTurnState{
+		turnID:        "turn-1",
+		startedAt:     time.Now(),
+		msgBuffers:    make(map[string]*strings.Builder),
+		msgEmitted:    make(map[string]bool),
+		thoughtStarts: make(map[string]time.Time),
+	}
+	ts.startedOnce.Do(func() {})
+	h.mu.Lock()
+	h.activeTurn = ts
+	h.mu.Unlock()
+
+	// 1. Degenerate "." before toolUse (kimi-k3.2-flash / deepseek-flash pattern) -> completely suppressed!
+	h.onMessageUpdate(messageUpdateFrame{
+		MessageID: "m-dot",
+		AssistantMessageEvent: assistantMessageEvent{
+			Type:  "text_delta",
+			Delta: ".",
+		},
+	})
+	h.onMessageEnd(messageEndFrame{
+		MessageID: "m-dot",
+		Message: ompMessage{
+			Role:       "assistant",
+			StopReason: "toolUse",
+			Content: []ompContentItem{
+				{Type: "text", Text: "."},
+				{Type: "toolCall"},
+			},
+		},
+	})
+
+	// 2. Pure whitespace "\n" (grok-4.7 pattern) -> completely suppressed!
+	h.onMessageUpdate(messageUpdateFrame{
+		MessageID: "m-ws",
+		AssistantMessageEvent: assistantMessageEvent{
+			Type:  "text_delta",
+			Delta: "\n",
+		},
+	})
+	h.onMessageEnd(messageEndFrame{
+		MessageID: "m-ws",
+		Message: ompMessage{
+			Role:       "assistant",
+			StopReason: "stop",
+			Content:    []ompContentItem{{Type: "text", Text: "\n"}},
+		},
+	})
+
+	// 3. Real prose starting with "." (".gitignore updated") -> buffered prefix flushed losslessly!
+	h.onMessageUpdate(messageUpdateFrame{
+		MessageID: "m-real",
+		AssistantMessageEvent: assistantMessageEvent{
+			Type:  "text_delta",
+			Delta: ".",
+		},
+	})
+	h.onMessageUpdate(messageUpdateFrame{
+		MessageID: "m-real",
+		AssistantMessageEvent: assistantMessageEvent{
+			Type:  "text_delta",
+			Delta: "gitignore updated",
+		},
+	})
+	h.onMessageEnd(messageEndFrame{
+		MessageID: "m-real",
+		Message: ompMessage{
+			Role:       "assistant",
+			StopReason: "stop",
+			Content:    []ompContentItem{{Type: "text", Text: ".gitignore updated"}},
+		},
+	})
+
+	// 4. Genuine standalone "." final reply (stopReason=stop, no toolCall) -> preserved!
+	h.onMessageUpdate(messageUpdateFrame{
+		MessageID: "m-final-dot",
+		AssistantMessageEvent: assistantMessageEvent{
+			Type:  "text_delta",
+			Delta: ".",
+		},
+	})
+	h.onMessageEnd(messageEndFrame{
+		MessageID: "m-final-dot",
+		Message: ompMessage{
+			Role:       "assistant",
+			StopReason: "stop",
+			Content:    []ompContentItem{{Type: "text", Text: "."}},
+		},
+	})
+
+	evs := sink.snapshot()
+	var deltas []protocol.MessageDeltaPayload
+	var completed []protocol.MessageCompletedPayload
+	for _, ev := range evs {
+		switch ev.Type {
+		case protocol.EventMessageDelta:
+			deltas = append(deltas, ev.Payload.(protocol.MessageDeltaPayload))
+		case protocol.EventMessageCompleted:
+			completed = append(completed, ev.Payload.(protocol.MessageCompletedPayload))
+		}
+	}
+	if len(deltas) != 1 || deltas[0].MessageID != "m-real" || deltas[0].Delta != ".gitignore updated" {
+		t.Fatalf("expected single lossless delta for m-real only, got %+v", deltas)
+	}
+	if len(completed) != 2 ||
+		completed[0].MessageID != "m-real" || completed[0].Content != ".gitignore updated" ||
+		completed[1].MessageID != "m-final-dot" || completed[1].Content != "." {
+		t.Fatalf("expected completed [m-real, m-final-dot] with m-dot/m-ws suppressed, got %+v", completed)
+	}
+}

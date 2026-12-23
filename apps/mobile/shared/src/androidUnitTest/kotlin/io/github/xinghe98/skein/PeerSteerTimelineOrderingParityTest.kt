@@ -476,4 +476,87 @@ class PeerSteerTimelineOrderingParityTest {
         assertEquals(0L, decodedLegacy.lastSeq)
         assertEquals("", decodedLegacy.updatedAt)
     }
+
+    @Test
+    fun `peer ordering prioritizes createdAt then falls back to deliveredSeq and original index`() {
+        val timeline = SessionTimeline(
+            sessionId = "sess-order",
+            peerMessages = listOf(
+                PeerMessage(
+                    id = "late",
+                    deliveredSeq = 1L,
+                    body = "late",
+                    createdAt = "2026-12-20T10:00:30Z",
+                ),
+                PeerMessage(
+                    id = "early",
+                    deliveredSeq = 9L,
+                    body = "early",
+                    createdAt = "2026-12-20T10:00:10Z",
+                ),
+                PeerMessage(
+                    id = "tie-a",
+                    deliveredSeq = 5L,
+                    body = "tie-a",
+                    createdAt = "2026-12-20T10:00:20Z",
+                ),
+                PeerMessage(
+                    id = "tie-b",
+                    deliveredSeq = 4L,
+                    body = "tie-b",
+                    createdAt = "2026-12-20T10:00:20Z",
+                ),
+            ),
+        )
+        val orderedIds = buildInterleavedTimelineItems(timeline, ProtocolConstants.HARNESS_CODEX)
+            .filterIsInstance<TimelineDisplayItem.PeerMessageItem>()
+            .map { it.peerMessage.id }
+        assertEquals(listOf("early", "tie-b", "tie-a", "late"), orderedIds)
+
+        // Missing createdAt falls back to deliveredSeq, then original input index.
+        val seqOnly = SessionTimeline(
+            sessionId = "sess-order-seq",
+            peerMessages = listOf(
+                PeerMessage(id = "seq5", deliveredSeq = 5L, body = "seq5"),
+                PeerMessage(id = "seq3-first", deliveredSeq = 3L, body = "seq3-first"),
+                PeerMessage(id = "seq3-second", deliveredSeq = 3L, body = "seq3-second"),
+            ),
+        )
+        val seqIds = buildInterleavedTimelineItems(seqOnly, ProtocolConstants.HARNESS_CODEX)
+            .filterIsInstance<TimelineDisplayItem.PeerMessageItem>()
+            .map { it.peerMessage.id }
+        assertEquals(listOf("seq3-first", "seq3-second", "seq5"), seqIds)
+    }
+
+    @Test
+    fun `mergePeerMessages updates by id retains missing existing entries and sorts by createdAt`() {
+        val existing = listOf(
+            PeerMessage(
+                id = "pm-retained",
+                body = "keep me",
+                createdAt = "2026-12-20T10:00:30Z",
+            ),
+            PeerMessage(
+                id = "pm-updated",
+                body = "stale body",
+                createdAt = "2026-12-20T10:00:10Z",
+            ),
+        )
+        val incoming = listOf(
+            PeerMessage(
+                id = "pm-updated",
+                body = "fresh body",
+                createdAt = "2026-12-20T10:00:10Z",
+            ),
+            PeerMessage(
+                id = "pm-new",
+                body = "new body",
+                createdAt = "2026-12-20T10:00:20Z",
+            ),
+        )
+        val merged = LocalPresenterRules.mergePeerMessages(existing, incoming)
+        assertEquals(listOf("pm-updated", "pm-new", "pm-retained"), merged.map { it.id })
+        assertEquals("fresh body", merged.first { it.id == "pm-updated" }.body)
+        assertEquals("keep me", merged.first { it.id == "pm-retained" }.body)
+    }
 }

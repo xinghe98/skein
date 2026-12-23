@@ -5817,3 +5817,180 @@ func TestACPBuildPromptBlocksRoleAttachmentNeverReadsDisk(t *testing.T) {
 		})
 	}
 }
+
+func TestACPToolUseDotAndWhitespaceFillerSuppression(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	worktree := t.TempDir()
+	agent := newMockACPAgent()
+	var turnCounter atomic.Int32
+
+	agent.promptHandler = func(pCtx context.Context, a *mockACPAgent, params acp.PromptRequest) (acp.PromptResponse, error) {
+		n := turnCounter.Add(1)
+		conn := a.peer()
+		sid := params.SessionId
+
+		switch n {
+		case 1:
+			// Thought -> "." filler before ToolCall 1 -> whitespace before ToolCall 2 -> ".gitignore updated."
+			_ = conn.SessionUpdate(pCtx, acp.SessionNotification{
+				SessionId: sid,
+				Update:    acp.UpdateAgentThoughtText("Inspecting repository..."),
+			})
+			_ = conn.SessionUpdate(pCtx, acp.SessionNotification{
+				SessionId: sid,
+				Update:    acp.UpdateAgentMessageText("."),
+			})
+			toolRead := "read_file"
+			_ = conn.SessionUpdate(pCtx, acp.SessionNotification{
+				SessionId: sid,
+				Update: acp.SessionUpdate{
+					ToolCall: &acp.SessionUpdateToolCall{
+						SessionUpdate: "tool_call",
+						ToolCallId:    "call_1",
+						Title:         "Read go.mod",
+						Name:          &toolRead,
+						Kind:          acp.ToolKindRead,
+						Status:        acp.ToolCallStatusCompleted,
+					},
+				},
+			})
+			_ = conn.SessionUpdate(pCtx, acp.SessionNotification{
+				SessionId: sid,
+				Update:    acp.UpdateAgentMessageText("\n  \n"),
+			})
+			toolExec := "bash"
+			_ = conn.SessionUpdate(pCtx, acp.SessionNotification{
+				SessionId: sid,
+				Update: acp.SessionUpdate{
+					ToolCall: &acp.SessionUpdateToolCall{
+						SessionUpdate: "tool_call",
+						ToolCallId:    "call_2",
+						Title:         "Run tests",
+						Name:          &toolExec,
+						Kind:          acp.ToolKindExecute,
+						Status:        acp.ToolCallStatusCompleted,
+					},
+				},
+			})
+			// Leading dot followed by real prose must flush losslessly.
+			_ = conn.SessionUpdate(pCtx, acp.SessionNotification{
+				SessionId: sid,
+				Update:    acp.UpdateAgentMessageText("."),
+			})
+			_ = conn.SessionUpdate(pCtx, acp.SessionNotification{
+				SessionId: sid,
+				Update:    acp.UpdateAgentMessageText("gitignore updated."),
+			})
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+
+		case 2:
+			// Genuine standalone final "." reply with no tool calls must be preserved.
+			_ = conn.SessionUpdate(pCtx, acp.SessionNotification{
+				SessionId: sid,
+				Update:    acp.UpdateAgentMessageText("."),
+			})
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+
+		default:
+			// Pure whitespace turn must still be suppressed.
+			_ = conn.SessionUpdate(pCtx, acp.SessionNotification{
+				SessionId: sid,
+				Update:    acp.UpdateAgentMessageText("\n \t\n"),
+			})
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+		}
+	}
+
+	sink := newRecordingSink()
+	d := NewOpenCodeDriver("").(*Driver)
+	d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+		return newPipeTransport(agent), nil
+	}
+
+	handle, err := d.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-acp-filler",
+		WorktreePath: worktree,
+		Sink:         sink,
+	})
+	if err != nil {
+		t.Fatalf("StartSession failed: %v", err)
+	}
+	defer func() { _ = handle.Close() }()
+
+	// Turn 1
+	if err := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: "turn-1", Prompt: "Check repo"}); err != nil {
+		t.Fatalf("Turn 1 StartTurn failed: %v", err)
+	}
+	evs1 := sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+		for _, e := range evs {
+			if e.typ == protocol.EventTurnCompleted && e.turnID == "turn-1" {
+				return true
+			}
+		}
+		return false
+	})
+
+	var turn1Completed []string
+	var turn1Deltas strings.Builder
+	for _, ev := range evs1 {
+		switch ev.typ {
+		case protocol.EventMessageDelta:
+			p := ev.payload.(protocol.MessageDeltaPayload)
+			turn1Deltas.WriteString(p.Delta)
+		case protocol.EventMessageCompleted:
+			p := ev.payload.(protocol.MessageCompletedPayload)
+			turn1Completed = append(turn1Completed, p.Content)
+		}
+	}
+	if !slices.Equal(turn1Completed, []string{".gitignore updated."}) {
+		t.Fatalf("Turn 1 completed messages = %#v, want [\".gitignore updated.\"]", turn1Completed)
+	}
+	if turn1Deltas.String() != ".gitignore updated." {
+		t.Fatalf("Turn 1 streamed deltas = %q, want \".gitignore updated.\"", turn1Deltas.String())
+	}
+
+	// Turn 2: standalone "." without tool calls is preserved
+	sink.reset()
+	if err := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: "turn-2", Prompt: "Reply with a single dot"}); err != nil {
+		t.Fatalf("Turn 2 StartTurn failed: %v", err)
+	}
+	evs2 := sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+		for _, e := range evs {
+			if e.typ == protocol.EventTurnCompleted && e.turnID == "turn-2" {
+				return true
+			}
+		}
+		return false
+	})
+	var turn2Completed []string
+	for _, ev := range evs2 {
+		if ev.typ == protocol.EventMessageCompleted {
+			p := ev.payload.(protocol.MessageCompletedPayload)
+			turn2Completed = append(turn2Completed, p.Content)
+		}
+	}
+	if !slices.Equal(turn2Completed, []string{"."}) {
+		t.Fatalf("Turn 2 completed messages = %#v, want [\".\"]", turn2Completed)
+	}
+
+	// Turn 3: pure whitespace is suppressed
+	sink.reset()
+	if err := handle.StartTurn(ctx, adapter.TurnRequest{TurnID: "turn-3", Prompt: "Whitespace only"}); err != nil {
+		t.Fatalf("Turn 3 StartTurn failed: %v", err)
+	}
+	evs3 := sink.waitFor(t, 5*time.Second, func(evs []recordedEvent) bool {
+		for _, e := range evs {
+			if e.typ == protocol.EventTurnCompleted && e.turnID == "turn-3" {
+				return true
+			}
+		}
+		return false
+	})
+	for _, ev := range evs3 {
+		if ev.typ == protocol.EventMessageDelta || ev.typ == protocol.EventMessageCompleted {
+			t.Fatalf("Turn 3 should suppress whitespace-only messages, got %s: %+v", ev.typ, ev.payload)
+		}
+	}
+}

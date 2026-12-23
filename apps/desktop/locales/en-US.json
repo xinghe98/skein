@@ -1428,6 +1428,32 @@
     }
   },
   "peerCardBroadcast": "All peers",
+  "peerCardBroadcastChip": "Broadcast",
+  "peerCardReceived": "Received",
+  "peerCardSent": "Sent",
+  "peerCardYou": "You",
+  "peerCardEarlierReply": "Replying to an earlier message",
+  "peerCardThisThread": "This thread",
+  "peerCardRepliesCount": "{count, plural, one {# reply} other {# replies}}",
+  "@peerCardRepliesCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "peerCardA11yExpandOutgoing": "Expand peer message sent to {sender}",
+  "@peerCardA11yExpandOutgoing": {
+    "placeholders": {
+      "sender": { "type": "String" }
+    }
+  },
+  "peerCardA11yCollapseOutgoing": "Collapse peer message sent to {sender}",
+  "@peerCardA11yCollapseOutgoing": {
+    "placeholders": {
+      "sender": { "type": "String" }
+    }
+  },
+  "peerCardA11yExpandBroadcast": "Expand broadcast peer message",
+  "peerCardA11yCollapseBroadcast": "Collapse broadcast peer message",
   "peerCardWokeBadge": "woke",
   "peerCardSteeredBadge": "steered",
   "peerCardReplyContext": "Replying to {sender}: {preview}",

@@ -4534,10 +4534,64 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 	}
 
 	harnessByTurn := make(map[string]protocol.HarnessKind)
+	turnHasNonFillerAssistant := make(map[string]bool)
+	turnHasSteer := make(map[string]bool)
 	for _, msg := range orderedMessages {
-		if tid := strings.TrimSpace(msg.TurnID); tid != "" && msg.Harness != "" {
+		tid := strings.TrimSpace(msg.TurnID)
+		if tid == "" {
+			continue
+		}
+		if msg.Harness != "" {
 			harnessByTurn[tid] = msg.Harness
 		}
+		switch msg.Role {
+		case protocol.RoleUser:
+			if msg.Steered {
+				turnHasSteer[tid] = true
+			}
+		case protocol.RoleAssistant:
+			if len(msg.Attachments) > 0 || len(msg.Annotations) > 0 || !client.IsDegenerateToolFillerText(msg.Content) {
+				turnHasNonFillerAssistant[tid] = true
+			}
+		}
+	}
+
+	isTurnCompleted := func(turnID string) bool {
+		tid := strings.TrimSpace(turnID)
+		if tid == "" || len(tl.Turns) == 0 {
+			return false
+		}
+		summary, ok := tl.Turns[tid]
+		return ok && summary.Completed
+	}
+
+	// Filter out degenerate filler assistant messages (e.g. standalone "." or "\n"
+	// emitted before tool calls by kimi/deepseek/grok gateways) before lookahead
+	// scanning so their thoughts and tools fold into unified activity cards rather
+	// than fragmenting into repeated "." cards with export chips.
+	if len(orderedMessages) > 0 {
+		isSessionRunning := sess.Status == protocol.SessionRunning
+		filtered := make([]client.TimelineMessage, 0, len(orderedMessages))
+		for _, msg := range orderedMessages {
+			tid := strings.TrimSpace(msg.TurnID)
+			turnHasToolsOrWL := (tid != "" && (toolsByTurn[tid] != nil || workLogsByTurn[tid] != nil)) ||
+				(tid == "" && (len(unkeyedTools) > 0 || len(unkeyedWorkLogs) > 0))
+			turnHasThoughts := (tid != "" && thoughtsByTurn[tid] != nil) ||
+				(tid == "" && unkeyedThought.hasAny)
+			isTurnRunning := tid != "" && isSessionRunning && !isTurnCompleted(tid)
+			if client.IsTransparentFillerAssistantMessage(
+				msg,
+				turnHasToolsOrWL,
+				turnHasThoughts,
+				tid != "" && turnHasNonFillerAssistant[tid],
+				tid != "" && turnHasSteer[tid],
+				isTurnRunning,
+			) {
+				continue
+			}
+			filtered = append(filtered, msg)
+		}
+		orderedMessages = filtered
 	}
 
 	// Pre-scan per-message lookahead inside each turnID so completed assistant
@@ -4588,14 +4642,6 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 	var lastSteerTimestamp time.Time
 	var lastUserHarness protocol.HarnessKind
 	pendingUserTurnID := ""
-	isTurnCompleted := func(turnID string) bool {
-		tid := strings.TrimSpace(turnID)
-		if tid == "" || len(tl.Turns) == 0 {
-			return false
-		}
-		summary, ok := tl.Turns[tid]
-		return ok && summary.Completed
-	}
 	hasActiveRemainingAfter := func(turnID string, cutoffSeq uint64) bool {
 		tid := strings.TrimSpace(turnID)
 		if tid == "" {
@@ -5142,6 +5188,7 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 	// synthesized trigger notices, then interleave chronologically / by sequence
 	// with normal timeline messages.
 	peerReplyIndex := client.IndexPeerMessagesByID(allPeerMsgs)
+	peerRepliesByParent := client.IndexPeerRepliesByParentID(sess.ID, allPeerMsgs, snap.PeerPresences, snap.Sessions)
 	ephemeralSubagentChildIDs := client.EphemeralSubagentCardChildIDs(tl.WorkLog)
 	var peerEntries []timelineBuildEntry
 	for idx, pm := range allPeerMsgs {
@@ -5176,8 +5223,8 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 			}
 		}
 
-		var toHarness protocol.HarnessKind
-		toBranch := ""
+		toHarness := pm.ToHarness
+		toBranch := strings.TrimSpace(pm.ToBranch)
 		toTitle := strings.TrimSpace(pm.ToTitle)
 		if toSID := strings.TrimSpace(pm.ToSessionID); toSID != "" {
 			if pres, ok := snap.PeerPresences[toSID]; ok {
@@ -5237,16 +5284,18 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 			Kind:                 kind,
 			ReplyToID:            strings.TrimSpace(pm.ReplyToID),
 			Body:                 pm.Body,
-			Summary:              client.SummarizePeerBody(pm.Body, 96),
+			Summary:              client.SummarizePeerPreview(pm.Body, 180),
 			Artifacts:            append([]string(nil), pm.Artifacts...),
 			HopDepth:             pm.HopDepth,
 			WokeTurn:             isWoke,
 			SteeredTurn:          isSteered,
+			Replies:              peerRepliesByParent[strings.TrimSpace(pm.ID)],
 			DeliveredSeq:         pm.DeliveredSeq,
 			CreatedAt:            pm.CreatedAt,
 		}
 		if hasReply {
 			card.ReplyToSender = replyCtx.SenderTag
+			card.ReplyToSenderSessionID = replyCtx.SenderSessionID
 			card.ReplyToPreview = replyCtx.Preview
 		}
 		var trigSeq uint64
@@ -5352,7 +5401,7 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 				MsgKey:           key,
 				TurnID:           lastUserTurnID,
 				Role:             protocol.RoleAssistant,
-				Harness:          resolveTimelineHarness(lastUserHarness, sess.Harness),
+				Harness:          resolveTimelineHarness(lastUserHarness, resolveTimelineHarness(harnessByTurn[trimmedLastUserTurn], sess.Harness)),
 				ThoughtOpen:      app.thoughtExpanded[key],
 				ThoughtStreaming: true,
 				ThoughtStartedAt: startedAt,
@@ -5438,6 +5487,7 @@ type TimelineMessageDebugForTest struct {
 	MsgKey                string
 	TurnID                string
 	Role                  protocol.MessageRole
+	Harness               protocol.HarnessKind
 	Steered               bool
 	Done                  bool
 	ThoughtText           string
@@ -5470,6 +5520,7 @@ func (app *App) InspectThreadTimelineForTest(hostID, sessionID string) []Timelin
 			MsgKey:                m.MsgKey,
 			TurnID:                m.TurnID,
 			Role:                  m.Role,
+			Harness:               m.Harness,
 			Steered:               m.Steered,
 			Done:                  m.Done,
 			ThoughtText:           m.ThoughtText,

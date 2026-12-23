@@ -107,16 +107,16 @@ const (
 	MethodPushStatus     = "push.status"
 
 	// Server-to-client push notifications
-	NotifyEvent            = "events.push"
-	NotifyPTYExit          = "pty.exit"
-	NotifyHeartbeat        = "daemon.heartbeat"
+	NotifyEvent                 = "events.push"
+	NotifyPTYExit               = "pty.exit"
+	NotifyHeartbeat             = "daemon.heartbeat"
 	NotifyHarnessesUpdated      = "harnesses.updated"
 	NotifyHarnessUpgradeUpdated = "harnesses.upgrade_updated"
-	NotifyRolesUpdated       = "roles.updated"
-	NotifyProjectUpdated     = "project.updated"
-	NotifyProjectsReordered  = "projects.reordered"
-	NotifyAppUpdateAvailable = "app.update_available"
-	NotifyUsageQuotasUpdated = "usage.quotas_updated"
+	NotifyRolesUpdated          = "roles.updated"
+	NotifyProjectUpdated        = "project.updated"
+	NotifyProjectsReordered     = "projects.reordered"
+	NotifyAppUpdateAvailable    = "app.update_available"
+	NotifyUsageQuotasUpdated    = "usage.quotas_updated"
 )
 
 // SubscribeEventsParams subscribes the connection to canonical events with seq > AfterSeq.
@@ -497,12 +497,13 @@ type PeerSendResult struct {
 
 // PeerMessagesParams queries persisted peer mailbox messages and optionally marks them read.
 type PeerMessagesParams struct {
-	ProjectID  string   `json:"project_id,omitempty"`
-	SessionID  string   `json:"session_id,omitempty"`
-	UnreadOnly bool     `json:"unread_only,omitempty"`
-	MarkRead   bool     `json:"mark_read,omitempty"`
-	MessageIDs []string `json:"message_ids,omitempty"`
-	Limit      int      `json:"limit,omitempty"`
+	ProjectID   string   `json:"project_id,omitempty"`
+	SessionID   string   `json:"session_id,omitempty"`
+	UnreadOnly  bool     `json:"unread_only,omitempty"`
+	MarkRead    bool     `json:"mark_read,omitempty"`
+	MessageIDs  []string `json:"message_ids,omitempty"`
+	Limit       int      `json:"limit,omitempty"`
+	IncludeSent bool     `json:"include_sent,omitempty"`
 }
 
 // PeerMessagesResult returns matched peer mailbox messages and remaining unread count.

@@ -76,3 +76,43 @@ func TestSnapshotNormalizesNilMapSlicesToEmptyJSONArrays(t *testing.T) {
 		t.Fatalf("expected nil *SessionTimeline entry omitted from timelines map:\n%s", rawJSON)
 	}
 }
+
+func TestPeerMessageCloneAndMergePreserveToHarnessAndToBranch(t *testing.T) {
+	readAt := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	original := protocol.PeerMessage{
+		ID:          "pm-to-fields",
+		ProjectID:   "proj",
+		ToSessionID: "sess-b",
+		ToTitle:     "Beta",
+		ToHarness:   protocol.HarnessOMP,
+		ToBranch:    "feat/beta",
+		Kind:        protocol.PeerMsgQuestion,
+		Body:        "hello",
+		Artifacts:   []string{"a.go"},
+		ReadAt:      &readAt,
+	}
+	cloned := clonePeerMessage(original)
+	if cloned.ToHarness != protocol.HarnessOMP || cloned.ToBranch != "feat/beta" {
+		t.Fatalf("clonePeerMessage dropped To fields: %+v", cloned)
+	}
+	cloned.Artifacts[0] = "mutated"
+	if original.Artifacts[0] != "a.go" {
+		t.Fatal("clonePeerMessage aliased Artifacts")
+	}
+
+	existing := original
+	incoming := protocol.PeerMessage{
+		ID:      original.ID,
+		Kind:    protocol.PeerMsgAnswer,
+		Body:    "updated",
+		ToTitle: "Beta Updated",
+	}
+	merged := mergePeerMessageUpdate(existing, incoming)
+	if merged.ToHarness != protocol.HarnessOMP || merged.ToBranch != "feat/beta" ||
+		merged.ToTitle != "Beta Updated" || merged.Body != "updated" {
+		t.Fatalf("mergePeerMessageUpdate lost To fields: %+v", merged)
+	}
+	if merged.ReadAt == nil || !merged.ReadAt.Equal(readAt) {
+		t.Fatalf("mergePeerMessageUpdate dropped ReadAt: %+v", merged)
+	}
+}

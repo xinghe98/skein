@@ -16,6 +16,7 @@ const (
 	peerOverlapPrefix     = "[skein peer overlap]"
 
 	defaultPeerSummaryMaxChars = 96
+	defaultPeerPreviewMaxChars = 180
 	defaultPeerReplyPreviewMax = 72
 )
 
@@ -64,6 +65,17 @@ type PeerReplyContext struct {
 	SenderSessionID string `json:"sender_session_id,omitempty"`
 	SenderTag       string `json:"sender_tag,omitempty"`
 	Preview         string `json:"preview,omitempty"`
+}
+
+// PeerRepliesSummary aggregates replies to one parent peer message so the parent
+// card can show a receipt strip and jump to the latest reply.
+type PeerRepliesSummary struct {
+	Count           int           `json:"count"`
+	LatestMessageID string        `json:"latest_message_id,omitempty"`
+	LatestSenderID  string        `json:"latest_sender_id,omitempty"`
+	LatestSenderTag string        `json:"latest_sender_tag,omitempty"`
+	LatestDirection PeerDirection `json:"latest_direction,omitempty"`
+	LatestPreview   string        `json:"latest_preview,omitempty"`
 }
 
 var xmlEntityReplacer = strings.NewReplacer(
@@ -160,6 +172,17 @@ func ParsePeerTurnPrompt(content string, steered bool) (*PeerTurnTrigger, bool) 
 	}, true
 }
 
+// IsPeerDirectionOutgoing reports whether dir represents a message authored by
+// the currently viewed session (direct outgoing or broadcast outgoing).
+func IsPeerDirectionOutgoing(dir PeerDirection) bool {
+	return dir == PeerDirectionOutgoing || dir == PeerDirectionBroadcastOut
+}
+
+// IsPeerDirectionBroadcast reports whether dir represents a project-wide broadcast.
+func IsPeerDirectionBroadcast(dir PeerDirection) bool {
+	return dir == PeerDirectionBroadcastIn || dir == PeerDirectionBroadcastOut
+}
+
 // ResolvePeerDirection classifies a PeerMessage as incoming, outgoing,
 // broadcast_in, or broadcast_out relative to currentSessionID.
 func ResolvePeerDirection(currentSessionID string, msg protocol.PeerMessage) PeerDirection {
@@ -193,8 +216,8 @@ func ResolvePeerCounterpart(
 		sid, title, harness, branch := enrichPeerParticipant(
 			msg.ToSessionID,
 			msg.ToTitle,
-			"",
-			"",
+			msg.ToHarness,
+			msg.ToBranch,
 			presences,
 			sessions,
 		)
@@ -253,14 +276,130 @@ func SummarizePeerBody(body string, maxChars int) string {
 		return ""
 	}
 
+	return truncatePeerSummary(compact, maxChars)
+}
+
+func truncatePeerSummary(compact string, maxChars int) string {
 	runes := []rune(compact)
 	if len(runes) <= maxChars {
 		return compact
 	}
-	if maxChars == 1 {
+	if maxChars <= 1 {
 		return "…"
 	}
 	return strings.TrimSpace(string(runes[:maxChars-1])) + "…"
+}
+
+// SummarizePeerPreview produces a compact multi-line preview for collapsed peer
+// cards: blank lines are skipped, leading Markdown heading/quote markers are
+// gently stripped, non-empty lines are joined with spaces, and the result is
+// rune-safely truncated at maxChars (default 180 when maxChars <= 0).
+func SummarizePeerPreview(body string, maxChars int) string {
+	if maxChars <= 0 {
+		maxChars = defaultPeerPreviewMaxChars
+	}
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		return ""
+	}
+	normalized := strings.ReplaceAll(trimmed, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	parts := make([]string, 0, 4)
+	for _, rawLine := range strings.Split(normalized, "\n") {
+		line := stripPeerPreviewLinePrefix(rawLine)
+		if line != "" {
+			parts = append(parts, line)
+		}
+	}
+	compact := collapseInlineSpaces(strings.Join(parts, " "))
+	if compact == "" {
+		return ""
+	}
+	return truncatePeerSummary(compact, maxChars)
+}
+
+func stripPeerPreviewLinePrefix(line string) string {
+	line = strings.TrimSpace(line)
+	for line != "" {
+		switch {
+		case strings.HasPrefix(line, "> "):
+			line = strings.TrimSpace(line[2:])
+		case line == ">":
+			return ""
+		case strings.HasPrefix(line, "#"):
+			i := 0
+			for i < len(line) && line[i] == '#' && i < 6 {
+				i++
+			}
+			if i > 0 && i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+				line = strings.TrimSpace(line[i+1:])
+				continue
+			}
+			return collapseInlineSpaces(line)
+		default:
+			return collapseInlineSpaces(line)
+		}
+	}
+	return ""
+}
+
+// IndexPeerRepliesByParentID aggregates replies by parent message ID. Each
+// summary counts all replies and retains the latest reply's identity, direction,
+// and multi-line preview.
+func IndexPeerRepliesByParentID(
+	currentSessionID string,
+	allPeerMsgs []protocol.PeerMessage,
+	presences map[string]protocol.PeerPresence,
+	sessions map[string]protocol.Session,
+) map[string]PeerRepliesSummary {
+	if len(allPeerMsgs) == 0 {
+		return nil
+	}
+	summaries := make(map[string]PeerRepliesSummary)
+	latest := make(map[string]protocol.PeerMessage)
+	latestIdx := make(map[string]int)
+	for idx, msg := range allPeerMsgs {
+		parentID := strings.TrimSpace(msg.ReplyToID)
+		if parentID == "" {
+			continue
+		}
+		summary := summaries[parentID]
+		summary.Count++
+		summaries[parentID] = summary
+		current, hasCurrent := latest[parentID]
+		if !hasCurrent || peerReplyIsNewer(msg, idx, current, latestIdx[parentID]) {
+			latest[parentID] = msg
+			latestIdx[parentID] = idx
+		}
+	}
+	for parentID, reply := range latest {
+		summary := summaries[parentID]
+		sid, title, harness, branch := enrichPeerParticipant(
+			reply.FromSessionID,
+			reply.FromTitle,
+			reply.FromHarness,
+			reply.FromBranch,
+			presences,
+			sessions,
+		)
+		summary.LatestMessageID = strings.TrimSpace(reply.ID)
+		summary.LatestSenderID = strings.TrimSpace(reply.FromSessionID)
+		summary.LatestSenderTag = formatCompactPeerSenderTag(harness, branch, title, sid)
+		summary.LatestDirection = ResolvePeerDirection(currentSessionID, reply)
+		summary.LatestPreview = SummarizePeerPreview(reply.Body, defaultPeerPreviewMaxChars)
+		summaries[parentID] = summary
+	}
+	return summaries
+}
+
+func peerReplyIsNewer(candidate protocol.PeerMessage, candidateIdx int, current protocol.PeerMessage, currentIdx int) bool {
+	if !candidate.CreatedAt.IsZero() && !current.CreatedAt.IsZero() && !candidate.CreatedAt.Equal(current.CreatedAt) {
+		return candidate.CreatedAt.After(current.CreatedAt)
+	}
+	if candidate.DeliveredSeq > 0 && current.DeliveredSeq > 0 && candidate.DeliveredSeq != current.DeliveredSeq {
+		return candidate.DeliveredSeq > current.DeliveredSeq
+	}
+	return candidateIdx > currentIdx
 }
 
 // IndexPeerMessagesByID builds a lookup map from trimmed message ID to the first

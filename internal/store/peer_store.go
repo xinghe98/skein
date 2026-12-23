@@ -16,12 +16,13 @@ const defaultPeerMessageLimit = 200
 
 // PeerMessageFilter selects persisted peer messages from the SQLite mailbox.
 type PeerMessageFilter struct {
-	ProjectID  string
-	SessionID  string // matches direct messages (to_session_id = SessionID) and, unless DirectOnly, project broadcasts from other peers
-	DirectOnly bool
-	UnreadOnly bool
-	ReplyToID  string
-	Limit      int
+	ProjectID   string
+	SessionID   string // matches direct messages (to_session_id = SessionID) and, unless DirectOnly, project broadcasts from other peers; IncludeSent also matches messages sent by SessionID
+	DirectOnly  bool
+	UnreadOnly  bool
+	IncludeSent bool
+	ReplyToID   string
+	Limit       int
 }
 
 // InsertPeerMessage persists a new peer-to-peer or project-broadcast message via writeDB.
@@ -131,7 +132,7 @@ func (s *Store) GetPeerMessage(ctx context.Context, messageID string) (protocol.
 	row := s.readDB.QueryRowContext(ctx, `
 		SELECT m.id, m.project_id, m.from_session_id,
 		       COALESCE(sf.title, ''), COALESCE(sf.harness, ''),
-		       m.to_session_id, COALESCE(st.title, ''),
+		       m.to_session_id, COALESCE(st.title, ''), COALESCE(st.harness, ''),
 		       m.kind, m.reply_to_id, m.body, m.artifacts_json,
 		       m.hop_depth, m.delivered_seq, m.read_at_ms, m.created_at_ms
 		FROM peer_messages m
@@ -164,7 +165,7 @@ func (s *Store) ListPeerMessages(ctx context.Context, filter PeerMessageFilter) 
 	query.WriteString(`
 		SELECT m.id, m.project_id, m.from_session_id,
 		       COALESCE(sf.title, ''), COALESCE(sf.harness, ''),
-		       m.to_session_id, COALESCE(st.title, ''),
+		       m.to_session_id, COALESCE(st.title, ''), COALESCE(st.harness, ''),
 		       m.kind, m.reply_to_id, m.body, m.artifacts_json,
 		       m.hop_depth, m.delivered_seq, m.read_at_ms, m.created_at_ms
 		FROM peer_messages m
@@ -181,6 +182,9 @@ func (s *Store) ListPeerMessages(ctx context.Context, filter PeerMessageFilter) 
 		if filter.DirectOnly {
 			query.WriteString(" AND m.to_session_id = ?")
 			args = append(args, sessionID)
+		} else if filter.IncludeSent {
+			query.WriteString(" AND (m.to_session_id = ? OR (m.to_session_id = '' AND m.from_session_id != ?) OR m.from_session_id = ?)")
+			args = append(args, sessionID, sessionID, sessionID)
 		} else {
 			query.WriteString(" AND (m.to_session_id = ? OR (m.to_session_id = '' AND m.from_session_id != ?))")
 			args = append(args, sessionID, sessionID)
@@ -522,6 +526,7 @@ func scanPeerMessage(scanner peerMessageScanner) (protocol.PeerMessage, error) {
 	var (
 		msg           protocol.PeerMessage
 		fromHarness   string
+		toHarness     string
 		kind          string
 		artifactsJSON string
 		readAtMs      int64
@@ -535,6 +540,7 @@ func scanPeerMessage(scanner peerMessageScanner) (protocol.PeerMessage, error) {
 		&fromHarness,
 		&msg.ToSessionID,
 		&msg.ToTitle,
+		&toHarness,
 		&kind,
 		&msg.ReplyToID,
 		&msg.Body,
@@ -547,6 +553,7 @@ func scanPeerMessage(scanner peerMessageScanner) (protocol.PeerMessage, error) {
 		return protocol.PeerMessage{}, err
 	}
 	msg.FromHarness = protocol.HarnessKind(fromHarness)
+	msg.ToHarness = protocol.HarnessKind(toHarness)
 	msg.Kind = protocol.PeerMessageKind(kind)
 	if strings.TrimSpace(artifactsJSON) != "" {
 		var artifacts []string

@@ -17,7 +17,7 @@ import (
 const (
 	peerGutterW              = assistantMetaSlot + SpaceTight // 20 DIPs: 14px Shuttle Column + 6px inset
 	peerShuttleCX            = assistantMetaSlot / 2          // 7 DIPs: aligns with assistant mark centre
-	peerHeaderH              = float32(26)                    // 5 + 16 + 5 collapsed capsule height
+	peerHeaderH              = float32(32)                    // unified card header band height
 	peerKnotD                = float32(5)
 	peerRingD                = float32(6)
 	peerRingStroke           = float32(1.2)
@@ -49,18 +49,60 @@ func PeerRelayStitchColor(spec ThemeSpec, kindFg style.Color) style.Color {
 }
 
 type peerSelvedgeState struct {
-	mark      client.PeerSelvedgeMark // arrive | depart | span_in | span_out | snag
-	knot      style.Color             // knotCol
-	ring      style.Color             // ringCol
-	thread    style.Color             // threadRest
-	live      style.Color             // threadLive
-	snag      style.Color             // snagCol
-	expanded  bool                    // body shown (expanded or Visual)
-	coupled   bool                    // ResolvePeerCoupling.Coupled
-	relayLive bool                    // ResolvePeerCoupling.Live
-	hopKnots  int                     // client.PeerHopKnots(HopDepth): 0..2
-	strokeW   float32                 // GlyphStrokeWeight(dark)*0.9
-	startedAt time.Time               // coupled assistant turn start (for slow-FPS throttle)
+	mark          client.PeerSelvedgeMark // arrive | depart | span_in | span_out | snag
+	direction     client.PeerDirection    // incoming | outgoing | broadcast_in | broadcast_out
+	isOutgoing    bool
+	isBroadcast   bool
+	headerCenterY float32     // real card header vertical centre (relative to gutter top)
+	headerBottomY float32     // real card header bottom edge (relative to gutter top)
+	knot          style.Color // solid incoming knot / outgoing halo colour
+	ring          style.Color // outgoing hollow ring colour
+	thread        style.Color // static directional gutter ink
+	live          style.Color // dynamic coupled running-stitch colour
+	snag          style.Color // snagCol
+	expanded      bool        // body shown (expanded or Visual)
+	coupled       bool        // ResolvePeerCoupling.Coupled
+	relayLive     bool        // ResolvePeerCoupling.Live
+	hopKnots      int         // client.PeerHopKnots(HopDepth): 0..2
+	strokeW       float32     // GlyphStrokeWeight(dark)*0.9
+	startedAt     time.Time   // coupled assistant turn start (for slow-FPS throttle)
+}
+
+func peerTimelineBackground(spec ThemeSpec) style.Color {
+	if spec.UI != nil && spec.UI.Background.IsSet() && spec.UI.Background.A > 0 {
+		return spec.UI.Background
+	}
+	return style.Palette.Background
+}
+
+func peerTimelineTextMuted(spec ThemeSpec) style.Color {
+	if spec.UI != nil && spec.UI.TextMuted.IsSet() && spec.UI.TextMuted.A > 0 {
+		return spec.UI.TextMuted
+	}
+	return style.Palette.TextMuted
+}
+
+func peerTimelineText(spec ThemeSpec) style.Color {
+	if spec.UI != nil && spec.UI.Text.IsSet() && spec.UI.Text.A > 0 {
+		return spec.UI.Text
+	}
+	return style.Palette.Text
+}
+
+func peerTimelineAccent(spec ThemeSpec) style.Color {
+	if spec.UI != nil && spec.UI.Accent.IsSet() && spec.UI.Accent.A > 0 {
+		return spec.UI.Accent
+	}
+	return style.Palette.Accent
+}
+
+func (app *App) peerDirectionColors(spec ThemeSpec) (incomingInk, outgoingInk, incomingBorder, outgoingBorder style.Color) {
+	bg := peerTimelineBackground(spec)
+	incomingInk = EnsureContrast(spec.Tokens.StatusWorking, bg, 3.0)
+	outgoingInk = EnsureContrast(peerTimelineTextMuted(spec), bg, 3.0)
+	incomingBorder = incomingInk
+	outgoingBorder = EnsureContrast(peerTimelineTextMuted(spec), spec.Tokens.CardBg, 3.0)
+	return incomingInk, outgoingInk, incomingBorder, outgoingBorder
 }
 
 // peerCouplingFor resolves Layer 1 coupling between the peer card at th.Messages[idx]
@@ -123,15 +165,9 @@ func (app *App) peerSelvedgeStateFor(
 		hopDepth = pc.HopDepth
 	}
 	_, kindFg, _, _ := app.peerKindBadge(spec, kind)
-	muted := kindFg
-	if spec.UI != nil && spec.UI.TextMuted.IsSet() {
-		muted = spec.UI.TextMuted
-	}
-	threadAlpha := float32(0.55)
-	if peerCardIsOutgoing(dir) {
-		threadAlpha = 0.40
-	}
-	threadRest := kindFg.MixOklab(muted, 0.35).Alpha(threadAlpha)
+	gutterIn, gutterOut, _, _ := app.peerDirectionColors(spec)
+	isOutgoing := peerCardIsOutgoing(dir)
+	isBroadcast := client.IsPeerDirectionBroadcast(dir)
 
 	resolvedIdx := resolveMessageIndex(th, msg, idx)
 	coupling := peerCouplingFor(th, resolvedIdx)
@@ -144,19 +180,32 @@ func (app *App) peerSelvedgeStateFor(
 		startedAt = pc.CreatedAt
 	}
 
+	knot := gutterIn
+	ring := gutterIn
+	thread := gutterIn
+	if isOutgoing {
+		knot = gutterOut
+		ring = gutterOut
+		thread = gutterOut
+	}
 	return peerSelvedgeState{
-		mark:      client.ResolvePeerSelvedgeMark(dir, kind, steered),
-		knot:      kindFg,
-		ring:      kindFg.Alpha(0.85),
-		thread:    threadRest,
-		live:      PeerRelayStitchColor(spec, kindFg),
-		snag:      spec.Tokens.StatusApproval.Alpha(0.90),
-		expanded:  opened,
-		coupled:   coupling.Coupled,
-		relayLive: coupling.Live,
-		hopKnots:  client.PeerHopKnots(hopDepth),
-		strokeW:   GlyphStrokeWeight(spec.Dark) * 0.9,
-		startedAt: startedAt,
+		mark:          client.ResolvePeerSelvedgeMark(dir, kind, steered),
+		direction:     dir,
+		isOutgoing:    isOutgoing,
+		isBroadcast:   isBroadcast,
+		headerCenterY: peerHeaderH / 2,
+		headerBottomY: peerHeaderH,
+		knot:          knot,
+		ring:          ring,
+		thread:        thread,
+		live:          PeerRelayStitchColor(spec, kindFg),
+		snag:          spec.Tokens.StatusApproval.Alpha(0.90),
+		expanded:      opened,
+		coupled:       coupling.Coupled,
+		relayLive:     coupling.Live,
+		hopKnots:      client.PeerHopKnots(hopDepth),
+		strokeW:       GlyphStrokeWeight(spec.Dark) * 0.9,
+		startedAt:     startedAt,
 	}
 }
 
@@ -236,19 +285,48 @@ func drawPeerSelvedge(p *ui.Painter, r ui.Rect, st peerSelvedgeState, animate, r
 	}
 
 	cx := r.X + peerShuttleCX
-	cy := r.Y + peerHeaderH/2 // (7, 13) — header centre even when expanded
-	if r.H < peerHeaderH {
-		cy = r.Y + r.H/2
+	bottom := r.Y + r.H
+	headerBottom := r.Y + st.headerBottomY
+	if st.headerBottomY <= 0 {
+		headerBottom = r.Y + peerHeaderH
+	}
+	if headerBottom > bottom {
+		headerBottom = bottom
+	}
+	cy := r.Y + st.headerCenterY
+	if st.headerCenterY <= 0 {
+		cy = r.Y + peerHeaderH/2
+	}
+	if cy > headerBottom {
+		cy = headerBottom
+	}
+	if cy < r.Y {
+		cy = r.Y
 	}
 	kr := peerKnotD / 2
 	rr := peerRingD / 2
 	edge := r.X + r.W
-	bottom := r.Y + r.H
 	lo := peerLaneOffset
 	sw := st.strokeW
 	if sw <= 0 {
 		sw = GlyphStrokeDark * 0.9
 	}
+
+	direction := st.direction
+	if direction == "" {
+		switch st.mark {
+		case client.PeerMarkDepart:
+			direction = client.PeerDirectionOutgoing
+		case client.PeerMarkSpanIn:
+			direction = client.PeerDirectionBroadcastIn
+		case client.PeerMarkSpanOut:
+			direction = client.PeerDirectionBroadcastOut
+		default:
+			direction = client.PeerDirectionIncoming
+		}
+	}
+	outgoing := st.isOutgoing || client.IsPeerDirectionOutgoing(direction)
+	broadcast := st.isBroadcast || client.IsPeerDirectionBroadcast(direction)
 
 	// 0. Breathing halo first (only while the coupled turn is live).
 	if st.relayLive {
@@ -262,7 +340,7 @@ func drawPeerSelvedge(p *ui.Painter, r ui.Rect, st peerSelvedgeState, animate, r
 
 	// 1. Lane below the knot.
 	markHalf := kr
-	if st.mark == client.PeerMarkDepart || st.mark == client.PeerMarkSpanOut {
+	if st.mark == client.PeerMarkDepart || st.mark == client.PeerMarkSpanOut || (st.mark == client.PeerMarkSnag && outgoing) {
 		markHalf = rr
 	}
 	belowStart := cy + markHalf + 1
@@ -282,10 +360,28 @@ func drawPeerSelvedge(p *ui.Painter, r ui.Rect, st peerSelvedgeState, animate, r
 		}
 	}
 
-	// 2. Weft (the tag string) from the mark to the slip edge.
+	// 2. Weft (the tag string) from the mark to the slip edge, with directional
+	// arrowheads (single ›/‹ or double »/« for broadcast) independent of SNAG.
 	wx0 := cx + markHalf + 0.5
 	if edge > wx0 {
 		p.Line(wx0, cy, edge, cy, peerWeftStroke, thread)
+	}
+	drawPeerWeftArrows(p, cy, edge, thread, outgoing, broadcast)
+
+	// 2b. Broadcast warp dashed stitch inside the header band only, split
+	// around the centre knot/ring so hollow rings remain crisp.
+	if (broadcast || st.mark == client.PeerMarkSpanIn || st.mark == client.PeerMarkSpanOut) && headerBottom-0.5 > r.Y {
+		gap := markHalf + 1.5
+		if cy-gap > r.Y+0.5 {
+			var topW ui.Path
+			topW.MoveTo(cx, r.Y+0.5).LineTo(cx, cy-gap).Dash(0, 2.5, 3)
+			p.StrokePath(&topW, sw, thread)
+		}
+		if headerBottom-0.5 > cy+gap {
+			var botW ui.Path
+			botW.MoveTo(cx, cy+gap).LineTo(cx, headerBottom-0.5).Dash(0, 2.5, 3)
+			p.StrokePath(&botW, sw, thread)
+		}
 	}
 
 	// 3. Mark (painted last so knots sit on top).
@@ -303,7 +399,7 @@ func drawPeerSelvedge(p *ui.Painter, r ui.Rect, st peerSelvedgeState, animate, r
 		}
 		fillDot(p, cx, cy, peerKnotD, knot)
 	case client.PeerMarkDepart:
-		tailEnd := min(bottom-0.5, r.Y+peerHeaderH-0.5)
+		tailEnd := min(bottom-0.5, headerBottom-0.5)
 		if tailEnd > cy {
 			var d ui.Path
 			d.MoveTo(cx-rr, cy).QuadTo(cx-lo, cy, cx-lo, tailEnd)
@@ -311,27 +407,8 @@ func drawPeerSelvedge(p *ui.Painter, r ui.Rect, st peerSelvedgeState, animate, r
 		}
 		ringDot(p, cx, cy, ring)
 	case client.PeerMarkSpanIn:
-		var w ui.Path
-		if st.expanded || st.coupled {
-			if cy-kr-0.5 > r.Y {
-				w.MoveTo(cx, r.Y).LineTo(cx, cy-kr-0.5).Dash(0, 2.0, 2.5)
-				p.StrokePath(&w, sw, thread)
-			}
-		} else {
-			w.MoveTo(cx, r.Y).LineTo(cx, bottom).Dash(0, 2.0, 2.5)
-			p.StrokePath(&w, sw, thread)
-		}
 		fillDot(p, cx, cy, peerKnotD, knot)
 	case client.PeerMarkSpanOut:
-		var w ui.Path
-		if cy-rr-0.5 > r.Y {
-			w.MoveTo(cx, r.Y).LineTo(cx, cy-rr-0.5)
-		}
-		if !st.expanded && !st.coupled && bottom > cy+rr+0.5 {
-			w.MoveTo(cx, cy+rr+0.5).LineTo(cx, bottom)
-		}
-		w.Dash(0, 2.0, 2.5)
-		p.StrokePath(&w, sw, thread)
 		ringDot(p, cx, cy, ring)
 	case client.PeerMarkSnag:
 		var xPath ui.Path
@@ -342,17 +419,51 @@ func drawPeerSelvedge(p *ui.Painter, r ui.Rect, st peerSelvedgeState, animate, r
 	}
 }
 
-// peerCapsulePath builds a closed pill outline inset inside r for the collapsed
-// peer slip basting-stitch border.
-func peerCapsulePath(r ui.Rect, inset float32) *ui.Path {
+func drawPeerWeftArrows(p *ui.Painter, cy, edge float32, col style.Color, outgoing, broadcast bool) {
+	if edge < 8 {
+		return
+	}
+	const (
+		arrowLen  = float32(3)
+		arrowHalf = float32(3)
+	)
+	if !outgoing {
+		tips := []float32{edge - 0.5}
+		if broadcast {
+			tips = append(tips, edge-4.0)
+		}
+		for _, tip := range tips {
+			var a ui.Path
+			a.MoveTo(tip-arrowLen, cy-arrowHalf).LineTo(tip, cy).LineTo(tip-arrowLen, cy+arrowHalf)
+			p.StrokePath(&a, peerWeftStroke, col)
+		}
+		return
+	}
+	tips := []float32{edge - 3.5}
+	if broadcast {
+		tips = []float32{edge - 7.0, edge - 3.5}
+	}
+	for _, tip := range tips {
+		var a ui.Path
+		a.MoveTo(tip+arrowLen, cy-arrowHalf).LineTo(tip, cy).LineTo(tip+arrowLen, cy+arrowHalf)
+		p.StrokePath(&a, peerWeftStroke, col)
+	}
+}
+
+// peerCardOutlinePath builds a closed rounded-rectangle outline inset inside r
+// (RadiusCard=14) for the unified peer card border and basting stitch.
+func peerCardOutlinePath(r ui.Rect, inset float32) *ui.Path {
 	x0, y0 := r.X+inset, r.Y+inset
 	x1, y1 := r.X+r.W-inset, r.Y+r.H-inset
 	if x1 <= x0 || y1 <= y0 {
 		return &ui.Path{}
 	}
-	rad := (y1 - y0) / 2
-	if maxRad := (x1 - x0) / 2; rad > maxRad {
+	rad := float32(RadiusCard)
+	if maxRad := min((x1-x0)/2, (y1-y0)/2); rad > maxRad {
 		rad = maxRad
+	}
+	if rad < 0 {
+		rad = 0
 	}
 	k := float32(0.5523) * rad
 	var p ui.Path

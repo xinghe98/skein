@@ -120,6 +120,7 @@ type Session struct {
 	latestTurnTotal   *codexTokenBreakdown
 	thoughtStarts     map[string]time.Time
 	msgBuffers        map[string]*strings.Builder
+	msgEmitted        map[string]bool
 	activeItems       map[string]*cachedItemMeta
 	tempUploadFiles   []string
 	exitRPCError      *protocol.RPCError
@@ -172,6 +173,7 @@ func newSession(
 		turnIDMap:         make(map[string]string),
 		thoughtStarts:     make(map[string]time.Time),
 		msgBuffers:        make(map[string]*strings.Builder),
+		msgEmitted:        make(map[string]bool),
 		activeItems:       make(map[string]*cachedItemMeta),
 		readDone:          make(chan struct{}),
 	}
@@ -1103,6 +1105,8 @@ func (s *Session) handleNotification(env codexEnvelope) {
 		if msgID == "" && turnID != "" {
 			msgID = fmt.Sprintf("%s-msg", turnID)
 		}
+		emitDelta := p.Delta
+		shouldEmit := true
 		s.mu.Lock()
 		buf, ok := s.msgBuffers[msgID]
 		if !ok {
@@ -1110,13 +1114,23 @@ func (s *Session) handleNotification(env codexEnvelope) {
 			s.msgBuffers[msgID] = buf
 		}
 		buf.WriteString(p.Delta)
+		if !s.msgEmitted[msgID] {
+			if strings.TrimSpace(buf.String()) == "" {
+				shouldEmit = false
+			} else {
+				s.msgEmitted[msgID] = true
+				emitDelta = buf.String()
+			}
+		}
 		s.mu.Unlock()
 
-		s.emit(s.bgCtx, protocol.EventMessageDelta, turnID, protocol.MessageDeltaPayload{
-			MessageID: msgID,
-			Role:      protocol.RoleAssistant,
-			Delta:     p.Delta,
-		})
+		if shouldEmit {
+			s.emit(s.bgCtx, protocol.EventMessageDelta, turnID, protocol.MessageDeltaPayload{
+				MessageID: msgID,
+				Role:      protocol.RoleAssistant,
+				Delta:     emitDelta,
+			})
+		}
 
 	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
 		var p itemDeltaParams
@@ -1504,6 +1518,7 @@ func (s *Session) handleItemCompleted(p itemLifecycleParams) {
 			msgID = fmt.Sprintf("%s-msg", turnID)
 		}
 		content := it.Text
+		wasEmitted := false
 		s.mu.Lock()
 		if buf, ok := s.msgBuffers[msgID]; ok {
 			if content == "" {
@@ -1511,8 +1526,13 @@ func (s *Session) handleItemCompleted(p itemLifecycleParams) {
 			}
 			delete(s.msgBuffers, msgID)
 		}
+		wasEmitted = s.msgEmitted[msgID]
+		delete(s.msgEmitted, msgID)
 		s.mu.Unlock()
 
+		if !wasEmitted && strings.TrimSpace(content) == "" {
+			return
+		}
 		s.emit(s.bgCtx, protocol.EventMessageCompleted, turnID, protocol.MessageCompletedPayload{
 			MessageID: msgID,
 			Role:      protocol.RoleAssistant,

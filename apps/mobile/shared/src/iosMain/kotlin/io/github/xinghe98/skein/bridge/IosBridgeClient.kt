@@ -1570,7 +1570,10 @@ class IosBridgeClient(
             runCatching {
                 val params = buildJsonObject {
                     if (projectId.isNotBlank()) put("project_id", JsonPrimitive(projectId))
-                    if (sessionId.isNotBlank()) put("session_id", JsonPrimitive(sessionId))
+                    if (sessionId.isNotBlank()) {
+                        put("session_id", JsonPrimitive(sessionId))
+                        put("include_sent", JsonPrimitive(true))
+                    }
                     if (limit > 0) put("limit", JsonPrimitive(limit))
                 }.toString()
                 ProtocolJson.decodeFromString(invokeString("ListPeerMessagesParamsJSON", arg(hostId), arg(params)))

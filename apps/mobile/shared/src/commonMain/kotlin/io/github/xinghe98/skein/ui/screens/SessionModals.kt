@@ -804,7 +804,9 @@ fun PeerPresenceSheet(
                                     onJumpToSession(targetSid)
                                     onDismiss()
                                 },
+                                allPeerMessages = peerMessages,
                                 replyToSender = replyCtx?.senderTag.orEmpty(),
+                                replyToSenderSessionId = replyCtx?.senderSessionId.orEmpty(),
                                 replyToPreview = replyCtx?.preview.orEmpty(),
                             )
                         }

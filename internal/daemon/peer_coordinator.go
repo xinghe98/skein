@@ -78,15 +78,15 @@ type PeerCoordinator struct {
 	roleMgr       *RoleManager
 	defaultPolicy protocol.PeerPolicy
 
-	mu                      sync.Mutex
-	closing                 bool
-	lastWake                map[peerWakePair]time.Time
-	wakeGrants              map[peerWakePair]bool
+	mu               sync.Mutex
+	closing          bool
+	lastWake         map[peerWakePair]time.Time
+	wakeGrants       map[peerWakePair]bool
 	spawnGrants      map[peerSpawnGrantKey]bool
 	inFlightSpawns   map[*inFlightSpawnSlot]struct{}
 	leafWorkers      map[string]bool
 	subagentWatchers map[string]*subagentWatcher
-	nowFn                   func() time.Time
+	nowFn            func() time.Time
 
 	bgCtx     context.Context
 	bgCancel  context.CancelFunc
@@ -114,24 +114,24 @@ func NewPeerCoordinator(cfg PeerCoordinatorConfig) *PeerCoordinator {
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	return &PeerCoordinator{
-		store:                   cfg.Store,
-		hub:                     cfg.Hub,
-		orch:                    cfg.Orch,
-		approvals:               cfg.Approvals,
-		worktreeMgr:             cfg.WorktreeMgr,
-		folderTracker:           cfg.FolderTracker,
-		presence:                cfg.Presence,
-		roleMgr:                 cfg.RoleMgr,
-		defaultPolicy:           defPol,
-		lastWake:                make(map[peerWakePair]time.Time),
-		wakeGrants:              make(map[peerWakePair]bool),
+		store:            cfg.Store,
+		hub:              cfg.Hub,
+		orch:             cfg.Orch,
+		approvals:        cfg.Approvals,
+		worktreeMgr:      cfg.WorktreeMgr,
+		folderTracker:    cfg.FolderTracker,
+		presence:         cfg.Presence,
+		roleMgr:          cfg.RoleMgr,
+		defaultPolicy:    defPol,
+		lastWake:         make(map[peerWakePair]time.Time),
+		wakeGrants:       make(map[peerWakePair]bool),
 		spawnGrants:      make(map[peerSpawnGrantKey]bool),
 		inFlightSpawns:   make(map[*inFlightSpawnSlot]struct{}),
 		leafWorkers:      make(map[string]bool),
 		subagentWatchers: make(map[string]*subagentWatcher),
-		nowFn:                   func() time.Time { return time.Now().UTC() },
-		bgCtx:                   bgCtx,
-		bgCancel:                bgCancel,
+		nowFn:            func() time.Time { return time.Now().UTC() },
+		bgCtx:            bgCtx,
+		bgCancel:         bgCancel,
 	}
 }
 
@@ -906,6 +906,25 @@ func (c *PeerCoordinator) SendPeerMessage(ctx context.Context, caller PeerCaller
 	}
 	if hasTargetSess {
 		msg.ToTitle = targetSess.Title
+		msg.ToHarness = targetSess.Harness
+		if targetSess.SourceContext != nil {
+			msg.ToBranch = strings.TrimSpace(targetSess.SourceContext.Branch)
+		}
+	}
+	if toSessionID != "" && c.presence != nil {
+		if p, ok := c.presence.GetSessionPresence(toSessionID); ok {
+			if msg.ToHarness == "" {
+				msg.ToHarness = p.Harness
+			}
+			if msg.ToBranch == "" {
+				msg.ToBranch = strings.TrimSpace(p.Branch)
+			}
+		}
+	}
+	if msg.ToBranch == "" && hasTargetSess && strings.TrimSpace(targetSess.WorktreeID) != "" {
+		if wt, wtErr := c.store.GetWorktree(ctx, targetSess.WorktreeID); wtErr == nil {
+			msg.ToBranch = strings.TrimSpace(wt.Branch)
+		}
 	}
 
 	persisted, err := c.store.InsertPeerMessage(ctx, msg)
@@ -916,6 +935,8 @@ func (c *PeerCoordinator) SendPeerMessage(ctx context.Context, caller PeerCaller
 	persisted.FromHarness = msg.FromHarness
 	persisted.FromBranch = msg.FromBranch
 	persisted.ToTitle = msg.ToTitle
+	persisted.ToHarness = msg.ToHarness
+	persisted.ToBranch = msg.ToBranch
 
 	// Persist & fan out EventPeerMessage over EventHub.
 	anchorSessionID := toSessionID
@@ -1028,10 +1049,11 @@ func (c *PeerCoordinator) ListPeerMessages(ctx context.Context, caller PeerCalle
 	}
 
 	msgs, err := c.store.ListPeerMessages(ctx, store.PeerMessageFilter{
-		ProjectID:  projectID,
-		SessionID:  sessionID,
-		UnreadOnly: params.UnreadOnly,
-		Limit:      params.Limit,
+		ProjectID:   projectID,
+		SessionID:   sessionID,
+		UnreadOnly:  params.UnreadOnly,
+		IncludeSent: params.IncludeSent,
+		Limit:       params.Limit,
 	})
 	if err != nil {
 		return protocol.PeerMessagesResult{}, err
@@ -1174,6 +1196,9 @@ func (c *PeerCoordinator) WaitForPeer(ctx context.Context, caller PeerCaller, pa
 				if targetID != "" && m.FromSessionID != targetID {
 					continue
 				}
+				if callerSessionID != "" && m.ToSessionID != "" && m.ToSessionID != callerSessionID {
+					continue
+				}
 				return protocol.PeerWaitResult{
 					Matched: true,
 					Reason:  "reply",
@@ -1246,6 +1271,9 @@ func (c *PeerCoordinator) WaitForPeer(ctx context.Context, caller PeerCaller, pa
 						continue
 					}
 					if targetID != "" && msg.FromSessionID != targetID {
+						continue
+					}
+					if callerSessionID != "" && msg.ToSessionID != "" && msg.ToSessionID != callerSessionID {
 						continue
 					}
 					matched := false

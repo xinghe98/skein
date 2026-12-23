@@ -55,9 +55,10 @@ type turnState struct {
 	activeThoughtID  string
 	thoughtStartedAt time.Time
 
-	msgSeq      int
-	activeMsgID string
-	activeMsg   strings.Builder
+	msgSeq           int
+	activeMsgID      string
+	activeMsg        strings.Builder
+	activeMsgEmitted bool
 }
 
 type sessionHandle struct {
@@ -650,7 +651,7 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 
 		s.mu.Lock()
 		pendingEvents = append(pendingEvents, s.flushActiveThoughtLocked(cur)...)
-		pendingEvents = append(pendingEvents, s.flushActiveMessageLocked(cur)...)
+		pendingEvents = append(pendingEvents, s.flushActiveMessageLocked(cur, false)...)
 		wasCancelled = cur.cancelRequested
 		if resp.Usage != nil {
 			u := s.computeTurnUsageDeltaLocked(*resp.Usage)
@@ -931,7 +932,7 @@ func (s *sessionHandle) SteerTurn(ctx context.Context, req adapter.SteerRequest)
 		var flushed []queuedEmit
 		s.mu.Lock()
 		flushed = append(flushed, s.flushActiveThoughtLocked(s.activeTurn)...)
-		flushed = append(flushed, s.flushActiveMessageLocked(s.activeTurn)...)
+		flushed = append(flushed, s.flushActiveMessageLocked(s.activeTurn, false)...)
 		s.mu.Unlock()
 		for _, ev := range flushed {
 			s.emit(ctx, ev.typ, ev.turnID, ev.payload)
@@ -969,7 +970,7 @@ func (s *sessionHandle) SteerTurn(ctx context.Context, req adapter.SteerRequest)
 	steerTS.msgSeq = s.activeTurn.msgSeq
 	steerTS.thoughtSeq = s.activeTurn.thoughtSeq
 	flushed = append(flushed, s.flushActiveThoughtLocked(s.activeTurn)...)
-	flushed = append(flushed, s.flushActiveMessageLocked(s.activeTurn)...)
+	flushed = append(flushed, s.flushActiveMessageLocked(s.activeTurn, false)...)
 	s.steeringTurn = steerTS
 	s.mu.Unlock()
 

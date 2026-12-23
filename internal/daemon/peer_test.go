@@ -344,7 +344,7 @@ func (h *peerTestHandle) CancelTurn(_ context.Context, turnID string) error {
 	return nil
 }
 
-func (h *peerTestHandle) SetModel(context.Context, string) error              { return nil }
+func (h *peerTestHandle) SetModel(context.Context, string) error                   { return nil }
 func (h *peerTestHandle) SetAccessMode(context.Context, protocol.AccessMode) error { return nil }
 
 func (h *peerTestHandle) Close() error {
@@ -355,10 +355,10 @@ func (h *peerTestHandle) Close() error {
 	return nil
 }
 
-func ptrMode(m protocol.PeerPolicyMode) *protocol.PeerPolicyMode       { return &m }
-func ptrAmbient(a protocol.PeerAmbientMode) *protocol.PeerAmbientMode  { return &a }
-func ptrBool(v bool) *bool                                             { return &v }
-func ptrInt(v int) *int                                                { return &v }
+func ptrMode(m protocol.PeerPolicyMode) *protocol.PeerPolicyMode      { return &m }
+func ptrAmbient(a protocol.PeerAmbientMode) *protocol.PeerAmbientMode { return &a }
+func ptrBool(v bool) *bool                                            { return &v }
+func ptrInt(v int) *int                                               { return &v }
 
 func dialLocalNoHeader(t *testing.T, ctx context.Context, srv *daemon.Server) *testRPCClient {
 	t.Helper()
@@ -1369,6 +1369,17 @@ func TestPeerWaitDigestDiffAndConcurrency(t *testing.T) {
 	}()
 
 	time.Sleep(60 * time.Millisecond)
+	// A reply from the target that is addressed elsewhere must NOT satisfy caller A's wait.
+	var wrongTargetReply protocol.PeerSendResult
+	if err := peerB.Call(ctx, protocol.MethodPeerSend, protocol.PeerSendParams{
+		ToSessionID: sessB.ID,
+		Kind:        protocol.PeerMsgAnswer,
+		ReplyToID:   qMsg.Message.ID,
+		Body:        "bogus reply to B itself",
+	}, &wrongTargetReply); err != nil {
+		t.Fatalf("peer.send wrong-target reply: %v", err)
+	}
+	time.Sleep(40 * time.Millisecond)
 	var ansMsg protocol.PeerSendResult
 	if err := peerB.Call(ctx, protocol.MethodPeerSend, protocol.PeerSendParams{
 		ToSessionID: sessA.ID,
@@ -3906,6 +3917,17 @@ func TestPeerMessageDeliveredSeqPersistedOnSendAndSpawn(t *testing.T) {
 	if sendRes.Message.DeliveredSeq == 0 {
 		t.Fatalf("expected non-zero DeliveredSeq on PeerSendResult, got %+v", sendRes.Message)
 	}
+	if sendRes.Message.ToHarness != sessB.Harness || sendRes.Message.ToTitle != "Worker-B" {
+		t.Fatalf("SendPeerMessage ToHarness/ToTitle = %q/%q, want %q/%q",
+			sendRes.Message.ToHarness, sendRes.Message.ToTitle, sessB.Harness, "Worker-B")
+	}
+	wantToBranch := ""
+	if sessB.SourceContext != nil {
+		wantToBranch = strings.TrimSpace(sessB.SourceContext.Branch)
+	}
+	if wantToBranch != "" && sendRes.Message.ToBranch != wantToBranch {
+		t.Fatalf("SendPeerMessage ToBranch = %q, want %q", sendRes.Message.ToBranch, wantToBranch)
+	}
 
 	gotSend, ok, err := srv.Store().GetPeerMessage(ctx, sendRes.Message.ID)
 	if err != nil || !ok {
@@ -3913,6 +3935,9 @@ func TestPeerMessageDeliveredSeqPersistedOnSendAndSpawn(t *testing.T) {
 	}
 	if gotSend.DeliveredSeq != sendRes.Message.DeliveredSeq {
 		t.Fatalf("GetPeerMessage(send).DeliveredSeq = %d, want %d", gotSend.DeliveredSeq, sendRes.Message.DeliveredSeq)
+	}
+	if gotSend.ToHarness != sessB.Harness {
+		t.Fatalf("GetPeerMessage(send).ToHarness = %q, want %q", gotSend.ToHarness, sessB.Harness)
 	}
 
 	var listB protocol.PeerMessagesResult
@@ -3933,6 +3958,41 @@ func TestPeerMessageDeliveredSeqPersistedOnSendAndSpawn(t *testing.T) {
 	}
 	if !foundSend {
 		t.Fatalf("expected send message %q in ListPeerMessages(sessB): %+v", sendRes.Message.ID, listB.Messages)
+	}
+
+	// 1b. ListPeerMessages(include_sent=true) returns sent messages for the sender,
+	//     while default inbox semantics exclude them.
+	var listADefault protocol.PeerMessagesResult
+	if err := adminCli.Call(ctx, protocol.MethodPeerMessages, protocol.PeerMessagesParams{
+		ProjectID: proj.ID,
+		SessionID: sessA.ID,
+	}, &listADefault); err != nil {
+		t.Fatalf("peer.messages(sessA default): %v", err)
+	}
+	for _, m := range listADefault.Messages {
+		if m.ID == sendRes.Message.ID {
+			t.Fatalf("default inbox unexpectedly returned sent message %q", m.ID)
+		}
+	}
+	var listASent protocol.PeerMessagesResult
+	if err := adminCli.Call(ctx, protocol.MethodPeerMessages, protocol.PeerMessagesParams{
+		ProjectID:   proj.ID,
+		SessionID:   sessA.ID,
+		IncludeSent: true,
+	}, &listASent); err != nil {
+		t.Fatalf("peer.messages(sessA include_sent): %v", err)
+	}
+	foundSentForA := false
+	for _, m := range listASent.Messages {
+		if m.ID == sendRes.Message.ID {
+			foundSentForA = true
+			if m.ToHarness != sessB.Harness {
+				t.Fatalf("include_sent message ToHarness = %q, want %q", m.ToHarness, sessB.Harness)
+			}
+		}
+	}
+	if !foundSentForA {
+		t.Fatalf("expected sent message %q in ListPeerMessages(sessA include_sent): %+v", sendRes.Message.ID, listASent.Messages)
 	}
 
 	// 2. SpawnPeerSession persists DeliveredSeq in SQLite (GetPeerMessage + ListPeerMessages).

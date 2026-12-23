@@ -660,4 +660,418 @@ class SteerTimelineParityTest {
         )
         assertEquals(listOf("tc-after"), seg2Indexed.items.map { it.id })
     }
+
+    @Test
+    fun `isDegenerateToolFillerText matches Go Layer 1 rules`() {
+        assertTrue(LocalPresenterRules.isDegenerateToolFillerText(""))
+        assertTrue(LocalPresenterRules.isDegenerateToolFillerText(" \n\t\r "))
+        assertTrue(LocalPresenterRules.isDegenerateToolFillerText("."))
+        assertTrue(LocalPresenterRules.isDegenerateToolFillerText(" . \n"))
+        assertTrue(LocalPresenterRules.isDegenerateToolFillerText(".."))
+        assertTrue(LocalPresenterRules.isDegenerateToolFillerText("..."))
+        assertTrue(LocalPresenterRules.isDegenerateToolFillerText("…"))
+        assertTrue(LocalPresenterRules.isDegenerateToolFillerText("。"))
+        assertTrue(LocalPresenterRules.isDegenerateToolFillerText("·"))
+        assertTrue(LocalPresenterRules.isDegenerateToolFillerText("•"))
+
+        assertFalse(LocalPresenterRules.isDegenerateToolFillerText("...."))
+        assertFalse(LocalPresenterRules.isDegenerateToolFillerText(".gitignore 已更新"))
+        assertFalse(LocalPresenterRules.isDegenerateToolFillerText("重构已完成"))
+        assertFalse(LocalPresenterRules.isDegenerateToolFillerText("ok."))
+    }
+
+    @Test
+    fun `running turn collapses 3 rounds of filler assistant messages into one unified streaming activity block preserving turn harness`() {
+        val sid = "sess-filler-running"
+        val turnId = "turn-filler-1"
+        val u1 = TimelineMessage(
+            id = "u-1",
+            seq = 1L,
+            turnId = turnId,
+            role = ProtocolConstants.ROLE_USER,
+            harness = "",
+            content = "请检查并重构模块",
+            timestamp = "2026-12-23T10:00:00Z",
+        )
+        val th1 = ThoughtBlock(
+            thoughtId = "th-1",
+            seq = 2L,
+            turnId = turnId,
+            content = "Step 1: inspect files",
+            durationMs = 800L,
+            completed = true,
+            timestamp = "2026-12-23T10:00:01Z",
+        )
+        val f1 = TimelineMessage(
+            id = "a-filler-1",
+            seq = 3L,
+            turnId = turnId,
+            role = ProtocolConstants.ROLE_ASSISTANT,
+            harness = ProtocolConstants.HARNESS_DROID,
+            content = ".",
+            streaming = false,
+            timestamp = "2026-12-23T10:00:02Z",
+        )
+        val tc1 = ToolCallState(
+            toolCallId = "tc-1",
+            seq = 4L,
+            turnId = turnId,
+            name = "read_file",
+            kind = "read",
+            status = "done",
+            timestamp = "2026-12-23T10:00:03Z",
+        )
+        val wl1 = WorkLogPayload(
+            entryId = "wl-1",
+            turnId = turnId,
+            seq = 5L,
+            kind = "tool",
+            title = "Read file A",
+            status = "done",
+        )
+        val th2 = ThoughtBlock(
+            thoughtId = "th-2",
+            seq = 6L,
+            turnId = turnId,
+            content = "Step 2: edit module",
+            durationMs = 1100L,
+            completed = true,
+            timestamp = "2026-12-23T10:00:04Z",
+        )
+        val f2 = TimelineMessage(
+            id = "a-filler-2",
+            seq = 7L,
+            turnId = turnId,
+            role = ProtocolConstants.ROLE_ASSISTANT,
+            harness = ProtocolConstants.HARNESS_DROID,
+            content = "\n",
+            streaming = false,
+            timestamp = "2026-12-23T10:00:05Z",
+        )
+        val tc2 = ToolCallState(
+            toolCallId = "tc-2",
+            seq = 8L,
+            turnId = turnId,
+            name = "edit_file",
+            kind = "edit",
+            status = "done",
+            timestamp = "2026-12-23T10:00:06Z",
+        )
+        val wl2 = WorkLogPayload(
+            entryId = "wl-2",
+            turnId = turnId,
+            seq = 9L,
+            kind = "tool",
+            title = "Edit file A",
+            status = "done",
+        )
+        val th3 = ThoughtBlock(
+            thoughtId = "th-3",
+            seq = 10L,
+            turnId = turnId,
+            content = "Step 3: run tests",
+            completed = false,
+            timestamp = "2026-12-23T10:00:07Z",
+        )
+        val f3 = TimelineMessage(
+            id = "a-filler-3",
+            seq = 11L,
+            turnId = turnId,
+            role = ProtocolConstants.ROLE_ASSISTANT,
+            harness = ProtocolConstants.HARNESS_DROID,
+            content = ".",
+            streaming = false,
+            timestamp = "2026-12-23T10:00:08Z",
+        )
+        val tc3 = ToolCallState(
+            toolCallId = "tc-3",
+            seq = 12L,
+            turnId = turnId,
+            name = "run_command",
+            kind = "execute",
+            status = "running",
+            timestamp = "2026-12-23T10:00:09Z",
+        )
+        val wl3 = WorkLogPayload(
+            entryId = "wl-3",
+            turnId = turnId,
+            seq = 13L,
+            kind = "command",
+            title = "go test ./...",
+            status = "running",
+        )
+
+        val tools = listOf(tc1, tc2, tc3)
+        val workLogs = listOf(wl1, wl2, wl3)
+        val timeline = SessionTimeline(
+            sessionId = sid,
+            messages = listOf(u1, f1, f2, f3),
+            thoughts = listOf(th1, th2, th3),
+            toolCalls = tools,
+            workLog = workLogs,
+            activitySummary = ActivitySummaryFallback.summarize(tools, workLogs),
+            turns = mapOf(turnId to TurnSummary(turnId = turnId, completed = false)),
+        )
+
+        val uiItems = buildInterleavedTimelineItems(
+            timeline = timeline,
+            sessionHarness = ProtocolConstants.HARNESS_CODEX,
+            isSessionRunning = true,
+        )
+        assertEquals(2, uiItems.size)
+        assertTrue(uiItems[0] is TimelineDisplayItem.UserTurnItem)
+        val uiBlock = uiItems[1] as TimelineDisplayItem.AssistantTurnBlock
+        assertNull("All filler messages must collapse to message == null", uiBlock.message)
+        assertTrue(uiBlock.isSyntheticPlaceholder)
+        assertTrue(uiBlock.isStreaming)
+        assertEquals(ProtocolConstants.HARNESS_DROID, uiBlock.harness)
+        assertEquals(listOf("th-1", "th-2", "th-3"), uiBlock.thoughts.map { it.thoughtId })
+        assertEquals(listOf("tc-1", "tc-2", "tc-3"), uiBlock.toolCalls.map { it.toolCallId })
+        assertEquals(listOf("wl-1", "wl-2", "wl-3"), uiBlock.regularWorkLogs.map { it.entryId })
+        assertTrue(uiItems.filterIsInstance<TimelineDisplayItem.AssistantTurnBlock>().none { it.message?.content?.trim() == "." })
+
+        val presItems = LocalPresenterRules.buildInterleavedTimeline(
+            timeline = timeline,
+            sessionHarness = ProtocolConstants.HARNESS_CODEX,
+            isSessionRunning = true,
+        )
+        assertEquals(2, presItems.size)
+        assertEquals(ProtocolConstants.TIMELINE_KIND_USER, presItems[0].kind)
+        val presBlock = presItems[1]
+        assertEquals(ProtocolConstants.TIMELINE_KIND_ASSISTANT_TURN, presBlock.kind)
+        assertNull("LocalPresenterRules must collapse filler messages to message == null", presBlock.message)
+        assertTrue(presBlock.isSyntheticPlaceholder)
+        assertTrue(presBlock.isStreaming)
+        assertEquals(ProtocolConstants.HARNESS_DROID, presBlock.harness)
+        assertEquals(listOf("th-1", "th-2", "th-3"), presBlock.thoughts.map { it.thoughtId })
+        assertEquals(listOf("tc-1", "tc-2", "tc-3"), presBlock.toolCalls.map { it.toolCallId })
+        assertEquals(listOf("wl-1", "wl-2", "wl-3"), presBlock.regularWorkLogs.map { it.entryId })
+    }
+
+    @Test
+    fun `completed turn collapses filler messages before real final prose into one completed assistant block`() {
+        val sid = "sess-filler-completed"
+        val turnId = "turn-filler-2"
+        val u1 = TimelineMessage(
+            id = "u-1",
+            seq = 1L,
+            turnId = turnId,
+            role = ProtocolConstants.ROLE_USER,
+            harness = ProtocolConstants.HARNESS_AGY,
+            content = "开始重构",
+            timestamp = "2026-12-23T10:10:00Z",
+        )
+        val th1 = ThoughtBlock(
+            thoughtId = "th-1",
+            seq = 2L,
+            turnId = turnId,
+            content = "Inspecting call sites",
+            durationMs = 900L,
+            completed = true,
+            timestamp = "2026-12-23T10:10:01Z",
+        )
+        val f1 = TimelineMessage(
+            id = "a-f1",
+            seq = 3L,
+            turnId = turnId,
+            role = ProtocolConstants.ROLE_ASSISTANT,
+            harness = ProtocolConstants.HARNESS_AGY,
+            content = ".",
+            streaming = false,
+            timestamp = "2026-12-23T10:10:02Z",
+        )
+        val tc1 = ToolCallState(
+            toolCallId = "tc-1",
+            seq = 4L,
+            turnId = turnId,
+            name = "read_file",
+            kind = "read",
+            status = "done",
+            timestamp = "2026-12-23T10:10:03Z",
+        )
+        val wl1 = WorkLogPayload(
+            entryId = "wl-1",
+            turnId = turnId,
+            seq = 5L,
+            kind = "tool",
+            title = "Read file",
+            status = "done",
+        )
+        val th2 = ThoughtBlock(
+            thoughtId = "th-2",
+            seq = 6L,
+            turnId = turnId,
+            content = "Applying changes",
+            durationMs = 1200L,
+            completed = true,
+            timestamp = "2026-12-23T10:10:04Z",
+        )
+        val f2 = TimelineMessage(
+            id = "a-f2",
+            seq = 7L,
+            turnId = turnId,
+            role = ProtocolConstants.ROLE_ASSISTANT,
+            harness = ProtocolConstants.HARNESS_AGY,
+            content = "\n",
+            streaming = false,
+            timestamp = "2026-12-23T10:10:05Z",
+        )
+        val tc2 = ToolCallState(
+            toolCallId = "tc-2",
+            seq = 8L,
+            turnId = turnId,
+            name = "edit_file",
+            kind = "edit",
+            status = "done",
+            timestamp = "2026-12-23T10:10:06Z",
+        )
+        val wl2 = WorkLogPayload(
+            entryId = "wl-2",
+            turnId = turnId,
+            seq = 9L,
+            kind = "tool",
+            title = "Edit file",
+            status = "done",
+        )
+        val finalMsg = TimelineMessage(
+            id = "a-final",
+            seq = 10L,
+            turnId = turnId,
+            role = ProtocolConstants.ROLE_ASSISTANT,
+            harness = ProtocolConstants.HARNESS_AGY,
+            content = "重构已完成",
+            streaming = false,
+            timestamp = "2026-12-23T10:10:08Z",
+        )
+
+        val tools = listOf(tc1, tc2)
+        val workLogs = listOf(wl1, wl2)
+        val timeline = SessionTimeline(
+            sessionId = sid,
+            messages = listOf(u1, f1, f2, finalMsg),
+            thoughts = listOf(th1, th2),
+            toolCalls = tools,
+            workLog = workLogs,
+            activitySummary = ActivitySummaryFallback.summarize(tools, workLogs),
+            turns = mapOf(turnId to TurnSummary(turnId = turnId, completed = true, stopReason = "end_turn")),
+        )
+
+        val uiItems = buildInterleavedTimelineItems(timeline, ProtocolConstants.HARNESS_AGY, isSessionRunning = false)
+        assertEquals(2, uiItems.size)
+        val uiBlock = uiItems[1] as TimelineDisplayItem.AssistantTurnBlock
+        assertEquals("a-final", uiBlock.message?.id)
+        assertEquals("重构已完成", uiBlock.message?.content)
+        assertFalse(uiBlock.isStreaming)
+        assertFalse(uiBlock.isSyntheticPlaceholder)
+        assertEquals(listOf("th-1", "th-2"), uiBlock.thoughts.map { it.thoughtId })
+        assertEquals(listOf("tc-1", "tc-2"), uiBlock.toolCalls.map { it.toolCallId })
+        assertEquals(listOf("wl-1", "wl-2"), uiBlock.regularWorkLogs.map { it.entryId })
+
+        val presItems = LocalPresenterRules.buildInterleavedTimeline(timeline, ProtocolConstants.HARNESS_AGY, isSessionRunning = false)
+        assertEquals(2, presItems.size)
+        val presBlock = presItems[1]
+        assertEquals("a-final", presBlock.message?.id)
+        assertEquals("重构已完成", presBlock.message?.content)
+        assertFalse(presBlock.isStreaming)
+        assertFalse(presBlock.isSyntheticPlaceholder)
+        assertEquals(listOf("th-1", "th-2"), presBlock.thoughts.map { it.thoughtId })
+        assertEquals(listOf("tc-1", "tc-2"), presBlock.toolCalls.map { it.toolCallId })
+        assertEquals(listOf("wl-1", "wl-2"), presBlock.regularWorkLogs.map { it.entryId })
+    }
+
+    @Test
+    fun `real assistant reply starting with dot after tools is preserved`() {
+        val turnId = "turn-dot-prefix"
+        val timeline = SessionTimeline(
+            sessionId = "sess-dot-prefix",
+            messages = listOf(
+                TimelineMessage(
+                    id = "u-1",
+                    seq = 1L,
+                    turnId = turnId,
+                    role = ProtocolConstants.ROLE_USER,
+                    content = "忽略 build 目录",
+                ),
+                TimelineMessage(
+                    id = "a-1",
+                    seq = 3L,
+                    turnId = turnId,
+                    role = ProtocolConstants.ROLE_ASSISTANT,
+                    content = ".gitignore 已更新",
+                    streaming = false,
+                ),
+            ),
+            toolCalls = listOf(
+                ToolCallState(
+                    toolCallId = "tc-edit",
+                    seq = 2L,
+                    turnId = turnId,
+                    name = "edit_file",
+                    kind = "edit",
+                    status = "done",
+                ),
+            ),
+            turns = mapOf(turnId to TurnSummary(turnId = turnId, completed = true)),
+        )
+
+        val uiItems = buildInterleavedTimelineItems(timeline, ProtocolConstants.HARNESS_CODEX, isSessionRunning = false)
+        assertEquals(2, uiItems.size)
+        val uiBlock = uiItems[1] as TimelineDisplayItem.AssistantTurnBlock
+        assertEquals(".gitignore 已更新", uiBlock.message?.content)
+        assertEquals(listOf("tc-edit"), uiBlock.toolCalls.map { it.toolCallId })
+
+        val presItems = LocalPresenterRules.buildInterleavedTimeline(timeline, ProtocolConstants.HARNESS_CODEX, isSessionRunning = false)
+        assertEquals(2, presItems.size)
+        assertEquals(".gitignore 已更新", presItems[1].message?.content)
+        assertEquals(listOf("tc-edit"), presItems[1].toolCalls.map { it.toolCallId })
+    }
+
+    @Test
+    fun `completed turn with standalone dot reply and zero tools worklogs or steers is preserved even with thought`() {
+        val turnId = "turn-standalone-dot"
+        val timeline = SessionTimeline(
+            sessionId = "sess-standalone-dot",
+            messages = listOf(
+                TimelineMessage(
+                    id = "u-1",
+                    seq = 1L,
+                    turnId = turnId,
+                    role = ProtocolConstants.ROLE_USER,
+                    content = "Reply with a single period",
+                ),
+                TimelineMessage(
+                    id = "a-dot",
+                    seq = 3L,
+                    turnId = turnId,
+                    role = ProtocolConstants.ROLE_ASSISTANT,
+                    content = ".",
+                    streaming = false,
+                ),
+            ),
+            thoughts = listOf(
+                ThoughtBlock(
+                    thoughtId = "th-1",
+                    seq = 2L,
+                    turnId = turnId,
+                    content = "User explicitly asked for a single period.",
+                    durationMs = 400L,
+                    completed = true,
+                ),
+            ),
+            turns = mapOf(turnId to TurnSummary(turnId = turnId, completed = true)),
+        )
+
+        val uiItems = buildInterleavedTimelineItems(timeline, ProtocolConstants.HARNESS_CODEX, isSessionRunning = false)
+        assertEquals(2, uiItems.size)
+        val uiBlock = uiItems[1] as TimelineDisplayItem.AssistantTurnBlock
+        assertEquals("a-dot", uiBlock.message?.id)
+        assertEquals(".", uiBlock.message?.content)
+        assertEquals(listOf("th-1"), uiBlock.thoughts.map { it.thoughtId })
+
+        val presItems = LocalPresenterRules.buildInterleavedTimeline(timeline, ProtocolConstants.HARNESS_CODEX, isSessionRunning = false)
+        assertEquals(2, presItems.size)
+        assertEquals("a-dot", presItems[1].message?.id)
+        assertEquals(".", presItems[1].message?.content)
+        assertEquals(listOf("th-1"), presItems[1].thoughts.map { it.thoughtId })
+    }
 }

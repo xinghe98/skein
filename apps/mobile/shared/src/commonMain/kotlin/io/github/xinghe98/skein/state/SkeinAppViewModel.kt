@@ -7209,7 +7209,8 @@ class SkeinAppViewModel(
                 if (sessionId.isNotBlank()) {
                     _uiState.update { cur ->
                         val tl = cur.timelines[sessionId] ?: SessionTimeline(sessionId = sessionId)
-                        cur.copy(timelines = cur.timelines + (sessionId to tl.copy(peerMessages = res.messages)))
+                        val merged = LocalPresenterRules.mergePeerMessages(tl.peerMessages, res.messages)
+                        cur.copy(timelines = cur.timelines + (sessionId to tl.copy(peerMessages = merged)))
                     }
                 }
             }

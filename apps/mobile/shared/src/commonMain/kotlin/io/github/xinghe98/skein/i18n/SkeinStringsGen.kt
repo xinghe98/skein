@@ -447,14 +447,26 @@ enum class SkeinStringKey(val id: String) {
     PAIRING_TORCH_ON("pairing_torch_on"),
     PEER_ARTIFACTS_LABEL("peer_artifacts_label"),
     PEER_CARD_BROADCAST("peer_card_broadcast"),
+    PEER_CARD_BROADCAST_CHIP("peer_card_broadcast_chip"),
+    PEER_CARD_COLLAPSE_BROADCAST_LABEL("peer_card_collapse_broadcast_label"),
     PEER_CARD_COLLAPSE_LABEL("peer_card_collapse_label"),
+    PEER_CARD_COLLAPSE_OUTGOING_LABEL("peer_card_collapse_outgoing_label"),
+    PEER_CARD_EARLIER_REPLY("peer_card_earlier_reply"),
+    PEER_CARD_EXPAND_BROADCAST_LABEL("peer_card_expand_broadcast_label"),
     PEER_CARD_EXPAND_LABEL("peer_card_expand_label"),
+    PEER_CARD_EXPAND_OUTGOING_LABEL("peer_card_expand_outgoing_label"),
     PEER_CARD_HOP_DEPTH("peer_card_hop_depth"),
+    PEER_CARD_RECEIVED("peer_card_received"),
+    PEER_CARD_REPLIES_COUNT("peer_card_replies_count"),
+    PEER_CARD_REPLIES_COUNT_ONE("peer_card_replies_count_one"),
     PEER_CARD_REPLY_CONTEXT("peer_card_reply_context"),
     PEER_CARD_ROUTE_LABEL("peer_card_route_label"),
+    PEER_CARD_SENT("peer_card_sent"),
     PEER_CARD_STEERED_BADGE("peer_card_steered_badge"),
+    PEER_CARD_THIS_THREAD("peer_card_this_thread"),
     PEER_CARD_TITLE("peer_card_title"),
     PEER_CARD_WOKE_BADGE("peer_card_woke_badge"),
+    PEER_CARD_YOU("peer_card_you"),
     PEER_JUMP_TARGET_CLOSED("peer_jump_target_closed"),
     PEER_JUMP_TO_THREAD("peer_jump_to_thread"),
     PEER_KIND_ALERT("peer_kind_alert"),
@@ -1683,14 +1695,26 @@ object SkeinStr {
     const val pairing_torch_on: String = "pairing_torch_on"
     const val peer_artifacts_label: String = "peer_artifacts_label"
     const val peer_card_broadcast: String = "peer_card_broadcast"
+    const val peer_card_broadcast_chip: String = "peer_card_broadcast_chip"
+    const val peer_card_collapse_broadcast_label: String = "peer_card_collapse_broadcast_label"
     const val peer_card_collapse_label: String = "peer_card_collapse_label"
+    const val peer_card_collapse_outgoing_label: String = "peer_card_collapse_outgoing_label"
+    const val peer_card_earlier_reply: String = "peer_card_earlier_reply"
+    const val peer_card_expand_broadcast_label: String = "peer_card_expand_broadcast_label"
     const val peer_card_expand_label: String = "peer_card_expand_label"
+    const val peer_card_expand_outgoing_label: String = "peer_card_expand_outgoing_label"
     const val peer_card_hop_depth: String = "peer_card_hop_depth"
+    const val peer_card_received: String = "peer_card_received"
+    const val peer_card_replies_count: String = "peer_card_replies_count"
+    const val peer_card_replies_count_one: String = "peer_card_replies_count_one"
     const val peer_card_reply_context: String = "peer_card_reply_context"
     const val peer_card_route_label: String = "peer_card_route_label"
+    const val peer_card_sent: String = "peer_card_sent"
     const val peer_card_steered_badge: String = "peer_card_steered_badge"
+    const val peer_card_this_thread: String = "peer_card_this_thread"
     const val peer_card_title: String = "peer_card_title"
     const val peer_card_woke_badge: String = "peer_card_woke_badge"
+    const val peer_card_you: String = "peer_card_you"
     const val peer_jump_target_closed: String = "peer_jump_target_closed"
     const val peer_jump_to_thread: String = "peer_jump_to_thread"
     const val peer_kind_alert: String = "peer_kind_alert"
@@ -2554,7 +2578,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1224) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1236) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2998,14 +3022,26 @@ object SkeinStringCatalog {
         put("pairing_torch_on", "Torch On")
         put("peer_artifacts_label", "Artifacts")
         put("peer_card_broadcast", "All peers")
+        put("peer_card_broadcast_chip", "Broadcast")
+        put("peer_card_collapse_broadcast_label", "Collapse broadcast peer message")
         put("peer_card_collapse_label", "Collapse peer message from %1\$s")
+        put("peer_card_collapse_outgoing_label", "Collapse peer message sent to %1\$s")
+        put("peer_card_earlier_reply", "Replying to an earlier message")
+        put("peer_card_expand_broadcast_label", "Expand broadcast peer message")
         put("peer_card_expand_label", "Expand peer message from %1\$s")
+        put("peer_card_expand_outgoing_label", "Expand peer message sent to %1\$s")
         put("peer_card_hop_depth", "hop %1\$s")
+        put("peer_card_received", "Received")
+        put("peer_card_replies_count", "%1\$s replies")
+        put("peer_card_replies_count_one", "1 reply")
         put("peer_card_reply_context", "Replying to %1\$s: %2\$s")
         put("peer_card_route_label", "From %1\$s to %2\$s")
+        put("peer_card_sent", "Sent")
         put("peer_card_steered_badge", "steered")
+        put("peer_card_this_thread", "This thread")
         put("peer_card_title", "Peer Message")
         put("peer_card_woke_badge", "woke")
+        put("peer_card_you", "You")
         put("peer_jump_target_closed", "Sibling thread is no longer open.")
         put("peer_jump_to_thread", "Jump to thread")
         put("peer_kind_alert", "alert")
@@ -3781,7 +3817,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1224) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1236) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -4225,14 +4261,26 @@ object SkeinStringCatalog {
         put("pairing_torch_on", "打开补光灯")
         put("peer_artifacts_label", "相关产物")
         put("peer_card_broadcast", "全部同伴")
+        put("peer_card_broadcast_chip", "广播")
+        put("peer_card_collapse_broadcast_label", "收起广播同伴消息")
         put("peer_card_collapse_label", "收起来自 %1\$s 的同伴消息")
+        put("peer_card_collapse_outgoing_label", "收起发往 %1\$s 的同伴消息")
+        put("peer_card_earlier_reply", "回复较早消息（未加载）")
+        put("peer_card_expand_broadcast_label", "展开广播同伴消息")
         put("peer_card_expand_label", "展开来自 %1\$s 的同伴消息")
+        put("peer_card_expand_outgoing_label", "展开发往 %1\$s 的同伴消息")
         put("peer_card_hop_depth", "第 %1\$s 跳")
+        put("peer_card_received", "收到")
+        put("peer_card_replies_count", "已收到 %1\$s 条回复")
+        put("peer_card_replies_count_one", "已收到 1 条回复")
         put("peer_card_reply_context", "回复 %1\$s：%2\$s")
         put("peer_card_route_label", "从 %1\$s 发往 %2\$s")
+        put("peer_card_sent", "发出")
         put("peer_card_steered_badge", "已插话")
+        put("peer_card_this_thread", "当前会话")
         put("peer_card_title", "同伴消息")
         put("peer_card_woke_badge", "已唤醒")
+        put("peer_card_you", "我")
         put("peer_jump_target_closed", "目标同伴会话已关闭。")
         put("peer_jump_to_thread", "跳转到对话")
         put("peer_kind_alert", "告警")

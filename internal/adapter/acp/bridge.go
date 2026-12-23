@@ -104,7 +104,7 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 		if ts := s.activeTurn; ts != nil && u.AgentThoughtChunk.Content.Text != nil {
 			delta := u.AgentThoughtChunk.Content.Text.Text
 			if delta != "" {
-				out = append(out, s.flushActiveMessageLocked(ts)...)
+				out = append(out, s.flushActiveMessageLocked(ts, true)...)
 				if ts.activeThoughtID == "" {
 					ts.thoughtSeq++
 					ts.activeThoughtID = fmt.Sprintf("%s-thought-%d", ts.turnID, ts.thoughtSeq)
@@ -129,24 +129,40 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 					ts.msgSeq++
 					ts.activeMsgID = fmt.Sprintf("%s-msg-%d", ts.turnID, ts.msgSeq)
 					ts.activeMsg.Reset()
+					ts.activeMsgEmitted = false
 				}
 				ts.activeMsg.WriteString(tb.Text)
-				out = append(out, queuedEmit{
-					typ:    protocol.EventMessageDelta,
-					turnID: turnID,
-					payload: protocol.MessageDeltaPayload{
-						MessageID: ts.activeMsgID,
-						Role:      protocol.RoleAssistant,
-						Delta:     tb.Text,
-					},
-				})
+				if !ts.activeMsgEmitted {
+					if !adapter.IsDegenerateToolFiller(ts.activeMsg.String()) {
+						ts.activeMsgEmitted = true
+						out = append(out, queuedEmit{
+							typ:    protocol.EventMessageDelta,
+							turnID: turnID,
+							payload: protocol.MessageDeltaPayload{
+								MessageID: ts.activeMsgID,
+								Role:      protocol.RoleAssistant,
+								Delta:     ts.activeMsg.String(),
+							},
+						})
+					}
+				} else {
+					out = append(out, queuedEmit{
+						typ:    protocol.EventMessageDelta,
+						turnID: turnID,
+						payload: protocol.MessageDeltaPayload{
+							MessageID: ts.activeMsgID,
+							Role:      protocol.RoleAssistant,
+							Delta:     tb.Text,
+						},
+					})
+				}
 			}
 		}
 
 	case u.ToolCall != nil:
 		if ts := s.activeTurn; ts != nil {
 			out = append(out, s.flushActiveThoughtLocked(ts)...)
-			out = append(out, s.flushActiveMessageLocked(ts)...)
+			out = append(out, s.flushActiveMessageLocked(ts, true)...)
 		}
 		tc := u.ToolCall
 		toolID := string(tc.ToolCallId)
@@ -476,14 +492,21 @@ func (s *sessionHandle) flushActiveThoughtLocked(ts *turnState) []queuedEmit {
 	}}
 }
 
-func (s *sessionHandle) flushActiveMessageLocked(ts *turnState) []queuedEmit {
+func (s *sessionHandle) flushActiveMessageLocked(ts *turnState, beforeToolOrThought bool) []queuedEmit {
 	if ts == nil || ts.activeMsgID == "" {
 		return nil
 	}
 	id := ts.activeMsgID
 	content := ts.activeMsg.String()
+	wasEmitted := ts.activeMsgEmitted
 	ts.activeMsgID = ""
 	ts.activeMsg.Reset()
+	ts.activeMsgEmitted = false
+	if !wasEmitted {
+		if strings.TrimSpace(content) == "" || (beforeToolOrThought && adapter.IsDegenerateToolFiller(content)) {
+			return nil
+		}
+	}
 	return []queuedEmit{{
 		typ:    protocol.EventMessageCompleted,
 		turnID: ts.turnID,

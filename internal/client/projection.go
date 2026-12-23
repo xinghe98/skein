@@ -37,18 +37,18 @@ const (
 // HostState represents the projected connection, sync cursor, error, and capability
 // snapshot for a single registered skeind host.
 type HostState struct {
-	Host          protocol.HostInfo            `json:"host"`
-	ActiveMode    protocol.TransportMode       `json:"active_mode"`
-	Phase         ConnectionPhase              `json:"phase"`
-	SyncLocalSeq  uint64                       `json:"sync_local_seq"`
-	SyncTargetSeq uint64                       `json:"sync_target_seq"`
-	LastError     *protocol.RPCError           `json:"last_error,omitempty"`
+	Host            protocol.HostInfo              `json:"host"`
+	ActiveMode      protocol.TransportMode         `json:"active_mode"`
+	Phase           ConnectionPhase                `json:"phase"`
+	SyncLocalSeq    uint64                         `json:"sync_local_seq"`
+	SyncTargetSeq   uint64                         `json:"sync_target_seq"`
+	LastError       *protocol.RPCError             `json:"last_error,omitempty"`
 	Harnesses       []protocol.HarnessInfo         `json:"harnesses,omitempty"`
 	HarnessUpgrades []protocol.HarnessUpgradeState `json:"harness_upgrades,omitempty"`
 	Roles           []protocol.ResolvedModelRole   `json:"roles,omitempty"`
-	HostedUpdates []protocol.AppUpdateRelease  `json:"hosted_updates,omitempty"`
-	UpdatesDir    string                       `json:"updates_dir,omitempty"`
-	UsageQuotas   *protocol.UsageQuotasResult  `json:"usage_quotas,omitempty"`
+	HostedUpdates   []protocol.AppUpdateRelease    `json:"hosted_updates,omitempty"`
+	UpdatesDir      string                         `json:"updates_dir,omitempty"`
+	UsageQuotas     *protocol.UsageQuotasResult    `json:"usage_quotas,omitempty"`
 }
 
 // OptimisticMessage represents a locally submitted prompt or mid-turn steer bubble
@@ -337,23 +337,23 @@ type sessionDeltaBuffers struct {
 }
 
 type projectionStore struct {
-	projects           map[string]protocol.Project
-	projectHosts       map[string]string
-	worktrees          map[string][]protocol.WorktreeInfo
-	branches        map[string][]protocol.BranchRef
-	worktreeFiles   map[string][]string
-	sessions        map[string]protocol.Session
-	sessionCommands map[string][]protocol.SlashCommand
-	timelines       map[string]*SessionTimeline
-	diffs           map[string]protocol.DiffUpdatedPayload
-	plans           map[string][]protocol.PlanStep
-	approvals       map[string][]protocol.ApprovalRequest
-	approvalHosts   map[string]string
-	optimistic      map[string]*optimisticRecord
-	peerOverlaps            map[string][]protocol.FileOverlap
-	peerPresences           map[string]protocol.PeerPresence
-	peerPolicies            map[string]protocol.PeerPolicy
-	peerPolicyExplicit      map[string]bool
+	projects                    map[string]protocol.Project
+	projectHosts                map[string]string
+	worktrees                   map[string][]protocol.WorktreeInfo
+	branches                    map[string][]protocol.BranchRef
+	worktreeFiles               map[string][]string
+	sessions                    map[string]protocol.Session
+	sessionCommands             map[string][]protocol.SlashCommand
+	timelines                   map[string]*SessionTimeline
+	diffs                       map[string]protocol.DiffUpdatedPayload
+	plans                       map[string][]protocol.PlanStep
+	approvals                   map[string][]protocol.ApprovalRequest
+	approvalHosts               map[string]string
+	optimistic                  map[string]*optimisticRecord
+	peerOverlaps                map[string][]protocol.FileOverlap
+	peerPresences               map[string]protocol.PeerPresence
+	peerPolicies                map[string]protocol.PeerPolicy
+	peerPolicyExplicit          map[string]bool
 	sessionLastProjectedSeq     map[string]uint64
 	sessionLatestStatus         map[string]protocol.SessionStatus
 	sessionStatusSeq            map[string]uint64
@@ -388,7 +388,7 @@ type seqFingerprint struct {
 }
 
 const (
-	maxSessionAppliedSeqWindow = 512
+	maxSessionAppliedSeqWindow  = 512
 	maxProjectedToolOutputRunes = 4096
 	maxProjectedToolInputBytes  = 4096
 )
@@ -2677,6 +2677,12 @@ func mergePeerMessageUpdate(existing, incoming protocol.PeerMessage) protocol.Pe
 	}
 	if strings.TrimSpace(merged.ToTitle) == "" {
 		merged.ToTitle = existing.ToTitle
+	}
+	if merged.ToHarness == "" {
+		merged.ToHarness = existing.ToHarness
+	}
+	if strings.TrimSpace(merged.ToBranch) == "" {
+		merged.ToBranch = existing.ToBranch
 	}
 	if !merged.Kind.Valid() && existing.Kind.Valid() {
 		merged.Kind = existing.Kind

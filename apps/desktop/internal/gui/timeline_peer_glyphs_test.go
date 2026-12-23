@@ -153,7 +153,7 @@ func TestPeerSelvedgeStateForMarksCouplingAndHopKnots(t *testing.T) {
 		t.Fatalf("expected ID mismatch to disable coupling, got %+v", c)
 	}
 
-	// 4. Steered alert maps to PeerMarkSnag; outgoing maps to PeerMarkDepart with quieter alpha.
+	// 4. Steered alert maps to PeerMarkSnag; incoming/outgoing use directional gutter inks and geometry.
 	snagPC := &timelinePeerCard{Direction: client.PeerDirectionIncoming, Kind: protocol.PeerMsgAlert, SteeredTurn: true}
 	if got := app.peerSelvedgeStateFor(nil, nil, snagPC, -1, false).mark; got != client.PeerMarkSnag {
 		t.Fatalf("steered alert mark = %q, want %q", got, client.PeerMarkSnag)
@@ -165,8 +165,28 @@ func TestPeerSelvedgeStateForMarksCouplingAndHopKnots(t *testing.T) {
 	if stOut.mark != client.PeerMarkDepart {
 		t.Fatalf("outgoing mark = %q, want %q", stOut.mark, client.PeerMarkDepart)
 	}
-	if stOut.thread.A >= stIn.thread.A {
-		t.Fatalf("expected outgoing thread alpha (%d) < incoming thread alpha (%d)", stOut.thread.A, stIn.thread.A)
+	if !stOut.isOutgoing || stOut.isBroadcast || stIn.isOutgoing || stIn.isBroadcast {
+		t.Fatalf("unexpected direction flags out=%+v in=%+v", stOut, stIn)
+	}
+	bg := peerTimelineBackground(spec)
+	wantOutInk := EnsureContrast(peerTimelineTextMuted(spec), bg, 3.0)
+	wantInInk := EnsureContrast(spec.Tokens.StatusWorking, bg, 3.0)
+	if stOut.thread != wantOutInk || stOut.ring != wantOutInk {
+		t.Fatalf("outgoing gutter ink = %+v/%+v, want %+v", stOut.thread, stOut.ring, wantOutInk)
+	}
+	if stIn.thread != wantInInk || stIn.knot != wantInInk {
+		t.Fatalf("incoming gutter ink = %+v/%+v, want %+v", stIn.thread, stIn.knot, wantInInk)
+	}
+	if ContrastRatio(stOut.thread, bg) < 3.0 || ContrastRatio(stIn.thread, bg) < 3.0 {
+		t.Fatalf("directional gutter inks must meet 3:1 over background")
+	}
+	if stOut.headerCenterY <= 0 || stOut.headerBottomY <= stOut.headerCenterY || stIn.headerCenterY <= 0 {
+		t.Fatalf("expected real header geometry fields, out=%+v in=%+v", stOut, stIn)
+	}
+	bcastPC := &timelinePeerCard{Direction: client.PeerDirectionBroadcastIn, Kind: protocol.PeerMsgInfo}
+	stBcast := app.peerSelvedgeStateFor(nil, nil, bcastPC, -1, false)
+	if !stBcast.isBroadcast || stBcast.isOutgoing || stBcast.mark != client.PeerMarkSpanIn {
+		t.Fatalf("unexpected broadcast_in selvedge state: %+v", stBcast)
 	}
 }
 
@@ -287,7 +307,7 @@ func TestPeerSelvedgeStaticDeterminismReduceMotionLiveAndTinyRects(t *testing.T)
 				drawPeerRouteBridge(p, ui.Rect{X: 0, Y: 0, W: 4, H: 4}, baseState.thread, baseState.knot, false)
 				drawPeerQuoteStitch(p, ui.Rect{X: 0, Y: 0, W: 4, H: 4}, spec.UI.TextMuted.Alpha(0.55))
 				drawPeerFileGlyph(p, ui.Rect{X: 0, Y: 0, W: 2, H: 2}, spec.UI.TextMuted)
-				_ = peerCapsulePath(ui.Rect{X: 0, Y: 0, W: 0, H: 0}, 0.5)
+				_ = peerCardOutlinePath(ui.Rect{X: 0, Y: 0, W: 0, H: 0}, 0.5)
 			})
 			// Standard auxiliary glyphs.
 			ui.Row().Style(style.Gap(8)).Children(func() {
@@ -298,7 +318,7 @@ func TestPeerSelvedgeStaticDeterminismReduceMotionLiveAndTinyRects(t *testing.T)
 					drawPeerRouteBridge(p, r, baseState.thread, baseState.knot, true)
 				})
 				ui.Box().Style(style.Width(80), style.Height(26)).Draw(func(p *ui.Painter, r ui.Rect) {
-					p.StrokePath(peerCapsulePath(r, 0.5).Dash(0, 3, 2.5), 1, spec.UI.TextMuted.Alpha(0.50))
+					p.StrokePath(peerCardOutlinePath(r, 0.5).Dash(0, 3.5, 3), 1, spec.UI.TextMuted.Alpha(0.50))
 				})
 				ui.Box().Style(style.Width(40), style.Height(20)).Draw(func(p *ui.Painter, r ui.Rect) {
 					drawPeerQuoteStitch(p, r, spec.UI.TextMuted.Alpha(0.55))
@@ -312,5 +332,45 @@ func TestPeerSelvedgeStaticDeterminismReduceMotionLiveAndTinyRects(t *testing.T)
 	ttAll := ui.NewTesterWith(allMarksView, 240, 260, ui.TesterOptions{Now: baseNow})
 	if ttAll.FrameRequested() || ttAll.Timers() > 0 {
 		t.Fatal("expected static glyph showcase to request zero frames/timers")
+	}
+}
+
+func TestPeerDirectionColorsBadgesBordersAndStitchMeetWCAGAcrossThemes(t *testing.T) {
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+
+	for _, spec := range BuiltinThemes() {
+		bg := peerTimelineBackground(spec)
+		incomingInk, outgoingInk, incomingBorder, outgoingBorder := app.peerDirectionColors(spec)
+		if r := ContrastRatio(incomingInk, bg); r < 3.0 {
+			t.Errorf("%s incoming gutter/border ink %.2f:1 < 3.0:1", spec.Name, r)
+		}
+		if r := ContrastRatio(outgoingInk, bg); r < 3.0 {
+			t.Errorf("%s outgoing gutter ink %.2f:1 < 3.0:1", spec.Name, r)
+		}
+		if r := ContrastRatio(incomingBorder, bg); r < 3.0 {
+			t.Errorf("%s incoming card border %.2f:1 < 3.0:1", spec.Name, r)
+		}
+		if r := ContrastRatio(outgoingBorder, spec.Tokens.CardBg); r < 3.0 {
+			t.Errorf("%s outgoing card border %.2f:1 < 3.0:1", spec.Name, r)
+		}
+		if r := ContrastRatio(EnsureContrast(peerTimelineTextMuted(spec), spec.Tokens.TrayBg, 3.0), spec.Tokens.TrayBg); r < 3.0 {
+			t.Errorf("%s quote stitch %.2f:1 < 3.0:1", spec.Name, r)
+		}
+
+		lblIn, fgIn, bgIn := app.peerCardDirectionBadge(spec, client.PeerDirectionIncoming)
+		lblOut, fgOut, bgOut := app.peerCardDirectionBadge(spec, client.PeerDirectionOutgoing)
+		if lblIn != "↘ Received" || lblOut != "↗ Sent" {
+			t.Errorf("%s direction badges = %q/%q", spec.Name, lblIn, lblOut)
+		}
+		if r := ContrastRatio(fgIn, bgIn); r < 4.5 {
+			t.Errorf("%s incoming badge contrast %.2f:1 < 4.5:1", spec.Name, r)
+		}
+		if r := ContrastRatio(fgOut, bgOut); r < 4.5 {
+			t.Errorf("%s outgoing badge contrast %.2f:1 < 4.5:1", spec.Name, r)
+		}
+		if r := ContrastRatio(ContrastInk(peerTimelineAccent(spec)), peerTimelineAccent(spec)); r < 4.5 {
+			t.Errorf("%s This-thread chip %.2f:1 < 4.5:1", spec.Name, r)
+		}
 	}
 }

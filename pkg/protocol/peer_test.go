@@ -292,6 +292,8 @@ func TestPeerProtocolMethodsAndDTOsRoundTrip(t *testing.T) {
 		FromBranch:    "feat/peer-a",
 		ToSessionID:   "sess_b",
 		ToTitle:       "Session B",
+		ToHarness:     protocol.HarnessOMP,
+		ToBranch:      "feat/peer-b",
 		Kind:          protocol.PeerMsgQuestion,
 		ReplyToID:     "",
 		Body:          "Are you modifying config.go?",
@@ -332,21 +334,23 @@ func TestPeerProtocolMethodsAndDTOsRoundTrip(t *testing.T) {
 		Steered:    false,
 		ApprovalID: "apr_peer_1",
 	}, func(got protocol.PeerSendResult) {
-		if !got.Woke || got.ApprovalID != "apr_peer_1" || got.Message.ReadAt == nil || !got.Message.ReadAt.Equal(readAt) {
+		if !got.Woke || got.ApprovalID != "apr_peer_1" || got.Message.ReadAt == nil || !got.Message.ReadAt.Equal(readAt) ||
+			got.Message.ToHarness != protocol.HarnessOMP || got.Message.ToBranch != "feat/peer-b" {
 			t.Fatalf("PeerSendResult mismatch: %+v", got)
 		}
 	})
 
 	// PeerMessagesParams / PeerMessagesResult.
 	roundTrip(t, protocol.PeerMessagesParams{
-		ProjectID:  "proj_1",
-		SessionID:  "sess_b",
-		UnreadOnly: true,
-		MarkRead:   true,
-		MessageIDs: []string{"pmsg_1"},
-		Limit:      25,
+		ProjectID:   "proj_1",
+		SessionID:   "sess_b",
+		UnreadOnly:  true,
+		MarkRead:    true,
+		MessageIDs:  []string{"pmsg_1"},
+		Limit:       25,
+		IncludeSent: true,
 	}, func(got protocol.PeerMessagesParams) {
-		if !got.UnreadOnly || !got.MarkRead || got.Limit != 25 || len(got.MessageIDs) != 1 {
+		if !got.UnreadOnly || !got.MarkRead || !got.IncludeSent || got.Limit != 25 || len(got.MessageIDs) != 1 {
 			t.Fatalf("PeerMessagesParams mismatch: %+v", got)
 		}
 	})

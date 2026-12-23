@@ -177,7 +177,7 @@ function Sanitize-FileNameSegment {
     }
     $sanitized = $sanitized.Trim('.-')
     if ([string]::IsNullOrWhiteSpace($sanitized)) {
-        return "0.1.22"
+        return "0.1.23"
     }
     return $sanitized
 }

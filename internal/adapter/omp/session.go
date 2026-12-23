@@ -58,6 +58,7 @@ type activeTurnState struct {
 	msgSeq              int
 	activeDefaultMsgID  string
 	msgBuffers          map[string]*strings.Builder
+	msgEmitted          map[string]bool
 	thoughtStarts       map[string]time.Time
 	activeTools         []*activeToolCall
 	deferredResult      *promptResultFrame
@@ -497,6 +498,7 @@ func (h *sessionHandle) StartTurn(ctx context.Context, req adapter.TurnRequest) 
 		attachments:   req.Attachments,
 		startedAt:     time.Now(),
 		msgBuffers:    make(map[string]*strings.Builder),
+		msgEmitted:    make(map[string]bool),
 		thoughtStarts: make(map[string]time.Time),
 	}
 	h.activeTurn = ts
@@ -1407,38 +1409,29 @@ func (h *sessionHandle) onMessageUpdate(f messageUpdateFrame) {
 		if ev.Delta == "" {
 			return
 		}
+		emitDelta := ev.Delta
+		shouldEmit := true
 		if ts != nil {
 			h.mu.Lock()
+			if ts.msgBuffers == nil {
+				ts.msgBuffers = make(map[string]*strings.Builder)
+			}
+			if ts.msgEmitted == nil {
+				ts.msgEmitted = make(map[string]bool)
+			}
 			sb, ok := ts.msgBuffers[msgID]
 			if !ok {
 				sb = &strings.Builder{}
 				ts.msgBuffers[msgID] = sb
 			}
 			sb.WriteString(ev.Delta)
-			h.mu.Unlock()
-		}
-		h.emit(context.Background(), protocol.EventMessageDelta, turnID, protocol.MessageDeltaPayload{
-			MessageID: msgID,
-			Role:      protocol.RoleAssistant,
-			Delta:     ev.Delta,
-		})
-
-	case "text_end":
-		if ev.Content == "" {
-			return
-		}
-		shouldEmit := true
-		if ts != nil {
-			h.mu.Lock()
-			sb, ok := ts.msgBuffers[msgID]
-			if ok && sb.Len() > 0 {
-				shouldEmit = false
-			} else {
-				if !ok {
-					sb = &strings.Builder{}
-					ts.msgBuffers[msgID] = sb
+			if !ts.msgEmitted[msgID] {
+				if adapter.IsDegenerateToolFiller(sb.String()) {
+					shouldEmit = false
+				} else {
+					ts.msgEmitted[msgID] = true
+					emitDelta = sb.String()
 				}
-				sb.WriteString(ev.Content)
 			}
 			h.mu.Unlock()
 		}
@@ -1446,7 +1439,52 @@ func (h *sessionHandle) onMessageUpdate(f messageUpdateFrame) {
 			h.emit(context.Background(), protocol.EventMessageDelta, turnID, protocol.MessageDeltaPayload{
 				MessageID: msgID,
 				Role:      protocol.RoleAssistant,
-				Delta:     ev.Content,
+				Delta:     emitDelta,
+			})
+		}
+
+	case "text_end":
+		if ev.Content == "" {
+			return
+		}
+		emitDelta := ev.Content
+		shouldEmit := true
+		if ts != nil {
+			h.mu.Lock()
+			if ts.msgBuffers == nil {
+				ts.msgBuffers = make(map[string]*strings.Builder)
+			}
+			if ts.msgEmitted == nil {
+				ts.msgEmitted = make(map[string]bool)
+			}
+			if ts.msgEmitted[msgID] {
+				shouldEmit = false
+			} else {
+				sb, ok := ts.msgBuffers[msgID]
+				if !ok {
+					sb = &strings.Builder{}
+					ts.msgBuffers[msgID] = sb
+				}
+				if sb.Len() == 0 {
+					sb.WriteString(ev.Content)
+				}
+				full := sb.String()
+				if adapter.IsDegenerateToolFiller(full) {
+					shouldEmit = false
+				} else {
+					ts.msgEmitted[msgID] = true
+					emitDelta = full
+				}
+			}
+			h.mu.Unlock()
+		} else if adapter.IsDegenerateToolFiller(ev.Content) {
+			shouldEmit = false
+		}
+		if shouldEmit {
+			h.emit(context.Background(), protocol.EventMessageDelta, turnID, protocol.MessageDeltaPayload{
+				MessageID: msgID,
+				Role:      protocol.RoleAssistant,
+				Delta:     emitDelta,
 			})
 		}
 
@@ -1503,6 +1541,7 @@ func (h *sessionHandle) onMessageEnd(f messageEndFrame) {
 		content = f.Message.Text
 	}
 
+	wasEmitted := false
 	if ts != nil {
 		h.mu.Lock()
 		if content == "" {
@@ -1510,7 +1549,9 @@ func (h *sessionHandle) onMessageEnd(f messageEndFrame) {
 				content = sb.String()
 			}
 		}
+		wasEmitted = ts.msgEmitted[msgID]
 		delete(ts.msgBuffers, msgID)
+		delete(ts.msgEmitted, msgID)
 
 		if f.Message.StopReason != "" {
 			ts.lastStopReason = f.Message.StopReason
@@ -1538,7 +1579,9 @@ func (h *sessionHandle) onMessageEnd(f messageEndFrame) {
 		h.mu.Unlock()
 	}
 
-	if content != "" {
+	suppressFiller := !wasEmitted && (strings.TrimSpace(content) == "" ||
+		(ompMessageHasToolUse(f.Message) && adapter.IsDegenerateToolFiller(content)))
+	if content != "" && !suppressFiller {
 		h.emit(context.Background(), protocol.EventMessageCompleted, turnID, protocol.MessageCompletedPayload{
 			MessageID: msgID,
 			Role:      protocol.RoleAssistant,
@@ -1553,6 +1596,20 @@ func (h *sessionHandle) onMessageEnd(f messageEndFrame) {
 			Recoverable: true,
 		})
 	}
+}
+
+func ompMessageHasToolUse(m ompMessage) bool {
+	switch strings.ToLower(strings.TrimSpace(m.StopReason)) {
+	case "tooluse", "tool_use", "tool_calls", "toolcall", "function_call":
+		return true
+	}
+	for _, c := range m.Content {
+		switch strings.ToLower(strings.TrimSpace(c.Type)) {
+		case "toolcall", "tool_call", "tool_use":
+			return true
+		}
+	}
+	return false
 }
 
 func (h *sessionHandle) onToolExecutionStart(f toolExecutionStartFrame) {

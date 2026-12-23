@@ -7662,6 +7662,120 @@ func (msgs Messages) PeerCardBroadcast() string {
 	return Catalog.Format(msgs.locale, "peerCardBroadcast", nil)
 }
 
+// PeerCardBroadcastChip says "Broadcast"
+// in the language the app shows.
+func PeerCardBroadcastChip() string { return In(i18n.Locale()).PeerCardBroadcastChip() }
+
+// PeerCardBroadcastChip says "Broadcast"
+// in the language of msgs.
+func (msgs Messages) PeerCardBroadcastChip() string {
+	return Catalog.Format(msgs.locale, "peerCardBroadcastChip", nil)
+}
+
+// PeerCardReceived says "Received"
+// in the language the app shows.
+func PeerCardReceived() string { return In(i18n.Locale()).PeerCardReceived() }
+
+// PeerCardReceived says "Received"
+// in the language of msgs.
+func (msgs Messages) PeerCardReceived() string {
+	return Catalog.Format(msgs.locale, "peerCardReceived", nil)
+}
+
+// PeerCardSent says "Sent"
+// in the language the app shows.
+func PeerCardSent() string { return In(i18n.Locale()).PeerCardSent() }
+
+// PeerCardSent says "Sent"
+// in the language of msgs.
+func (msgs Messages) PeerCardSent() string {
+	return Catalog.Format(msgs.locale, "peerCardSent", nil)
+}
+
+// PeerCardYou says "You"
+// in the language the app shows.
+func PeerCardYou() string { return In(i18n.Locale()).PeerCardYou() }
+
+// PeerCardYou says "You"
+// in the language of msgs.
+func (msgs Messages) PeerCardYou() string {
+	return Catalog.Format(msgs.locale, "peerCardYou", nil)
+}
+
+// PeerCardEarlierReply says "Replying to an earlier message"
+// in the language the app shows.
+func PeerCardEarlierReply() string { return In(i18n.Locale()).PeerCardEarlierReply() }
+
+// PeerCardEarlierReply says "Replying to an earlier message"
+// in the language of msgs.
+func (msgs Messages) PeerCardEarlierReply() string {
+	return Catalog.Format(msgs.locale, "peerCardEarlierReply", nil)
+}
+
+// PeerCardThisThread says "This thread"
+// in the language the app shows.
+func PeerCardThisThread() string { return In(i18n.Locale()).PeerCardThisThread() }
+
+// PeerCardThisThread says "This thread"
+// in the language of msgs.
+func (msgs Messages) PeerCardThisThread() string {
+	return Catalog.Format(msgs.locale, "peerCardThisThread", nil)
+}
+
+// PeerCardRepliesCount says "{count, plural, one {# reply} other {# replies}}"
+// in the language the app shows.
+func PeerCardRepliesCount(count int) string { return In(i18n.Locale()).PeerCardRepliesCount(count) }
+
+// PeerCardRepliesCount says "{count, plural, one {# reply} other {# replies}}"
+// in the language of msgs.
+func (msgs Messages) PeerCardRepliesCount(count int) string {
+	return Catalog.Format(msgs.locale, "peerCardRepliesCount", map[string]any{"count": count})
+}
+
+// PeerCardA11yExpandOutgoing says "Expand peer message sent to {sender}"
+// in the language the app shows.
+func PeerCardA11yExpandOutgoing(sender string) string {
+	return In(i18n.Locale()).PeerCardA11yExpandOutgoing(sender)
+}
+
+// PeerCardA11yExpandOutgoing says "Expand peer message sent to {sender}"
+// in the language of msgs.
+func (msgs Messages) PeerCardA11yExpandOutgoing(sender string) string {
+	return Catalog.Format(msgs.locale, "peerCardA11yExpandOutgoing", map[string]any{"sender": sender})
+}
+
+// PeerCardA11yCollapseOutgoing says "Collapse peer message sent to {sender}"
+// in the language the app shows.
+func PeerCardA11yCollapseOutgoing(sender string) string {
+	return In(i18n.Locale()).PeerCardA11yCollapseOutgoing(sender)
+}
+
+// PeerCardA11yCollapseOutgoing says "Collapse peer message sent to {sender}"
+// in the language of msgs.
+func (msgs Messages) PeerCardA11yCollapseOutgoing(sender string) string {
+	return Catalog.Format(msgs.locale, "peerCardA11yCollapseOutgoing", map[string]any{"sender": sender})
+}
+
+// PeerCardA11yExpandBroadcast says "Expand broadcast peer message"
+// in the language the app shows.
+func PeerCardA11yExpandBroadcast() string { return In(i18n.Locale()).PeerCardA11yExpandBroadcast() }
+
+// PeerCardA11yExpandBroadcast says "Expand broadcast peer message"
+// in the language of msgs.
+func (msgs Messages) PeerCardA11yExpandBroadcast() string {
+	return Catalog.Format(msgs.locale, "peerCardA11yExpandBroadcast", nil)
+}
+
+// PeerCardA11yCollapseBroadcast says "Collapse broadcast peer message"
+// in the language the app shows.
+func PeerCardA11yCollapseBroadcast() string { return In(i18n.Locale()).PeerCardA11yCollapseBroadcast() }
+
+// PeerCardA11yCollapseBroadcast says "Collapse broadcast peer message"
+// in the language of msgs.
+func (msgs Messages) PeerCardA11yCollapseBroadcast() string {
+	return Catalog.Format(msgs.locale, "peerCardA11yCollapseBroadcast", nil)
+}
+
 // PeerCardWokeBadge says "woke"
 // in the language the app shows.
 func PeerCardWokeBadge() string { return In(i18n.Locale()).PeerCardWokeBadge() }

@@ -243,6 +243,14 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"PeerSlipKindInfo/SurfacePill", tok.StatusPlan, gui.BlendOver(tok.StatusPlan.Alpha(0.14), u.Surface)},
 			{"PeerDocketBranchPill/TrayBg", u.TextMuted, tok.TrayBg},
 			{"PeerDocketFooterMeta/CardBg", u.TextMuted, tok.CardBg},
+			// PeerCard unified direction chrome, reply receipt, and current-thread chip (WCAG 2.1 AA >= 4.5:1)
+			{"PeerCardReceivedBadge", gui.ContrastInk(tok.StatusWorking), tok.StatusWorking},
+			{"PeerCardSentBadge", gui.ContrastInk(u.Text), u.Text},
+			{"PeerCardBroadcastChip/CardBg", u.TextMuted, tok.CardBg},
+			{"PeerCardThisThreadChip", gui.ContrastInk(u.Accent), u.Accent},
+			{"PeerCardReceiptCount/TrayBg", u.Text, tok.TrayBg},
+			{"PeerCardReceiptPreview/TrayBg", u.Text, tok.TrayBg},
+			{"PeerCardReceiptIcon/TrayBg", tok.StatusDone, tok.TrayBg},
 			// Skein Atelier Editorial Markdown contrast pairs (WCAG 2.1 AA >= 4.5:1)
 			{"MarkdownInlineCode/Background", mdInlineFg, u.Background},
 			{"MarkdownInlineCode/Wash", mdInlineFg, gui.BlendOver(mdInlineBg, u.Background)},
@@ -345,6 +353,12 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			// Selvedge & Shuttle non-text glyphs (WCAG 2.1 SC 1.4.11 >= 3.0:1)
 			{"PeerSnag/Background", tok.StatusApproval.Alpha(0.90), u.Background},
 			{"PeerSnag/Surface", tok.StatusApproval.Alpha(0.90), u.Surface},
+			{"PeerCardIncomingBorder/Background", gui.EnsureContrast(tok.StatusWorking, u.Background, 3.0), u.Background},
+			{"PeerCardOutgoingBorder/CardBg", gui.EnsureContrast(u.TextMuted, tok.CardBg, 3.0), tok.CardBg},
+			{"PeerGutterIncoming/Background", gui.EnsureContrast(tok.StatusWorking, u.Background, 3.0), u.Background},
+			{"PeerGutterOutgoing/Background", gui.EnsureContrast(u.TextMuted, u.Background, 3.0), u.Background},
+			{"PeerQuoteStitch/TrayBg", gui.EnsureContrast(u.TextMuted, tok.TrayBg, 3.0), tok.TrayBg},
+			{"PeerCardHeaderDivider/CardBg", gui.EnsureContrast(u.TextMuted, tok.CardBg, 3.0), tok.CardBg},
 			// Activity step row semantic access dots (WCAG 2.1 SC 1.4.11 >= 3.0:1)
 			{"ActivityAccessDot/Read/CardBg", gui.ActivityAccessDotColor(spec, client.ActivityAccessRead), tok.CardBg},
 			{"ActivityAccessDot/Write/CardBg", gui.ActivityAccessDotColor(spec, client.ActivityAccessWrite), tok.CardBg},
@@ -391,6 +405,11 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 					fg   style.Color
 					bg   style.Color
 				}{"PeerBridgeShuttle/" + kh.name + "/CardBg", kh.col, tok.CardBg},
+				struct {
+					name string
+					fg   style.Color
+					bg   style.Color
+				}{"PeerRouteBridgeLine/" + kh.name + "/CardBg", gui.EnsureContrast(kh.col, tok.CardBg, 3.0), tok.CardBg},
 			)
 		}
 

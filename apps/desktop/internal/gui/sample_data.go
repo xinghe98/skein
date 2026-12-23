@@ -173,33 +173,35 @@ func (pg *projectGroup) ProjectMonogram() string {
 }
 
 type timelinePeerCard struct {
-	MessageID            string
-	ProjectID            string
-	Direction            client.PeerDirection
-	CounterpartSessionID string
-	CounterpartTitle     string
-	CounterpartHarness   protocol.HarnessKind
-	CounterpartBranch    string
-	FromSessionID        string
-	FromTitle            string
-	FromHarness          protocol.HarnessKind
-	FromBranch           string
-	ToSessionID          string
-	ToTitle              string
-	ToHarness            protocol.HarnessKind
-	ToBranch             string
-	Kind                 protocol.PeerMessageKind
-	ReplyToID            string
-	ReplyToSender        string
-	ReplyToPreview       string
-	Body                 string
-	Summary              string
-	Artifacts            []string
-	HopDepth             int
-	WokeTurn             bool
-	SteeredTurn          bool
-	DeliveredSeq         uint64
-	CreatedAt            time.Time
+	MessageID              string
+	ProjectID              string
+	Direction              client.PeerDirection
+	CounterpartSessionID   string
+	CounterpartTitle       string
+	CounterpartHarness     protocol.HarnessKind
+	CounterpartBranch      string
+	FromSessionID          string
+	FromTitle              string
+	FromHarness            protocol.HarnessKind
+	FromBranch             string
+	ToSessionID            string
+	ToTitle                string
+	ToHarness              protocol.HarnessKind
+	ToBranch               string
+	Kind                   protocol.PeerMessageKind
+	ReplyToID              string
+	ReplyToSender          string
+	ReplyToSenderSessionID string
+	ReplyToPreview         string
+	Body                   string
+	Summary                string
+	Artifacts              []string
+	HopDepth               int
+	WokeTurn               bool
+	SteeredTurn            bool
+	Replies                client.PeerRepliesSummary
+	DeliveredSeq           uint64
+	CreatedAt              time.Time
 }
 
 type timelineMessage struct {
@@ -371,11 +373,11 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 					ActiveStreamMs:  3340,
 					TTFTMs:          410,
 				},
-				Done:           true,
-				ShowFilesChip:  true,
-				FilesChanged:   2,
-				DiffAdd:        138,
-				DiffDel:        7,
+				Done:          true,
+				ShowFilesChip: true,
+				FilesChanged:  2,
+				DiffAdd:       138,
+				DiffDel:       7,
 				Content: "Completed self-signed **Ed25519** fingerprint pinning and SSH tunnel keepalive:\n\n" +
 					"- Verified peer certificate `SHA-256` digest during TLS handshake (pinned Ed25519 SPKI digest).\n" +
 					"- Added 15s SSH keepalive probes; 3 consecutive timeouts trigger automatic reconnect + `after_seq` cursor replay.\n\n" +
@@ -440,7 +442,7 @@ func seedSmokeProjects() ([]*projectGroup, []protocol.DiffFileStat, []protocol.P
 					ActiveStreamMs: 1380,
 					TTFTMs:         280,
 				},
-				Done:       true,
+				Done: true,
 				Content: "Native window initialized with `CGO_ENABLED=0`:\n\n" +
 					"1. **ActionRegistry** decouples all modal keys (`qwerty-hjkl` ↔ `colemak-neui`).\n" +
 					"2. **IME Guard** sets `InputMethod(false)` in `NORMAL` mode and enables IME in `INSERT` mode.\n" +

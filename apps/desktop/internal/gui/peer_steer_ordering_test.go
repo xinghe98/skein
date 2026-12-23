@@ -757,3 +757,400 @@ func TestDesktopTimeline_PeerSteerBarrierFlushesPreSteerAndProjectsLivePlacehold
 		t.Fatalf("expected live peer-steer waiting placeholder at index 3, got %+v", rows[3])
 	}
 }
+
+func TestBuildTimelineFromSnapshotCollapsesDegenerateDotAndWhitespaceFillers(t *testing.T) {
+	mustMarshal := func(t *testing.T, v any) json.RawMessage {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("json.Marshal: %v", err)
+		}
+		return b
+	}
+
+	buildAndInspect := func(
+		t *testing.T,
+		sessHarness protocol.HarnessKind,
+		status protocol.SessionStatus,
+		events []protocol.EventEnvelope,
+	) ([]gui.TimelineMessageDebugForTest, []string) {
+		t.Helper()
+		mock := newPeerMockDaemon("host-local")
+		sid := "sess-beta"
+		for i := range mock.sessions {
+			if mock.sessions[i].ID == sid {
+				mock.sessions[i].Harness = sessHarness
+				mock.sessions[i].Status = status
+			}
+		}
+		mock.timelines[sid] = events
+
+		pool := connectPeerMockPool(t, mock)
+		defer pool.Close()
+		hydratePeerWorkspace(t, pool, "host-local")
+
+		app := gui.New(gui.Options{
+			Headless:      true,
+			InitialLocale: "zh-CN",
+			Pool:          pool,
+		})
+		defer app.Close()
+
+		tt := ui.NewTester(app.View, 1380, 1400)
+		app.SyncFromPool()
+		if !app.JumpToThread("host-local", sid) {
+			t.Fatalf("expected JumpToThread(%s) to succeed", sid)
+		}
+		tt.Frame()
+		return app.InspectThreadTimelineForTest("host-local", sid), tt.Texts()
+	}
+
+	baseTS := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Millisecond)
+	sid := "sess-beta"
+	ev := func(t *testing.T, seq uint64, offsetSec int, turnID string, typ protocol.EventType, payload any) protocol.EventEnvelope {
+		t.Helper()
+		return protocol.EventEnvelope{
+			Seq:       seq,
+			SessionID: sid,
+			TurnID:    turnID,
+			Type:      typ,
+			Timestamp: baseTS.Add(time.Duration(offsetSec) * time.Second),
+			Payload:   mustMarshal(t, payload),
+		}
+	}
+
+	t.Run("running_turn_collapses_three_filler_rounds_into_single_unified_activity_card", func(t *testing.T) {
+		turnID := "turn-running-filler"
+		// Session harness differs from the turn's recorded harness to verify that
+		// per-turn harness identity survives filtering out all filler assistant messages.
+		rows, texts := buildAndInspect(t, protocol.HarnessCodex, protocol.SessionRunning, []protocol.EventEnvelope{
+			ev(t, 1, 1, turnID, protocol.EventTurnStarted, protocol.TurnStartedPayload{
+				TurnID:  turnID,
+				Prompt:  "重构前端页面",
+				Harness: protocol.HarnessOMP,
+			}),
+			// Round 1: thought + "." filler + tool + worklog
+			ev(t, 2, 2, turnID, protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+				ThoughtID:  "th-1",
+				Delta:      "Inspecting repository layout",
+				DurationMs: 400,
+				Completed:  true,
+			}),
+			ev(t, 3, 2, turnID, protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+				MessageID: "msg-dot-1",
+				Role:      protocol.RoleAssistant,
+				Delta:     ".",
+			}),
+			ev(t, 4, 3, turnID, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+				MessageID: "msg-dot-1",
+				Role:      protocol.RoleAssistant,
+				Content:   ".",
+			}),
+			ev(t, 5, 3, turnID, protocol.EventToolCallStarted, protocol.ToolCallPayload{
+				ToolCallID: "tc-1",
+				Name:       "read_file",
+				Kind:       "read",
+				Status:     "done",
+			}),
+			ev(t, 6, 3, turnID, protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+				EntryID: "tc-1",
+				TurnID:  turnID,
+				Kind:    "tool",
+				Title:   "Read PRODUCT.md",
+				Status:  "done",
+			}),
+			// Round 2: thought + "\n" filler + tool + worklog
+			ev(t, 7, 5, turnID, protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+				ThoughtID:  "th-2",
+				Delta:      "Editing layout components",
+				DurationMs: 800,
+				Completed:  true,
+			}),
+			ev(t, 8, 6, turnID, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+				MessageID: "msg-nl-2",
+				Role:      protocol.RoleAssistant,
+				Content:   "\n",
+			}),
+			ev(t, 9, 6, turnID, protocol.EventToolCallStarted, protocol.ToolCallPayload{
+				ToolCallID: "tc-2",
+				Name:       "edit_file",
+				Kind:       "edit",
+				Status:     "done",
+			}),
+			ev(t, 10, 6, turnID, protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+				EntryID: "tc-2",
+				TurnID:  turnID,
+				Kind:    "edit",
+				Title:   "Edit App.tsx",
+				Status:  "done",
+			}),
+			// Round 3: streaming thought + "..." filler + running tool + running worklog
+			ev(t, 11, 8, turnID, protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+				ThoughtID: "th-3",
+				Delta:     "Running build verification",
+				Completed: false,
+			}),
+			ev(t, 12, 8, turnID, protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+				MessageID: "msg-dots-3",
+				Role:      protocol.RoleAssistant,
+				Delta:     "...",
+			}),
+			ev(t, 13, 9, turnID, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+				MessageID: "msg-dots-3",
+				Role:      protocol.RoleAssistant,
+				Content:   "...",
+			}),
+			ev(t, 14, 9, turnID, protocol.EventToolCallStarted, protocol.ToolCallPayload{
+				ToolCallID: "tc-3",
+				Name:       "run_command",
+				Kind:       "execute",
+				Status:     "running",
+			}),
+			ev(t, 15, 9, turnID, protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+				EntryID: "tc-3",
+				TurnID:  turnID,
+				Kind:    "command",
+				Title:   "npm run build",
+				Status:  "running",
+			}),
+		})
+
+		if len(rows) != 2 {
+			t.Fatalf("expected 2 rows [User, 1 unified running activity card], got %d: %+v", len(rows), rows)
+		}
+		card := rows[1]
+		if card.Role != protocol.RoleAssistant {
+			t.Fatalf("expected assistant card at index 1, got %+v", card)
+		}
+		if card.Done {
+			t.Fatalf("expected running unified activity card to have Done=false, got %+v", card)
+		}
+		if card.Content != "" {
+			t.Fatalf("expected empty content on unified activity card (no '.' filler body), got %q", card.Content)
+		}
+		if card.Harness != protocol.HarnessOMP {
+			t.Fatalf("expected per-turn harness %q preserved on unified activity card, got %q", protocol.HarnessOMP, card.Harness)
+		}
+		for _, wantThought := range []string{"Inspecting repository layout", "Editing layout components", "Running build verification"} {
+			if !strings.Contains(card.ThoughtText, wantThought) {
+				t.Fatalf("expected unified ThoughtText to contain %q, got %q", wantThought, card.ThoughtText)
+			}
+		}
+		if !card.ThoughtStreaming {
+			t.Fatalf("expected ThoughtStreaming=true while th-3 is active, got %+v", card)
+		}
+		wantIDs := []string{"tc-1", "tc-2", "tc-3"}
+		if !stringSlicesEqual(card.ToolCallIDs, wantIDs) {
+			t.Fatalf("expected ToolCallIDs=%v, got %v", wantIDs, card.ToolCallIDs)
+		}
+		if !stringSlicesEqual(card.WorkLogIDs, wantIDs) {
+			t.Fatalf("expected WorkLogIDs=%v, got %v", wantIDs, card.WorkLogIDs)
+		}
+		if !stringSlicesEqual(card.ActivityItemIDs, wantIDs) || card.ActivityActiveCount != 1 {
+			t.Fatalf("expected unified ActivityItemIDs=%v with ActiveCount=1, got items=%v active=%d",
+				wantIDs, card.ActivityItemIDs, card.ActivityActiveCount)
+		}
+		for _, txt := range texts {
+			if strings.TrimSpace(txt) == "." || strings.TrimSpace(txt) == "..." {
+				t.Fatalf("rendered timeline must not contain standalone filler body %q; texts=%v", txt, texts)
+			}
+		}
+	})
+
+	t.Run("completed_turn_folds_filler_rounds_into_final_assistant_reply", func(t *testing.T) {
+		turnID := "turn-done-filler"
+		rows, texts := buildAndInspect(t, protocol.HarnessCodex, protocol.SessionIdle, []protocol.EventEnvelope{
+			ev(t, 1, 1, turnID, protocol.EventTurnStarted, protocol.TurnStartedPayload{
+				TurnID:  turnID,
+				Prompt:  "完成重构并汇报",
+				Harness: protocol.HarnessOMP,
+			}),
+			// Round 1: thought + "." + tool + worklog
+			ev(t, 2, 2, turnID, protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+				ThoughtID:  "th-1",
+				Delta:      "Auditing existing widgets",
+				DurationMs: 600,
+				Completed:  true,
+			}),
+			ev(t, 3, 3, turnID, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+				MessageID: "msg-dot-1",
+				Role:      protocol.RoleAssistant,
+				Content:   ".",
+			}),
+			ev(t, 4, 3, turnID, protocol.EventToolCallStarted, protocol.ToolCallPayload{
+				ToolCallID: "tc-1",
+				Name:       "read_file",
+				Kind:       "read",
+				Status:     "done",
+			}),
+			ev(t, 5, 3, turnID, protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+				EntryID: "tc-1",
+				TurnID:  turnID,
+				Kind:    "tool",
+				Title:   "Read widget.go",
+				Status:  "done",
+			}),
+			// Round 2: thought + "\n" + tool + worklog
+			ev(t, 6, 5, turnID, protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+				ThoughtID:  "th-2",
+				Delta:      "Refactoring timeline projection",
+				DurationMs: 900,
+				Completed:  true,
+			}),
+			ev(t, 7, 6, turnID, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+				MessageID: "msg-nl-2",
+				Role:      protocol.RoleAssistant,
+				Content:   "\n",
+			}),
+			ev(t, 8, 6, turnID, protocol.EventToolCallStarted, protocol.ToolCallPayload{
+				ToolCallID: "tc-2",
+				Name:       "edit_file",
+				Kind:       "edit",
+				Status:     "done",
+			}),
+			ev(t, 9, 6, turnID, protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+				EntryID: "tc-2",
+				TurnID:  turnID,
+				Kind:    "edit",
+				Title:   "Edit widget.go",
+				Status:  "done",
+			}),
+			// Real final assistant reply
+			ev(t, 10, 8, turnID, protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+				ThoughtID:  "th-3",
+				Delta:      "Preparing final summary",
+				DurationMs: 300,
+				Completed:  true,
+			}),
+			ev(t, 11, 9, turnID, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+				MessageID: "msg-final",
+				Role:      protocol.RoleAssistant,
+				Content:   "重构已完成",
+			}),
+			ev(t, 12, 10, turnID, protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+				TurnID:     turnID,
+				StopReason: "end_turn",
+				DurationMs: 9000,
+			}),
+		})
+
+		if len(rows) != 2 {
+			t.Fatalf("expected 2 rows [User, 1 completed assistant card], got %d: %+v", len(rows), rows)
+		}
+		card := rows[1]
+		if card.MsgKey != "msg-final" || !card.Done || card.Content != "重构已完成" {
+			t.Fatalf("expected completed final reply '重构已完成', got %+v", card)
+		}
+		if card.Harness != protocol.HarnessOMP {
+			t.Fatalf("expected per-turn harness %q preserved, got %q", protocol.HarnessOMP, card.Harness)
+		}
+		for _, wantThought := range []string{"Auditing existing widgets", "Refactoring timeline projection", "Preparing final summary"} {
+			if !strings.Contains(card.ThoughtText, wantThought) {
+				t.Fatalf("expected final card ThoughtText to contain %q, got %q", wantThought, card.ThoughtText)
+			}
+		}
+		wantIDs := []string{"tc-1", "tc-2"}
+		if !stringSlicesEqual(card.ToolCallIDs, wantIDs) ||
+			!stringSlicesEqual(card.WorkLogIDs, wantIDs) ||
+			!stringSlicesEqual(card.ActivityItemIDs, wantIDs) {
+			t.Fatalf("expected final card to inherit all tools/worklogs %v, got tools=%v worklogs=%v activity=%v",
+				wantIDs, card.ToolCallIDs, card.WorkLogIDs, card.ActivityItemIDs)
+		}
+		if indexInTexts(texts, "重构已完成") < 0 {
+			t.Fatalf("expected final reply text '重构已完成' rendered; texts=%v", texts)
+		}
+		for _, txt := range texts {
+			if strings.TrimSpace(txt) == "." {
+				t.Fatalf("rendered timeline must not contain standalone '.' card; texts=%v", texts)
+			}
+		}
+	})
+
+	t.Run("real_assistant_reply_starting_with_dot_after_tools_not_suppressed", func(t *testing.T) {
+		turnID := "turn-dot-prefix"
+		rows, texts := buildAndInspect(t, protocol.HarnessOMP, protocol.SessionIdle, []protocol.EventEnvelope{
+			ev(t, 1, 1, turnID, protocol.EventTurnStarted, protocol.TurnStartedPayload{
+				TurnID:  turnID,
+				Prompt:  "把缓存目录加入忽略文件",
+				Harness: protocol.HarnessOMP,
+			}),
+			ev(t, 2, 2, turnID, protocol.EventToolCallStarted, protocol.ToolCallPayload{
+				ToolCallID: "tc-gitignore",
+				Name:       "edit_file",
+				Kind:       "edit",
+				Status:     "done",
+			}),
+			ev(t, 3, 2, turnID, protocol.EventWorkLogEntry, protocol.WorkLogPayload{
+				EntryID: "tc-gitignore",
+				TurnID:  turnID,
+				Kind:    "edit",
+				Title:   "Edit .gitignore",
+				Status:  "done",
+			}),
+			ev(t, 4, 4, turnID, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+				MessageID: "msg-gitignore",
+				Role:      protocol.RoleAssistant,
+				Content:   ".gitignore 已更新",
+			}),
+			ev(t, 5, 5, turnID, protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+				TurnID:     turnID,
+				StopReason: "end_turn",
+				DurationMs: 4000,
+			}),
+		})
+
+		if len(rows) != 2 {
+			t.Fatalf("expected 2 rows [User, '.gitignore 已更新'], got %d: %+v", len(rows), rows)
+		}
+		if rows[1].MsgKey != "msg-gitignore" || !rows[1].Done || rows[1].Content != ".gitignore 已更新" {
+			t.Fatalf("dot-prefixed real reply must not be suppressed, got %+v", rows[1])
+		}
+		if !stringSlicesEqual(rows[1].ToolCallIDs, []string{"tc-gitignore"}) ||
+			!stringSlicesEqual(rows[1].WorkLogIDs, []string{"tc-gitignore"}) {
+			t.Fatalf("expected dot-prefixed reply to keep tool/worklog tc-gitignore, got %+v", rows[1])
+		}
+		if indexInTexts(texts, ".gitignore 已更新") < 0 {
+			t.Fatalf("expected '.gitignore 已更新' rendered; texts=%v", texts)
+		}
+	})
+
+	t.Run("standalone_completed_dot_reply_without_tools_or_steers_is_preserved", func(t *testing.T) {
+		turnID := "turn-literal-dot"
+		rows, _ := buildAndInspect(t, protocol.HarnessOMP, protocol.SessionIdle, []protocol.EventEnvelope{
+			ev(t, 1, 1, turnID, protocol.EventTurnStarted, protocol.TurnStartedPayload{
+				TurnID:  turnID,
+				Prompt:  "Reply with a single dot only",
+				Harness: protocol.HarnessOMP,
+			}),
+			ev(t, 2, 2, turnID, protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+				ThoughtID:  "th-literal-dot",
+				Delta:      "User explicitly requested a literal dot.",
+				DurationMs: 250,
+				Completed:  true,
+			}),
+			ev(t, 3, 3, turnID, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+				MessageID: "msg-literal-dot",
+				Role:      protocol.RoleAssistant,
+				Content:   ".",
+			}),
+			ev(t, 4, 4, turnID, protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+				TurnID:     turnID,
+				StopReason: "end_turn",
+				DurationMs: 3000,
+			}),
+		})
+
+		if len(rows) != 2 {
+			t.Fatalf("expected 2 rows [User, literal '.' assistant reply], got %d: %+v", len(rows), rows)
+		}
+		if rows[1].MsgKey != "msg-literal-dot" || !rows[1].Done || rows[1].Content != "." {
+			t.Fatalf("standalone completed '.' reply without tools/worklogs/steers must be preserved, got %+v", rows[1])
+		}
+		if !strings.Contains(rows[1].ThoughtText, "User explicitly requested a literal dot.") {
+			t.Fatalf("expected thought preserved on literal '.' reply, got %q", rows[1].ThoughtText)
+		}
+		if len(rows[1].ToolCallIDs) != 0 || len(rows[1].WorkLogIDs) != 0 {
+			t.Fatalf("expected zero tools/worklogs on literal '.' reply, got %+v", rows[1])
+		}
+	})
+}

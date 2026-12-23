@@ -24,17 +24,17 @@ import (
 )
 
 type peerMockDaemon struct {
-	mu           sync.Mutex
-	hostID       string
+	mu               sync.Mutex
+	hostID           string
 	projects         []protocol.Project
 	worktrees        map[string][]protocol.WorktreeInfo
 	sessions         []protocol.Session
 	archivedSessions []protocol.Session
 	timelines        map[string][]protocol.EventEnvelope
-	presences    []protocol.PeerPresence
-	overlaps     []protocol.FileOverlap
-	peerMessages []protocol.PeerMessage
-	policy       protocol.PeerPolicy
+	presences        []protocol.PeerPresence
+	overlaps         []protocol.FileOverlap
+	peerMessages     []protocol.PeerMessage
+	policy           protocol.PeerPolicy
 
 	listPeersCalls    atomic.Int32
 	listMessagesCalls atomic.Int32
@@ -636,13 +636,19 @@ func TestPeerTimelineCardCollapsedByDefaultExpandAndJumpToThread(t *testing.T) {
 			idxFirst, idxPeer, idxAfter)
 	}
 
-	// 2. Collapsed by default: sender tag, kind badge, summary visible; body line 2, artifacts & Jump button hidden.
-	for _, want := range []string{"[codex · feat/alpha]", "question", "Are you modifying router.go?"} {
+	// 2. Collapsed by default: direction badge, sender tag, kind badge, and joined
+	//    multi-line preview are visible; artifacts & Jump button stay hidden.
+	for _, want := range []string{
+		"[codex · feat/alpha]",
+		"question",
+		"↘ Received",
+		"Are you modifying router.go? Second line detail only visible when expanded.",
+	} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected collapsed PeerCard to show %q; texts=%v", want, texts)
 		}
 	}
-	for _, hidden := range []string{"Second line detail only visible when expanded.", "pkg/protocol/entities.go", "Jump to thread"} {
+	for _, hidden := range []string{"pkg/protocol/entities.go", "Jump to thread"} {
 		if tt.HasText(hidden) {
 			t.Fatalf("expected collapsed PeerCard to hide %q by default", hidden)
 		}
@@ -1553,7 +1559,7 @@ func TestPeerSpawnCardBadgeAndBidirectionalJump(t *testing.T) {
 	if !tt.HasText("Spawned") {
 		t.Fatalf("expected PeerMsgSpawn badge 'Spawned' on parent thread; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("Expand peer message from [omp · feat/beta]"); err != nil {
+	if err := tt.Click("Expand peer message sent to [omp · feat/beta]"); err != nil {
 		t.Fatalf("expand spawn PeerCard on parent: %v", err)
 	}
 	tt.Frame()
@@ -2109,6 +2115,7 @@ func TestPeerWokenTurnSuppressesXMLMarksWokeAndShowsAssistantProvenance(t *testi
 	tt.Frame()
 	for _, wantZH := range []string{
 		"· 已唤醒",
+		"收到",
 		"↩ 回应 [codex · feat/alpha]",
 	} {
 		if !tt.HasText(wantZH) {
@@ -2184,18 +2191,22 @@ func TestPeerOutgoingDirectionRecipientTagAndReplyQuotePreview(t *testing.T) {
 	}
 	tt.Frame()
 
-	// 1. Outgoing peer message in sender's timeline shows → and recipient tag [omp · feat/beta],
-	//    and outgoing broadcast shows ⇄ and [All peers].
+	// 1. Outgoing peer message in sender's timeline shows "↗ Sent" badge and recipient tag [omp · feat/beta],
+	//    and outgoing broadcast adds an independent Broadcast chip plus [All peers].
 	texts := tt.Texts()
 	joined := strings.Join(texts, "\n")
-	if !strings.Contains(joined, "→") || !tt.HasText("[omp · feat/beta]") {
-		t.Fatalf("expected outgoing PeerCard to display direction '→' and recipient '[omp · feat/beta]'; texts=%v", texts)
+	if !strings.Contains(joined, "↗ Sent") || !tt.HasText("[omp · feat/beta]") {
+		t.Fatalf("expected outgoing PeerCard to display direction '↗ Sent' and recipient '[omp · feat/beta]'; texts=%v", texts)
 	}
-	if !strings.Contains(joined, "⇄") || !tt.HasText("[All peers]") {
-		t.Fatalf("expected outgoing broadcast PeerCard to display direction '⇄' and '[All peers]'; texts=%v", texts)
+	if !tt.HasText("Broadcast") || !tt.HasText("[All peers]") {
+		t.Fatalf("expected outgoing broadcast PeerCard to display 'Broadcast' chip and '[All peers]'; texts=%v", texts)
 	}
 	if !tt.HasText("↩") {
-		t.Fatalf("expected reply PeerCard header to show '↩' cue; texts=%v", texts)
+		t.Fatalf("expected reply PeerCard to show '↩' quote cue; texts=%v", texts)
+	}
+	// Reply aggregation on the parent card shows a receipt strip with latest reply preview.
+	if !tt.HasText("1 reply") || !tt.HasText("· [omp · feat/beta]") || !tt.HasText("Confirmed compatibility plan Yes, **preserve** the v1 route handler for compatibility.") {
+		t.Fatalf("expected parent PeerCard to show reply receipt count/sender/preview; texts=%v", texts)
 	}
 
 	// 2. Navigate to the reply PeerCard (index 1: middle of the 3 peer cards) and expand it via Vim fold toggle.
@@ -2212,15 +2223,15 @@ func TestPeerOutgoingDirectionRecipientTagAndReplyQuotePreview(t *testing.T) {
 	tt.Frame()
 
 	for _, want := range []string{
-		"↩ Replying to [codex · feat/alpha]: Should we preserve the v1 route handler?",
+		"↩ Replying to You: Should we preserve the v1 route handler?",
 		"Yes, preserve the v1 route handler for compatibility.",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected expanded reply PeerCard to show %q; texts=%v", want, tt.Texts())
 		}
 	}
-	if tt.HasText("**preserve**") {
-		t.Fatalf("expected expanded PeerCard body to render Markdown instead of raw '**preserve**'; texts=%v", tt.Texts())
+	if !tt.HasText("Yes, preserve the v1 route handler for compatibility.") {
+		t.Fatalf("expected expanded PeerCard body to render Markdown; texts=%v", tt.Texts())
 	}
 
 	// 3. Switch to zh-CN and verify localized reply quote preview and broadcast label.
@@ -2228,7 +2239,7 @@ func TestPeerOutgoingDirectionRecipientTagAndReplyQuotePreview(t *testing.T) {
 		t.Fatalf("toggle locale to zh-CN: %v", err)
 	}
 	tt.Frame()
-	wantReplyZH := "↩ 回复 [codex · feat/alpha]：Should we preserve the v1 route handler?"
+	wantReplyZH := "↩ 回复 我：Should we preserve the v1 route handler?"
 	if !tt.HasText(wantReplyZH) {
 		t.Fatalf("expected zh-CN reply quote preview %q; texts=%v", wantReplyZH, tt.Texts())
 	}
@@ -2487,14 +2498,14 @@ func TestPeerSelvedgeHopRouteAndCoupling(t *testing.T) {
 		t.Fatalf("expected live coupling {Coupled:true, Live:true}, got %+v", liveCoupling)
 	}
 
-	// All existing woke texts + new separate hop cue present while collapsed.
+	// Collapsed woke card shows direction badge, identity, secondary cues, and body preview.
 	for _, want := range []string{
 		"[codex · feat/alpha]",
 		"question",
+		"↘ Received",
 		"· woke",
 		"· hop 3",
 		"Can you expose the router helper?",
-		"↩ Replying to [codex · feat/alpha]",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected collapsed Selvedge woke card to show %q; texts=%v", want, tt.Texts())
@@ -2531,7 +2542,8 @@ func TestPeerSelvedgeHopRouteAndCoupling(t *testing.T) {
 		"· 第 3 跳",
 		"第 3 跳",
 		"· 已唤醒",
-		"↩ 回应 [codex · feat/alpha]",
+		"收到",
+		"当前会话",
 		wantRouteZH,
 	} {
 		if !tt.HasText(wantZH) {
@@ -2570,4 +2582,123 @@ func TestPeerSelvedgeHopRouteAndCoupling(t *testing.T) {
 		c := app.PeerCardCouplingForTest("sess-beta", "pmsg-wake-1")
 		return c.Coupled && !c.Live && tt.HasText("Yes, exposing the router helper in this branch.")
 	}, "coupled peer card to settle after MessageCompleted")
+}
+
+func TestPeerCardUnifiedChromeReplyQuoteFallbackAndReceiptJump(t *testing.T) {
+	mock := newPeerMockDaemon("host-local")
+	baseTS := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Millisecond)
+	mock.peerMessages = []protocol.PeerMessage{
+		{
+			ID:            "pmsg-parent",
+			ProjectID:     "proj-peer",
+			FromSessionID: "sess-alpha",
+			FromTitle:     "Alpha Router Refactor",
+			FromHarness:   protocol.HarnessCodex,
+			FromBranch:    "feat/alpha",
+			ToSessionID:   "sess-beta",
+			ToTitle:       "Beta Handler Tests",
+			ToHarness:     protocol.HarnessOMP,
+			ToBranch:      "feat/beta",
+			Kind:          protocol.PeerMsgQuestion,
+			Body:          "Parent question body line one\nParent question body line two",
+			Artifacts:     []string{"parent-artifact.go"},
+			DeliveredSeq:  1,
+			CreatedAt:     baseTS,
+		},
+		{
+			ID:            "pmsg-reply",
+			ProjectID:     "proj-peer",
+			FromSessionID: "sess-beta",
+			FromTitle:     "Beta Handler Tests",
+			FromHarness:   protocol.HarnessOMP,
+			FromBranch:    "feat/beta",
+			ToSessionID:   "sess-alpha",
+			ToTitle:       "Alpha Router Refactor",
+			Kind:          protocol.PeerMsgAnswer,
+			ReplyToID:     "pmsg-parent",
+			Body:          "Reply body from beta.",
+			Artifacts:     []string{"reply-artifact.go"},
+			DeliveredSeq:  2,
+			CreatedAt:     baseTS.Add(time.Second),
+		},
+		{
+			ID:            "pmsg-orphan",
+			ProjectID:     "proj-peer",
+			FromSessionID: "sess-beta",
+			FromTitle:     "Beta Handler Tests",
+			FromHarness:   protocol.HarnessOMP,
+			FromBranch:    "feat/beta",
+			ToSessionID:   "sess-alpha",
+			ToTitle:       "Alpha Router Refactor",
+			Kind:          protocol.PeerMsgAnswer,
+			ReplyToID:     "pmsg-missing-parent",
+			Body:          "Orphan reply body.",
+			DeliveredSeq:  3,
+			CreatedAt:     baseTS.Add(2 * time.Second),
+		},
+	}
+
+	pool := connectPeerMockPool(t, mock)
+	defer pool.Close()
+	hydratePeerWorkspace(t, pool, "host-local")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 900)
+	app.SyncFromPool()
+	if !app.JumpToThread("host-local", "sess-alpha") {
+		t.Fatal("expected JumpToThread(sess-alpha) to succeed")
+	}
+	tt.Frame()
+
+	// 1. Outgoing parent shows Sent badge, joined preview, and aggregated reply receipt.
+	for _, want := range []string{
+		"↗ Sent",
+		"Parent question body line one Parent question body line two",
+		"1 reply",
+		"· [omp · feat/beta]",
+		"Reply body from beta.",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected parent peer card to show %q; texts=%v", want, tt.Texts())
+		}
+	}
+	if tt.HasText("parent-artifact.go") || tt.HasText("reply-artifact.go") {
+		t.Fatalf("expected collapsed peer cards to hide artifact rows; texts=%v", tt.Texts())
+	}
+
+	// 2. Incoming reply quote renders "You" for the current session; missing parent falls back cleanly.
+	for _, want := range []string{
+		"↘ Received",
+		"↩ Replying to You: Parent question body line one",
+		"↩ Replying to an earlier message",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected incoming reply/orphan card to show %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	// 3. Clicking the reply quote expands and scrolls/focuses its parent in the timeline.
+	quoteLabel := "↩ Replying to You: Parent question body line one"
+	if err := tt.Click(quoteLabel); err != nil {
+		t.Fatalf("click reply quote: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("parent-artifact.go") {
+		t.Fatalf("expected quote click to expand parent card and show its artifacts; texts=%v", tt.Texts())
+	}
+
+	// 4. Clicking the parent's reply receipt expands/focuses the latest reply card.
+	if err := tt.Click("↩ 1 reply · [omp · feat/beta]"); err != nil {
+		t.Fatalf("click reply receipt: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("reply-artifact.go") {
+		t.Fatalf("expected receipt click to expand latest reply card and show its artifacts; texts=%v", tt.Texts())
+	}
 }

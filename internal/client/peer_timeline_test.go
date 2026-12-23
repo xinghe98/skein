@@ -469,3 +469,134 @@ func TestPeerHopKnots(t *testing.T) {
 		}
 	}
 }
+
+func TestPeerDirectionHelpersAndOutgoingCounterpartToFieldsPriority(t *testing.T) {
+	if !client.IsPeerDirectionOutgoing(client.PeerDirectionOutgoing) ||
+		!client.IsPeerDirectionOutgoing(client.PeerDirectionBroadcastOut) ||
+		client.IsPeerDirectionOutgoing(client.PeerDirectionIncoming) ||
+		client.IsPeerDirectionOutgoing(client.PeerDirectionBroadcastIn) {
+		t.Fatal("IsPeerDirectionOutgoing mismatch")
+	}
+	if !client.IsPeerDirectionBroadcast(client.PeerDirectionBroadcastIn) ||
+		!client.IsPeerDirectionBroadcast(client.PeerDirectionBroadcastOut) ||
+		client.IsPeerDirectionBroadcast(client.PeerDirectionIncoming) ||
+		client.IsPeerDirectionBroadcast(client.PeerDirectionOutgoing) {
+		t.Fatal("IsPeerDirectionBroadcast mismatch")
+	}
+
+	presences := map[string]protocol.PeerPresence{
+		"sess_b": {SessionID: "sess_b", Harness: protocol.HarnessOpenCode, Branch: "feat/presence", Title: "Presence Beta"},
+	}
+	sessions := map[string]protocol.Session{
+		"sess_b": {ID: "sess_b", Harness: protocol.HarnessCodex, Title: "Session Beta", SourceContext: &protocol.SessionSourceContext{Branch: "feat/session"}},
+	}
+	msg := protocol.PeerMessage{
+		ID:            "pm-out-to",
+		FromSessionID: "sess_a",
+		ToSessionID:   "sess_b",
+		ToTitle:       "Explicit Beta",
+		ToHarness:     protocol.HarnessOMP,
+		ToBranch:      "feat/explicit",
+		Kind:          protocol.PeerMsgAnswer,
+	}
+	cp := client.ResolvePeerCounterpart("sess_a", msg, presences, sessions)
+	if cp.Direction != client.PeerDirectionOutgoing ||
+		cp.SessionID != "sess_b" ||
+		cp.Title != "Explicit Beta" ||
+		cp.Harness != protocol.HarnessOMP ||
+		cp.Branch != "feat/explicit" {
+		t.Fatalf("expected ToHarness/ToBranch priority on outgoing counterpart, got %+v", cp)
+	}
+
+	// Clearing explicit To fields falls back to presence/session enrichment.
+	msg.ToHarness = ""
+	msg.ToBranch = ""
+	cpFallback := client.ResolvePeerCounterpart("sess_a", msg, presences, sessions)
+	if cpFallback.Harness != protocol.HarnessOpenCode || cpFallback.Branch != "feat/presence" {
+		t.Fatalf("expected presence fallback when To fields absent, got %+v", cpFallback)
+	}
+}
+
+func TestSummarizePeerPreview(t *testing.T) {
+	if got := client.SummarizePeerPreview(" \n\t\r\n ", 0); got != "" {
+		t.Fatalf("expected empty preview, got %q", got)
+	}
+	body := "\n# Short title\n\n> quoted detail line\n  second   line  \n"
+	want := "Short title quoted detail line second line"
+	if got := client.SummarizePeerPreview(body, 0); got != want {
+		t.Fatalf("SummarizePeerPreview = %q, want %q", got, want)
+	}
+	// Ensure existing first-line-only helper remains unchanged for legacy callers.
+	if got := client.SummarizePeerBody(body, 0); got != "# Short title" {
+		t.Fatalf("SummarizePeerBody changed unexpectedly: %q", got)
+	}
+	longCJK := strings.Repeat("跨端协作预览", 60) // 420 runes
+	gotDefault := client.SummarizePeerPreview(longCJK, 0)
+	if !utf8.ValidString(gotDefault) || utf8.RuneCountInString(gotDefault) != 180 || !strings.HasSuffix(gotDefault, "…") {
+		t.Fatalf("default 180-rune truncation failed: len=%d val=%q", utf8.RuneCountInString(gotDefault), gotDefault)
+	}
+	gotCustom := client.SummarizePeerPreview("alpha beta gamma delta", 10)
+	if utf8.RuneCountInString(gotCustom) != 10 || !strings.HasSuffix(gotCustom, "…") {
+		t.Fatalf("custom truncation failed: %q", gotCustom)
+	}
+}
+
+func TestIndexPeerRepliesByParentID(t *testing.T) {
+	base := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	presences := map[string]protocol.PeerPresence{
+		"sess_a": {SessionID: "sess_a", Harness: protocol.HarnessOMP, Branch: "feat/latest"},
+	}
+	all := []protocol.PeerMessage{
+		{
+			ID:            "r1",
+			FromSessionID: "sess_b",
+			ToSessionID:   "sess_a",
+			ReplyToID:     "parent-1",
+			Body:          "first reply",
+			DeliveredSeq:  1,
+			CreatedAt:     base,
+		},
+		{
+			ID:            "r2",
+			FromSessionID: "sess_a",
+			ToSessionID:   "sess_b",
+			ReplyToID:     " parent-1 ",
+			Body:          "# Latest\nsecond reply body",
+			DeliveredSeq:  2,
+			CreatedAt:     base.Add(time.Minute),
+		},
+		{
+			ID:            "r3",
+			FromSessionID: "sess_b",
+			ToSessionID:   "sess_a",
+			ReplyToID:     "parent-2",
+			Body:          "only reply",
+			DeliveredSeq:  3,
+			CreatedAt:     base.Add(2 * time.Minute),
+		},
+	}
+	got := client.IndexPeerRepliesByParentID("sess_a", all, presences, nil)
+	p1, ok := got["parent-1"]
+	if !ok || p1.Count != 2 || p1.LatestMessageID != "r2" ||
+		p1.LatestSenderID != "sess_a" || p1.LatestSenderTag != "[omp · feat/latest]" ||
+		p1.LatestDirection != client.PeerDirectionOutgoing ||
+		p1.LatestPreview != "Latest second reply body" {
+		t.Fatalf("unexpected parent-1 summary: %+v", p1)
+	}
+	p2, ok := got["parent-2"]
+	if !ok || p2.Count != 1 || p2.LatestMessageID != "r3" ||
+		p2.LatestDirection != client.PeerDirectionIncoming || p2.LatestPreview != "only reply" {
+		t.Fatalf("unexpected parent-2 summary: %+v", p2)
+	}
+
+	// Zero timestamps fall back to deliveredSeq, then original order.
+	seqOnly := []protocol.PeerMessage{
+		{ID: "a", ReplyToID: "p", Body: "seq 5", DeliveredSeq: 5},
+		{ID: "b", ReplyToID: "p", Body: "seq 8", DeliveredSeq: 8},
+		{ID: "c", ReplyToID: "p", Body: "seq 8 later", DeliveredSeq: 8},
+	}
+	gotSeq := client.IndexPeerRepliesByParentID("sess_a", seqOnly, nil, nil)["p"]
+	if gotSeq.Count != 3 || gotSeq.LatestMessageID != "c" || gotSeq.LatestPreview != "seq 8 later" {
+		t.Fatalf("seq fallback summary mismatch: %+v", gotSeq)
+	}
+}

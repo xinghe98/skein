@@ -180,8 +180,17 @@ func TestPeerStoreMessagesClaimsAndPoliciesCRUD(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("GetPeerMessage(m1): ok=%v err=%v", ok, err)
 	}
-	if gotM1.FromTitle != "Protocol Worker" || gotM1.FromHarness != protocol.HarnessCodex || gotM1.ToTitle != "Config Worker" || len(gotM1.Artifacts) != 1 {
+	if gotM1.FromTitle != "Protocol Worker" || gotM1.FromHarness != protocol.HarnessCodex ||
+		gotM1.ToTitle != "Config Worker" || gotM1.ToHarness != protocol.HarnessOMP ||
+		len(gotM1.Artifacts) != 1 {
 		t.Fatalf("GetPeerMessage(m1) mismatch: %+v", gotM1)
+	}
+	gotM3, ok, err := st.GetPeerMessage(ctx, m3.ID)
+	if err != nil || !ok {
+		t.Fatalf("GetPeerMessage(m3): ok=%v err=%v", ok, err)
+	}
+	if gotM3.ToHarness != protocol.HarnessCodex {
+		t.Fatalf("GetPeerMessage(m3).ToHarness = %q, want %q", gotM3.ToHarness, protocol.HarnessCodex)
 	}
 
 	// ListPeerMessages for sessB includes m1 (direct) + m2 (broadcast from A), newest first.
@@ -204,7 +213,38 @@ func TestPeerStoreMessagesClaimsAndPoliciesCRUD(t *testing.T) {
 		t.Fatalf("ListPeerMessages(sessB directOnly) = %+v (err=%v), want [m1]", directB, err)
 	}
 
-	// ListPeerMessages for sessA excludes its own broadcast m2, includes m3.
+	// ListPeerMessages IncludeSent expands direct/broadcast inbox with messages authored by sessB.
+	forBSent, err := st.ListPeerMessages(ctx, store.PeerMessageFilter{
+		ProjectID:   proj.ID,
+		SessionID:   sessB.ID,
+		IncludeSent: true,
+	})
+	if err != nil || len(forBSent) != 3 {
+		t.Fatalf("ListPeerMessages(sessB includeSent) = %+v (err=%v), want 3 messages", forBSent, err)
+	}
+	seenBSent := map[string]bool{}
+	for _, m := range forBSent {
+		seenBSent[m.ID] = true
+		if m.ID == m2.ID && m.ToHarness != "" {
+			t.Fatalf("broadcast message m2 must keep empty ToHarness, got %q", m.ToHarness)
+		}
+	}
+	if !seenBSent[m1.ID] || !seenBSent[m2.ID] || !seenBSent[m3.ID] {
+		t.Fatalf("ListPeerMessages(sessB includeSent) missing expected IDs: %+v", seenBSent)
+	}
+
+	// DirectOnly remains recipient-only even when IncludeSent is set.
+	directBSent, err := st.ListPeerMessages(ctx, store.PeerMessageFilter{
+		ProjectID:   proj.ID,
+		SessionID:   sessB.ID,
+		DirectOnly:  true,
+		IncludeSent: true,
+	})
+	if err != nil || len(directBSent) != 1 || directBSent[0].ID != m1.ID {
+		t.Fatalf("ListPeerMessages(sessB directOnly+includeSent) = %+v (err=%v), want [m1]", directBSent, err)
+	}
+
+	// ListPeerMessages for sessA excludes its own broadcast m2 by default, includes m3.
 	forA, err := st.ListPeerMessages(ctx, store.PeerMessageFilter{
 		ProjectID:  proj.ID,
 		SessionID:  sessA.ID,
@@ -212,6 +252,15 @@ func TestPeerStoreMessagesClaimsAndPoliciesCRUD(t *testing.T) {
 	})
 	if err != nil || len(forA) != 1 || forA[0].ID != m3.ID {
 		t.Fatalf("ListPeerMessages(sessA unread) = %+v (err=%v), want [m3]", forA, err)
+	}
+	// IncludeSent for sessA adds sent direct m1 and own broadcast m2 plus inbox m3.
+	forASent, err := st.ListPeerMessages(ctx, store.PeerMessageFilter{
+		ProjectID:   proj.ID,
+		SessionID:   sessA.ID,
+		IncludeSent: true,
+	})
+	if err != nil || len(forASent) != 3 {
+		t.Fatalf("ListPeerMessages(sessA includeSent) = %+v (err=%v), want 3 messages", forASent, err)
 	}
 
 	// ReplyToID filter finds m3.

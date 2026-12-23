@@ -635,3 +635,112 @@ func TestPresenter_PostSteerAndPostQuestionActivityRendersBelowBarrierNotAboveMs
 		t.Fatalf("Phase 4: msg-1 must remain clean without post-steer tools or subagents, got %+v", items4[1])
 	}
 }
+
+func TestPresenter_CollapsesDegenerateDotAndWhitespaceFillerMessagesIntoUnifiedActivity(t *testing.T) {
+	base := time.Date(2026, 12, 23, 14, 0, 0, 0, time.UTC)
+	sid := "sess-omp-dot-filler"
+	turnID := "turn-refactor"
+
+	ps := newProjectionStore()
+	apply := func(seq uint64, offsetSec int, typ protocol.EventType, payload any) {
+		ps.applyEvent("host-local", mustTestEventEnvelope(t, seq, sid, turnID, base.Add(time.Duration(offsetSec)*time.Second), typ, payload))
+	}
+
+	ps.applyEvent("host-local", mustTestEventEnvelope(t, 1, sid, "", base, protocol.EventSessionCreated, protocol.Session{
+		ID:        sid,
+		ProjectID: "proj-1",
+		Harness:   protocol.HarnessOMP,
+		Status:    protocol.SessionRunning,
+		CreatedAt: base,
+		UpdatedAt: base,
+	}))
+	apply(2, 1, protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID:  turnID,
+		Prompt:  "重构此项目的前端页面",
+		Harness: protocol.HarnessOMP,
+	})
+
+	// Three consecutive tool-calling steps where the model emits "." or "\n" before tool calls.
+	apply(3, 2, protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{ThoughtID: "th-1", Delta: "Reading PRODUCT.md", DurationMs: 100, Completed: true})
+	apply(4, 2, protocol.EventMessageDelta, protocol.MessageDeltaPayload{MessageID: "msg-1", Role: protocol.RoleAssistant, Delta: "."})
+	apply(5, 3, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{MessageID: "msg-1", Role: protocol.RoleAssistant, Content: "."})
+	apply(6, 3, protocol.EventToolCallStarted, protocol.ToolCallPayload{ToolCallID: "tc-1", Name: "bash", Kind: "execute", Status: "done"})
+	apply(7, 3, protocol.EventToolCallStarted, protocol.ToolCallPayload{ToolCallID: "tc-2", Name: "read", Kind: "read", Status: "done"})
+
+	apply(8, 5, protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{ThoughtID: "th-2", Delta: "Reading App.tsx", DurationMs: 1200, Completed: true})
+	apply(9, 5, protocol.EventMessageDelta, protocol.MessageDeltaPayload{MessageID: "msg-2", Role: protocol.RoleAssistant, Delta: "."})
+	apply(10, 6, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{MessageID: "msg-2", Role: protocol.RoleAssistant, Content: "."})
+	apply(11, 6, protocol.EventToolCallStarted, protocol.ToolCallPayload{ToolCallID: "tc-3", Name: "read", Kind: "read", Status: "done"})
+
+	apply(12, 8, protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{ThoughtID: "th-3", Delta: "Checking layout", DurationMs: 700, Completed: true})
+	apply(13, 8, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{MessageID: "msg-3", Role: protocol.RoleAssistant, Content: "\n"})
+	apply(14, 9, protocol.EventToolCallStarted, protocol.ToolCallPayload{ToolCallID: "tc-4", Name: "bash", Kind: "execute", Status: "running"})
+
+	// While running before any real prose arrives: all 3 filler messages collapse into ONE live activity card!
+	tlLive := ps.cloneTimeline(sid, ps.timelines[sid])
+	liveItems := BuildInterleavedTimeline(tlLive, protocol.HarnessOMP, nil, true)
+	if len(liveItems) != 2 {
+		t.Fatalf("live: expected [User, 1 unified live activity card], got %d: %+v", len(liveItems), liveItems)
+	}
+	if liveItems[1].Kind != TimelineKindAssistantTurn || !liveItems[1].IsSyntheticPlaceholder || !liveItems[1].IsStreaming {
+		t.Fatalf("live: expected single streaming synthetic assistant card, got %+v", liveItems[1])
+	}
+	if liveItems[1].Message != nil {
+		t.Fatalf("live: expected nil message on unified activity card (no '.' bubble), got %+v", liveItems[1].Message)
+	}
+	if len(liveItems[1].Thoughts) != 3 || len(liveItems[1].ToolCalls) != 4 {
+		t.Fatalf("live: expected all 3 thoughts and 4 tools unified, got thoughts=%d tools=%d", len(liveItems[1].Thoughts), len(liveItems[1].ToolCalls))
+	}
+
+	// Real prose update arrives ("msg-4"), followed by one more "." + tool, then final summary ("msg-6").
+	apply(15, 10, protocol.EventToolCallUpdated, protocol.ToolCallUpdatePayload{ToolCallID: "tc-4", Status: "done"})
+	apply(16, 12, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "msg-4",
+		Role:      protocol.RoleAssistant,
+		Content:   "设计方向已定：开始重构前端页面。",
+	})
+	apply(17, 13, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{MessageID: "msg-5", Role: protocol.RoleAssistant, Content: "."})
+	apply(18, 14, protocol.EventToolCallStarted, protocol.ToolCallPayload{ToolCallID: "tc-5", Name: "write", Kind: "edit", Status: "done"})
+	apply(19, 16, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "msg-6",
+		Role:      protocol.RoleAssistant,
+		Content:   ".gitignore 与前端重构已完成。",
+	})
+	apply(20, 17, protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID:     turnID,
+		StopReason: "end_turn",
+		DurationMs: 16000,
+	})
+
+	tlDone := ps.cloneTimeline(sid, ps.timelines[sid])
+	doneItems := BuildInterleavedTimeline(tlDone, protocol.HarnessOMP, nil, false)
+	// Expected: [User, msg-4 (owning th-1..3 + tc-1..4), msg-6 (owning tc-5)] — ZERO "." cards!
+	if len(doneItems) != 3 {
+		t.Fatalf("done: expected [User, msg-4, msg-6] with all '.' messages collapsed, got %d: %+v", len(doneItems), doneItems)
+	}
+	if doneItems[1].Message == nil || doneItems[1].Message.ID != "msg-4" || len(doneItems[1].ToolCalls) != 4 || len(doneItems[1].Thoughts) != 3 {
+		t.Fatalf("done: msg-4 should absorb pre-msg-4 thoughts/tools, got %+v", doneItems[1])
+	}
+	if doneItems[2].Message == nil || doneItems[2].Message.ID != "msg-6" || doneItems[2].Message.Content != ".gitignore 与前端重构已完成。" || len(doneItems[2].ToolCalls) != 1 || doneItems[2].ToolCalls[0].ToolCallID != "tc-5" {
+		t.Fatalf("done: msg-6 should absorb post-msg-4 tc-5 and preserve leading dot prose, got %+v", doneItems[2])
+	}
+
+	// Positive control: a completed single-turn reply where the model genuinely answered "." with NO tools/steers is preserved.
+	tlLiteralDot := &SessionTimeline{
+		SessionID: "sess-literal-dot",
+		Messages: []TimelineMessage{
+			{ID: "u1", Seq: 1, TurnID: "t1", Role: protocol.RoleUser, Content: "Reply with a single dot", Timestamp: base},
+			{ID: "a1", Seq: 3, TurnID: "t1", Role: protocol.RoleAssistant, Content: ".", Timestamp: base.Add(2 * time.Second)},
+		},
+		Thoughts: []ThoughtBlock{
+			{ThoughtID: "th1", Seq: 2, TurnID: "t1", Content: "User explicitly asked for a dot.", Completed: true, Timestamp: base.Add(time.Second)},
+		},
+		Turns: map[string]TurnSummary{
+			"t1": {TurnID: "t1", StopReason: "end_turn", Completed: true},
+		},
+	}
+	dotItems := BuildInterleavedTimeline(tlLiteralDot, protocol.HarnessOMP, nil, false)
+	if len(dotItems) != 2 || dotItems[1].Message == nil || dotItems[1].Message.Content != "." {
+		t.Fatalf("literal standalone '.' reply with no tools must be preserved, got %+v", dotItems)
+	}
+}

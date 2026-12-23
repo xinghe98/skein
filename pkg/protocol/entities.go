@@ -465,6 +465,8 @@ type PeerMessage struct {
 	FromBranch    string          `json:"from_branch,omitempty"`
 	ToSessionID   string          `json:"to_session_id,omitempty"`
 	ToTitle       string          `json:"to_title,omitempty"`
+	ToHarness     HarnessKind     `json:"to_harness,omitempty"`
+	ToBranch      string          `json:"to_branch,omitempty"`
 	Kind          PeerMessageKind `json:"kind"`
 	ReplyToID     string          `json:"reply_to_id,omitempty"`
 	Body          string          `json:"body"`

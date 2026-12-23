@@ -1625,6 +1625,8 @@ data class PeerMessage(
     @SerialName("from_branch") val fromBranch: String = "",
     @SerialName("to_session_id") val toSessionId: String = "",
     @SerialName("to_title") val toTitle: String = "",
+    @SerialName("to_harness") val toHarness: String = "",
+    @SerialName("to_branch") val toBranch: String = "",
     val kind: String = ProtocolConstants.PEER_MSG_INFO,
     @SerialName("reply_to_id") val replyToId: String = "",
     val body: String = "",

@@ -48,6 +48,7 @@ import io.github.xinghe98.skein.ui.theme.contrastRatio
 import io.github.xinghe98.skein.ui.theme.controlTrayWidth
 import io.github.xinghe98.skein.ui.theme.deriveOpticalTextMuted
 import io.github.xinghe98.skein.ui.theme.effectiveDuration
+import io.github.xinghe98.skein.ui.theme.ensureContrast
 import io.github.xinghe98.skein.ui.theme.evenInset
 import io.github.xinghe98.skein.ui.theme.glyphStrokeWeight
 import io.github.xinghe98.skein.ui.theme.markdownPaletteFor
@@ -399,6 +400,12 @@ class SkeinThemeWcagTest {
             )
             assertContrastAtLeast("$name PeerBridgeShuttle/$kindName/CardBg", kindFg, tok.cardBg, 3.0)
             assertContrastAtLeast(
+                "$name PeerRouteBridgeLine/$kindName/CardBg",
+                ensureContrast(kindFg, tok.cardBg, 3.0),
+                tok.cardBg,
+                3.0,
+            )
+            assertContrastAtLeast(
                 "$name PeerKnotOverHalo/$kindName/Background",
                 kindFg,
                 blendOver(kindFg.copy(alpha = 0.26f), colors.background),
@@ -408,6 +415,44 @@ class SkeinThemeWcagTest {
         assertContrastAtLeast("$name PeerSnag/Background", tok.statusApproval.copy(alpha = 0.90f), colors.background, 3.0)
         assertContrastAtLeast("$name PeerSnag/Surface", tok.statusApproval.copy(alpha = 0.90f), colors.surface, 3.0)
         assertContrastAtLeast("$name PeerFileGlyph/TrayBg", colors.textMuted, tok.trayBg, 3.0)
+
+        // PeerCard unified direction chrome, reply quote stitch, and receipt strip (WCAG 2.1 AA + SC 1.4.11)
+        assertContrastAtLeast("$name PeerCardReceivedBadge", contrastInk(tok.statusWorking), tok.statusWorking, 4.5)
+        assertContrastAtLeast("$name PeerCardSentBadge", contrastInk(colors.text), colors.text, 4.5)
+        assertContrastAtLeast("$name PeerCardBroadcastChip/CardBg", colors.textMuted, tok.cardBg, 4.5)
+        assertContrastAtLeast("$name PeerCardThisThreadChip", contrastInk(colors.accent), colors.accent, 4.5)
+        assertContrastAtLeast("$name PeerCardReceiptCount/TrayBg", colors.text, tok.trayBg, 4.5)
+        assertContrastAtLeast("$name PeerCardReceiptIcon/TrayBg", tok.statusDone, tok.trayBg, 4.5)
+        assertContrastAtLeast(
+            "$name PeerCardIncomingBorder/Background",
+            ensureContrast(tok.statusWorking, colors.background, 3.0),
+            colors.background,
+            3.0,
+        )
+        assertContrastAtLeast(
+            "$name PeerCardOutgoingBorder/CardBg",
+            ensureContrast(colors.textMuted, tok.cardBg, 3.0),
+            tok.cardBg,
+            3.0,
+        )
+        assertContrastAtLeast(
+            "$name PeerGutterIncoming/Background",
+            ensureContrast(tok.statusWorking, colors.background, 3.0),
+            colors.background,
+            3.0,
+        )
+        assertContrastAtLeast(
+            "$name PeerGutterOutgoing/Background",
+            ensureContrast(colors.textMuted, colors.background, 3.0),
+            colors.background,
+            3.0,
+        )
+        assertContrastAtLeast(
+            "$name PeerQuoteStitch/TrayBg",
+            ensureContrast(colors.textMuted, tok.trayBg, 3.0),
+            tok.trayBg,
+            3.0,
+        )
 
         val effortTokens = listOf(
             "effortLow" to tok.effortLow,

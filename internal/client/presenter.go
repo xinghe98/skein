@@ -317,10 +317,63 @@ func BuildInterleavedTimeline(
 	}
 
 	harnessByTurn := make(map[string]protocol.HarnessKind)
+	turnHasNonFillerAssistant := make(map[string]bool)
+	turnHasSteer := make(map[string]bool)
 	for _, msg := range orderedMessages {
-		if tid := strings.TrimSpace(msg.TurnID); tid != "" && msg.Harness != "" {
+		tid := strings.TrimSpace(msg.TurnID)
+		if tid == "" {
+			continue
+		}
+		if msg.Harness != "" {
 			harnessByTurn[tid] = msg.Harness
 		}
+		switch msg.Role {
+		case protocol.RoleUser:
+			if msg.Steered {
+				turnHasSteer[tid] = true
+			}
+		case protocol.RoleAssistant:
+			if len(msg.Attachments) > 0 || len(msg.Annotations) > 0 || !IsDegenerateToolFillerText(msg.Content) {
+				turnHasNonFillerAssistant[tid] = true
+			}
+		}
+	}
+
+	isTurnCompleted := func(turnID string) bool {
+		tid := strings.TrimSpace(turnID)
+		if tid == "" || len(tl.Turns) == 0 {
+			return false
+		}
+		summary, ok := tl.Turns[tid]
+		return ok && summary.Completed
+	}
+
+	// Filter out degenerate filler assistant messages (e.g. standalone "." or "\n"
+	// emitted before tool calls by kimi/deepseek/grok gateways) before lookahead
+	// scanning so their thoughts and tools fold into unified activity cards rather
+	// than fragmenting into repeated "." cards with export chips.
+	if len(orderedMessages) > 0 {
+		filtered := make([]TimelineMessage, 0, len(orderedMessages))
+		for _, msg := range orderedMessages {
+			tid := strings.TrimSpace(msg.TurnID)
+			turnHasToolsOrWL := (tid != "" && (toolsByTurn[tid] != nil || workLogsByTurn[tid] != nil)) ||
+				(tid == "" && (len(unkeyedTools) > 0 || len(unkeyedWorkLogs) > 0))
+			turnHasThoughts := (tid != "" && thoughtsByTurn[tid] != nil) ||
+				(tid == "" && len(unkeyedThoughts) > 0)
+			isTurnRunning := tid != "" && isSessionRunning && !isTurnCompleted(tid)
+			if IsTransparentFillerAssistantMessage(
+				msg,
+				turnHasToolsOrWL,
+				turnHasThoughts,
+				tid != "" && turnHasNonFillerAssistant[tid],
+				tid != "" && turnHasSteer[tid],
+				isTurnRunning,
+			) {
+				continue
+			}
+			filtered = append(filtered, msg)
+		}
+		orderedMessages = filtered
 	}
 
 	// Pre-scan per-message lookahead inside each turnID so completed assistant
@@ -380,15 +433,6 @@ func BuildInterleavedTimeline(
 	triggerSeqByPeerID := make(map[string]uint64)
 	triggerTSByPeerID := make(map[string]time.Time)
 	var syntheticPeerEntries []indexedTimelineEntry
-
-	isTurnCompleted := func(turnID string) bool {
-		tid := strings.TrimSpace(turnID)
-		if tid == "" || len(tl.Turns) == 0 {
-			return false
-		}
-		summary, ok := tl.Turns[tid]
-		return ok && summary.Completed
-	}
 
 	hasActiveRemainingAfter := func(turnID string, cutoffSeq uint64) bool {
 		tid := strings.TrimSpace(turnID)
@@ -1075,6 +1119,58 @@ func BuildInterleavedTimeline(
 
 	ensureUniqueTimelineKeys(merged)
 	return merged
+}
+
+// IsDegenerateToolFillerText reports whether s is empty/whitespace-only or a
+// standalone placeholder dot/ellipsis token (".", "..", "...", "…", "。", "·", "•")
+// commonly emitted by reasoning models / compatibility gateways before tool calls.
+func IsDegenerateToolFillerText(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return true
+	}
+	count := 0
+	for _, r := range trimmed {
+		switch r {
+		case '.', '。', '…', '·', '•':
+			count++
+			if count > 3 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return count > 0
+}
+
+// IsTransparentFillerAssistantMessage reports whether an assistant message is a
+// degenerate tool-step placeholder (pure whitespace or standalone dot/ellipsis)
+// that should be collapsed out of timeline rendering so its thoughts and tool
+// calls fold cleanly into unified activity cards rather than spawning repeated
+// "." cards with export buttons.
+func IsTransparentFillerAssistantMessage(
+	msg TimelineMessage,
+	turnHasToolOrWorkLog bool,
+	turnHasThought bool,
+	turnHasNonFillerAssistant bool,
+	turnHasSteer bool,
+	isTurnRunning bool,
+) bool {
+	if msg.Role != protocol.RoleAssistant {
+		return false
+	}
+	if len(msg.Attachments) > 0 || len(msg.Annotations) > 0 {
+		return false
+	}
+	trimmed := strings.TrimSpace(msg.Content)
+	if trimmed == "" {
+		return turnHasToolOrWorkLog || turnHasThought || turnHasNonFillerAssistant || turnHasSteer || isTurnRunning
+	}
+	if !IsDegenerateToolFillerText(trimmed) {
+		return false
+	}
+	return turnHasToolOrWorkLog || turnHasNonFillerAssistant || turnHasSteer || isTurnRunning
 }
 
 type turnSeqBucket[T any] struct {

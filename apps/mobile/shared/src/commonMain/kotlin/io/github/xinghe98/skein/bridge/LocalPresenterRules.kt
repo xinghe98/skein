@@ -90,6 +90,59 @@ object LocalPresenterRules {
         return toId in ephemeralChildIds
     }
 
+    /**
+     * Reports whether [text] is empty/whitespace-only or a standalone placeholder dot/ellipsis
+     * token (`.`, `..`, `...`, `…`, `。`, `·`, `•`) commonly emitted by reasoning models /
+     * compatibility gateways before tool calls.
+     * Exact parity with Go `internal/client.IsDegenerateToolFillerText`.
+     */
+    fun isDegenerateToolFillerText(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return true
+        var count = 0
+        for (ch in trimmed) {
+            when (ch) {
+                '.', '。', '…', '·', '•' -> {
+                    count++
+                    if (count > 3) return false
+                }
+                else -> return false
+            }
+        }
+        return count > 0
+    }
+
+    /**
+     * Reports whether an assistant message is a degenerate tool-step placeholder (pure whitespace
+     * or standalone dot/ellipsis) that should be collapsed out of timeline rendering so its
+     * thoughts and tool calls fold cleanly into unified activity cards rather than spawning
+     * repeated "." cards with export buttons.
+     * Exact parity with Go `internal/client.IsTransparentFillerAssistantMessage`.
+     */
+    fun isTransparentFillerAssistantMessage(
+        msg: TimelineMessage,
+        turnHasToolOrWorkLog: Boolean,
+        turnHasThought: Boolean,
+        turnHasNonFillerAssistant: Boolean,
+        turnHasSteer: Boolean,
+        isTurnRunning: Boolean,
+    ): Boolean {
+        if (msg.role != ProtocolConstants.ROLE_ASSISTANT) return false
+        if (msg.attachments.isNotEmpty() || msg.annotations.isNotEmpty()) return false
+        val trimmed = msg.content.trim()
+        if (trimmed.isEmpty()) {
+            return turnHasToolOrWorkLog ||
+                turnHasThought ||
+                turnHasNonFillerAssistant ||
+                turnHasSteer ||
+                isTurnRunning
+        }
+        if (!isDegenerateToolFillerText(trimmed)) {
+            return false
+        }
+        return turnHasToolOrWorkLog || turnHasNonFillerAssistant || turnHasSteer || isTurnRunning
+    }
+
     fun buildInterleavedTimeline(
         snap: StateSnapshot,
         sessionId: String,
@@ -189,7 +242,7 @@ object LocalPresenterRules {
         diff: DiffUpdatedPayload? = null,
         isSessionRunning: Boolean = false,
     ): List<TimelineRenderItemDto> {
-        val orderedMessages = if (timeline.messages.size > 1 && timeline.messages.all { it.seq > 0L }) {
+        val rawOrderedMessages = if (timeline.messages.size > 1 && timeline.messages.all { it.seq > 0L }) {
             timeline.messages.withIndex()
                 .sortedWith(compareBy<IndexedValue<TimelineMessage>> { it.value.seq }.thenBy { it.index })
                 .map { it.value }
@@ -260,10 +313,58 @@ object LocalPresenterRules {
         }
 
         val harnessByTurn = HashMap<String, String>()
-        for (msg in orderedMessages) {
+        val turnHasNonFillerAssistant = HashSet<String>()
+        val turnHasSteer = HashSet<String>()
+        for (msg in rawOrderedMessages) {
             val tid = msg.turnId.trim()
-            if (tid.isNotEmpty() && msg.harness.isNotBlank()) {
+            if (tid.isEmpty()) continue
+            if (msg.harness.isNotBlank()) {
                 harnessByTurn[tid] = msg.harness
+            }
+            when (msg.role) {
+                ProtocolConstants.ROLE_USER -> {
+                    if (msg.steered) {
+                        turnHasSteer.add(tid)
+                    }
+                }
+                ProtocolConstants.ROLE_ASSISTANT -> {
+                    if (msg.attachments.isNotEmpty() ||
+                        msg.annotations.isNotEmpty() ||
+                        !isDegenerateToolFillerText(msg.content)
+                    ) {
+                        turnHasNonFillerAssistant.add(tid)
+                    }
+                }
+            }
+        }
+
+        fun isTurnCompleted(rawTurnId: String): Boolean {
+            val tid = rawTurnId.trim()
+            return tid.isNotEmpty() && timeline.turns[tid]?.completed == true
+        }
+
+        // Filter out degenerate filler assistant messages (e.g. standalone "." or "\n"
+        // emitted before tool calls by kimi/deepseek/grok gateways) before lookahead
+        // scanning so their thoughts and tools fold into unified activity cards rather
+        // than fragmenting into repeated "." cards with export chips.
+        val orderedMessages = if (rawOrderedMessages.isEmpty()) {
+            rawOrderedMessages
+        } else {
+            rawOrderedMessages.filterNot { msg ->
+                val tid = msg.turnId.trim()
+                val turnHasToolsOrWL = (tid.isNotEmpty() && (toolsByTurn.containsKey(tid) || workLogsByTurn.containsKey(tid))) ||
+                    (tid.isEmpty() && (unkeyedTools.isNotEmpty() || unkeyedWorkLogs.isNotEmpty()))
+                val turnHasThoughts = (tid.isNotEmpty() && thoughtsByTurn.containsKey(tid)) ||
+                    (tid.isEmpty() && unkeyedThoughts.isNotEmpty())
+                val isTurnRunning = tid.isNotEmpty() && isSessionRunning && !isTurnCompleted(tid)
+                isTransparentFillerAssistantMessage(
+                    msg = msg,
+                    turnHasToolOrWorkLog = turnHasToolsOrWL,
+                    turnHasThought = turnHasThoughts,
+                    turnHasNonFillerAssistant = tid.isNotEmpty() && tid in turnHasNonFillerAssistant,
+                    turnHasSteer = tid.isNotEmpty() && tid in turnHasSteer,
+                    isTurnRunning = isTurnRunning,
+                )
             }
         }
 
@@ -305,11 +406,6 @@ object LocalPresenterRules {
         var lastUserSeq = 0L
         var lastUserTsMs = 0L
         var pendingUserTurnId = ""
-
-        fun isTurnCompleted(rawTurnId: String): Boolean {
-            val tid = rawTurnId.trim()
-            return tid.isNotEmpty() && timeline.turns[tid]?.completed == true
-        }
 
         fun hasActiveRemainingAfter(rawTurnId: String, cutoffSeq: Long): Boolean {
             val tid = rawTurnId.trim()
@@ -1355,13 +1451,49 @@ object LocalPresenterRules {
         return add to del
     }
 
-    private fun orderPeers(peers: List<PeerMessage>): List<PeerMessage> {
-        if (peers.size <= 1) return peers
-        return peers.sortedWith(
+    /**
+     * Merges refreshed peer mailbox messages into the existing timeline cache by ID:
+     * existing entries not returned by the host stay retained, matching IDs update in place,
+     * new IDs are added, and the result is ordered by createdAt.
+     */
+    fun mergePeerMessages(
+        existing: List<PeerMessage>,
+        incoming: List<PeerMessage>,
+    ): List<PeerMessage> {
+        if (existing.isEmpty() && incoming.isEmpty()) return emptyList()
+        val mergedById = LinkedHashMap<String, PeerMessage>(existing.size + incoming.size)
+        existing.forEachIndexed { idx, pm ->
+            mergedById[pm.id.trim().ifEmpty { "_local_$idx" }] = pm
+        }
+        incoming.forEachIndexed { idx, pm ->
+            mergedById[pm.id.trim().ifEmpty { "_remote_$idx" }] = pm
+        }
+        return mergedById.values.sortedWith(
             compareBy<PeerMessage> { IsoTimeParser.parseEpochMillis(it.createdAt) ?: Long.MAX_VALUE }
                 .thenBy { it.deliveredSeq }
                 .thenBy { it.id },
         )
+    }
+
+    private fun orderPeers(peers: List<PeerMessage>): List<PeerMessage> {
+        if (peers.size <= 1) return peers
+        return peers.withIndex()
+            .sortedWith(
+                Comparator<IndexedValue<PeerMessage>> { a, b ->
+                    val aTs = IsoTimeParser.parseEpochMillis(a.value.createdAt) ?: 0L
+                    val bTs = IsoTimeParser.parseEpochMillis(b.value.createdAt) ?: 0L
+                    if (aTs > 0L && bTs > 0L && aTs != bTs) {
+                        return@Comparator aTs.compareTo(bTs)
+                    }
+                    val aSeq = a.value.deliveredSeq
+                    val bSeq = b.value.deliveredSeq
+                    if (aSeq > 0L && bSeq > 0L && aSeq != bSeq) {
+                        return@Comparator aSeq.compareTo(bSeq)
+                    }
+                    a.index.compareTo(b.index)
+                },
+            )
+            .map { it.value }
     }
 
     private fun peerBeforeNormal(pSeq: Long, pMs: Long, nSeq: Long, nMs: Long): Boolean {

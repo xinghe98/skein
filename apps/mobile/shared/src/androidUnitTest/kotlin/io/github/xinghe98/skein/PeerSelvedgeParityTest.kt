@@ -1,18 +1,27 @@
 package io.github.xinghe98.skein
 
 import androidx.compose.ui.graphics.Color
+import io.github.xinghe98.skein.protocol.PeerMessage
+import io.github.xinghe98.skein.protocol.PeerPresence
 import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.ui.components.PeerCoupling
 import io.github.xinghe98.skein.ui.components.PeerDirection
 import io.github.xinghe98.skein.ui.components.PeerSelvedgeMark
 import io.github.xinghe98.skein.ui.components.PeerTurnTrigger
 import io.github.xinghe98.skein.ui.components.formatPeerClockTime
+import io.github.xinghe98.skein.ui.components.indexPeerRepliesByParentId
+import io.github.xinghe98.skein.ui.components.isPeerDirectionBroadcast
+import io.github.xinghe98.skein.ui.components.isPeerDirectionOutgoing
 import io.github.xinghe98.skein.ui.components.peerHopKnots
 import io.github.xinghe98.skein.ui.components.peerKindTint
+import io.github.xinghe98.skein.ui.components.resolvePeerCounterpart
 import io.github.xinghe98.skein.ui.components.resolvePeerCoupling
 import io.github.xinghe98.skein.ui.components.resolvePeerSelvedgeMark
+import io.github.xinghe98.skein.ui.components.summarizePeerPreview
 import io.github.xinghe98.skein.ui.theme.WcagNonTextMinContrast
+import io.github.xinghe98.skein.ui.theme.contrastInk
 import io.github.xinghe98.skein.ui.theme.contrastRatio
 import io.github.xinghe98.skein.ui.theme.ensureContrast
 import io.github.xinghe98.skein.ui.theme.mixOklab
@@ -199,5 +208,147 @@ class PeerSelvedgeParityTest {
         val hardenedLight = ensureContrast(faintLight, lightBg, 4.5)
         assertEquals(1f, hardenedLight.alpha, 1e-4f)
         assertTrue("Expected hardened light contrast >= 4.5", contrastRatio(hardenedLight, lightBg) >= 4.5)
+    }
+
+    @Test
+    fun `summarizePeerPreview mirrors Go multi-line markdown stripping and 180 rune default`() {
+        assertEquals("", summarizePeerPreview(" \n\t\r\n "))
+        val body = "\n# Short title\n\n> quoted detail line\n  second   line  \n"
+        assertEquals("Short title quoted detail line second line", summarizePeerPreview(body, 0))
+        val longCjk = "跨端协作预览".repeat(60) // 420 chars
+        val truncated = summarizePeerPreview(longCjk, 0)
+        assertEquals(180, truncated.length)
+        assertTrue(truncated.endsWith("…"))
+        val custom = summarizePeerPreview("alpha beta gamma delta", 10)
+        assertEquals(10, custom.length)
+        assertTrue(custom.endsWith("…"))
+    }
+
+    @Test
+    fun `indexPeerRepliesByParentId mirrors Go count latest sender direction and preview`() {
+        val presences = mapOf(
+            "sess-a" to PeerPresence(sessionId = "sess-a", harness = ProtocolConstants.HARNESS_OMP, branch = "feat/latest"),
+        )
+        val all = listOf(
+            PeerMessage(
+                id = "r1",
+                fromSessionId = "sess-b",
+                toSessionId = "sess-a",
+                replyToId = "parent-1",
+                body = "first reply",
+                deliveredSeq = 1L,
+                createdAt = "2026-12-20T10:00:00Z",
+            ),
+            PeerMessage(
+                id = "r2",
+                fromSessionId = "sess-a",
+                toSessionId = "sess-b",
+                replyToId = " parent-1 ",
+                body = "# Latest\nsecond reply body",
+                deliveredSeq = 2L,
+                createdAt = "2026-12-20T10:01:00Z",
+            ),
+            PeerMessage(
+                id = "r3",
+                fromSessionId = "sess-b",
+                toSessionId = "sess-a",
+                replyToId = "parent-2",
+                body = "only reply",
+                deliveredSeq = 3L,
+                createdAt = "2026-12-20T10:02:00Z",
+            ),
+        )
+        val got = indexPeerRepliesByParentId("sess-a", all, presences)
+        val p1 = got["parent-1"]!!
+        assertEquals(2, p1.count)
+        assertEquals("r2", p1.latestMessageId)
+        assertEquals("sess-a", p1.latestSenderId)
+        assertEquals("[OMP · feat/latest]", p1.latestSenderTag)
+        assertEquals(PeerDirection.OUTGOING, p1.latestDirection)
+        assertEquals("Latest second reply body", p1.latestPreview)
+        val p2 = got["parent-2"]!!
+        assertEquals(1, p2.count)
+        assertEquals("r3", p2.latestMessageId)
+        assertEquals(PeerDirection.INCOMING, p2.latestDirection)
+
+        // Zero timestamps fall back to deliveredSeq, then original order.
+        val seqOnly = listOf(
+            PeerMessage(id = "a", replyToId = "p", body = "seq 5", deliveredSeq = 5L),
+            PeerMessage(id = "b", replyToId = "p", body = "seq 8", deliveredSeq = 8L),
+            PeerMessage(id = "c", replyToId = "p", body = "seq 8 later", deliveredSeq = 8L),
+        )
+        val pSeq = indexPeerRepliesByParentId("sess-a", seqOnly)["p"]!!
+        assertEquals(3, pSeq.count)
+        assertEquals("c", pSeq.latestMessageId)
+        assertEquals("seq 8 later", pSeq.latestPreview)
+    }
+
+    @Test
+    fun `direction helpers and outgoing counterpart prefer explicit toHarness and toBranch`() {
+        assertTrue(isPeerDirectionOutgoing(PeerDirection.OUTGOING))
+        assertTrue(isPeerDirectionOutgoing(PeerDirection.BROADCAST_OUT))
+        assertTrue(!isPeerDirectionOutgoing(PeerDirection.INCOMING))
+        assertTrue(isPeerDirectionBroadcast(PeerDirection.BROADCAST_IN))
+        assertTrue(isPeerDirectionBroadcast(PeerDirection.BROADCAST_OUT))
+        assertTrue(!isPeerDirectionBroadcast(PeerDirection.OUTGOING))
+
+        val msg = PeerMessage(
+            id = "pm-out",
+            fromSessionId = "sess-a",
+            toSessionId = "sess-b",
+            toTitle = "Explicit Beta",
+            toHarness = ProtocolConstants.HARNESS_OMP,
+            toBranch = "feat/explicit",
+            kind = ProtocolConstants.PEER_MSG_ANSWER,
+        )
+        val presences = mapOf(
+            "sess-b" to PeerPresence(
+                sessionId = "sess-b",
+                title = "Presence Beta",
+                harness = ProtocolConstants.HARNESS_OPENCODE,
+                branch = "feat/presence",
+            ),
+        )
+        val sessions = listOf(
+            Session(
+                id = "sess-b",
+                title = "Session Beta",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                sourceContext = io.github.xinghe98.skein.protocol.SessionSourceContext(branch = "feat/session"),
+            ),
+        )
+        val cp = resolvePeerCounterpart("sess-a", msg, presences, sessions)
+        assertEquals(PeerDirection.OUTGOING, cp.direction)
+        assertEquals("Explicit Beta", cp.title)
+        assertEquals(ProtocolConstants.HARNESS_OMP, cp.harness)
+        assertEquals("feat/explicit", cp.branch)
+    }
+
+    @Test
+    fun `peer card direction chrome borders and stitch meet WCAG across all 6 themes`() {
+        SkeinThemeId.entries.forEach { themeId ->
+            val colors = skeinColorsFor(themeId)
+            val tok = colors.tokens
+            val incomingBadge = contrastInk(tok.statusWorking)
+            val outgoingBadge = contrastInk(colors.text)
+            val thisThreadChip = contrastInk(colors.accent)
+            val incomingBorder = ensureContrast(tok.statusWorking, colors.background, WcagNonTextMinContrast)
+            val outgoingBorder = ensureContrast(colors.textMuted, tok.cardBg, WcagNonTextMinContrast)
+            val gutterIn = ensureContrast(tok.statusWorking, colors.background, WcagNonTextMinContrast)
+            val gutterOut = ensureContrast(colors.textMuted, colors.background, WcagNonTextMinContrast)
+            val quoteStitch = ensureContrast(colors.textMuted, tok.trayBg, WcagNonTextMinContrast)
+            val routeLine = ensureContrast(tok.statusWorking, tok.cardBg, WcagNonTextMinContrast)
+
+            assertTrue("${themeId.name} received badge text < 4.5", contrastRatio(incomingBadge, tok.statusWorking) >= 4.5)
+            assertTrue("${themeId.name} sent badge text < 4.5", contrastRatio(outgoingBadge, colors.text) >= 4.5)
+            assertTrue("${themeId.name} this-thread chip < 4.5", contrastRatio(thisThreadChip, colors.accent) >= 4.5)
+            assertTrue("${themeId.name} broadcast chip < 4.5", contrastRatio(colors.textMuted, tok.cardBg) >= 4.5)
+            assertTrue("${themeId.name} incoming border < 3.0", contrastRatio(incomingBorder, colors.background) >= 3.0)
+            assertTrue("${themeId.name} outgoing border < 3.0", contrastRatio(outgoingBorder, tok.cardBg) >= 3.0)
+            assertTrue("${themeId.name} gutterIn < 3.0", contrastRatio(gutterIn, colors.background) >= 3.0)
+            assertTrue("${themeId.name} gutterOut < 3.0", contrastRatio(gutterOut, colors.background) >= 3.0)
+            assertTrue("${themeId.name} quote stitch < 3.0", contrastRatio(quoteStitch, tok.trayBg) >= 3.0)
+            assertTrue("${themeId.name} route line < 3.0", contrastRatio(routeLine, tok.cardBg) >= 3.0)
+        }
     }
 }

@@ -279,6 +279,7 @@ import io.github.xinghe98.skein.ui.components.formatFileSizeBytes
 import io.github.xinghe98.skein.ui.components.formatPeerTriggerTag
 import io.github.xinghe98.skein.ui.components.guessMimeTypeForPath
 import io.github.xinghe98.skein.ui.components.harnessShortName
+import io.github.xinghe98.skein.ui.components.indexPeerRepliesByParentId
 import io.github.xinghe98.skein.ui.components.isAgentArtifactSubpath
 import io.github.xinghe98.skein.ui.components.isDocumentPreviewExtension
 import io.github.xinghe98.skein.ui.components.isMentionPrefixBoundary
@@ -411,6 +412,7 @@ internal sealed class TimelineDisplayItem {
         val wokeTurn: Boolean = false,
         val steeredTurn: Boolean = false,
         val replyToSender: String = "",
+        val replyToSenderSessionId: String = "",
         val replyToPreview: String = "",
     ) : TimelineDisplayItem()
 
@@ -736,7 +738,7 @@ internal fun buildInterleavedTimelineItems(
     sessions: List<Session> = emptyList(),
     peerFallbackLabel: String = "",
 ): List<TimelineDisplayItem> {
-    val orderedMessages = if (timeline.messages.isNotEmpty() && timeline.messages.all { it.seq > 0L }) {
+    val rawOrderedMessages = if (timeline.messages.isNotEmpty() && timeline.messages.all { it.seq > 0L }) {
         timeline.messages.withIndex()
             .sortedWith(compareBy<IndexedValue<TimelineMessage>> { it.value.seq }.thenBy { it.index })
             .map { it.value }
@@ -813,10 +815,58 @@ internal fun buildInterleavedTimelineItems(
     }
 
     val harnessByTurn = mutableMapOf<String, String>()
-    orderedMessages.forEach { msg ->
+    val turnHasNonFillerAssistant = HashSet<String>()
+    val turnHasSteer = HashSet<String>()
+    rawOrderedMessages.forEach { msg ->
         val tid = msg.turnId.trim()
-        if (tid.isNotEmpty() && msg.harness.isNotBlank()) {
+        if (tid.isEmpty()) return@forEach
+        if (msg.harness.isNotBlank()) {
             harnessByTurn[tid] = msg.harness
+        }
+        when (msg.role) {
+            ProtocolConstants.ROLE_USER -> {
+                if (msg.steered) {
+                    turnHasSteer.add(tid)
+                }
+            }
+            ProtocolConstants.ROLE_ASSISTANT -> {
+                if (msg.attachments.isNotEmpty() ||
+                    msg.annotations.isNotEmpty() ||
+                    !LocalPresenterRules.isDegenerateToolFillerText(msg.content)
+                ) {
+                    turnHasNonFillerAssistant.add(tid)
+                }
+            }
+        }
+    }
+
+    fun isTurnCompleted(rawTurnId: String): Boolean {
+        val tid = rawTurnId.trim()
+        return tid.isNotEmpty() && timeline.turns[tid]?.completed == true
+    }
+
+    // Filter out degenerate filler assistant messages (e.g. standalone "." or "\n"
+    // emitted before tool calls by kimi/deepseek/grok gateways) before lookahead
+    // scanning so their thoughts and tools fold into unified activity cards rather
+    // than fragmenting into repeated "." cards with export chips.
+    val orderedMessages = if (rawOrderedMessages.isEmpty()) {
+        rawOrderedMessages
+    } else {
+        rawOrderedMessages.filterNot { msg ->
+            val tid = msg.turnId.trim()
+            val turnHasToolsOrWL = (tid.isNotEmpty() && (toolsByTurn.containsKey(tid) || workLogsByTurn.containsKey(tid))) ||
+                (tid.isEmpty() && (unkeyedTools.isNotEmpty() || unkeyedWorkLogs.isNotEmpty()))
+            val turnHasThoughts = (tid.isNotEmpty() && thoughtsByTurn.containsKey(tid)) ||
+                (tid.isEmpty() && unkeyedThoughts.isNotEmpty())
+            val isTurnRunning = tid.isNotEmpty() && isSessionRunning && !isTurnCompleted(tid)
+            LocalPresenterRules.isTransparentFillerAssistantMessage(
+                msg = msg,
+                turnHasToolOrWorkLog = turnHasToolsOrWL,
+                turnHasThought = turnHasThoughts,
+                turnHasNonFillerAssistant = tid.isNotEmpty() && tid in turnHasNonFillerAssistant,
+                turnHasSteer = tid.isNotEmpty() && tid in turnHasSteer,
+                isTurnRunning = isTurnRunning,
+            )
         }
     }
 
@@ -879,11 +929,6 @@ internal fun buildInterleavedTimelineItems(
     var lastUserSeq = 0L
     var lastUserTsMs = 0L
     var pendingUserTurnId = ""
-
-    fun isTurnCompleted(rawTurnId: String): Boolean {
-        val tid = rawTurnId.trim()
-        return tid.isNotEmpty() && timeline.turns[tid]?.completed == true
-    }
 
     fun hasActiveRemainingAfter(rawTurnId: String, cutoffSeq: Long): Boolean {
         val tid = rawTurnId.trim()
@@ -1460,19 +1505,28 @@ internal fun buildInterleavedTimelineItems(
         }
     }
 
-    // Interleave PeerMessage cards chronologically / by deliveredSeq
-    val orderedPeers = when {
-        timeline.peerMessages.isNotEmpty() && timeline.peerMessages.all { it.deliveredSeq > 0L } -> {
-            timeline.peerMessages.withIndex()
-                .sortedWith(compareBy<IndexedValue<PeerMessage>> { it.value.deliveredSeq }.thenBy { it.index })
-                .map { it.value }
-        }
-        timeline.peerMessages.isNotEmpty() && timeline.peerMessages.all { parseTimelineTimestampMs(it.createdAt) > 0L } -> {
-            timeline.peerMessages.withIndex()
-                .sortedWith(compareBy<IndexedValue<PeerMessage>> { parseTimelineTimestampMs(it.value.createdAt) }.thenBy { it.index })
-                .map { it.value }
-        }
-        else -> timeline.peerMessages
+    // Interleave PeerMessage cards chronologically: createdAt first, falling back to
+    // deliveredSeq only when timestamps are missing/equal, then original index.
+    val orderedPeers = if (timeline.peerMessages.size <= 1) {
+        timeline.peerMessages
+    } else {
+        timeline.peerMessages.withIndex()
+            .sortedWith(
+                Comparator<IndexedValue<PeerMessage>> { a, b ->
+                    val aTs = parseTimelineTimestampMs(a.value.createdAt)
+                    val bTs = parseTimelineTimestampMs(b.value.createdAt)
+                    if (aTs > 0L && bTs > 0L && aTs != bTs) {
+                        return@Comparator aTs.compareTo(bTs)
+                    }
+                    val aSeq = a.value.deliveredSeq
+                    val bSeq = b.value.deliveredSeq
+                    if (aSeq > 0L && bSeq > 0L && aSeq != bSeq) {
+                        return@Comparator aSeq.compareTo(bSeq)
+                    }
+                    a.index.compareTo(b.index)
+                },
+            )
+            .map { it.value }
     }
 
     val peerById = if (orderedPeers.isEmpty() && syntheticPeerEntries.isEmpty()) {
@@ -1554,6 +1608,7 @@ internal fun buildInterleavedTimelineItems(
                 wokeTurn = isWoke,
                 steeredTurn = isSteered,
                 replyToSender = replyCtx?.senderTag.orEmpty(),
+                replyToSenderSessionId = replyCtx?.senderSessionId.orEmpty(),
                 replyToPreview = replyCtx?.preview.orEmpty(),
             ),
             seq = entrySeq,
@@ -1568,6 +1623,7 @@ internal fun buildInterleavedTimelineItems(
             entry.copy(
                 item = peerItem.copy(
                     replyToSender = replyCtx.senderTag,
+                    replyToSenderSessionId = replyCtx.senderSessionId,
                     replyToPreview = replyCtx.preview,
                 ),
             )
@@ -2530,6 +2586,9 @@ internal fun computeTimelineContentFingerprint(timeline: SessionTimeline): Timel
         peerMessagesMetaHash = 31 * peerMessagesMetaHash + pm.replyToId.hashCode()
         peerMessagesMetaHash = 31 * peerMessagesMetaHash + pm.fromSessionId.hashCode()
         peerMessagesMetaHash = 31 * peerMessagesMetaHash + pm.toSessionId.hashCode()
+        peerMessagesMetaHash = 31 * peerMessagesMetaHash + pm.toTitle.hashCode()
+        peerMessagesMetaHash = 31 * peerMessagesMetaHash + pm.toHarness.hashCode()
+        peerMessagesMetaHash = 31 * peerMessagesMetaHash + pm.toBranch.hashCode()
         peerMessagesMetaHash = 31 * peerMessagesMetaHash + pm.body.length
         peerMessagesMetaHash = 31 * peerMessagesMetaHash + pm.artifacts.size
         peerMessagesMetaHash = 31 * peerMessagesMetaHash + pm.hopDepth
@@ -3681,6 +3740,44 @@ fun ThreadWorkspaceScreen(
                         val expandedThoughts = remember(sid) { mutableStateMapOf<String, Boolean>() }
                         val expandedTools = remember(sid) { mutableStateMapOf<String, Boolean>() }
                         val expandedActivityItems = remember(sid) { mutableStateMapOf<String, Boolean>() }
+                        val expandedPeerKeys = remember(sid) { mutableStateMapOf<String, Boolean>() }
+                        val peerTimelineMessages = remember(renderableTimelineItems) {
+                            renderableTimelineItems
+                                .filterIsInstance<TimelineDisplayItem.PeerMessageItem>()
+                                .map { it.peerMessage }
+                        }
+                        val peerRepliesByParent = remember(
+                            sid,
+                            peerTimelineMessages,
+                            uiState.peerPresences,
+                            uiState.sessions,
+                        ) {
+                            indexPeerRepliesByParentId(
+                                currentSessionId = sid,
+                                allPeerMessages = peerTimelineMessages,
+                                presences = uiState.peerPresences,
+                                sessions = uiState.sessions,
+                            )
+                        }
+                        val jumpToPeerMessage: (String) -> Unit = remember(
+                            renderableTimelineItems,
+                            expandedPeerKeys,
+                            listState,
+                        ) {
+                            { targetId ->
+                                val tid = targetId.trim()
+                                val targetIdx = renderableTimelineItems.indexOfFirst {
+                                    it is TimelineDisplayItem.PeerMessageItem &&
+                                        it.peerMessage.id.trim() == tid
+                                }
+                                if (targetIdx >= 0) {
+                                    expandedPeerKeys[renderableTimelineItems[targetIdx].key] = true
+                                    coroutineScope.launch {
+                                        listState.animateScrollToItem(targetIdx)
+                                    }
+                                }
+                            }
+                        }
 
                         val showJumpToBottom by remember(listState, renderableTimelineItems.size, searchQuery) {
                             derivedStateOf {
@@ -3845,6 +3942,7 @@ fun ThreadWorkspaceScreen(
                                                 wokeTurn = item.wokeTurn,
                                                 steeredTurn = item.steeredTurn,
                                                 replyToSender = item.replyToSender,
+                                                replyToSenderSessionId = item.replyToSenderSessionId,
                                                 replyToPreview = item.replyToPreview,
                                                 linkContext = markdownLinkContext,
                                                 onLinkClick = onMarkdownLinkClick,
@@ -3852,6 +3950,11 @@ fun ThreadWorkspaceScreen(
                                                 imageCacheScopeKey = workspaceImageCacheScopeKey,
                                                 coupledBelow = coupling.coupled,
                                                 coupledLive = coupling.live,
+                                                expanded = expandedPeerKeys[item.key] ?: false,
+                                                onExpandedChange = { expandedPeerKeys[item.key] = it },
+                                                allPeerMessages = peerTimelineMessages,
+                                                repliesSummary = peerRepliesByParent[item.peerMessage.id.trim()],
+                                                onJumpToPeerMessage = jumpToPeerMessage,
                                             )
                                         }
 
@@ -8901,6 +9004,28 @@ fun ThreadTimelineScreen(
             peerFallbackLabel = legacyPeerFallback,
         )
     }
+    val expandedPeerKeys = remember(sessionKey) { mutableStateMapOf<String, Boolean>() }
+    val legacyScope = rememberCoroutineScope()
+    val legacyPeerMessages = remember(items) {
+        items.filterIsInstance<TimelineDisplayItem.PeerMessageItem>().map { it.peerMessage }
+    }
+    val legacyPeerReplies = remember(sessionKey, legacyPeerMessages) {
+        indexPeerRepliesByParentId(sessionKey, legacyPeerMessages)
+    }
+    val jumpToLegacyPeerMessage: (String) -> Unit = remember(items, expandedPeerKeys, listState, legacyScope) {
+        { targetId ->
+            val tid = targetId.trim()
+            val targetIdx = items.indexOfFirst {
+                it is TimelineDisplayItem.PeerMessageItem && it.peerMessage.id.trim() == tid
+            }
+            if (targetIdx >= 0) {
+                expandedPeerKeys[items[targetIdx].key] = true
+                legacyScope.launch {
+                    listState.animateScrollToItem(targetIdx)
+                }
+            }
+        }
+    }
     val legacyBottomLiveStatus = remember(session, timeline, items, pendingApprovals) {
         TimelineLiveStatusFallback.resolveFromTimeline(
             session = session,
@@ -9092,10 +9217,16 @@ fun ThreadTimelineScreen(
                                 wokeTurn = item.wokeTurn,
                                 steeredTurn = item.steeredTurn,
                                 replyToSender = item.replyToSender,
+                                replyToSenderSessionId = item.replyToSenderSessionId,
                                 replyToPreview = item.replyToPreview,
                                 onLinkClick = onLegacyMarkdownLinkClick,
                                 coupledBelow = coupling.coupled,
                                 coupledLive = coupling.live,
+                                expanded = expandedPeerKeys[item.key] ?: false,
+                                onExpandedChange = { expandedPeerKeys[item.key] = it },
+                                allPeerMessages = legacyPeerMessages,
+                                repliesSummary = legacyPeerReplies[item.peerMessage.id.trim()],
+                                onJumpToPeerMessage = jumpToLegacyPeerMessage,
                             )
                         }
                         is TimelineDisplayItem.OptimisticTurnItem -> {

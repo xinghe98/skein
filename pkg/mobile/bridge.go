@@ -1432,8 +1432,9 @@ func (b *Bridge) ListPeerMessagesJSON(hostID, sessionID string, limit int) (stri
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	res, err := b.pool.ListPeerMessages(ctx, hostID, protocol.PeerMessagesParams{
-		SessionID: sessionID,
-		Limit:     limit,
+		SessionID:   sessionID,
+		Limit:       limit,
+		IncludeSent: true,
 	})
 	if err != nil {
 		return "", err
