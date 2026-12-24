@@ -5968,7 +5968,10 @@ func (app *App) hostBannerStatus(hs client.HostState) string {
 func (app *App) hostBannerBadge(spec ThemeSpec, hs client.HostState) (string, style.Color, bool) {
 	m := app.msgs()
 	if app.isActiveHostSyncing() || hs.Phase == client.PhaseSyncingSeq {
-		return m.SyncingBadge(fmt.Sprintf("%d", hs.SyncLocalSeq), fmt.Sprintf("%d", hs.SyncTargetSeq)), spec.BadgeWarning, false
+		if pct, ok := client.SyncProgressPercent(hs.SyncLocalSeq, hs.SyncTargetSeq); ok {
+			return m.SyncingBadge(pct), spec.BadgeWarning, false
+		}
+		return "↻ " + m.HostPhaseSyncing(), spec.BadgeWarning, false
 	}
 	switch hs.Phase {
 	case client.PhaseConnectingWSS, client.PhaseConnectingSSH, client.PhaseConnectingLocal, client.PhaseFallbackRelay:

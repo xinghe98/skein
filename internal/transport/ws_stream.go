@@ -168,12 +168,29 @@ func (s *wsStream) WriteFrame(ctx context.Context, frame []byte) error {
 }
 
 func (s *wsStream) Close() error {
+	return s.closeWith(false)
+}
+
+// CloseNow immediately aborts the underlying WebSocket connection without waiting
+// for a 5-10s graceful close handshake on a stalled or half-open socket.
+func (s *wsStream) CloseNow() error {
+	if s.pingCancel != nil {
+		s.pingCancel()
+	}
+	// Interrupt any concurrent graceful Close() immediately; CloseNow() is thread-safe.
+	_ = s.conn.CloseNow()
+	return s.closeWith(true)
+}
+
+func (s *wsStream) closeWith(immediate bool) error {
 	s.closeOnce.Do(func() {
 		if s.pingCancel != nil {
 			s.pingCancel()
 		}
 		var errs []error
-		if err := s.conn.Close(websocket.StatusNormalClosure, ""); err != nil {
+		if immediate {
+			_ = s.conn.CloseNow()
+		} else if err := s.conn.Close(websocket.StatusNormalClosure, ""); err != nil {
 			_ = s.conn.CloseNow()
 		}
 		if s.pingDone != nil {

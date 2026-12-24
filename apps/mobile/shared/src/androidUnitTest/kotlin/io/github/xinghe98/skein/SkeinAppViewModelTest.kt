@@ -41,6 +41,7 @@ import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.UsageSummaryParams
 import io.github.xinghe98.skein.protocol.UsageSummaryResult
 import io.github.xinghe98.skein.protocol.UsageTotals
+import io.github.xinghe98.skein.protocol.calculateSyncProgressPercent
 import io.github.xinghe98.skein.security.InMemoryTokenStore
 import io.github.xinghe98.skein.security.StoredHostRecord
 import io.github.xinghe98.skein.state.AppLanguage
@@ -3136,6 +3137,103 @@ class SkeinAppViewModelTest {
             }
             assertEquals(listOf(Triple(sessViewed.id, true, null)), client.sessionStateUpdates)
             assertTrue(vm.uiState.value.sessions.first { it.id == sessViewed.id }.unread)
+
+            vm.close()
+        }
+
+    @Test
+    fun `calculateSyncProgressPercent mirrors Go Layer 1 across edge cases and large values`() {
+        assertNull(calculateSyncProgressPercent(0L, 0L))
+        assertNull(calculateSyncProgressPercent(42L, 0L))
+        assertNull(calculateSyncProgressPercent(10L, -5L))
+        assertEquals(0, calculateSyncProgressPercent(-1L, 100L))
+        assertEquals(0, calculateSyncProgressPercent(0L, 200L))
+        assertEquals(0, calculateSyncProgressPercent(1L, 1000L))
+        assertEquals(20, calculateSyncProgressPercent(10L, 50L))
+        assertEquals(75, calculateSyncProgressPercent(84L, 112L))
+        assertEquals(71, calculateSyncProgressPercent(5L, 7L))
+        assertEquals(99, calculateSyncProgressPercent(9999L, 10000L))
+        assertEquals(100, calculateSyncProgressPercent(10000L, 10000L))
+        assertEquals(100, calculateSyncProgressPercent(12000L, 10000L))
+        assertEquals(99, calculateSyncProgressPercent(Long.MAX_VALUE - 1L, Long.MAX_VALUE))
+        assertEquals(50, calculateSyncProgressPercent(Long.MAX_VALUE / 2L, Long.MAX_VALUE))
+
+        val hostUnknown = HostState(
+            phase = ProtocolConstants.PHASE_SYNCING_SEQ,
+            syncLocalSeq = 10L,
+            syncTargetSeq = 0L,
+        )
+        assertNull(hostUnknown.syncProgressPercent)
+        assertNull(hostUnknown.syncProgressFraction)
+
+        val hostMid = HostState(
+            phase = ProtocolConstants.PHASE_SYNCING_SEQ,
+            syncLocalSeq = 10L,
+            syncTargetSeq = 50L,
+        )
+        assertEquals(20, hostMid.syncProgressPercent)
+        assertEquals(0.2f, hostMid.syncProgressFraction!!, 0.0001f)
+
+        val hostOvershoot = HostState(
+            phase = ProtocolConstants.PHASE_SYNCING_SEQ,
+            syncLocalSeq = 12000L,
+            syncTargetSeq = 10000L,
+        )
+        assertEquals(100, hostOvershoot.syncProgressPercent)
+        assertEquals(1f, hostOvershoot.syncProgressFraction!!, 0.0001f)
+    }
+
+    @Test
+    fun `syncProgressLabelArg formats percentage instead of raw seq counts and sync_progress_label resolves both locales`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val syncingHost = HostState(
+                host = HostInfo(
+                    id = "host-1",
+                    name = "lab",
+                    mode = ProtocolConstants.TRANSPORT_WSS,
+                ),
+                activeMode = ProtocolConstants.TRANSPORT_WSS,
+                phase = ProtocolConstants.PHASE_SYNCING_SEQ,
+                syncLocalSeq = 10L,
+                syncTargetSeq = 50L,
+            )
+            val client = FakeMobileClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        hosts = listOf(syncingHost),
+                    ),
+                ),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            assertEquals("lab 20%", vm.uiState.value.syncProgressLabelArg)
+            assertFalse(vm.uiState.value.syncProgressLabelArg.contains("10/50"))
+
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        hosts = listOf(syncingHost.copy(syncLocalSeq = 0L, syncTargetSeq = 0L)),
+                    ),
+                )
+            }
+            assertEquals("lab", vm.uiState.value.syncProgressLabelArg)
+
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        hosts = listOf(syncingHost.copy(phase = ProtocolConstants.PHASE_LIVE, syncLocalSeq = 50L, syncTargetSeq = 50L)),
+                    ),
+                )
+            }
+            assertEquals("", vm.uiState.value.syncProgressLabelArg)
+
+            assertEquals("正在同步 75%", SkeinStringCatalog.resolve("zh-CN", SkeinStr.sync_progress_label, 75))
+            assertEquals("Syncing 75%", SkeinStringCatalog.resolve("en-US", SkeinStr.sync_progress_label, 75))
 
             vm.close()
         }

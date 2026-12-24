@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -209,6 +210,30 @@ func IsToolCallActive(status string) bool {
 	default:
 		return false
 	}
+}
+
+// SyncProgressPercent computes the integer percentage [0, 100] of an event-log
+// catch-up replay from localSeq toward targetSeq. It returns (0, false) when
+// targetSeq is 0 (target unknown yet), returns (100, true) once localSeq >=
+// targetSeq, and caps in-progress values (localSeq < targetSeq) at 99 so an
+// unfinished sync never falsely reports 100%.
+func SyncProgressPercent(localSeq, targetSeq uint64) (int, bool) {
+	if targetSeq == 0 {
+		return 0, false
+	}
+	if localSeq >= targetSeq {
+		return 100, true
+	}
+	var pct uint64
+	if localSeq <= math.MaxUint64/100 {
+		pct = (localSeq * 100) / targetSeq
+	} else {
+		pct = localSeq / (targetSeq / 100)
+	}
+	if pct > 99 {
+		pct = 99
+	}
+	return int(pct), true
 }
 
 type indexedTimelineEntry struct {

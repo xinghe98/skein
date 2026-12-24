@@ -392,10 +392,13 @@ func (h *hostListener) runOnce() (connected bool, terminalErr error) {
 	dialCtx, dialCancel := context.WithTimeout(h.ctx, h.opts.RegisterTimeout)
 	defer dialCancel()
 
-	var dialOpts *websocket.DialOptions
-	if h.cfg.HTTPClient != nil {
-		dialOpts = &websocket.DialOptions{HTTPClient: h.cfg.HTTPClient}
+	httpClient := h.cfg.HTTPClient
+	if httpClient == nil {
+		var closeIdle func()
+		httpClient, closeIdle = newIsolatedHTTPClient()
+		defer closeIdle()
 	}
+	dialOpts := &websocket.DialOptions{HTTPClient: httpClient}
 
 	conn, resp, err := websocket.Dial(dialCtx, h.agentURL, dialOpts)
 	if err != nil {

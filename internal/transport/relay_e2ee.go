@@ -228,8 +228,9 @@ func deriveRelayKeys(ikm []byte, routeID string, clientEphPub, hostEphPub, hostS
 // runs an authenticated X25519 + HKDF-SHA256 + ChaCha20-Poly1305 E2EE handshake
 // pinned to EndpointConfig.RelayFallback.HostPublicKeyX25519.
 type RelayDialer struct {
-	Provider   RelayProvider
-	HTTPClient *http.Client
+	Provider         RelayProvider
+	HTTPClient       *http.Client
+	HandshakeTimeout time.Duration
 }
 
 // NewRelayDialer creates a zero-telemetry E2EE RelayDialer backed by DefaultRelayProvider.
@@ -304,9 +305,15 @@ func (d *RelayDialer) Dial(ctx context.Context, cfg EndpointConfig) (Stream, err
 		return nil, err
 	}
 
-	stream, err := UpgradeClientE2EE(ctx, raw, routeID, hostLabel, expectedPubStr)
+	hsTimeout := d.HandshakeTimeout
+	if hsTimeout <= 0 {
+		hsTimeout = defaultRelayHandshakeTimeout
+	}
+	hsCtx, hsCancel := context.WithTimeout(ctx, hsTimeout)
+	stream, err := UpgradeClientE2EE(hsCtx, raw, routeID, hostLabel, expectedPubStr)
+	hsCancel()
 	if err != nil {
-		_ = raw.Close()
+		_ = closeRawFrameConnNow(raw)
 		return nil, err
 	}
 	return stream, nil
@@ -863,9 +870,33 @@ func (s *relayStream) ReadFrame(ctx context.Context) ([]byte, error) {
 	return bytes.Clone(plaintext), nil
 }
 
+func closeRawFrameConnNow(raw RawFrameConn) error {
+	if raw == nil {
+		return nil
+	}
+	if fc, ok := raw.(FastCloser); ok {
+		return fc.CloseNow()
+	}
+	return raw.Close()
+}
+
 func (s *relayStream) Close() error {
 	s.closeOnce.Do(func() {
 		if err := s.raw.Close(); err != nil && !errors.Is(err, io.EOF) {
+			s.closeErr = err
+		}
+	})
+	return s.closeErr
+}
+
+// CloseNow immediately aborts the underlying relay raw connection without waiting
+// for a graceful WebSocket close handshake on half-open sockets.
+func (s *relayStream) CloseNow() error {
+	if fc, ok := s.raw.(FastCloser); ok {
+		_ = fc.CloseNow()
+	}
+	s.closeOnce.Do(func() {
+		if err := closeRawFrameConnNow(s.raw); err != nil && !errors.Is(err, io.EOF) {
 			s.closeErr = err
 		}
 	})

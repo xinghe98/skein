@@ -803,6 +803,7 @@ fun MarkdownText(
     linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
     compactMuted: Boolean = false,
+    compactBody: Boolean = false,
     onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
     imageCacheScopeKey: String = "",
     formatTableTSV: ((MarkdownTableDto) -> String)? = null,
@@ -823,6 +824,7 @@ fun MarkdownText(
             linkContext = linkContext,
             onLinkClick = onLinkClick,
             compactMuted = compactMuted,
+            compactBody = compactBody,
             onLoadWorkspaceImage = onLoadWorkspaceImage,
             imageCacheScopeKey = imageCacheScopeKey,
             formatTableTSV = formatTableTSV,
@@ -835,6 +837,7 @@ fun MarkdownText(
                 linkContext = linkContext,
                 onLinkClick = onLinkClick,
                 compactMuted = compactMuted,
+                compactBody = compactBody,
                 onLoadWorkspaceImage = onLoadWorkspaceImage,
                 imageCacheScopeKey = imageCacheScopeKey,
                 formatTableTSV = formatTableTSV,
@@ -844,7 +847,7 @@ fun MarkdownText(
                 linkContext = linkContext,
                 onLoadWorkspaceImage = onLoadWorkspaceImage,
                 imageCacheScopeKey = imageCacheScopeKey,
-                compactMuted = compactMuted,
+                compactMuted = compactMuted || compactBody,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -858,6 +861,7 @@ private fun MarkdownBlockList(
     linkContext: MarkdownLinkContext,
     onLinkClick: (MarkdownLinkTarget) -> Unit,
     compactMuted: Boolean,
+    compactBody: Boolean = false,
     onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
     imageCacheScopeKey: String = "",
     formatTableTSV: ((MarkdownTableDto) -> String)? = null,
@@ -866,16 +870,17 @@ private fun MarkdownBlockList(
     val colors = SkeinTheme.colors
     val chatFont = SkeinTheme.chatFontFamily
     val mdPalette = remember(colors) { markdownPaletteFor(colors) }
+    val compactScale = compactMuted || compactBody
     val baseTextColor = baseTextColorOverride ?: if (compactMuted) colors.textMuted else colors.text
-    val bodyStyle = (if (compactMuted) {
-        SkeinChatTypography.thoughtBody
-    } else {
-        SkeinChatTypography.body
+    val bodyStyle = (when {
+        compactBody -> SkeinChatTypography.peerBody
+        compactMuted -> SkeinChatTypography.thoughtBody
+        else -> SkeinChatTypography.body
     }).copy(fontFamily = chatFont)
-    val inlineCodeSize = if (compactMuted) {
-        SkeinChatTypography.thoughtInlineCodeSize
-    } else {
-        SkeinChatTypography.inlineCodeSize
+    val inlineCodeSize = when {
+        compactBody -> SkeinChatTypography.peerInlineCodeSize
+        compactMuted -> SkeinChatTypography.thoughtInlineCodeSize
+        else -> SkeinChatTypography.inlineCodeSize
     }
 
     Column(modifier = modifier) {
@@ -884,23 +889,43 @@ private fun MarkdownBlockList(
                 val prev = blocks[index - 1]
                 val gap = when {
                     prev is MarkdownBlock.BulletItem && block is MarkdownBlock.BulletItem ->
-                        if (compactMuted) 4.dp else 6.dp
+                        when {
+                            compactBody -> 3.dp
+                            compactMuted -> 4.dp
+                            else -> 6.dp
+                        }
                     block is MarkdownBlock.Heading ->
                         if (block.level <= 2) {
-                            if (compactMuted) 12.dp else 18.dp
+                            when {
+                                compactBody -> 8.dp
+                                compactMuted -> 12.dp
+                                else -> 18.dp
+                            }
                         } else {
-                            if (compactMuted) 10.dp else 14.dp
+                            when {
+                                compactBody -> 6.dp
+                                compactMuted -> 10.dp
+                                else -> 14.dp
+                            }
                         }
                     prev is MarkdownBlock.Heading ->
-                        if (compactMuted) 4.dp else 6.dp
+                        if (compactScale) 3.dp else 6.dp
                     prev is MarkdownBlock.CodeBlock || block is MarkdownBlock.CodeBlock ||
                         prev is MarkdownBlock.Table || block is MarkdownBlock.Table ||
                         prev is MarkdownBlock.Image || block is MarkdownBlock.Image ||
                         prev is MarkdownBlock.ImageGroup || block is MarkdownBlock.ImageGroup ||
                         prev is MarkdownBlock.Blockquote || block is MarkdownBlock.Blockquote ->
-                        if (compactMuted) 8.dp else 12.dp
+                        when {
+                            compactBody -> 6.dp
+                            compactMuted -> 8.dp
+                            else -> 12.dp
+                        }
                     else ->
-                        if (compactMuted) 8.dp else 12.dp
+                        when {
+                            compactBody -> 5.dp
+                            compactMuted -> 8.dp
+                            else -> 12.dp
+                        }
                 }
                 Spacer(modifier = Modifier.height(gap))
             }
@@ -908,13 +933,16 @@ private fun MarkdownBlockList(
             when (block) {
                 is MarkdownBlock.Heading -> {
                     val headingColor = if (compactMuted || block.level >= 6) colors.textMuted else baseTextColor
-                    val style = (if (compactMuted) {
-                        when (block.level) {
+                    val style = (when {
+                        compactBody -> when (block.level) {
+                            1, 2 -> SkeinChatTypography.peerHeadingLarge
+                            else -> SkeinChatTypography.peerHeadingSmall
+                        }
+                        compactMuted -> when (block.level) {
                             1, 2 -> SkeinChatTypography.thoughtHeadingLarge
                             else -> SkeinChatTypography.thoughtHeadingSmall
                         }
-                    } else {
-                        when (block.level) {
+                        else -> when (block.level) {
                             1 -> SkeinChatTypography.heading1
                             2 -> SkeinChatTypography.heading2
                             3 -> SkeinChatTypography.heading3
@@ -923,10 +951,10 @@ private fun MarkdownBlockList(
                             else -> SkeinChatTypography.heading6
                         }
                     }).copy(fontFamily = chatFont)
-                    val headingInlineCodeSize = if (compactMuted) {
-                        SkeinChatTypography.thoughtInlineCodeSize
-                    } else {
-                        SkeinChatTypography.headingInlineCodeSize(block.level)
+                    val headingInlineCodeSize = when {
+                        compactBody -> SkeinChatTypography.peerInlineCodeSize
+                        compactMuted -> SkeinChatTypography.thoughtInlineCodeSize
+                        else -> SkeinChatTypography.headingInlineCodeSize(block.level)
                     }
                     val annotated = remember(block.text, colors, linkContext, headingColor, headingInlineCodeSize, onLinkClick) {
                         buildInlineMarkdownAnnotated(
@@ -938,7 +966,7 @@ private fun MarkdownBlockList(
                             inlineCodeFontSize = headingInlineCodeSize,
                         )
                     }
-                    if (block.level == 2 && !compactMuted) {
+                    if (block.level == 2 && !compactScale) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             SelectionContainer(modifier = Modifier.fillMaxWidth()) {
                                 Text(
@@ -1059,7 +1087,7 @@ private fun MarkdownBlockList(
                         block = block,
                         linkContext = linkContext,
                         onLinkClick = onLinkClick,
-                        compactMuted = compactMuted,
+                        compactMuted = compactScale,
                         onLoadWorkspaceImage = onLoadWorkspaceImage,
                         imageCacheScopeKey = imageCacheScopeKey,
                         formatTableTSV = formatTableTSV,
@@ -1072,7 +1100,7 @@ private fun MarkdownBlockList(
                         color = mdPalette.rule,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 12.dp),
+                            .padding(vertical = if (compactBody) 6.dp else 12.dp),
                     )
                 }
 
@@ -1099,13 +1127,13 @@ private fun MarkdownBlockList(
                         block = block,
                         linkContext = linkContext,
                         onLinkClick = onLinkClick,
-                        compactMuted = compactMuted,
+                        compactMuted = compactScale,
                         formatTableTSV = formatTableTSV,
                     )
                 }
 
                 is MarkdownBlock.CodeBlock -> {
-                    MarkdownCodeBlock(block = block, compactMuted = compactMuted)
+                    MarkdownCodeBlock(block = block, compactMuted = compactScale)
                 }
             }
         }

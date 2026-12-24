@@ -909,11 +909,12 @@ private fun LazyListScope.notificationsCategoryItems(
                     }
 
                     AnimatedVisibility(
-                        visible = uiState.liveUpdatesEnabled &&
+                        visible = (uiState.liveUpdatesEnabled &&
                             (liveStatus.promotedUpdatesSupported ||
                                 !liveStatus.notificationsEnabled ||
                                 needsLiveActivityAuth ||
-                                needsBatteryOpt),
+                                needsBatteryOpt)) ||
+                            (uiState.notificationPrefs.enabled && needsBatteryOpt),
                         enter = SkeinMotion.expandEnter(reducedMotion),
                         exit = SkeinMotion.collapseExit(reducedMotion),
                     ) {

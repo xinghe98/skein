@@ -20,7 +20,7 @@
   "phase_connecting_ssh": "SSH 连接中",
   "phase_connecting_local": "本机连接中",
   "phase_disconnected": "未连接",
-  "sync_progress_label": "正在同步 %1$d / %2$d",
+  "sync_progress_label": "正在同步 %1$d%%",
   "hosts_title": "远端主机",
   "hosts_pair_action": "配对主机",
   "hosts_empty_title": "暂无已配对主机",

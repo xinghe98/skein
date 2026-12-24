@@ -3016,12 +3016,7 @@ fun ThreadWorkspaceScreen(
         uiState.isAnyHostSyncing
     }
     val syncProgress = remember(resolvedHostState) {
-        val hs = resolvedHostState
-        if (hs != null && hs.isSyncing && hs.syncTargetSeq > 0L) {
-            (hs.syncLocalSeq.toFloat() / hs.syncTargetSeq.toFloat()).coerceIn(0f, 1f)
-        } else {
-            null
-        }
+        resolvedHostState?.takeIf { it.isSyncing }?.syncProgressFraction
     }
 
     // Header search, inline rename, overflow menu & sheets/modals

@@ -193,9 +193,7 @@ fun ApprovalPeekSheet(
     val boundary = actions.classifyApprovalBoundary(current, workspaceRoot)
     val isSyncing = uiState.isHostSyncingForSession(current.sessionId)
     val syncingHost = uiState.syncingHosts.firstOrNull()
-    val syncProgress: Float? = syncingHost?.takeIf { it.syncTargetSeq > 0L }?.let {
-        (it.syncLocalSeq.toFloat() / it.syncTargetSeq.toFloat()).coerceIn(0f, 1f)
-    }
+    val syncProgress: Float? = syncingHost?.syncProgressFraction
 
     var nowMs by remember(current.approvalId) { mutableLongStateOf(currentEpochMillis()) }
     LaunchedEffect(current.approvalId) {

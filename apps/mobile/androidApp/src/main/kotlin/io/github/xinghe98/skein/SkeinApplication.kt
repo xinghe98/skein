@@ -1,19 +1,28 @@
 package io.github.xinghe98.skein
 
 import android.app.Application
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.ComponentCallbacks2
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
 import androidx.core.os.LocaleListCompat
 import io.github.xinghe98.skein.audio.SkeinSoundPlayer
+import io.github.xinghe98.skein.bridge.AndroidConnectionKeepAliveBridge
 import io.github.xinghe98.skein.bridge.AndroidFluidCloudNotifier
 import io.github.xinghe98.skein.bridge.AndroidLiveActivityBridge
 import io.github.xinghe98.skein.bridge.AndroidNotificationBridge
@@ -39,6 +48,9 @@ class SkeinApplication : Application() {
     lateinit var liveActivityBridge: AndroidLiveActivityBridge
         private set
 
+    lateinit var connectionKeepAliveBridge: AndroidConnectionKeepAliveBridge
+        private set
+
     lateinit var notificationBridge: AndroidNotificationBridge
         private set
 
@@ -50,7 +62,16 @@ class SkeinApplication : Application() {
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var vpnNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private var powerScreenReceiver: BroadcastReceiver? = null
     private val lastNetworkResumeElapsedMs = AtomicLong(0L)
+    private val lastForegroundResumeElapsedMs = AtomicLong(0L)
+    private val startedActivityCount = AtomicInteger(0)
+
+    @Volatile
+    private var wasInBackground: Boolean = false
+
+    @Volatile
+    private var deferredUnlockResumePending: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
@@ -61,6 +82,8 @@ class SkeinApplication : Application() {
         )
         AndroidLiveActivityBridge.setActiveInstance(liveActivityBridge)
         liveActivityBridge.setEnabled(appPreferences.isLiveUpdatesEnabled())
+        connectionKeepAliveBridge = AndroidConnectionKeepAliveBridge(this)
+        AndroidConnectionKeepAliveBridge.setActiveInstance(connectionKeepAliveBridge)
         notificationBridge = AndroidNotificationBridge(this)
         AndroidNotificationBridge.setActiveInstance(notificationBridge)
         val pushTokenStore = AndroidPushTokenStore(this)
@@ -85,6 +108,7 @@ class SkeinApplication : Application() {
             liveActivityBridge = liveActivityBridge,
             notificationBridge = notificationBridge,
             pushTokenSource = pushTokenSource,
+            backgroundKeepAliveBridge = connectionKeepAliveBridge,
         )
         SkeinPushReceiver.registerActiveRuntime(
             notificationBridge = notificationBridge,
@@ -96,6 +120,63 @@ class SkeinApplication : Application() {
             },
         )
         registerNetworkMonitor()
+        registerPowerAndScreenMonitor()
+    }
+
+    /**
+     * Tracks foreground transitions at the Application level so screen-off / screen-on recovery
+     * still triggers even when Android destroys and recreates `MainActivity` while locked.
+     */
+    fun onMainActivityStarted() {
+        val prevCount = startedActivityCount.getAndIncrement()
+        appViewModel.setAppInForeground(true)
+        liveActivityBridge.onNotificationTapped()
+        liveActivityBridge.resyncIfActive()
+        if (prevCount == 0 && wasInBackground) {
+            wasInBackground = false
+            if (isKeyguardCurrentlyLocked()) {
+                deferredUnlockResumePending = true
+            }
+            triggerForegroundResumeDebounced()
+        }
+    }
+
+    fun onMainActivityResumed() {
+        if (deferredUnlockResumePending && !isKeyguardCurrentlyLocked()) {
+            deferredUnlockResumePending = false
+            triggerForegroundResumeDebounced()
+        }
+    }
+
+    fun onMainActivityStopped() {
+        val remaining = startedActivityCount.decrementAndGet().coerceAtLeast(0)
+        if (remaining == 0) {
+            startedActivityCount.set(0)
+            wasInBackground = true
+            appViewModel.setAppInForeground(false)
+        }
+    }
+
+    private fun isKeyguardCurrentlyLocked(): Boolean = try {
+        getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+    } catch (_: Throwable) {
+        false
+    }
+
+    private fun triggerForegroundResumeDebounced() {
+        while (true) {
+            val now = SystemClock.elapsedRealtime()
+            val prev = lastForegroundResumeElapsedMs.get()
+            if (prev != 0L && now - prev < FOREGROUND_RESUME_DEBOUNCE_MS) {
+                return
+            }
+            if (lastForegroundResumeElapsedMs.compareAndSet(prev, now)) {
+                ContextCompat.getMainExecutor(this@SkeinApplication).execute {
+                    appViewModel.onAppForeground()
+                }
+                return
+            }
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -135,6 +216,49 @@ class SkeinApplication : Application() {
         }
     }
 
+    private fun registerPowerAndScreenMonitor() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val action = intent?.action ?: return
+                when (action) {
+                    Intent.ACTION_USER_PRESENT -> {
+                        // Screen unlocked past keyguard: Android lifts lockscreen/UID network
+                        // restrictions here, often after MainActivity.onStart() already fired.
+                        deferredUnlockResumePending = false
+                        if (startedActivityCount.get() > 0) {
+                            triggerForegroundResumeDebounced()
+                        } else {
+                            triggerNetworkResumeDebounced()
+                        }
+                    }
+                    Intent.ACTION_SCREEN_ON -> {
+                        if (startedActivityCount.get() > 0 && !isKeyguardCurrentlyLocked()) {
+                            triggerForegroundResumeDebounced()
+                        }
+                    }
+                    PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> {
+                        val pm = getSystemService(PowerManager::class.java)
+                        if (pm != null && !pm.isDeviceIdleMode) {
+                            // Exited Deep Doze or entered a Doze maintenance window.
+                            triggerNetworkResumeDebounced()
+                        }
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+        }
+        try {
+            ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            powerScreenReceiver = receiver
+        } catch (_: Throwable) {
+            // Best-effort monitor; Activity lifecycle and ConnectivityManager still recover.
+        }
+    }
+
     private fun registerNetworkMonitor() {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
@@ -145,18 +269,28 @@ class SkeinApplication : Application() {
             private var sawNetworkLoss: Boolean = false
 
             @Volatile
+            private var sawNetworkBlocked: Boolean = false
+
+            @Volatile
             private var lastHasVpn: Boolean? = null
+
+            @Volatile
+            private var lastNotSuspended: Boolean? = null
+
+            @Volatile
+            private var lastValidated: Boolean? = null
 
             override fun onAvailable(network: Network) {
                 val handle = network.networkHandle
                 val prev = lastNetworkHandle
                 lastNetworkHandle = handle
-                if (prev == -1L && !sawNetworkLoss) {
+                if (prev == -1L && !sawNetworkLoss && !sawNetworkBlocked) {
                     // Initial default-network registration on cold launch.
                     return
                 }
-                if (handle != prev || sawNetworkLoss) {
+                if (handle != prev || sawNetworkLoss || sawNetworkBlocked) {
                     sawNetworkLoss = false
+                    sawNetworkBlocked = false
                     triggerNetworkResumeDebounced()
                 }
             }
@@ -167,11 +301,45 @@ class SkeinApplication : Application() {
                 lastHasVpn = hasVpn
                 if (prevVpn != null && prevVpn != hasVpn) {
                     sawNetworkLoss = false
+                    sawNetworkBlocked = false
                     lastNetworkHandle = network.networkHandle
                     triggerNetworkResumeDebounced()
                     return
                 }
-                if (sawNetworkLoss && networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val notSuspended = networkCapabilities.hasCapability(
+                        NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED,
+                    )
+                    val prevNotSuspended = lastNotSuspended
+                    lastNotSuspended = notSuspended
+                    if (prevNotSuspended == false && notSuspended) {
+                        sawNetworkLoss = false
+                        sawNetworkBlocked = false
+                        lastNetworkHandle = network.networkHandle
+                        triggerNetworkResumeDebounced()
+                        return
+                    }
+                }
+
+                val validated = networkCapabilities.hasCapability(
+                    NetworkCapabilities.NET_CAPABILITY_VALIDATED,
+                )
+                val prevValidated = lastValidated
+                lastValidated = validated
+                if ((sawNetworkLoss || sawNetworkBlocked || prevValidated == false) && validated) {
+                    sawNetworkLoss = false
+                    sawNetworkBlocked = false
+                    lastNetworkHandle = network.networkHandle
+                    triggerNetworkResumeDebounced()
+                }
+            }
+
+            override fun onBlockedStatusChanged(network: Network, blocked: Boolean) {
+                if (blocked) {
+                    sawNetworkBlocked = true
+                } else if (sawNetworkBlocked) {
+                    sawNetworkBlocked = false
                     sawNetworkLoss = false
                     lastNetworkHandle = network.networkHandle
                     triggerNetworkResumeDebounced()
@@ -240,6 +408,7 @@ class SkeinApplication : Application() {
 
     companion object {
         private const val NETWORK_RESUME_DEBOUNCE_MS = 600L
+        private const val FOREGROUND_RESUME_DEBOUNCE_MS = 400L
         private const val VPN_INITIAL_GRACE_MS = 500L
 
         fun applyAppLocale(language: AppLanguage) {

@@ -551,12 +551,15 @@ private fun HostSegmentedRow(
     val (subtitleText, subtitleColor) = when {
         rpcError != null ->
             SkeinErrorLocalizer.fromRpcError(rpcError).resolve() to tokens.statusFailed
-        hostState.isSyncing ->
-            skeinString(
-                SkeinStr.sync_progress_label,
-                hostState.syncLocalSeq,
-                hostState.syncTargetSeq,
-            ) to tokens.statusApproval
+        hostState.isSyncing -> {
+            val pct = hostState.syncProgressPercent
+            val label = if (pct != null) {
+                skeinString(SkeinStr.sync_progress_label, pct)
+            } else {
+                phaseLabel
+            }
+            label to tokens.statusApproval
+        }
         else -> {
             val summary = buildString {
                 append(phaseLabel)

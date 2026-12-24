@@ -134,10 +134,13 @@
       ],
       "mobile": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/bridge/NotificationBridge.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/bridge/BackgroundKeepAliveBridge.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/bridge/PushTokenBridge.kt",
         "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/bridge/AndroidNotificationBridge.kt",
+        "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/bridge/SkeinConnectionKeepAliveService.kt",
         "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/bridge/AndroidPushReceiver.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/AndroidNotificationBridgeTest.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ScreenOffReconnectAndKeepAliveTest.kt",
         "apps/mobile/iosApp/SkeinApp/SwiftNotificationDriver.swift",
         "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/IosBridgeRegistry.kt",
         "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/MainViewController.kt",

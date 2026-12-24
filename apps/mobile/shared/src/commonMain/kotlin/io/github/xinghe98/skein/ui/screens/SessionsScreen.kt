@@ -2818,8 +2818,9 @@ private fun SessionsHostStatusRow(
             } else {
                 skeinString(SkeinStr.sessions_host_connecting)
             }
-            if (activeConnectingHost.isSyncing && activeConnectingHost.syncTargetSeq > 0L) {
-                "$base · ${activeConnectingHost.syncLocalSeq}/${activeConnectingHost.syncTargetSeq}"
+            val pct = activeConnectingHost.syncProgressPercent
+            if (activeConnectingHost.isSyncing && pct != null) {
+                "$base · ${pct}%"
             } else {
                 base
             }
@@ -3065,12 +3066,9 @@ private fun SessionsHostDetailsPanel(
                     SkeinErrorLocalizer.fromRpcError(rpcError).resolve()
                 } else {
                     val phaseText = if (hostState != null) {
-                        if (hostState.isSyncing && hostState.syncTargetSeq > 0L) {
-                            skeinString(
-                                SkeinStr.sync_progress_label,
-                                hostState.syncLocalSeq,
-                                hostState.syncTargetSeq,
-                            )
+                        val pct = hostState.syncProgressPercent
+                        if (hostState.isSyncing && pct != null) {
+                            skeinString(SkeinStr.sync_progress_label, pct)
                         } else {
                             when (hostState.phase) {
                                 ProtocolConstants.PHASE_LIVE -> skeinString(SkeinStr.phase_live)

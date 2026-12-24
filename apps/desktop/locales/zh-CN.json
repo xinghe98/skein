@@ -117,7 +117,7 @@
   "securityActualLabel": "实际指纹（远端返回）",
   "securityActionRepin": "重新输入配对码 / 更新主机钉扎",
   "securityActionDisconnect": "断开并关闭",
-  "syncingBadge": "↻ 同步中 {local}/{target}",
+  "syncingBadge": "↻ 同步中 {pct}%",
   "approvalSyncingLocked": "↻ 正在同步历史事件…暂不允许审批以防过期误操作",
   "optimisticDeliveryFailed": "! 未送达 · 点击重发",
   "optimisticPending": "发送中…",

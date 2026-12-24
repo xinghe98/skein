@@ -79,6 +79,12 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := en.RemoteChannelRelayFallback(); !strings.Contains(got, "E2EE") {
 		t.Fatalf("en-US RemoteChannelRelayFallback unexpected: %q", got)
 	}
+	if got := en.SyncingBadge(75); got != "↻ Syncing 75%" {
+		t.Fatalf("en-US SyncingBadge(75) = %q, want %q", got, "↻ Syncing 75%")
+	}
+	if got := zh.SyncingBadge(75); got != "↻ 同步中 75%" {
+		t.Fatalf("zh-CN SyncingBadge(75) = %q, want %q", got, "↻ 同步中 75%")
+	}
 	if got := zh.FlashPrompt("ssh", 0); !strings.Contains(got, "0 处匹配") {
 		t.Fatalf("zh-CN FlashPrompt unexpected: %q", got)
 	}

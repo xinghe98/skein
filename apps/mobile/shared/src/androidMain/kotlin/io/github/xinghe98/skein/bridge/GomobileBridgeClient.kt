@@ -162,6 +162,7 @@ class GomobileBridgeClient(
                                 } else {
                                     hs.phase
                                 },
+                                lastError = if (connected) null else hs.lastError,
                             )
                         } else {
                             hs
@@ -196,7 +197,7 @@ class GomobileBridgeClient(
                                     host = hs.host.copy(connected = connected),
                                     lastError = if (errCode.isNotBlank()) {
                                         RPCError(errorCode = errCode, message = errCode)
-                                    } else if (connected) {
+                                    } else if (connected || phase != ProtocolConstants.PHASE_DISCONNECTED) {
                                         null
                                     } else {
                                         hs.lastError

@@ -328,11 +328,10 @@
   "securityActualLabel": "Actual (Received)",
   "securityActionRepin": "Re-enter Pairing Code / Update Host Pin",
   "securityActionDisconnect": "Disconnect & Close",
-  "syncingBadge": "↻ Syncing {local}/{target}",
+  "syncingBadge": "↻ Syncing {pct}%",
   "@syncingBadge": {
     "placeholders": {
-      "local": { "type": "String" },
-      "target": { "type": "String" }
+      "pct": { "type": "int" }
     }
   },
   "approvalSyncingLocked": "↻ Syncing missed events… approvals temporarily locked",

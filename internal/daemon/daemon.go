@@ -186,7 +186,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	version := strings.TrimSpace(cfg.DaemonVersion)
 	if version == "" {
-		version = "0.1.23-wave2"
+		version = "0.1.24-wave2"
 	}
 
 	localToken := strings.TrimSpace(cfg.LocalToken)
@@ -972,17 +972,37 @@ func (s *Server) Shutdown(ctx context.Context) error {
 // to this daemon instance, preventing a shutting-down instance from deleting a
 // newer daemon's endpoint file.
 func (s *Server) removeOwnedEndpointFile() {
+	path := filepath.Join(s.homeDir, config.DaemonEndpointFileName)
+	// Windows refuses to delete a file that another process or goroutine is
+	// momentarily reading (e.g. ShutdownLocalDaemon's healthz probe loop).
+	// Retry briefly, re-checking ownership each time so a newer instance's
+	// endpoint file is never removed.
+	for range 20 {
+		if !s.ownsEndpointFile() {
+			return
+		}
+		err := os.Remove(path)
+		if err == nil || os.IsNotExist(err) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// ownsEndpointFile reports whether <homeDir>/daemon.json currently describes
+// this daemon instance (same PID and loopback address).
+func (s *Server) ownsEndpointFile() bool {
 	ep, err := config.ReadDaemonEndpoint(s.homeDir)
 	if err != nil {
-		return
+		return false
 	}
 	if ep.PID != os.Getpid() {
-		return
+		return false
 	}
 	if ownAddr := s.LoopbackAddr(); ownAddr != "" && strings.TrimSpace(ep.ListenAddr) != "" && strings.TrimSpace(ep.ListenAddr) != ownAddr {
-		return
+		return false
 	}
-	_ = os.Remove(filepath.Join(s.homeDir, config.DaemonEndpointFileName))
+	return true
 }
 
 func (s *Server) buildHTTPMux(mode protocol.TransportMode) *http.ServeMux {

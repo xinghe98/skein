@@ -3,6 +3,8 @@ package io.github.xinghe98.skein.state
 import io.github.xinghe98.skein.audio.NotificationSoundPrefs
 import io.github.xinghe98.skein.audio.SkeinSoundCue
 import io.github.xinghe98.skein.audio.SkeinSoundPlayer
+import io.github.xinghe98.skein.bridge.BackgroundKeepAliveBridge
+import io.github.xinghe98.skein.bridge.BackgroundKeepAliveState
 import io.github.xinghe98.skein.bridge.ClientBridgeState
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.bridge.LiveActivityBridge
@@ -11,6 +13,7 @@ import io.github.xinghe98.skein.bridge.LocalProtocolRules
 import io.github.xinghe98.skein.bridge.MobileNotificationEvent
 import io.github.xinghe98.skein.bridge.MobileNotificationKind
 import io.github.xinghe98.skein.bridge.MobileNotificationPrefs
+import io.github.xinghe98.skein.bridge.NoOpBackgroundKeepAliveBridge
 import io.github.xinghe98.skein.bridge.NoOpLiveActivityBridge
 import io.github.xinghe98.skein.bridge.NoOpNotificationBridge
 import io.github.xinghe98.skein.bridge.NoOpPushTokenSource
@@ -135,9 +138,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -874,8 +879,9 @@ data class SkeinUiState(
     val syncProgressLabelArg: String
         get() {
             val host = syncingHosts.firstOrNull() ?: return ""
-            return if (host.syncTargetSeq > 0) {
-                "${host.host.name} ${host.syncLocalSeq}/${host.syncTargetSeq}"
+            val pct = host.syncProgressPercent
+            return if (pct != null) {
+                "${host.host.name} ${pct}%"
             } else {
                 host.host.name
             }
@@ -1260,6 +1266,7 @@ class SkeinAppViewModel(
     private val usageAutoRefreshIntervalMs: Long = USAGE_AUTO_REFRESH_INTERVAL_MS,
     private val connectRetryDelaysMs: LongArray = DEFAULT_CONNECT_RETRY_DELAYS_MS,
     private val unreadDwellMs: Long = ATTENTION_READ_DWELL_MS,
+    private val backgroundKeepAliveBridge: BackgroundKeepAliveBridge = NoOpBackgroundKeepAliveBridge,
 ) {
     private val initialGroupMode: SessionGroupMode =
         SidebarGroupingFallback.normalizeGroupMode(preferences.getSessionGroupMode())
@@ -1330,6 +1337,7 @@ class SkeinAppViewModel(
     private val connectingHostIds = HashSet<String>()
     private val hostConnectJobs = HashMap<String, Job>()
     private val hostConnectGen = HashMap<String, Long>()
+    private val hostDialStartedAtMs = HashMap<String, Long>()
     private val manualDisconnectHostIds = HashSet<String>()
     private val retryingHostAttemptsMap = HashMap<String, Int>()
     private val connectionFailedHostIdSet = HashSet<String>()
@@ -1370,6 +1378,7 @@ class SkeinAppViewModel(
     private var prevHostPhaseById: Map<String, String> = emptyMap()
     private var prevPeerAlertIds: Set<String> = emptySet()
     private var wasLiveActivityActive = false
+    private var lastKeepAliveState: BackgroundKeepAliveState? = null
     private var lastBadgeCount: Int = -1
 
     @kotlin.concurrent.Volatile
@@ -1383,8 +1392,10 @@ class SkeinAppViewModel(
         runCatching { liveActivityBridge.setEnabled(preferences.isLiveUpdatesEnabled()) }
         runCatching { liveActivityBridge.setAppInForeground(appInForeground) }
         runCatching { notificationBridge.setAppInForeground(appInForeground) }
+        runCatching { backgroundKeepAliveBridge.setAppInForeground(appInForeground) }
         syncNotificationForegroundPolicy()
         attachClient(demoMode = preferences.isDemoMode(), restorePersisted = true)
+        syncBackgroundKeepAlive()
         pushTokenJob = vmScope.launch {
             pushTokenSource.tokens.collect { tokens ->
                 _uiState.update { it.copy(pushTokens = tokens) }
@@ -2145,6 +2156,7 @@ class SkeinAppViewModel(
         _uiState.update { it.copy(language = language) }
         onLocaleApplied(language)
         forwardLiveActivity(_uiState.value.liveActivitySnapshot)
+        syncBackgroundKeepAlive()
         syncPushRegistrationAllHosts()
     }
 
@@ -3212,6 +3224,7 @@ class SkeinAppViewModel(
                 val cancelled = hostConnectJobs.remove(trimmed)
                 manualDisconnectHostIds.add(trimmed)
                 connectingHostIds.remove(trimmed)
+                hostDialStartedAtMs.remove(trimmed)
                 retryingHostAttemptsMap.remove(trimmed)
                 connectionFailedHostIdSet.remove(trimmed)
                 if (_uiState.value.projectDirBrowser.hostId == trimmed) {
@@ -3247,6 +3260,7 @@ class SkeinAppViewModel(
             }
         }
         flushHostSeq(hostId, force = true)
+        syncBackgroundKeepAlive()
         val client = activeClient ?: return
         vmScope.launch {
             client.disconnectHost(hostId).onFailure { err ->
@@ -3256,9 +3270,10 @@ class SkeinAppViewModel(
     }
 
     /**
-     * Called when the mobile app returns to the foreground (Android `onStart` after stop,
-     * iOS `scenePhase == .active`). Wakes sleeping reconnect timers and runs fast liveness
-     * pings so stale half-open sockets recover immediately without waiting for backoff.
+     * Called when the mobile app returns to the foreground (Android `onStart` / unlock,
+     * iOS `scenePhase == .active` / protected data unlock). Wakes sleeping reconnect timers
+     * and runs fast liveness pings so stale half-open sockets recover immediately without
+     * waiting for backoff or aborting a freshly started dial.
      */
     fun onAppForeground() {
         setAppInForeground(true)
@@ -3272,7 +3287,9 @@ class SkeinAppViewModel(
         vmScope.launch {
             if (_uiState.value.demoMode) return@launch
             val client = activeClient ?: return@launch
-            client.resumeConnections()
+            if (!hasOnlyFreshInFlightDials(client)) {
+                client.resumeConnections()
+            }
             resumeDisconnectedHostsWithRetry(client)
             hydrateOpenIncompleteTimelineIfLive()
         }
@@ -3282,6 +3299,7 @@ class SkeinAppViewModel(
         appInForeground = inForeground
         runCatching { liveActivityBridge.setAppInForeground(inForeground) }
         runCatching { notificationBridge.setAppInForeground(inForeground) }
+        runCatching { backgroundKeepAliveBridge.setAppInForeground(inForeground) }
         if (inForeground) {
             when (val route = _uiState.value.detailRoute) {
                 is DetailRoute.ThreadTimeline -> {
@@ -3294,13 +3312,15 @@ class SkeinAppViewModel(
         } else {
             cancelPendingUnreadDwell()
         }
+        syncBackgroundKeepAlive()
         syncUsageAutoRefreshTicker()
     }
 
     /**
      * Called by platform network monitors (Android `ConnectivityManager.NetworkCallback`,
-     * iOS `NWPathMonitor`) when the active network interface changes or connectivity returns
-     * so background WSS/Relay tunnels recover immediately without waiting for backoff.
+     * Doze exit, UID unblocked, iOS `NWPathMonitor`) when the active network interface changes
+     * or connectivity returns so background WSS/Relay tunnels recover immediately without
+     * waiting for backoff.
      */
     fun onNetworkAvailable() {
         vmScope.launch {
@@ -3312,14 +3332,60 @@ class SkeinAppViewModel(
         }
     }
 
+    private fun hasOnlyFreshInFlightDials(client: SkeinMobileClient): Boolean {
+        val hosts = client.state.value.snapshot.hosts.ifEmpty { _uiState.value.hosts }
+        if (hosts.isEmpty()) return false
+        val nowMs = nowMsProvider()
+        val (manualIds, freshDialIds) = mapLock.withLock {
+            val fresh = hostDialStartedAtMs.entries
+                .filter { (_, startedAt) -> startedAt > 0L && nowMs - startedAt < FOREGROUND_DIAL_PROTECT_MS }
+                .mapTo(HashSet()) { it.key }
+            manualDisconnectHostIds.toSet() to fresh
+        }
+        if (freshDialIds.isEmpty()) return false
+        var sawActiveTarget = false
+        for (hs in hosts) {
+            val hid = hs.host.id.trim()
+            if (hid.isEmpty() || hid in manualIds) continue
+            sawActiveTarget = true
+            if (hs.isLive || hs.isSyncing || hs.phase == ProtocolConstants.PHASE_DISCONNECTED) {
+                return false
+            }
+            if (hid !in freshDialIds) {
+                return false
+            }
+        }
+        return sawActiveTarget
+    }
+
     private fun resumeDisconnectedHostsWithRetry(client: SkeinMobileClient) {
         if (activeClient !== client || _uiState.value.demoMode) return
-        val hosts = _uiState.value.hosts
+        val hosts = client.state.value.snapshot.hosts.ifEmpty { _uiState.value.hosts }
         val securityHostId = _uiState.value.securityAlert?.hostId.orEmpty()
+        val unlockedBridgeConnectingIds = mutableListOf<String>()
+        var updatedFailedSnapshot: Set<String>? = null
         hosts.forEach { hs ->
             val hid = hs.host.id.trim()
-            if (hid.isEmpty() || hs.phase != ProtocolConstants.PHASE_DISCONNECTED) return@forEach
+            if (hid.isEmpty()) return@forEach
             if (hid == securityHostId || isSecurityErrorCode(hs.lastError?.errorCode)) return@forEach
+            if (hs.isConnectingOrSyncing) {
+                // Go Pool.ResumeConnections() already started reconnecting this host; do NOT
+                // invoke connectHost() (which would cancel Go's in-flight dial). Just lift any
+                // stale lockout so the UI reflects the active reconnection.
+                val cleared = mapLock.withLock {
+                    if (hid !in manualDisconnectHostIds && connectionFailedHostIdSet.remove(hid)) {
+                        updatedFailedSnapshot = connectionFailedHostIdSet.toSet()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (cleared) {
+                    unlockedBridgeConnectingIds += hid
+                }
+                return@forEach
+            }
+            if (hs.phase != ProtocolConstants.PHASE_DISCONNECTED) return@forEach
             val shouldStart = mapLock.withLock {
                 hid !in manualDisconnectHostIds && hid !in connectingHostIds
             }
@@ -3329,6 +3395,15 @@ class SkeinAppViewModel(
                     hostId = hid,
                     isReconnect = true,
                 )
+            }
+        }
+        if (unlockedBridgeConnectingIds.isNotEmpty()) {
+            unlockedBridgeConnectingIds.forEach { hid ->
+                dismissToastByKey(hostFailedToastKey(hid))
+            }
+            val failedSnap = updatedFailedSnapshot
+            if (failedSnap != null) {
+                _uiState.update { it.copy(connectionFailedHostIds = failedSnap) }
             }
         }
     }
@@ -3341,6 +3416,7 @@ class SkeinAppViewModel(
                 val cancelled = hostConnectJobs.remove(trimmed)
                 manualDisconnectHostIds.remove(trimmed)
                 connectingHostIds.remove(trimmed)
+                hostDialStartedAtMs.remove(trimmed)
                 retryingHostAttemptsMap.remove(trimmed)
                 connectionFailedHostIdSet.remove(trimmed)
                 if (_uiState.value.projectDirBrowser.hostId == trimmed) {
@@ -3405,6 +3481,7 @@ class SkeinAppViewModel(
                 lastRegisteredPushSignatureByHost.remove(hostId)
                 inFlightPushSignatureByHost.remove(hostId)
             }
+            syncBackgroundKeepAlive()
         }
     }
 
@@ -3697,6 +3774,7 @@ class SkeinAppViewModel(
         } else {
             wasLiveActivityActive = false
         }
+        syncBackgroundKeepAlive()
         syncPushRegistrationAllHosts()
     }
 
@@ -3705,6 +3783,7 @@ class SkeinAppViewModel(
         preferences.setNotificationPrefs(prefs)
         _uiState.update { it.copy(notificationPrefs = prefs) }
         syncNotificationForegroundPolicy()
+        syncBackgroundKeepAlive()
         syncPushRegistrationAllHosts(unregisterWhenDisabled = prevRemote && !prefs.remotePushEnabled)
     }
 
@@ -7557,6 +7636,8 @@ class SkeinAppViewModel(
         pushTokenJob?.cancel()
         collectorJobs.forEach { it.cancel() }
         runCatching { liveActivityBridge.end() }
+        runCatching { backgroundKeepAliveBridge.stop() }
+        lastKeepAliveState = null
         runCatching { activeClient?.close() }
         vmJob.cancel()
     }
@@ -7597,6 +7678,7 @@ class SkeinAppViewModel(
             usageQuotasRefreshInFlight = false
             projectBrowseRequestSeq += 1L
             connectingHostIds.clear()
+            hostDialStartedAtMs.clear()
             manualDisconnectHostIds.clear()
             retryingHostAttemptsMap.clear()
             connectionFailedHostIdSet.clear()
@@ -7758,8 +7840,10 @@ class SkeinAppViewModel(
         collectorJobs = listOf(stateJob, tokenJob, securityJob, ptyOutJob, ptyClosedJob)
 
         if (demoMode) {
+            syncBackgroundKeepAlive()
             refreshArchivedSessions()
         } else if (savedRecords.isNotEmpty()) {
+            syncBackgroundKeepAlive()
             vmScope.launch {
                 runCatching { client.restoreHosts(savedRecords) }
                 if (activeClient !== client) return@launch
@@ -7859,6 +7943,7 @@ class SkeinAppViewModel(
                 connectionFailedHostIds = failedSnapshot,
             )
         }
+        syncBackgroundKeepAlive()
 
         val job = vmScope.launch {
             fun stillCurrent(): Boolean =
@@ -7869,25 +7954,64 @@ class SkeinAppViewModel(
             fun isHostLiveNow(): Boolean =
                 client.state.value.snapshot.hosts.any { it.host.id == hostId && it.isLive }
 
+            suspend fun invokeConnectHost(): Result<Unit> {
+                mapLock.withLock {
+                    if (hostConnectGen[hostId] == gen) {
+                        hostDialStartedAtMs[hostId] = nowMsProvider()
+                    }
+                }
+                return try {
+                    client.connectHost(hostId)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
+                    Result.failure(err)
+                } finally {
+                    mapLock.withLock {
+                        if (hostConnectGen[hostId] == gen) {
+                            hostDialStartedAtMs.remove(hostId)
+                        }
+                    }
+                }
+            }
+
+            // When Go Pool.ResumeConnections() supersedes an in-flight dial on a network/VPN
+            // transition, our connectHost() returns context.Canceled while Go's fresh
+            // runAutoReconnect dial is already running on the new route. Await Go's replacement
+            // dial cleanly instead of burning a retry and killing Go's fresh dial.
+            suspend fun awaitBridgeReplacementDialIfActive(err: Throwable?): Boolean {
+                if (!isSupersededDialCancellation(err) || !stillCurrent()) return false
+                val currentHost = client.state.value.snapshot.hosts.firstOrNull { it.host.id == hostId }
+                if (currentHost?.isLive == true) return true
+                if (currentHost?.isConnectingOrSyncing != true) return false
+                withTimeoutOrNull(SUPERSEDED_DIAL_WAIT_MS) {
+                    client.state.first { st ->
+                        if (!stillCurrent()) return@first true
+                        val h = st.snapshot.hosts.firstOrNull { it.host.id == hostId }
+                        h == null || h.isLive || !h.isConnectingOrSyncing
+                    }
+                }
+                return stillCurrent() && isHostLiveNow()
+            }
+
             var lastErr: Throwable? = seedError?.let { rpc ->
                 IllegalStateException(rpc.errorCode.ifBlank { rpc.message })
             }
             var lastRpcErr: RPCError? = seedError
 
             if (!isReconnect) {
-                val initialResult = try {
-                    client.connectHost(hostId)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (err: Throwable) {
-                    Result.failure(err)
-                }
+                val initialResult = invokeConnectHost()
                 if (!stillCurrent()) return@launch
                 if (initialResult.isSuccess || isHostLiveNow()) {
                     completeHostConnectSuccess(client, hostId, gen)
                     return@launch
                 }
                 val err = initialResult.exceptionOrNull()
+                if (awaitBridgeReplacementDialIfActive(err)) {
+                    completeHostConnectSuccess(client, hostId, gen)
+                    return@launch
+                }
+                if (!stillCurrent()) return@launch
                 lastErr = err ?: lastErr
                 lastRpcErr = client.state.value.snapshot.hosts
                     .firstOrNull { it.host.id == hostId }?.lastError ?: lastRpcErr
@@ -7962,19 +8086,18 @@ class SkeinAppViewModel(
                     return@launch
                 }
 
-                val attemptResult = try {
-                    client.connectHost(hostId)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (err: Throwable) {
-                    Result.failure(err)
-                }
+                val attemptResult = invokeConnectHost()
                 if (!stillCurrent()) return@launch
                 if (attemptResult.isSuccess || isHostLiveNow()) {
                     completeHostConnectSuccess(client, hostId, gen)
                     return@launch
                 }
                 val retryErr = attemptResult.exceptionOrNull()
+                if (awaitBridgeReplacementDialIfActive(retryErr)) {
+                    completeHostConnectSuccess(client, hostId, gen)
+                    return@launch
+                }
+                if (!stillCurrent()) return@launch
                 lastErr = retryErr ?: lastErr
                 lastRpcErr = client.state.value.snapshot.hosts
                     .firstOrNull { it.host.id == hostId }?.lastError ?: lastRpcErr
@@ -8019,6 +8142,7 @@ class SkeinAppViewModel(
             } else {
                 hostConnectJobs.remove(hostId)
                 connectingHostIds.remove(hostId)
+                hostDialStartedAtMs.remove(hostId)
                 retryingHostAttemptsMap.remove(hostId)
                 connectionFailedHostIdSet.remove(hostId)
                 retryingHostAttemptsMap.toMap() to connectionFailedHostIdSet.toSet()
@@ -8045,6 +8169,7 @@ class SkeinAppViewModel(
                 connectionFailedHostIds = failedSnapshot,
             )
         }
+        syncBackgroundKeepAlive()
     }
 
     private fun completeHostConnectAborted(
@@ -8059,6 +8184,7 @@ class SkeinAppViewModel(
             } else {
                 hostConnectJobs.remove(hostId)
                 connectingHostIds.remove(hostId)
+                hostDialStartedAtMs.remove(hostId)
                 retryingHostAttemptsMap.remove(hostId)
                 retryingHostAttemptsMap.toMap() to connectionFailedHostIdSet.toSet()
             }
@@ -8100,6 +8226,7 @@ class SkeinAppViewModel(
             } else {
                 hostConnectJobs.remove(hostId)
                 connectingHostIds.remove(hostId)
+                hostDialStartedAtMs.remove(hostId)
                 retryingHostAttemptsMap.remove(hostId)
                 connectionFailedHostIdSet.add(hostId)
                 retryingHostAttemptsMap.toMap() to connectionFailedHostIdSet.toSet()
@@ -8144,6 +8271,7 @@ class SkeinAppViewModel(
                 connectionFailedHostIds = failedSnapshot,
             )
         }
+        syncBackgroundKeepAlive()
         val failTitle = if (hostLabel.isNotBlank()) {
             UiMessageSpec.StringKeySpec(
                 SkeinStr.host_connect_failed_retries_named,
@@ -8608,15 +8736,25 @@ class SkeinAppViewModel(
         val liveHostIdsNow = snap.hosts
             .filter { it.host.id.isNotBlank() && it.phase == ProtocolConstants.PHASE_LIVE }
             .map { it.host.id }
+        val bridgeConnectingHostIdsNow = snap.hosts
+            .filter { it.host.id.isNotBlank() && it.isConnectingOrSyncing }
+            .map { it.host.id }
         val clearedLiveIds = mutableListOf<String>()
+        val clearedFailedForConnectingIds = mutableListOf<String>()
         val (inFlightConnectingIds, retryAttemptsSnapshot, failedHostIdsSnapshot) = mapLock.withLock {
             liveHostIdsNow.forEach { hid ->
                 val removedConnecting = connectingHostIds.remove(hid)
+                hostDialStartedAtMs.remove(hid)
                 val removedRetry = retryingHostAttemptsMap.remove(hid) != null
                 val removedFailed = connectionFailedHostIdSet.remove(hid)
                 manualDisconnectHostIds.remove(hid)
                 if (removedConnecting || removedRetry || removedFailed) {
                     clearedLiveIds += hid
+                }
+            }
+            bridgeConnectingHostIdsNow.forEach { hid ->
+                if (hid !in manualDisconnectHostIds && connectionFailedHostIdSet.remove(hid)) {
+                    clearedFailedForConnectingIds += hid
                 }
             }
             Triple(
@@ -8627,6 +8765,9 @@ class SkeinAppViewModel(
         }
         clearedLiveIds.forEach { hid ->
             dismissToastByKey(hostRetryToastKey(hid))
+            dismissToastByKey(hostFailedToastKey(hid))
+        }
+        clearedFailedForConnectingIds.forEach { hid ->
             dismissToastByKey(hostFailedToastKey(hid))
         }
         val effectiveSnapHosts = snap.hosts.map { hs ->
@@ -9042,6 +9183,33 @@ class SkeinAppViewModel(
             }
         }
         forwardLiveActivity(liveSnap)
+        syncBackgroundKeepAlive()
+    }
+
+    private fun syncBackgroundKeepAlive() {
+        val state = _uiState.value
+        val (manualIds, failedIds) = mapLock.withLock {
+            manualDisconnectHostIds.toSet() to connectionFailedHostIdSet.toSet()
+        }
+        val targetHosts = state.hosts.filter { hs ->
+            val hid = hs.host.id.trim()
+            hid.isNotEmpty() && hid !in manualIds
+        }
+        val enabled = !state.demoMode &&
+            targetHosts.isNotEmpty() &&
+            (state.notificationPrefs.enabled || state.liveUpdatesEnabled)
+        val next = BackgroundKeepAliveState(
+            enabled = enabled,
+            liveHostCount = targetHosts.count { it.isLive },
+            totalHostCount = targetHosts.size,
+            reconnecting = targetHosts.any { it.isConnectingOrSyncing || it.host.id in failedIds },
+            liveActivityActive = state.liveUpdatesEnabled && state.liveActivitySnapshot.active,
+            locale = resolveEffectiveLocaleTag(state.language.tag),
+        )
+        if (next != lastKeepAliveState) {
+            lastKeepAliveState = next
+            runCatching { backgroundKeepAliveBridge.sync(next) }
+        }
     }
 
     private fun syncNotificationForegroundPolicy() {
@@ -9354,11 +9522,29 @@ class SkeinAppViewModel(
         internal const val APP_UPDATE_POLL_INTERVAL_MS = 150L
         internal const val USAGE_AUTO_REFRESH_INTERVAL_MS = 120_000L
         internal const val MAX_CONNECT_RETRIES = 5
+        internal const val FOREGROUND_DIAL_PROTECT_MS = 2_500L
+        internal const val SUPERSEDED_DIAL_WAIT_MS = 12_000L
         internal val DEFAULT_CONNECT_RETRY_DELAYS_MS: LongArray =
             longArrayOf(300L, 800L, 1_200L, 1_600L, 2_000L)
 
         internal fun hostRetryToastKey(hostId: String): String = "host-connect-retry:$hostId"
         internal fun hostFailedToastKey(hostId: String): String = "host-connect-failed:$hostId"
+
+        internal fun isSupersededDialCancellation(err: Throwable?): Boolean {
+            if (err == null) return false
+            if (err is CancellationException) return true
+            var cur: Throwable? = err
+            var depth = 0
+            while (cur != null && depth < 6) {
+                val msg = cur.message?.lowercase().orEmpty()
+                if (msg.contains("context canceled") || msg.contains("context cancelled")) {
+                    return true
+                }
+                cur = cur.cause
+                depth++
+            }
+            return false
+        }
 
         internal fun isSecurityErrorCode(errorCode: String?): Boolean =
             errorCode == ProtocolConstants.ERR_CERT_FINGERPRINT_MISMATCH ||

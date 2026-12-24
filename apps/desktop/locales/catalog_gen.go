@@ -1252,16 +1252,14 @@ func (msgs Messages) SecurityActionDisconnect() string {
 	return Catalog.Format(msgs.locale, "securityActionDisconnect", nil)
 }
 
-// SyncingBadge says "↻ Syncing {local}/{target}"
+// SyncingBadge says "↻ Syncing {pct}%"
 // in the language the app shows.
-func SyncingBadge(local string, target string) string {
-	return In(i18n.Locale()).SyncingBadge(local, target)
-}
+func SyncingBadge(pct int) string { return In(i18n.Locale()).SyncingBadge(pct) }
 
-// SyncingBadge says "↻ Syncing {local}/{target}"
+// SyncingBadge says "↻ Syncing {pct}%"
 // in the language of msgs.
-func (msgs Messages) SyncingBadge(local string, target string) string {
-	return Catalog.Format(msgs.locale, "syncingBadge", map[string]any{"local": local, "target": target})
+func (msgs Messages) SyncingBadge(pct int) string {
+	return Catalog.Format(msgs.locale, "syncingBadge", map[string]any{"pct": pct})
 }
 
 // ApprovalSyncingLocked says "↻ Syncing missed events… approvals temporarily locked"

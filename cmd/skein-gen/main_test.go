@@ -728,7 +728,7 @@ func TestGeneratedArtifactsFormatAndContracts(t *testing.T) {
 		"val zhCn: Map<String, String>",
 		"fun resolve(localeTag: String, key: String, vararg args: Any): String",
 		"fun formatTemplate(template: String, vararg args: Any): String",
-		`put("sync_progress_label", "Syncing %1\$d / %2\$d")`,
+		`put("sync_progress_label", "Syncing %1\$d%%")`,
 	} {
 		if !strings.Contains(ktStrings, needle) {
 			t.Errorf("SkeinStringsGen.kt missing expected snippet %q", needle)

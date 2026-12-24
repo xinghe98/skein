@@ -216,6 +216,16 @@ public struct SkeinApp: App {
                         break
                     }
                 }
+                #if canImport(UIKit)
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+                    // Screen unlocked after lock/screen-off: wake sockets even if scenePhase
+                    // transitioned through .inactive without hitting .background.
+                    wasBackgrounded = false
+                    #if canImport(SkeinShared)
+                    MainViewControllerKt.notifySkeinAppForeground()
+                    #endif
+                }
+                #endif
         }
     }
 

@@ -20,7 +20,7 @@
   "phase_connecting_ssh": "Connecting SSH",
   "phase_connecting_local": "Connecting Local",
   "phase_disconnected": "Disconnected",
-  "sync_progress_label": "Syncing %1$d / %2$d",
+  "sync_progress_label": "Syncing %1$d%%",
   "hosts_title": "Remote Hosts",
   "hosts_pair_action": "Pair Host",
   "hosts_empty_title": "No hosts paired yet",

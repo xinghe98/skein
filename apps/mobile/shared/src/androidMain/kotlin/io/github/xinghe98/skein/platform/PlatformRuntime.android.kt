@@ -479,16 +479,32 @@ private fun openAndroidLiveUpdateSettings(context: Context) {
 }
 
 private fun openAndroidBatteryOptimizationSettings(context: Context) {
-    launchFirstSettingsIntent(
-        context = context,
-        intents = listOf(
+    val alreadyIgnoring = try {
+        val powerMgr = context.applicationContext.getSystemService(PowerManager::class.java)
+        powerMgr?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+    } catch (_: Throwable) {
+        false
+    }
+    val intents = buildList {
+        if (!alreadyIgnoring) {
+            add(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:${context.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+        add(
             Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        add(
             Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
                 .setData(Uri.fromParts("package", context.packageName, null))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        ),
-    )
+        )
+    }
+    launchFirstSettingsIntent(context = context, intents = intents)
 }
 
 @Composable

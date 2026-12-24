@@ -3378,6 +3378,39 @@ func (app *App) formatPeerSenderTag(pc *timelinePeerCard) string {
 	}
 }
 
+func (app *App) peerMarkdownOpts(spec ThemeSpec, withTableBlock bool) *markdown.Options {
+	if app.mdOpts.Theme == nil || app.mdPlainOpts.Theme == nil {
+		app.configureMarkdownOptions()
+	}
+	t := spec.UI
+	if t == nil {
+		t = ui.Current().Theme()
+	}
+	theme := &markdown.Theme{}
+	syncChatMarkdownTheme(theme, t, spec)
+	theme.FontSize = chatDetailFontSize // crisp 12px peer slip prose (down from 15px chat prose)
+	theme.LineHeight = 1.45             // ~17.4px tight readable leading
+	theme.BlockSpacing = 0.36
+	theme.ItemSpacing = 0.16
+	theme.ListIndent = 1.25
+	theme.CodeSize = 11.0 / 12.0
+	theme.CodeLineHeight = 1.42
+	theme.CodeBlockRadius = RadiusSM
+	theme.CodeBlockPadding = 0.50
+	theme.Headings = [6]markdown.HeadingStyle{
+		{Size: 1.10, Weight: style.Semibold, Color: t.Text, Top: 0.56, Bottom: 0.20, Rule: false},
+		{Size: 1.06, Weight: style.Semibold, Color: t.Text, Top: 0.48, Bottom: 0.18, Rule: false},
+		{Size: 1.03, Weight: style.Semibold, Color: t.Text, Top: 0.44, Bottom: 0.16, Rule: false},
+		{Size: 1.00, Weight: style.Semibold, Color: t.Text, Top: 0.38, Bottom: 0.14, Rule: false},
+		{Size: 1.00, Weight: style.Semibold, Color: t.Text, Top: 0.34, Bottom: 0.14, Rule: false},
+		{Size: 1.00, Weight: style.Semibold, Color: t.TextMuted, Top: 0.34, Bottom: 0.14, Rule: false},
+	}
+	base := app.markdownOptsFor(withTableBlock)
+	opts := *base
+	opts.Theme = theme
+	return &opts
+}
+
 func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, msgIdxFn func() int, isVisualFn func() bool) {
 	c := ui.Current()
 	reg := app.vim.Registry()
@@ -3429,7 +3462,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 					style.Grow(1),
 					style.MinWidth(0),
 					style.Gap(0),
-					style.Radius(RadiusCard),
+					style.Radius(RadiusLG),
 					style.Overflow(style.Clip),
 					style.Dynamic(func() style.Attr {
 						app.themeRev.Get()
@@ -3483,9 +3516,9 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 					Style(
 						style.Width(style.Fill),
 						style.MinHeight(peerHeaderH),
-						style.Gap(SpaceTight),
+						style.Gap(Space1),
 						style.Align(style.Center),
-						style.Padding(Space1+1, SpaceSnug),
+						style.Padding(SpaceHair, Space2),
 						style.Cursor(style.CursorPointer),
 						transitionInteractiveColors().attr(),
 						style.Dynamic(func() style.Attr {
@@ -3500,7 +3533,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 						}),
 					)
 
-				headerRow.OnClick(func() {
+				togglePeerCardExpanded := func() {
 					app.setFocusedMsgIdx(ui.Untrack(msgIdxFn))
 					_, curMsg, _ := resolvePeer()
 					if curMsg == nil {
@@ -3512,7 +3545,8 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 					fk := curMsg.peerFoldKey()
 					app.peerCardExpanded[fk] = !app.peerCardExpanded[fk]
 					app.notifyTimeline()
-				})
+				}
+				headerRow.OnClick(togglePeerCardExpanded)
 				headerRow.Children(func() {
 					// 1. Direction badge: incoming = StatusWorking solid, outgoing = Text solid.
 					ui.Text(func() string {
@@ -3527,11 +3561,11 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 						return lbl
 					}).Key(fmt.Sprintf("peer-card-direction-%d", msgID)).
 						Style(
-							style.FontSize(10),
+							style.FontSize(9.5),
 							style.FontWeight(style.Bold),
 							style.SingleLine(true),
 							style.NoShrink(true),
-							style.Padding(2, SpaceTight),
+							style.Padding(1, 5),
 							style.Radius(RadiusSM),
 							style.Dynamic(func() style.Attr {
 								app.timelineRev.Get()
@@ -3560,11 +3594,11 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 							app.themeRev.Get()
 							return app.msgs().PeerCardBroadcastChip()
 						}).Style(
-							style.FontSize(10),
+							style.FontSize(9.5),
 							style.FontWeight(style.Bold),
 							style.SingleLine(true),
 							style.NoShrink(true),
-							style.Padding(2, SpaceTight),
+							style.Padding(1, 5),
 							style.Radius(RadiusSM),
 							style.Dynamic(func() style.Attr {
 								app.themeRev.Get()
@@ -3592,11 +3626,11 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 						return lbl
 					}).Key(fmt.Sprintf("peer-card-kind-%d", msgID)).
 						Style(
-							style.FontSize(10),
+							style.FontSize(9.5),
 							style.FontWeight(style.Bold),
 							style.SingleLine(true),
 							style.NoShrink(true),
-							style.Padding(1, SpaceTight),
+							style.Padding(1, 5),
 							style.Radius(RadiusSM),
 							style.Dynamic(func() style.Attr {
 								app.timelineRev.Get()
@@ -3616,7 +3650,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 							}),
 						)
 
-					// 4. 14px counterpart/sender harness brand logo when known.
+					// 4. 12px counterpart/sender harness brand logo when known.
 					type peerLogoKey struct {
 						harness  protocol.HarnessKind
 						themeRev uint64
@@ -3632,7 +3666,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 						if k.harness == "" {
 							return
 						}
-						renderBrandLogo(protocol.ResolveHarnessBrand(k.harness), 14).AccessHidden(true)
+						renderBrandLogo(protocol.ResolveHarnessBrand(k.harness), 12).AccessHidden(true)
 					})
 
 					// 5. Counterpart tag — the header's only flexible region.
@@ -3644,8 +3678,8 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 					}
 					ui.Text(senderTagFn).
 						Style(
-							style.FontSize(11),
-							style.FontWeight(style.Bold),
+							style.FontSize(10.5),
+							style.FontWeight(style.Semibold),
 							style.SingleLine(true),
 							style.Grow(1),
 							style.MinWidth(0),
@@ -3676,7 +3710,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 							}
 							return ""
 						}).Style(
-							style.FontSize(10),
+							style.FontSize(9.5),
 							style.SingleLine(true),
 							style.NoShrink(true),
 							style.TextColor(style.Palette.TextMuted),
@@ -3696,7 +3730,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 							}
 							return "· " + app.msgs().PeerCardHopDepth(pc.HopDepth)
 						}).Style(
-							style.FontSize(10),
+							style.FontSize(9.5),
 							style.FontFeatures("tnum"),
 							style.SingleLine(true),
 							style.NoShrink(true),
@@ -3718,7 +3752,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 							}
 							return pc.CreatedAt.Local().Format("15:04")
 						}).Style(
-							style.FontSize(10),
+							style.FontSize(9.5),
 							style.FontFeatures("tnum"),
 							style.SingleLine(true),
 							style.NoShrink(true),
@@ -3777,13 +3811,17 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 					ui.Column().Key(fmt.Sprintf("peer-card-body-%d", msgID)).
 						Style(
 							style.Width(style.Fill),
-							style.Padding(Space2, Space3),
-							style.Gap(Space2),
+							style.Gap(Space1),
 							transitionDisclosureBody().attr(),
 							style.Dynamic(func() style.Attr {
 								app.themeRev.Get()
 								spec := app.currentTheme()
+								padAttr := style.Padding(Space1, Space2)
+								if showBodyFn() {
+									padAttr = style.Padding(SpaceTight, SpaceSnug)
+								}
 								return style.Of(
+									padAttr,
 									style.Background(spec.Tokens.CardBg),
 									style.BorderWidth(0),
 								)
@@ -3861,16 +3899,16 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 									}
 									routeRow.Children(func() {
 										if k.fromHarness != "" {
-											renderBrandLogo(protocol.ResolveHarnessBrand(k.fromHarness), 12).AccessHidden(true)
+											renderBrandLogo(protocol.ResolveHarnessBrand(k.fromHarness), 11).AccessHidden(true)
 										}
 										ui.Text(k.fromLabel).
-											Style(style.FontSize(11), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.TextMuted)).
+											Style(style.FontSize(10), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.TextMuted)).
 											TruncateMiddle()
 										if k.fromBranch != "" {
 											ui.Text(k.fromBranch).
 												Style(
 													style.Font("monospace"),
-													style.FontSize(10),
+													style.FontSize(9.5),
 													style.SingleLine(true),
 													style.NoShrink(true),
 													style.Padding(1, Space1),
@@ -3907,22 +3945,22 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 											var bridgeProgress float32 = 1
 											bridgeBox := ui.Box().Key(fmt.Sprintf("peer-route-bridge-%d", msgID)).
 												AccessHidden(true).
-												Style(style.Width(36), style.Height(12), style.NoShrink(true))
+												Style(style.Width(32), style.Height(10), style.NoShrink(true))
 											app.bindShuttleMountSweep(c, bridgeBox, &bridgeProgress)
 											bridgeBox.Draw(func(p *ui.Painter, r ui.Rect) {
 												drawPeerRouteBridgeProgress(p, r, bridgeLine, shuttleCol, isBcast, bridgeProgress)
 											})
 											if !k.isBroadcast && k.toHarness != "" {
-												renderBrandLogo(protocol.ResolveHarnessBrand(k.toHarness), 12).AccessHidden(true)
+												renderBrandLogo(protocol.ResolveHarnessBrand(k.toHarness), 11).AccessHidden(true)
 											}
 											ui.Text(k.toLabel).
-												Style(style.FontSize(11), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.TextMuted)).
+												Style(style.FontSize(10), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.TextMuted)).
 												TruncateMiddle()
 											if !k.isBroadcast && k.toBranch != "" {
 												ui.Text(k.toBranch).
 													Style(
 														style.Font("monospace"),
-														style.FontSize(10),
+														style.FontSize(9.5),
 														style.SingleLine(true),
 														style.NoShrink(true),
 														style.Padding(1, Space1),
@@ -3978,7 +4016,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 										style.Width(style.Fill),
 										style.MinWidth(0),
 										style.Align(style.Center),
-										style.Padding(Space1, Space3),
+										style.Padding(SpaceHair+1, SpaceSnug),
 										style.Radius(RadiusSM),
 										style.Dynamic(func() style.Attr {
 											app.timelineRev.Get()
@@ -4016,7 +4054,8 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 								quoteRow.Children(func() {
 									ui.Text(replyQuoteFn).
 										Style(
-											style.FontSize(11),
+											style.FontSize(10),
+											style.LineHeight(1.35),
 											style.MinWidth(0),
 											style.Grow(1),
 											style.MaxLines(func() int {
@@ -4082,15 +4121,21 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 										return client.SummarizePeerPreview(pc.Body, 180)
 									}
 									ui.Show(func() bool { return summaryFn() != "" }, func() {
-										ui.Text(summaryFn).
-											Style(
-												style.Width(style.Fill),
-												style.FontSize(12),
-												style.MaxLines(2),
-												style.MinWidth(0),
-												style.TextColor(style.Palette.Text),
-											).
-											Tooltip(summaryFn)
+										ui.Row().
+											Style(style.Width(style.Fill), style.MinWidth(0), style.Cursor(style.CursorPointer)).
+											OnClick(togglePeerCardExpanded).
+											Children(func() {
+												ui.Text(summaryFn).
+													Style(
+														style.Width(style.Fill),
+														style.FontSize(11),
+														style.LineHeight(1.38),
+														style.MaxLines(2),
+														style.MinWidth(0),
+														style.TextColor(style.Palette.Text),
+													).
+													Tooltip(summaryFn)
+											})
 									})
 									return
 								}
@@ -4128,7 +4173,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 											return pc.Body
 										},
 										func() bool { return true },
-										app.markdownOptsFor(k.useTableOpts),
+										app.peerMarkdownOpts(spec, k.useTableOpts),
 									)
 								})
 							})
@@ -4146,12 +4191,12 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 									return
 								}
 								artifacts := strings.Split(artKey, "\x00")
-								ui.Column().Style(style.Width(style.Fill), style.Gap(Space1)).Children(func() {
+								ui.Column().Style(style.Width(style.Fill), style.Gap(SpaceHair)).Children(func() {
 									ui.Text(func() string {
 										app.themeRev.Get()
 										return app.msgs().PeerCardArtifactsLabel()
-									}).Style(style.FontSize(chatDetailFontSize), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted))
-									ui.Row().Style(style.Width(style.Fill), style.Gap(SpaceTight), style.Wrap(true)).Children(func() {
+									}).Style(style.FontSize(10), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted))
+									ui.Row().Style(style.Width(style.Fill), style.Gap(Space1), style.Wrap(true)).Children(func() {
 										artSurface := style.Dynamic(func() style.Attr {
 											app.themeRev.Get()
 											spec := app.currentTheme()
@@ -4167,8 +4212,8 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 													style.Align(style.Center),
 													style.Gap(Space1),
 													style.MinWidth(0),
-													style.MaxWidth(260),
-													style.Padding(1, SpaceTight),
+													style.MaxWidth(240),
+													style.Padding(1, Space1+1),
 													style.Radius(RadiusSM),
 													artSurface,
 												).
@@ -4180,7 +4225,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 														})
 													ui.Text(artPath).
 														Style(
-															style.FontSize(11),
+															style.FontSize(10),
 															style.SingleLine(true),
 															style.MinWidth(0),
 															style.TextColor(style.Palette.TextMuted),
@@ -4233,10 +4278,10 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 								return sid != ""
 							}
 							ui.Show(hasFooterFn, func() {
-								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(Space2)).Children(func() {
+								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(Space1)).Children(func() {
 									ui.Text(footerMetaFn).
 										Style(
-											style.FontSize(10),
+											style.FontSize(9.5),
 											style.FontFeatures("tnum"),
 											style.SingleLine(true),
 											style.MinWidth(0),
@@ -4269,7 +4314,8 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 											}).Key(fmt.Sprintf("btn-peer-jump-%d", msgID)).
 												KeepFocus().
 												Style(
-													style.Padding(Space1, Space2),
+													style.FontSize(10.5),
+													style.Padding(SpaceHair+1, SpaceTight),
 													style.Radius(RadiusSM),
 													style.Dynamic(func() style.Attr {
 														app.themeRev.Get()
@@ -4305,8 +4351,9 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 													return app.msgs().PeerCardJumpTargetClosed()
 												}).
 												Style(
+													style.FontSize(10.5),
 													style.TextColor(style.Palette.TextMuted),
-													style.Padding(Space1, Space2),
+													style.Padding(SpaceHair+1, SpaceTight),
 													style.Radius(RadiusSM),
 													style.Dynamic(func() style.Attr {
 														app.themeRev.Get()
@@ -4370,8 +4417,8 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 								Style(
 									style.Width(style.Fill),
 									style.MinWidth(0),
-									style.Padding(Space1+1, Space3),
-									style.Gap(Space1),
+									style.Padding(Space1, Space2),
+									style.Gap(SpaceHair),
 									style.Cursor(style.CursorPointer),
 									style.Dynamic(func() style.Attr {
 										app.themeRev.Get()
@@ -4389,11 +4436,11 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 								_ = app.focusPeerCardMessage(curTh, pc.Replies.LatestMessageID)
 							})
 							receiptRow.Children(func() {
-								ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(Space1)).Children(func() {
+								ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(SpaceHair)).Children(func() {
 									ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(Space1)).Children(func() {
 										ui.Text("↩").
 											Style(
-												style.FontSize(11),
+												style.FontSize(10),
 												style.SingleLine(true),
 												style.NoShrink(true),
 												style.Dynamic(func() style.Attr {
@@ -4406,7 +4453,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 											app.themeRev.Get()
 											return app.msgs().PeerCardRepliesCount(repliesSummaryFn().Count)
 										}).Style(
-											style.FontSize(11),
+											style.FontSize(10),
 											style.FontWeight(style.Bold),
 											style.SingleLine(true),
 											style.NoShrink(true),
@@ -4425,7 +4472,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 											}
 											return "· " + sender
 										}).Style(
-											style.FontSize(10),
+											style.FontSize(9.5),
 											style.SingleLine(true),
 											style.MinWidth(0),
 											style.Grow(1),
@@ -4436,8 +4483,14 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 										return repliesSummaryFn().LatestPreview
 									}).Style(
 										style.Width(style.Fill),
-										style.FontSize(12),
-										style.MaxLines(2),
+										style.FontSize(10.5),
+										style.LineHeight(1.35),
+										style.MaxLines(func() int {
+											if showBodyFn() {
+												return 2
+											}
+											return 1
+										}),
 										style.MinWidth(0),
 										style.TextColor(style.Palette.Text),
 									)

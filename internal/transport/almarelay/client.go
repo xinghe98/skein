@@ -8,12 +8,28 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 
 	"github.com/xinghe98/skein/internal/transport/relaybridge"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
+
+func newIsolatedHTTPClient() (*http.Client, func()) {
+	tr := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DisableKeepAlives:     true,
+		ForceAttemptHTTP2:     false,
+		TLSHandshakeTimeout:   8 * time.Second,
+		ResponseHeaderTimeout: 10 * time.Second,
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 15 * time.Second,
+		}).DialContext,
+	}
+	return &http.Client{Transport: tr}, tr.CloseIdleConnections
+}
 
 // DialRaw dials a client-side raw frame channel through a yetone/alma-relay
 // server at /c/<routeToken><tunnelPath>.
@@ -23,16 +39,21 @@ func (p *Provider) DialRaw(ctx context.Context, cfg relaybridge.ClientConfig) (r
 		return nil, err
 	}
 
-	var dialOpts *websocket.DialOptions
-	if cfg.HTTPClient != nil {
-		dialOpts = &websocket.DialOptions{HTTPClient: cfg.HTTPClient}
+	httpClient := cfg.HTTPClient
+	var closeIdle func()
+	if httpClient == nil {
+		httpClient, closeIdle = newIsolatedHTTPClient()
 	}
+	dialOpts := &websocket.DialOptions{HTTPClient: httpClient}
 
 	conn, resp, err := websocket.Dial(ctx, targetURL, dialOpts)
 	if err != nil {
 		if resp != nil && resp.Body != nil {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
+		}
+		if closeIdle != nil {
+			closeIdle()
 		}
 		if resp != nil && resp.StatusCode == http.StatusBadGateway {
 			return nil, protocol.NewRPCError(
@@ -56,12 +77,13 @@ func (p *Provider) DialRaw(ctx context.Context, cfg relaybridge.ClientConfig) (r
 	}
 
 	conn.SetReadLimit(MaxClientMessageBytes)
-	return newClientRawConn(conn, p.opts), nil
+	return newClientRawConn(conn, p.opts, closeIdle), nil
 }
 
 type clientRawConn struct {
 	conn       *websocket.Conn
 	writeMu    sync.Mutex
+	onClose    func()
 	pingCancel context.CancelFunc
 	pingDone   chan struct{}
 	closeOnce  sync.Once
@@ -70,8 +92,11 @@ type clientRawConn struct {
 
 var _ relaybridge.RawFrameConn = (*clientRawConn)(nil)
 
-func newClientRawConn(conn *websocket.Conn, opts Options) *clientRawConn {
-	c := &clientRawConn{conn: conn}
+func newClientRawConn(conn *websocket.Conn, opts Options, onClose func()) *clientRawConn {
+	c := &clientRawConn{
+		conn:    conn,
+		onClose: onClose,
+	}
 	if opts.PingInterval > 0 {
 		pingCtx, pingCancel := context.WithCancel(context.Background())
 		c.pingCancel = pingCancel
@@ -108,15 +133,34 @@ func (c *clientRawConn) WriteRaw(ctx context.Context, payload []byte) error {
 }
 
 func (c *clientRawConn) Close() error {
+	return c.closeWith(false)
+}
+
+// CloseNow immediately tears down the relay client WebSocket without waiting
+// for a 5-10s graceful close handshake on half-open mobile connections.
+func (c *clientRawConn) CloseNow() error {
+	if c.pingCancel != nil {
+		c.pingCancel()
+	}
+	_ = c.conn.CloseNow()
+	return c.closeWith(true)
+}
+
+func (c *clientRawConn) closeWith(immediate bool) error {
 	c.closeOnce.Do(func() {
 		if c.pingCancel != nil {
 			c.pingCancel()
 		}
-		if err := c.conn.Close(websocket.StatusNormalClosure, ""); err != nil {
+		if immediate {
+			_ = c.conn.CloseNow()
+		} else if err := c.conn.Close(websocket.StatusNormalClosure, ""); err != nil {
 			_ = c.conn.CloseNow()
 		}
 		if c.pingDone != nil {
 			<-c.pingDone
+		}
+		if c.onClose != nil {
+			c.onClose()
 		}
 	})
 	return c.closeErr

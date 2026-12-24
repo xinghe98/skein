@@ -114,9 +114,7 @@ fun ApprovalsScreen(
     var activePreview by remember { mutableStateOf<ApprovalArtifactPreviewTarget?>(null) }
 
     val syncingHost = uiState.syncingHosts.firstOrNull()
-    val syncProgress: Float? = syncingHost?.takeIf { it.syncTargetSeq > 0L }?.let {
-        (it.syncLocalSeq.toFloat() / it.syncTargetSeq.toFloat()).coerceIn(0f, 1f)
-    }
+    val syncProgress: Float? = syncingHost?.syncProgressFraction
 
     val listState = rememberLazyListState()
     val isAppLocked = uiState.isAppConnectionLocked

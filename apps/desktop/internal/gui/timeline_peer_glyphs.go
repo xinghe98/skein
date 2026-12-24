@@ -17,10 +17,11 @@ import (
 const (
 	peerGutterW              = assistantMetaSlot + SpaceTight // 20 DIPs: 14px Shuttle Column + 6px inset
 	peerShuttleCX            = assistantMetaSlot / 2          // 7 DIPs: aligns with assistant mark centre
-	peerHeaderH              = float32(32)                    // unified card header band height
-	peerKnotD                = float32(5)
-	peerRingD                = float32(6)
-	peerRingStroke           = float32(1.2)
+	peerHeaderH              = float32(24)                    // compact unified card header band height
+	peerCardRadius           = float32(RadiusLG)              // crisp 8px dispatch-slip corner radius
+	peerKnotD                = float32(4.5)
+	peerRingD                = float32(5.5)
+	peerRingStroke           = float32(1.15)
 	peerWeftStroke           = float32(1.0)
 	peerLaneOffset           = float32(4)
 	peerStitchOn             = float32(2.5)
@@ -424,13 +425,13 @@ func drawPeerWeftArrows(p *ui.Painter, cy, edge float32, col style.Color, outgoi
 		return
 	}
 	const (
-		arrowLen  = float32(3)
-		arrowHalf = float32(3)
+		arrowLen  = float32(2.5)
+		arrowHalf = float32(2.5)
 	)
 	if !outgoing {
 		tips := []float32{edge - 0.5}
 		if broadcast {
-			tips = append(tips, edge-4.0)
+			tips = append(tips, edge-3.7)
 		}
 		for _, tip := range tips {
 			var a ui.Path
@@ -439,9 +440,9 @@ func drawPeerWeftArrows(p *ui.Painter, cy, edge float32, col style.Color, outgoi
 		}
 		return
 	}
-	tips := []float32{edge - 3.5}
+	tips := []float32{edge - 3.2}
 	if broadcast {
-		tips = []float32{edge - 7.0, edge - 3.5}
+		tips = []float32{edge - 6.4, edge - 3.2}
 	}
 	for _, tip := range tips {
 		var a ui.Path
@@ -451,14 +452,14 @@ func drawPeerWeftArrows(p *ui.Painter, cy, edge float32, col style.Color, outgoi
 }
 
 // peerCardOutlinePath builds a closed rounded-rectangle outline inset inside r
-// (RadiusCard=14) for the unified peer card border and basting stitch.
+// (RadiusLG=8) for the compact unified peer card border and basting stitch.
 func peerCardOutlinePath(r ui.Rect, inset float32) *ui.Path {
 	x0, y0 := r.X+inset, r.Y+inset
 	x1, y1 := r.X+r.W-inset, r.Y+r.H-inset
 	if x1 <= x0 || y1 <= y0 {
 		return &ui.Path{}
 	}
-	rad := float32(RadiusCard)
+	rad := peerCardRadius
 	if maxRad := min((x1-x0)/2, (y1-y0)/2); rad > maxRad {
 		rad = maxRad
 	}
@@ -523,15 +524,15 @@ func drawPeerRouteBridgeProgress(p *ui.Painter, r ui.Rect, line, shuttle style.C
 	}
 }
 
-// drawPeerQuoteStitch paints the left running stitch inside a reply quote ribbon.
+// drawPeerQuoteStitch paints the left running stitch inside a compact reply quote ribbon.
 func drawPeerQuoteStitch(p *ui.Painter, r ui.Rect, col style.Color) {
-	if r.W < 8 || r.H <= 6 {
+	if r.W < 8 || r.H <= 5 {
 		return
 	}
 	col = resolvePainterColor(p, col)
 	var st ui.Path
-	st.MoveTo(r.X+5, r.Y+3).LineTo(r.X+5, r.Y+r.H-3).Dash(0, 2, 2)
-	p.StrokePath(&st, 1.5, col)
+	st.MoveTo(r.X+4, r.Y+2).LineTo(r.X+4, r.Y+r.H-2).Dash(0, 2, 2)
+	p.StrokePath(&st, 1.4, col)
 }
 
 // drawPeerFileGlyph paints a folded-corner document icon inside an 8x10 box.

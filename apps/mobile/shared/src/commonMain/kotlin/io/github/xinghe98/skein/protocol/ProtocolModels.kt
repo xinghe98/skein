@@ -567,6 +567,25 @@ fun isQuotaExhaustedRpcError(error: RPCError?): Boolean {
         isQuotaExhaustedMessage(error.message)
 }
 
+/**
+ * Pure mirror of Go `internal/client.SyncProgressPercent`: computes the integer percentage
+ * `[0, 100]` of an event-log catch-up replay from [localSeq] toward [targetSeq]. Returns `null`
+ * when [targetSeq] is `<= 0` (target unknown yet), `100` once `localSeq >= targetSeq`, and caps
+ * in-progress values (`localSeq < targetSeq`) at `99` so an unfinished sync never falsely reports
+ * `100%`.
+ */
+fun calculateSyncProgressPercent(localSeq: Long, targetSeq: Long): Int? {
+    if (targetSeq <= 0L) return null
+    if (localSeq <= 0L) return 0
+    if (localSeq >= targetSeq) return 100
+    val pct = if (localSeq <= Long.MAX_VALUE / 100L) {
+        (localSeq * 100L) / targetSeq
+    } else {
+        localSeq / (targetSeq / 100L)
+    }
+    return pct.coerceIn(0L, 99L).toInt()
+}
+
 @Serializable
 data class HostState(
     val host: HostInfo = HostInfo(),
@@ -585,6 +604,14 @@ data class HostState(
     val effectiveMode: String get() = activeMode.ifBlank { host.mode }
     val isLive: Boolean get() = phase == ProtocolConstants.PHASE_LIVE
     val isSyncing: Boolean get() = phase == ProtocolConstants.PHASE_SYNCING_SEQ
+    val syncProgressPercent: Int?
+        get() = calculateSyncProgressPercent(syncLocalSeq, syncTargetSeq)
+    val syncProgressFraction: Float?
+        get() = if (syncTargetSeq > 0L) {
+            (syncLocalSeq.toFloat() / syncTargetSeq.toFloat()).coerceIn(0f, 1f)
+        } else {
+            null
+        }
     val isConnecting: Boolean
         get() = phase == ProtocolConstants.PHASE_CONNECTING_LOCAL ||
             phase == ProtocolConstants.PHASE_CONNECTING_SSH ||

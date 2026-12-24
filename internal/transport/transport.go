@@ -25,6 +25,25 @@ type Stream interface {
 	WriteFrame(ctx context.Context, frame []byte) error
 }
 
+// FastCloser is optionally implemented by streams and raw relay connections that
+// support immediate, non-blocking socket teardown without waiting for a graceful
+// WebSocket close handshake (critical for half-open sockets after mobile sleep).
+type FastCloser interface {
+	CloseNow() error
+}
+
+// CloseStreamNow immediately tears down s via FastCloser.CloseNow when supported,
+// falling back to s.Close(). Safe to call on nil streams.
+func CloseStreamNow(s Stream) error {
+	if s == nil {
+		return nil
+	}
+	if fc, ok := s.(FastCloser); ok {
+		return fc.CloseNow()
+	}
+	return s.Close()
+}
+
 // EndpointConfig describes how to reach a local or remote skeind host,
 // including optional automatic fallback from direct WSS to E2EE Relay.
 type EndpointConfig struct {

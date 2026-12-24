@@ -229,9 +229,12 @@ func (d *WSSDialer) Dial(ctx context.Context, cfg EndpointConfig) (Stream, error
 	}
 
 	tr := &http.Transport{
-		Proxy:               nil, // Never hijack private intranet/VPN IPs via system HTTP proxy
-		TLSClientConfig:     tlsCfg,
-		TLSHandshakeTimeout: 8 * time.Second,
+		Proxy:                 nil, // Never hijack private intranet/VPN IPs via system HTTP proxy
+		DisableKeepAlives:     true,
+		ForceAttemptHTTP2:     false,
+		TLSClientConfig:       tlsCfg,
+		TLSHandshakeTimeout:   8 * time.Second,
+		ResponseHeaderTimeout: 10 * time.Second,
 		DialContext: (&net.Dialer{
 			Timeout:   10 * time.Second,
 			KeepAlive: 15 * time.Second,

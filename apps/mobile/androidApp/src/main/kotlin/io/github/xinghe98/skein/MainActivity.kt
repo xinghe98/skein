@@ -20,7 +20,6 @@ import io.github.xinghe98.skein.ui.theme.skeinColorsFor
 
 class MainActivity : AppCompatActivity() {
 
-    private var wasStopped = false
     private var notificationPermissionPrompted = false
 
     private val requestNotificationPermissionLauncher = registerForActivityResult(
@@ -91,19 +90,16 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        val app = application as SkeinApplication
-        app.appViewModel.setAppInForeground(true)
-        app.liveActivityBridge.onNotificationTapped()
-        app.liveActivityBridge.resyncIfActive()
-        if (wasStopped) {
-            wasStopped = false
-            app.appViewModel.onAppForeground()
-        }
+        (application as SkeinApplication).onMainActivityStarted()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        (application as SkeinApplication).onMainActivityResumed()
     }
 
     override fun onStop() {
-        wasStopped = true
-        (application as SkeinApplication).appViewModel.setAppInForeground(false)
+        (application as SkeinApplication).onMainActivityStopped()
         super.onStop()
     }
 

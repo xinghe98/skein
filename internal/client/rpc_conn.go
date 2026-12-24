@@ -40,8 +40,8 @@ type RPCConn struct {
 	connCtx    context.Context
 	connCancel context.CancelFunc
 
-	writeMu sync.Mutex
-	nextID  atomic.Int64
+	writeSem chan struct{}
+	nextID   atomic.Int64
 
 	mu       sync.Mutex
 	pending  map[string]chan *protocol.Response
@@ -71,6 +71,7 @@ func NewRPCConn(
 		stream:       stream,
 		connCtx:      connCtx,
 		connCancel:   connCancel,
+		writeSem:     make(chan struct{}, 1),
 		pending:      make(map[string]chan *protocol.Response),
 		closed:       make(chan struct{}),
 		onNotify:     onNotify,
@@ -91,7 +92,19 @@ func (c *RPCConn) Mode() protocol.TransportMode {
 
 // Call sends a JSON-RPC 2.0 request and awaits the correlated response.
 // Server-returned JSON-RPC errors are returned as *protocol.RPCError.
+// Caller context cancellation after a frame write begins never poisons the shared stream.
 func (c *RPCConn) Call(ctx context.Context, method string, params any, result any) error {
+	return c.call(ctx, method, params, result, false)
+}
+
+// ProbeCall sends a liveness probe JSON-RPC 2.0 request whose underlying stream write
+// is also bounded by ctx's deadline/cancellation. Use only for connection liveness probes
+// (such as daemon.ping in ResumeConnections) where a stalled write proves the socket is dead.
+func (c *RPCConn) ProbeCall(ctx context.Context, method string, params any, result any) error {
+	return c.call(ctx, method, params, result, true)
+}
+
+func (c *RPCConn) call(ctx context.Context, method string, params any, result any, bindWriteCtx bool) error {
 	id := protocol.StringID(fmt.Sprintf("req-%d", c.nextID.Add(1)))
 	req, err := protocol.NewRequest(id, method, params)
 	if err != nil {
@@ -119,7 +132,7 @@ func (c *RPCConn) Call(ctx context.Context, method string, params any, result an
 	c.pending[key] = respCh
 	c.mu.Unlock()
 
-	if err := c.writeFrame(ctx, frame); err != nil {
+	if err := c.writeFrame(ctx, frame, bindWriteCtx); err != nil {
 		c.mu.Lock()
 		delete(c.pending, key)
 		c.mu.Unlock()
@@ -165,18 +178,29 @@ func (c *RPCConn) Notify(ctx context.Context, method string, params any) error {
 	if err != nil {
 		return fmt.Errorf("client: encode notification %s: %w", method, err)
 	}
-	return c.writeFrame(ctx, frame)
+	return c.writeFrame(ctx, frame, false)
 }
 
-// Close shuts down the underlying stream and unblocks any in-flight RPC calls.
+// Close shuts down the underlying stream gracefully and unblocks any in-flight RPC calls.
 func (c *RPCConn) Close() error {
 	c.userClosed.Store(true)
-	c.shutdown(io.ErrClosedPipe)
+	c.shutdown(io.ErrClosedPipe, false)
 	return c.stream.Close()
 }
 
-// ForceDisconnect tears down the underlying stream without marking the close as
-// user-initiated, so readLoop exits and fires onDisconnect to trigger auto-reconnect.
+// CloseNow immediately aborts the underlying stream without waiting for a graceful
+// WebSocket close handshake, marking the close as user-initiated so onDisconnect does not fire.
+func (c *RPCConn) CloseNow() error {
+	if c == nil {
+		return nil
+	}
+	c.userClosed.Store(true)
+	c.shutdown(io.ErrClosedPipe, true)
+	return transport.CloseStreamNow(c.stream)
+}
+
+// ForceDisconnect immediately tears down the underlying stream without marking the close as
+// user-initiated, so readLoop exits promptly and fires onDisconnect to trigger auto-reconnect.
 func (c *RPCConn) ForceDisconnect(reason error) {
 	if c == nil {
 		return
@@ -184,17 +208,37 @@ func (c *RPCConn) ForceDisconnect(reason error) {
 	if reason == nil {
 		reason = io.ErrClosedPipe
 	}
-	c.shutdown(reason)
+	c.shutdown(reason, true)
 }
 
-func (c *RPCConn) writeFrame(ctx context.Context, frame []byte) error {
+func (c *RPCConn) writeFrame(ctx context.Context, frame []byte, bindWriteCtx bool) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 	}
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
+	if c.connCtx.Err() != nil {
+		return c.connectionClosedError()
+	}
+
+	// Acquire single-writer slot while respecting both caller ctx and connCtx
+	// so fast liveness probes (e.g. 2s daemon.ping) never stall behind a dead write.
+	if ctx != nil {
+		select {
+		case c.writeSem <- struct{}{}:
+		case <-c.connCtx.Done():
+			return c.connectionClosedError()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	} else {
+		select {
+		case c.writeSem <- struct{}{}:
+		case <-c.connCtx.Done():
+			return c.connectionClosedError()
+		}
+	}
+	defer func() { <-c.writeSem }()
 
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -205,11 +249,33 @@ func (c *RPCConn) writeFrame(ctx context.Context, frame []byte) error {
 		return c.connectionClosedError()
 	}
 
-	writeCtx, cancel := context.WithTimeout(c.connCtx, defaultRPCWriteTimeout)
+	writeTimeout := defaultRPCWriteTimeout
+	if bindWriteCtx && ctx != nil {
+		if deadline, ok := ctx.Deadline(); ok {
+			if rem := time.Until(deadline); rem < writeTimeout {
+				writeTimeout = rem
+			}
+		}
+		if writeTimeout <= 0 {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return context.DeadlineExceeded
+		}
+	}
+
+	writeCtx, cancel := context.WithTimeout(c.connCtx, writeTimeout)
+	var stopCallerCancel func() bool
+	if bindWriteCtx && ctx != nil && ctx != c.connCtx {
+		stopCallerCancel = context.AfterFunc(ctx, cancel)
+	}
 	err := c.stream.WriteFrame(writeCtx, frame)
+	if stopCallerCancel != nil {
+		stopCallerCancel()
+	}
 	cancel()
 	if err != nil {
-		c.shutdown(err)
+		c.shutdown(err, true)
 		return err
 	}
 	return nil
@@ -225,7 +291,11 @@ func (c *RPCConn) connectionClosedError() error {
 	return io.ErrClosedPipe
 }
 
-func (c *RPCConn) shutdown(reason error) {
+func (c *RPCConn) shutdown(reason error, fastClose bool) {
+	if fastClose {
+		// Interrupt any in-flight graceful Close() or stalled socket immediately.
+		_ = transport.CloseStreamNow(c.stream)
+	}
 	c.closeOnce.Do(func() {
 		c.mu.Lock()
 		if reason != nil {
@@ -249,7 +319,11 @@ func (c *RPCConn) shutdown(reason error) {
 		c.notifyCond.Broadcast()
 		c.notifyMu.Unlock()
 
-		_ = c.stream.Close()
+		if fastClose {
+			_ = transport.CloseStreamNow(c.stream)
+		} else {
+			_ = c.stream.Close()
+		}
 	})
 }
 
@@ -298,7 +372,7 @@ func (c *RPCConn) readLoop() {
 					nil,
 				))
 				if respBytes, mErr := json.Marshal(errResp); mErr == nil {
-					_ = c.writeFrame(readCtx, respBytes)
+					_ = c.writeFrame(readCtx, respBytes, false)
 				}
 				continue
 			}
@@ -306,7 +380,7 @@ func (c *RPCConn) readLoop() {
 		}
 	}
 
-	c.shutdown(terminalErr)
+	c.shutdown(terminalErr, true)
 	// Wait for queued notifications received prior to disconnect to drain in order.
 	<-c.notifyDone
 

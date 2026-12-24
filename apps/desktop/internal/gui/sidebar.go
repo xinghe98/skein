@@ -1240,8 +1240,8 @@ func (app *App) renderSidebarHostStatusPanel(_ func() bool) {
 			if strings.TrimSpace(connectingName) != "" {
 				txt = m.SidebarHostConnectingNamed(connectingName)
 			}
-			if connectingHS.Phase == client.PhaseSyncingSeq && connectingHS.SyncTargetSeq > 0 {
-				txt += fmt.Sprintf(" · %d/%d", connectingHS.SyncLocalSeq, connectingHS.SyncTargetSeq)
+			if pct, ok := client.SyncProgressPercent(connectingHS.SyncLocalSeq, connectingHS.SyncTargetSeq); connectingHS.Phase == client.PhaseSyncingSeq && ok {
+				txt += fmt.Sprintf(" · %d%%", pct)
 			}
 			return hostStatusSummary{
 				text:       txt,
@@ -1770,8 +1770,8 @@ func (app *App) renderSidebarHostStatusPanel(_ func() bool) {
 																parts := make([]string, 0, 4)
 																if hasHS {
 																	phaseLbl := app.localizedPhase(hs.Phase)
-																	if hs.Phase == client.PhaseSyncingSeq && hs.SyncTargetSeq > 0 {
-																		phaseLbl = fmt.Sprintf("%s %d/%d", phaseLbl, hs.SyncLocalSeq, hs.SyncTargetSeq)
+																	if pct, ok := client.SyncProgressPercent(hs.SyncLocalSeq, hs.SyncTargetSeq); hs.Phase == client.PhaseSyncingSeq && ok {
+																		phaseLbl = fmt.Sprintf("%s %d%%", phaseLbl, pct)
 																	}
 																	parts = append(parts, phaseLbl)
 																} else if isEntryLive(e, nil) {

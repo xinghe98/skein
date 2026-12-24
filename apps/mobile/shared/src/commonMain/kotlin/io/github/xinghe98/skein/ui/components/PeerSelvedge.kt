@@ -21,7 +21,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.xinghe98.skein.protocol.ProtocolConstants
-import io.github.xinghe98.skein.ui.theme.RadiusCard
+import io.github.xinghe98.skein.ui.theme.RadiusLG
 import io.github.xinghe98.skein.ui.theme.SkeinColors
 import io.github.xinghe98.skein.ui.theme.SkeinSurfaceTokens
 
@@ -162,8 +162,8 @@ data class PeerSelvedgeSpec(
     val direction: PeerDirection = PeerDirection.INCOMING,
     val isOutgoing: Boolean = false,
     val isBroadcast: Boolean = false,
-    val headerCenterY: Dp = 24.dp,
-    val headerBottomY: Dp = 48.dp,
+    val headerCenterY: Dp = 16.dp,
+    val headerBottomY: Dp = 32.dp,
 )
 
 /**
@@ -423,8 +423,8 @@ internal fun DrawScope.drawPeerSelvedge(
 }
 
 /**
- * Draws the dashed basting-stitch rounded-rectangle outline (`RadiusCard=14`,
- * inset `0.5dp`, `[3.5, 3]dp` dash, `1.dp` width) around an outgoing peer card.
+ * Draws the dashed basting-stitch rounded-rectangle outline (`RadiusLG=8`,
+ * inset `0.5dp`, `[3.5, 3]dp` dash, `1.dp` width) around a compact outgoing peer card.
  */
 internal fun Modifier.peerCardBastingBorder(color: Color): Modifier = this.drawWithContent {
     drawContent()
@@ -432,7 +432,7 @@ internal fun Modifier.peerCardBastingBorder(color: Color): Modifier = this.drawW
     val w = (size.width - 2f * inset).coerceAtLeast(0f)
     val h = (size.height - 2f * inset).coerceAtLeast(0f)
     if (w <= 0f || h <= 0f) return@drawWithContent
-    val corner = RadiusCard.toPx().coerceAtMost(minOf(w, h) * 0.5f)
+    val corner = RadiusLG.toPx().coerceAtMost(minOf(w, h) * 0.5f)
     drawRoundRect(
         color = color,
         topLeft = Offset(inset, inset),
@@ -457,14 +457,14 @@ private fun DrawScope.drawPeerWeftArrows(
     broadcast: Boolean,
 ) {
     if (edge < 8.dp.toPx()) return
-    val arrowLen = 3.dp.toPx()
-    val arrowHalf = 3.dp.toPx()
+    val arrowLen = 2.5.dp.toPx()
+    val arrowHalf = 2.5.dp.toPx()
     val stroke = 1.dp.toPx()
     val tips = when {
-        !outgoing && broadcast -> floatArrayOf(edge - 0.5.dp.toPx(), edge - 4.dp.toPx())
+        !outgoing && broadcast -> floatArrayOf(edge - 0.5.dp.toPx(), edge - 3.7.dp.toPx())
         !outgoing -> floatArrayOf(edge - 0.5.dp.toPx())
-        broadcast -> floatArrayOf(edge - 7.dp.toPx(), edge - 3.5.dp.toPx())
-        else -> floatArrayOf(edge - 3.5.dp.toPx())
+        broadcast -> floatArrayOf(edge - 6.4.dp.toPx(), edge - 3.2.dp.toPx())
+        else -> floatArrayOf(edge - 3.2.dp.toPx())
     }
     tips.forEach { tip ->
         val path = Path().apply {
@@ -487,18 +487,18 @@ private fun DrawScope.drawPeerWeftArrows(
 }
 
 /**
- * Draws the left inner dashed running stitch (`[2.5, 2.5]dp`, `1.5.dp` width)
- * on the expanded peer reply quote ribbon.
+ * Draws the left inner dashed running stitch (`[2.5, 2.5]dp`, `1.4.dp` width)
+ * on the compact peer reply quote ribbon.
  */
 internal fun Modifier.peerQuoteStitchBorder(color: Color): Modifier = this.drawBehind {
-    val padY = 4.dp.toPx()
+    val padY = 3.dp.toPx()
     if (size.height <= padY * 2f) return@drawBehind
-    val x = 6.dp.toPx()
+    val x = 4.5.dp.toPx()
     drawLine(
         color = color,
         start = Offset(x, padY),
         end = Offset(x, size.height - padY),
-        strokeWidth = 1.5.dp.toPx(),
+        strokeWidth = 1.4.dp.toPx(),
         cap = StrokeCap.Round,
         pathEffect = PathEffect.dashPathEffect(
             intervals = floatArrayOf(2.5.dp.toPx(), 2.5.dp.toPx()),

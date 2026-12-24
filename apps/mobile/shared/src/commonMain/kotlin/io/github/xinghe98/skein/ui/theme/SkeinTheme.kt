@@ -730,6 +730,49 @@ object SkeinChatTypography {
         fontSize = 12.sp,
         lineHeight = 16.sp,
     )
+
+    // Compact editorial typography for PeerCard dispatch slips.
+    val peerBody = TextStyle(
+        fontFamily = fontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.5.sp,
+        lineHeight = 17.5.sp,
+        letterSpacing = 0.sp,
+    )
+    val peerHeadingLarge = TextStyle(
+        fontFamily = fontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 13.5.sp,
+        lineHeight = 19.sp,
+        letterSpacing = 0.sp,
+    )
+    val peerHeadingSmall = TextStyle(
+        fontFamily = fontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 12.5.sp,
+        lineHeight = 18.sp,
+        letterSpacing = 0.sp,
+    )
+    val peerQuote = TextStyle(
+        fontFamily = fontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 11.sp,
+        lineHeight = 15.sp,
+        letterSpacing = 0.sp,
+    )
+    val peerMeta = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Medium,
+        fontSize = 10.sp,
+        lineHeight = 13.sp,
+    )
+    val peerTag = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 10.5.sp,
+        lineHeight = 14.sp,
+    )
+    val peerInlineCodeSize: TextUnit = 11.5.sp
 }
 
 /**
