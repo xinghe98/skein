@@ -49,6 +49,7 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.GppGood
 import androidx.compose.material.icons.outlined.GppMaybe
@@ -3283,6 +3284,7 @@ fun extractFileMentions(text: String): List<String> {
 internal data class FileAutocompleteCandidate(
     val path: String,
     val modified: Boolean,
+    val isDir: Boolean = false,
 )
 
 internal fun rankFileAutocompleteCandidates(
@@ -3291,31 +3293,86 @@ internal fun rankFileAutocompleteCandidates(
     query: String,
     limit: Int = 30,
 ): List<FileAutocompleteCandidate> {
-    val allPaths = LinkedHashSet<String>()
-    modifiedFiles.forEach { if (it.isNotBlank()) allPaths += it }
-    worktreeFiles.forEach { if (it.isNotBlank()) allPaths += it }
-    val q = query.trim().lowercase()
-    val filtered = allPaths.mapNotNull { p ->
-        val norm = p.replace('\\', '/')
-        val score = fuzzyMatchScore(norm, q) ?: return@mapNotNull null
-        val isMod = p in modifiedFiles || norm in modifiedFiles
-        Triple(FileAutocompleteCandidate(p, isMod), isMod, score)
+    val normModified = LinkedHashSet<String>()
+    modifiedFiles.forEach {
+        val clean = normalizeMentionFilePath(it)
+        if (clean.isNotEmpty()) normModified += clean
+    }
+    val filePaths = LinkedHashSet<String>()
+    modifiedFiles.forEach {
+        val clean = normalizeMentionFilePath(it)
+        if (clean.isNotEmpty()) filePaths += clean
+    }
+    worktreeFiles.forEach {
+        val clean = normalizeMentionFilePath(it)
+        if (clean.isNotEmpty()) filePaths += clean
+    }
+    val dirPaths = extractWorkspaceDirectories(filePaths)
+    val q = query.trim().replace('\\', '/').removePrefix("./").lowercase()
+
+    data class ScoredEntry(
+        val candidate: FileAutocompleteCandidate,
+        val score: Int,
+        val depth: Int,
+    )
+
+    val filtered = ArrayList<ScoredEntry>(filePaths.size + dirPaths.size)
+    fun addEntry(p: String, isDir: Boolean) {
+        val score = fuzzyMatchScore(p, q) ?: return
+        val isMod = !isDir && (p in normModified || p in modifiedFiles)
+        val trimmed = p.trimEnd('/')
+        val depth = trimmed.count { it == '/' }
+        filtered += ScoredEntry(
+            candidate = FileAutocompleteCandidate(path = p, modified = isMod, isDir = isDir),
+            score = score,
+            depth = depth,
+        )
+    }
+    filePaths.forEach { addEntry(it, isDir = it.endsWith("/")) }
+    dirPaths.forEach { if (it !in filePaths) addEntry(it, isDir = true) }
+
+    val comparator = if (q.isEmpty()) {
+        compareByDescending<ScoredEntry> { it.candidate.modified }
+            .thenBy { it.depth }
+            .thenBy { it.candidate.path.length }
+            .thenBy { it.candidate.path }
+    } else {
+        compareByDescending<ScoredEntry> { it.score }
+            .thenByDescending { it.candidate.modified }
+            .thenBy { it.candidate.path.length }
+            .thenBy { it.candidate.path }
     }
     return filtered
-        .sortedWith(
-            compareByDescending<Triple<FileAutocompleteCandidate, Boolean, Int>> { it.second }
-                .thenByDescending { it.third }
-                .thenBy { it.first.path },
-        )
+        .sortedWith(comparator)
         .take(limit)
-        .map { it.first }
+        .map { it.candidate }
 }
 
 private fun fuzzyMatchScore(path: String, queryLower: String): Int? {
     if (queryLower.isEmpty()) return 10
     val lower = path.lowercase()
-    val base = lower.substringAfterLast('/')
+    val isDir = lower.endsWith("/")
+    val trimmed = lower.trimEnd('/')
+    val base = trimmed.substringAfterLast('/')
+    if (queryLower.endsWith("/")) {
+        if (lower == queryLower) return 100
+        if (isDir && "$base/" == queryLower) return 95
+        if (lower.startsWith(queryLower)) {
+            val rest = lower.removePrefix(queryLower).trimEnd('/')
+            return if (rest.isNotEmpty() && !rest.contains('/')) 85 else 65
+        }
+        if (lower.contains(queryLower)) return 40
+        var qi = 0
+        for (ch in lower) {
+            if (ch == queryLower[qi]) {
+                qi++
+                if (qi == queryLower.length) return 20
+            }
+        }
+        return null
+    }
     if (base == queryLower) return 100
+    if (trimmed == queryLower) return 95
     if (base.startsWith(queryLower)) return 80
     if (base.contains(queryLower)) return 60
     if (lower.contains(queryLower)) return 40
@@ -4152,8 +4209,14 @@ fun ComposerAutocompleteTray(
                                             }
 
                                             itemsIndexed(fileMatches, key = { idx, _ -> fileMatchKeys[idx] }) { idx, item ->
-                                                val base = item.path.substringAfterLast('/')
-                                                val dir = item.path.substringBeforeLast('/', "")
+                                                val isDir = item.isDir || isMentionDirPath(item.path)
+                                                val trimmed = item.path.trimEnd('/')
+                                                val base = if (isDir) {
+                                                    "${trimmed.substringAfterLast('/')}/"
+                                                } else {
+                                                    trimmed.substringAfterLast('/')
+                                                }
+                                                val dir = trimmed.substringBeforeLast('/', "")
                                                 SkeinSegmentedRow(
                                                     shape = skeinSegmentShape(idx, fileMatches.size, outer = 10.dp, inner = 0.dp),
                                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
@@ -4167,9 +4230,9 @@ fun ComposerAutocompleteTray(
                                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                                     ) {
                                                         Icon(
-                                                            imageVector = Icons.Outlined.Description,
+                                                            imageVector = if (isDir) Icons.Outlined.Folder else Icons.Outlined.Description,
                                                             contentDescription = null,
-                                                            tint = colors.textMuted,
+                                                            tint = if (isDir) tokens.colleague2 else colors.textMuted,
                                                             modifier = Modifier.size(17.dp),
                                                         )
                                                         Column(modifier = Modifier.weight(1f)) {

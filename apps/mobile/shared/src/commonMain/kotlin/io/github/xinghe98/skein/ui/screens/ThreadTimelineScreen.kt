@@ -69,6 +69,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.GppGood
@@ -262,6 +263,9 @@ import io.github.xinghe98.skein.ui.components.TurnMetricsFooter
 import io.github.xinghe98.skein.ui.components.UserBubbleImageAttachmentStrip
 import io.github.xinghe98.skein.ui.components.WhereWorktreeSheet
 import io.github.xinghe98.skein.ui.components.buildComposerMentionLookup
+import io.github.xinghe98.skein.ui.components.extractWorkspaceDirectories
+import io.github.xinghe98.skein.ui.components.isMentionDirPath
+import io.github.xinghe98.skein.ui.components.mentionPathDisplayBase
 import io.github.xinghe98.skein.ui.components.buildSearchHighlightedText
 import io.github.xinghe98.skein.ui.components.buildUserBubbleAnnotatedText
 import io.github.xinghe98.skein.ui.components.collectRecentPreviewArtifactPaths
@@ -4515,7 +4519,7 @@ fun ThreadWorkspaceScreen(
                                     att.kind.equals(ProtocolConstants.CONTEXT_ATTACHMENT_ROLE, ignoreCase = true) ->
                                         "@${ModelRoleRules.canonicalRoleName(att.path).ifEmpty { att.path.trim() }}"
                                     else -> {
-                                        val base = att.path.substringAfterLast('/').ifBlank { att.path }
+                                        val base = mentionPathDisplayBase(att.path).ifBlank { att.path }
                                         "@$base"
                                     }
                                 }
@@ -5168,12 +5172,21 @@ internal fun mergeComposerMentionAttachments(
     }
 
     if (fallbackMentions.isNotEmpty() && worktreeFiles.isNotEmpty()) {
+        val workspaceDirs = extractWorkspaceDirectories(worktreeFiles)
         val knownFiles = worktreeFiles.toSet()
+        val knownDirs = workspaceDirs.toSet()
         for (mention in fallbackMentions) {
             val matched = when {
                 mention in knownFiles -> mention
+                mention in knownDirs -> mention
+                "$mention/" in knownDirs -> "$mention/"
                 else -> worktreeFiles.firstOrNull {
                     it.endsWith("/$mention", ignoreCase = true) || it.equals(mention, ignoreCase = true)
+                } ?: workspaceDirs.firstOrNull {
+                    it.endsWith("/$mention", ignoreCase = true) ||
+                        it.equals(mention, ignoreCase = true) ||
+                        it.endsWith("/$mention/", ignoreCase = true) ||
+                        it.equals("$mention/", ignoreCase = true)
                 }
             } ?: continue
             if (out.none { it.kind.equals(ProtocolConstants.ATTACHMENT_FILE, ignoreCase = true) && it.path == matched }) {
@@ -5942,7 +5955,7 @@ private fun UserChatBubbleSurface(
                                 }
                             }
                             else -> {
-                                val base = att.path.substringAfterLast('/').ifBlank { att.path }
+                                val base = mentionPathDisplayBase(att.path).ifBlank { att.path }
                                 val label = if (att.startLine > 0) "@$base:L${att.startLine}" else "@$base"
                                 MentionAttachmentPill(
                                     label = label,
@@ -8242,7 +8255,7 @@ private fun ExplicitFourVerbComposer(
                             val base = when {
                                 isSession -> att.content.trim().ifEmpty { att.path }
                                 isRole -> ModelRoleRules.canonicalRoleName(att.path).ifEmpty { att.path.trim() }
-                                else -> att.path.substringAfterLast('/').ifBlank { att.path }
+                                else -> mentionPathDisplayBase(att.path).ifBlank { att.path }
                             }
                             val isImg = !isSession && !isRole && isImageContextAttachment(att)
                             val isUploadedFile = !isSession && !isRole && !isImg && att.content.isNotBlank()
@@ -8297,6 +8310,13 @@ private fun ExplicitFourVerbComposer(
                                             imageVector = Icons.Outlined.AttachFile,
                                             contentDescription = null,
                                             tint = colors.textMuted,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                    } else if (isMentionDirPath(att.path)) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Folder,
+                                            contentDescription = null,
+                                            tint = tokens.colleague2,
                                             modifier = Modifier.size(12.dp),
                                         )
                                     } else {

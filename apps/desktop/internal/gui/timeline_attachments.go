@@ -214,6 +214,7 @@ func (app *App) renderUserBubbleAttachments(
 	type bubbleAttachmentPill struct {
 		key       string
 		kind      bubblePillKind
+		isDir     bool
 		label     string
 		tooltip   string
 		clickDest string // optional markdown/session link destination (never set for roles)
@@ -263,7 +264,16 @@ func (app *App) renderUserBubbleAttachments(
 				}
 
 				renderContent := func() {
-					if glyph != "" {
+					if pill.isDir && iconFolder != nil {
+						ui.Icon(iconFolder).
+							AccessHidden(true).
+							Style(
+								s.Width(10),
+								s.Height(10),
+								s.NoShrink(true),
+								s.TextColor(col),
+							)
+					} else if glyph != "" {
 						ui.Text(glyph).
 							AccessHidden(true).
 							Style(
@@ -402,14 +412,19 @@ func (app *App) renderUserBubbleAttachments(
 			continue
 		}
 		filePath := strings.TrimSpace(att.Path)
+		isDir := protocol.IsMentionDirPath(filePath)
 		for _, c := range formatTimelineAttachmentChips([]protocol.ContextAttachment{att}, nil) {
-			clickDest := filePath
-			if clickDest != "" && att.StartLine > 0 {
-				clickDest = fmt.Sprintf("%s:L%d", clickDest, att.StartLine)
+			clickDest := ""
+			if !isDir {
+				clickDest = filePath
+				if clickDest != "" && att.StartLine > 0 {
+					clickDest = fmt.Sprintf("%s:L%d", clickDest, att.StartLine)
+				}
 			}
 			otherPills = append(otherPills, bubbleAttachmentPill{
 				key:       fmt.Sprintf("user-att-file-%d-%d", msgID, i),
 				kind:      pillKindFile,
+				isDir:     isDir,
 				label:     c,
 				tooltip:   filePath,
 				clickDest: clickDest,

@@ -5142,6 +5142,26 @@ func TestResolveAttachmentTextAndPromptBlocks_OfficeBinaryAndDataURIGuards(t *te
 			t.Fatalf("embedded text mismatch for %s: got %q, want %q", name, blocks[0].Resource.Resource.TextResourceContents.Text, body)
 		}
 	}
+
+	// 7. Directory attachments never attempt to read directory bytes and emit a ResourceLinkBlock preserving trailing '/'.
+	subDir := filepath.Join(dir, "apps", "gui")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", subDir, err)
+	}
+	dirAtt := protocol.ContextAttachment{Kind: protocol.ContextAttachmentFile, Path: "apps/gui/"}
+	if got := resolveAttachmentText(dir, dirAtt); got != "" {
+		t.Fatalf("expected empty resolveAttachmentText for directory attachment, got %q", got)
+	}
+	dirBlocks := buildPromptBlocks(dir, caps, adapter.TurnRequest{
+		Prompt:      "inspect @apps/gui/",
+		Attachments: []protocol.ContextAttachment{dirAtt},
+	})
+	if len(dirBlocks) != 2 || dirBlocks[0].ResourceLink == nil || dirBlocks[0].Resource != nil {
+		t.Fatalf("expected ResourceLinkBlock for directory attachment, got %+v", dirBlocks)
+	}
+	if dirBlocks[0].ResourceLink.Name != "gui/" {
+		t.Fatalf("expected ResourceLink.Name = %q, got %q", "gui/", dirBlocks[0].ResourceLink.Name)
+	}
 }
 
 func TestACPIdleDisconnectTransitionsToStoppedWithoutError(t *testing.T) {

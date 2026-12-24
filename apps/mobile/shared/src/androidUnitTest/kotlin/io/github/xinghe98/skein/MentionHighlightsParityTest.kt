@@ -20,7 +20,11 @@ import io.github.xinghe98.skein.ui.components.buildBubbleMentionLookup
 import io.github.xinghe98.skein.ui.components.buildComposerMentionLookup
 import io.github.xinghe98.skein.ui.components.buildUserBubbleAnnotatedText
 import io.github.xinghe98.skein.ui.components.extractFileMentions
+import io.github.xinghe98.skein.ui.components.extractWorkspaceDirectories
 import io.github.xinghe98.skein.ui.components.findMentionSpans
+import io.github.xinghe98.skein.ui.components.formatFileMentionToken
+import io.github.xinghe98.skein.ui.components.mentionPathDisplayBase
+import io.github.xinghe98.skein.ui.components.rankFileAutocompleteCandidates
 import io.github.xinghe98.skein.ui.components.isCjkWordChar
 import io.github.xinghe98.skein.ui.components.isMentionPrefixBoundary
 import io.github.xinghe98.skein.ui.components.isRoleMentionSuffixBoundary
@@ -417,6 +421,82 @@ class MentionHighlightsParityTest {
         assertEquals(
             listOf("apps/desktop/internal/gui/app.go", "docs/方案.md"),
             fileAtts.map { it.path },
+        )
+    }
+
+    @Test
+    fun `directory autocomplete ranking, display base, live highlight, and attachment extraction stay aligned with desktop`() {
+        val files = listOf(
+            "README.md",
+            "apps/desktop/internal/gui/app.go",
+            "apps/desktop/internal/gui/settings.go",
+            "docs/design specs/v2.md",
+            "internal/transport/tls.go",
+        )
+        val dirs = extractWorkspaceDirectories(files)
+        assertEquals(
+            listOf(
+                "apps/",
+                "apps/desktop/",
+                "apps/desktop/internal/",
+                "apps/desktop/internal/gui/",
+                "docs/",
+                "docs/design specs/",
+                "internal/",
+                "internal/transport/",
+            ),
+            dirs,
+        )
+        assertEquals("gui/", mentionPathDisplayBase("apps/desktop/internal/gui/"))
+        assertEquals("app.go", mentionPathDisplayBase("apps/desktop/internal/gui/app.go"))
+        assertEquals("""@"docs/design specs/"""", formatFileMentionToken("docs/design specs/"))
+
+        // Exact folder basename match ranks first ahead of files inside it.
+        val guiMatches = rankFileAutocompleteCandidates(
+            worktreeFiles = files,
+            modifiedFiles = emptySet(),
+            query = "gui",
+        )
+        assertTrue(guiMatches.isNotEmpty())
+        assertEquals("apps/desktop/internal/gui/", guiMatches.first().path)
+        assertTrue(guiMatches.first().isDir)
+
+        // Trailing-slash directory query ranks exact directory first, followed by direct children.
+        val slashMatches = rankFileAutocompleteCandidates(
+            worktreeFiles = files,
+            modifiedFiles = emptySet(),
+            query = "apps/desktop/internal/gui/",
+        )
+        assertEquals("apps/desktop/internal/gui/", slashMatches[0].path)
+        assertTrue(slashMatches[0].isDir)
+        assertTrue(slashMatches.drop(1).any { it.path == "apps/desktop/internal/gui/app.go" && !it.isDir })
+
+        // Live composer highlighting & submission resolve both unquoted and spaced quoted folders.
+        val lookup = buildComposerMentionLookup(
+            roles = sampleHostRoles(),
+            worktreeFiles = files,
+        )
+        val prompt = """请让@review检查@apps/desktop/internal/gui/和@"docs/design specs/"目录"""
+        val spans = findMentionSpans(prompt, lookup)
+        assertEquals(3, spans.size)
+        assertEquals(MentionSpanKind.ROLE, spans[0].kind)
+        assertEquals("apps/desktop/internal/gui/", spans[1].target)
+        assertEquals("gui/", spans[1].label)
+        assertEquals("docs/design specs/", spans[2].target)
+        assertEquals("design specs/", spans[2].label)
+
+        val merged = mergeComposerMentionAttachments(
+            text = prompt,
+            existing = emptyList(),
+            worktreeFiles = files,
+            roles = sampleHostRoles(),
+        )
+        val filePaths = merged
+            .filter { it.kind == ProtocolConstants.ATTACHMENT_FILE }
+            .map { it.path }
+        assertEquals(
+            listOf("apps/desktop/internal/gui/", "docs/design specs/"),
+            filePaths,
         )
     }
 }

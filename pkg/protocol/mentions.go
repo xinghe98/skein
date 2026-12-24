@@ -161,6 +161,78 @@ func normalizeMentionFilePath(raw string) string {
 	return strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"), "./")
 }
 
+// IsMentionDirPath reports whether raw represents a normalized workspace directory path
+// (identified by a trailing '/').
+func IsMentionDirPath(raw string) bool {
+	return strings.HasSuffix(normalizeMentionFilePath(raw), "/")
+}
+
+// MentionPathDisplayBase returns the short display basename for a workspace file or
+// directory path, preserving a trailing '/' for directories (e.g. "apps/desktop/" -> "desktop/").
+func MentionPathDisplayBase(raw string) string {
+	clean := normalizeMentionFilePath(raw)
+	if clean == "" {
+		return ""
+	}
+	if strings.HasSuffix(clean, "/") {
+		trimmed := strings.TrimRight(clean, "/")
+		if trimmed == "" {
+			return "/"
+		}
+		b := path.Base(trimmed)
+		if b == "" || b == "." || b == "/" {
+			return clean
+		}
+		return b + "/"
+	}
+	b := path.Base(clean)
+	if b == "" || b == "." || b == "/" {
+		return clean
+	}
+	return b
+}
+
+// ExtractWorkspaceDirectories derives every unique ancestor directory path (normalized
+// with a trailing '/', e.g. "apps/", "apps/desktop/") from a slice of workspace file paths.
+func ExtractWorkspaceDirectories(files []string) []string {
+	if len(files) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	dirs := make([]string, 0)
+	for _, raw := range files {
+		clean := normalizeMentionFilePath(raw)
+		if clean == "" || clean == "." || clean == ".." {
+			continue
+		}
+		cur := strings.TrimRight(clean, "/")
+		if strings.HasSuffix(clean, "/") && cur != "" && cur != "." && cur != ".." {
+			dirPath := cur + "/"
+			if _, ok := seen[dirPath]; !ok {
+				seen[dirPath] = struct{}{}
+				dirs = append(dirs, dirPath)
+			}
+		}
+		for {
+			idx := strings.LastIndexByte(cur, '/')
+			if idx <= 0 {
+				break
+			}
+			cur = cur[:idx]
+			if cur == "" || cur == "." || cur == ".." {
+				break
+			}
+			dirPath := cur + "/"
+			if _, ok := seen[dirPath]; !ok {
+				seen[dirPath] = struct{}{}
+				dirs = append(dirs, dirPath)
+			}
+		}
+	}
+	sort.Strings(dirs)
+	return dirs
+}
+
 // parseOptionalMentionLineSuffix splits a trailing `:L<n>` or `:<n>` line suffix
 // off a file mention token candidate.
 func parseOptionalMentionLineSuffix(cand string) (basePath string, startLine int, suffixLen int) {
@@ -247,7 +319,7 @@ func FindMentionSpans(text string, lookup MentionLookup) (spans []MentionSpan, a
 			End:       end,
 			Kind:      MentionKindFile,
 			Target:    matchedPath,
-			Label:     path.Base(matchedPath),
+			Label:     MentionPathDisplayBase(matchedPath),
 			StartLine: startLine,
 		})
 		if !seenFiles[matchedPath] {
@@ -633,6 +705,24 @@ func BuildBubbleMentionLookup(rawAtts []ContextAttachment, annotations []InlineA
 			return
 		}
 		lookup.ExactFiles[clean] = clean
+		if strings.HasSuffix(clean, "/") {
+			trimmed := strings.TrimRight(clean, "/")
+			if trimmed != "" && strings.ContainsRune(trimmed, '/') {
+				if _, exists := lookup.ExactFiles[trimmed]; !exists {
+					lookup.ExactFiles[trimmed] = clean
+				}
+			}
+			b := MentionPathDisplayBase(clean)
+			if b != "" && b != "/" {
+				baseCount[b]++
+				if baseCount[b] == 1 {
+					lookup.UniqueFileBase[b] = clean
+				} else {
+					delete(lookup.UniqueFileBase, b)
+				}
+			}
+			return
+		}
 		b := path.Base(clean)
 		if b != "" && b != "." && b != "/" {
 			baseCount[b]++

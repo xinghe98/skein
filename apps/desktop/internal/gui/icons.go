@@ -27,6 +27,7 @@ var iconFiles = []struct {
 	{"square-terminal.svg", &iconSquareTerminal},
 	{"search.svg", &iconSearch},
 	{"list-filter.svg", &iconListFilter},
+	{"folder.svg", &iconFolder},
 	{"folder-plus.svg", &iconFolderPlus},
 	{"square-pen.svg", &iconSquarePen},
 	{"settings.svg", &iconSettings},
@@ -67,6 +68,7 @@ var (
 	iconSquareTerminal    *ui.SVG // toggle bottom terminal drawer
 	iconSearch            *ui.SVG // sidebar search
 	iconListFilter        *ui.SVG // quick picker (Ctrl+P)
+	iconFolder            *ui.SVG // directory / folder mention & autocomplete row
 	iconFolderPlus        *ui.SVG // open project (Ctrl+O)
 	iconSquarePen         *ui.SVG // new thread (Ctrl+N)
 	iconSettings          *ui.SVG // settings

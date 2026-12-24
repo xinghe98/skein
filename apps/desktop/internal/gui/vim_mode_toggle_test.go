@@ -356,22 +356,24 @@ func TestStandardModeAutocompleteAndPopoverFocusReturn(t *testing.T) {
 		t.Fatal("expected <Esc> to close Model picker in Standard mode")
 	}
 
-	// 2. '@' file autocomplete in Standard mode: Tab/Shift+Tab/↑/↓/Ctrl+N/Ctrl+P cycle without triggering Picker/NewThread, Enter accepts!
+	// 2. '@' file/folder autocomplete in Standard mode: Tab/Shift+Tab/↑/↓/Ctrl+N/Ctrl+P cycle without triggering Picker/NewThread, Enter accepts!
+	// Candidates for "@trans": [0]=internal/transport/, [1]=internal/transport/tls.go, [2]=internal/transport/ssh.go.
 	tt.Type("@trans")
-	waitForACItems(t, tt, app, "file", 2)
+	waitForACItems(t, tt, app, "file", 3)
 
-	tt.Key(0, ui.KeyTab)        // selects ssh.go (index 1); stays open
-	tt.Key(ui.Shift, ui.KeyTab) // back to tls.go (index 0); stays open
+	tt.Key(0, ui.KeyTab)        // selects tls.go (index 1); stays open
+	tt.Key(ui.Shift, ui.KeyTab) // back to internal/transport/ (index 0); stays open
 	if !app.IsComposerAutocompleteOpen() {
 		t.Fatal("expected Tab / Shift+Tab to cycle autocomplete without closing popover in Standard mode")
 	}
-	tt.Key(0, ui.KeyDown)    // selects ssh.go (index 1)
-	tt.Key(ui.Ctrl, ui.KeyP) // back to tls.go (index 0); must NOT open Quick Picker
+	tt.Key(0, ui.KeyDown)    // selects tls.go (index 1)
+	tt.Key(ui.Ctrl, ui.KeyP) // back to internal/transport/ (index 0); must NOT open Quick Picker
 	if _, ok := tt.Find("picker-panel"); ok {
 		t.Fatal("Ctrl+P while autocomplete is open in Standard mode must not open Quick Picker")
 	}
-	tt.Key(ui.Ctrl, ui.KeyN) // selects ssh.go (index 1); must NOT create a new thread
-	tt.Key(0, ui.KeyUp)      // back to tls.go (index 0)
+	tt.Key(ui.Ctrl, ui.KeyN) // selects tls.go (index 1); must NOT create a new thread
+	tt.Key(0, ui.KeyUp)      // back to internal/transport/ (index 0)
+	tt.Key(0, ui.KeyDown)    // selects tls.go (index 1)
 	tt.Key(0, ui.KeyEnter)   // accepts internal/transport/tls.go
 	tt.Frame()
 

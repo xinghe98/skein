@@ -2855,12 +2855,39 @@ func scoreWorktreeFileMatch(normPath, queryLower string) (int, bool) {
 		return 10, true
 	}
 	lower := strings.ToLower(normPath)
-	base := lower
-	if idx := strings.LastIndexByte(lower, '/'); idx >= 0 {
-		base = lower[idx+1:]
+	isDir := strings.HasSuffix(lower, "/")
+	trimmed := strings.TrimRight(lower, "/")
+	base := trimmed
+	if idx := strings.LastIndexByte(trimmed, '/'); idx >= 0 {
+		base = trimmed[idx+1:]
+	}
+	if strings.HasSuffix(queryLower, "/") {
+		if lower == queryLower {
+			return 100, true
+		}
+		if isDir && base+"/" == queryLower {
+			return 95, true
+		}
+		if strings.HasPrefix(lower, queryLower) {
+			rest := strings.TrimRight(strings.TrimPrefix(lower, queryLower), "/")
+			if rest != "" && !strings.ContainsRune(rest, '/') {
+				return 85, true
+			}
+			return 65, true
+		}
+		if strings.Contains(lower, queryLower) {
+			return 40, true
+		}
+		if isOrderedRuneSubsequence(lower, queryLower) {
+			return 20, true
+		}
+		return 0, false
 	}
 	if base == queryLower {
 		return 100, true
+	}
+	if trimmed == queryLower {
+		return 95, true
 	}
 	if strings.HasPrefix(base, queryLower) {
 		return 80, true

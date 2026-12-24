@@ -1610,8 +1610,28 @@ object LocalPresenterRules {
     private fun scoreFileMatch(normPath: String, queryLower: String): Int? {
         if (queryLower.isEmpty()) return 10
         val lower = normPath.lowercase()
-        val base = lower.substringAfterLast('/')
+        val isDir = lower.endsWith("/")
+        val trimmed = lower.trimEnd('/')
+        val base = trimmed.substringAfterLast('/')
+        if (queryLower.endsWith("/")) {
+            if (lower == queryLower) return 100
+            if (isDir && "$base/" == queryLower) return 95
+            if (lower.startsWith(queryLower)) {
+                val rest = lower.removePrefix(queryLower).trimEnd('/')
+                return if (rest.isNotEmpty() && !rest.contains('/')) 85 else 65
+            }
+            if (lower.contains(queryLower)) return 40
+            var qi = 0
+            for (ch in lower) {
+                if (ch == queryLower[qi]) {
+                    qi++
+                    if (qi == queryLower.length) return 20
+                }
+            }
+            return null
+        }
         if (base == queryLower) return 100
+        if (trimmed == queryLower) return 95
         if (base.startsWith(queryLower)) return 80
         if (base.contains(queryLower)) return 60
         if (lower.contains(queryLower)) return 40

@@ -465,25 +465,27 @@ func TestComposerAtFileAutocompleteAndAttachments(t *testing.T) {
 		t.Fatal("expected worktree.files RPC to be called when typing '@'")
 	}
 
-	// Filter with fuzzy query "trans" -> matches internal/transport/tls.go (Modified first) and internal/transport/ssh.go.
+	// Filter with fuzzy query "trans" -> matches folder internal/transport/ (index 0, basename prefix),
+	// followed by internal/transport/tls.go (index 1, Modified) and internal/transport/ssh.go (index 2).
 	tt.Type("trans")
 	tt.Frame()
-	if app.ComposerAutocompleteCount() != 2 {
-		t.Fatalf("expected 2 filtered transport files, got %d", app.ComposerAutocompleteCount())
+	if app.ComposerAutocompleteCount() != 3 {
+		t.Fatalf("expected 3 filtered transport candidates (dir + 2 files), got %d", app.ComposerAutocompleteCount())
 	}
 
 	// Navigate with Tab / Shift+Tab / Down / Ctrl+N / Ctrl+P (Ctrl+P must NOT open command picker).
-	tt.Key(0, ui.KeyTab)           // selects ssh.go (index 1); must NOT accept prematurely
-	tt.Key(ui.Shift, ui.KeyTab)    // back to tls.go (index 0)
+	tt.Key(0, ui.KeyTab)        // selects tls.go (index 1); must NOT accept prematurely
+	tt.Key(ui.Shift, ui.KeyTab) // back to internal/transport/ (index 0)
 	if !app.IsComposerAutocompleteOpen() {
 		t.Fatal("expected Tab / Shift+Tab to cycle autocomplete without closing popover")
 	}
-	tt.Key(0, ui.KeyDown)    // selects ssh.go (index 1)
-	tt.Key(ui.Ctrl, ui.KeyP) // back to tls.go (index 0)
+	tt.Key(0, ui.KeyDown)    // selects tls.go (index 1)
+	tt.Key(ui.Ctrl, ui.KeyP) // back to internal/transport/ (index 0)
 	if _, ok := tt.Find("picker-panel"); ok {
 		t.Fatal("Ctrl+P while autocomplete is open must navigate autocomplete, not open fuzzy picker")
 	}
-	tt.Key(ui.Ctrl, ui.KeyN) // selects ssh.go (index 1)
+	tt.Key(ui.Ctrl, ui.KeyN) // selects tls.go (index 1)
+	tt.Key(ui.Ctrl, ui.KeyN) // selects ssh.go (index 2)
 
 	// Accept with Enter -> inserts @internal/transport/ssh.go with trailing space, closes popup, restores IME.
 	tt.Key(0, ui.KeyEnter)
@@ -1273,10 +1275,10 @@ func TestComposerAtAutocompleteStrictOrderSessionsRolesFilesAndSubmit(t *testing
 
 	tt.Type("i")
 	tt.Type("@")
-	// 2 sibling sessions + 3 delegatable roles (task, review, auditor) + 5 workspace files = 10 items.
-	waitForACItems(t, tt, app, "file", 10)
-	if app.ComposerAutocompleteCount() != 10 {
-		t.Fatalf("expected exactly 10 @ items (2 sessions + 3 roles + 5 files), got %d", app.ComposerAutocompleteCount())
+	// 2 sibling sessions + 3 delegatable roles (task, review, auditor) + 5 workspace files + 8 ancestor dirs = 18 items.
+	waitForACItems(t, tt, app, "file", 18)
+	if app.ComposerAutocompleteCount() != 18 {
+		t.Fatalf("expected exactly 18 @ items (2 sessions + 3 roles + 5 files + 8 dirs), got %d", app.ComposerAutocompleteCount())
 	}
 
 	// Default, unconfigured plan, and unavailable offline_agy roles MUST be excluded.
@@ -1608,34 +1610,42 @@ func TestComposerAutocompleteTabShiftTabCyclingAndCustomKeymap(t *testing.T) {
 		}
 
 		// 1. '@' completion: header hint advertises Tab/⇧Tab · ↵ · Esc, Tab wraps forward, Shift+Tab wraps backward.
+		// Candidates for "@trans": [0]=internal/transport/, [1]=internal/transport/tls.go, [2]=internal/transport/ssh.go.
 		tt.Type("@trans")
-		waitForACItems(t, tt, app, "file", 2)
+		waitForACItems(t, tt, app, "file", 3)
 
 		if !tt.HasText("Tab/⇧Tab · ↵ · Esc") {
 			t.Fatalf("expected updated hint 'Tab/⇧Tab · ↵ · Esc' in popover header; texts=%v", tt.Texts())
 		}
-		if acc, ok := tt.AccessByRole(ui.RoleListItem, "internal/transport/tls.go"); !ok || !acc.Selected {
-			t.Fatalf("expected initial selection on tls.go, ok=%v acc=%+v", ok, acc)
+		if acc, ok := tt.AccessByRole(ui.RoleListItem, "internal/transport/"); !ok || !acc.Selected {
+			t.Fatalf("expected initial selection on internal/transport/, ok=%v acc=%+v", ok, acc)
 		}
 
-		// Tab -> ssh.go (index 1) without closing popover or inserting '\t'.
+		// Tab -> tls.go (index 1) without closing popover or inserting '\t'.
 		tt.Key(0, ui.KeyTab)
 		tt.Frame()
 		if !app.IsComposerAutocompleteOpen() {
 			t.Fatal("Tab must cycle selection rather than closing @ autocomplete")
 		}
-		if acc, ok := tt.AccessByRole(ui.RoleListItem, "internal/transport/ssh.go"); !ok || !acc.Selected {
-			t.Fatalf("expected Tab to select ssh.go, ok=%v acc=%+v", ok, acc)
+		if acc, ok := tt.AccessByRole(ui.RoleListItem, "internal/transport/tls.go"); !ok || !acc.Selected {
+			t.Fatalf("expected Tab to select tls.go, ok=%v acc=%+v", ok, acc)
 		}
 
-		// Second Tab wraps back to tls.go (index 0).
+		// Second Tab -> ssh.go (index 2).
 		tt.Key(0, ui.KeyTab)
 		tt.Frame()
-		if acc, ok := tt.AccessByRole(ui.RoleListItem, "internal/transport/tls.go"); !ok || !acc.Selected {
-			t.Fatalf("expected second Tab to wrap back to tls.go, ok=%v acc=%+v", ok, acc)
+		if acc, ok := tt.AccessByRole(ui.RoleListItem, "internal/transport/ssh.go"); !ok || !acc.Selected {
+			t.Fatalf("expected second Tab to select ssh.go, ok=%v acc=%+v", ok, acc)
 		}
 
-		// Shift+Tab wraps backward from index 0 -> ssh.go (index 1).
+		// Third Tab wraps back to internal/transport/ (index 0).
+		tt.Key(0, ui.KeyTab)
+		tt.Frame()
+		if acc, ok := tt.AccessByRole(ui.RoleListItem, "internal/transport/"); !ok || !acc.Selected {
+			t.Fatalf("expected third Tab to wrap back to internal/transport/, ok=%v acc=%+v", ok, acc)
+		}
+
+		// Shift+Tab wraps backward from index 0 -> ssh.go (index 2).
 		tt.Key(ui.Shift, ui.KeyTab)
 		tt.Frame()
 		if !app.IsComposerAutocompleteOpen() {
@@ -1787,19 +1797,98 @@ action = "completion.next"
 			t.Fatalf("expected custom hint ending with '/⇧Tab · Tab · Esc'; texts=%v", tt.Texts())
 		}
 
-		// Custom <C-j> moves selection to ssh.go (index 1); custom <Tab> accepts it!
+		// Custom <C-j> moves selection from internal/transport/ (index 0) -> tls.go (index 1); custom <Tab> accepts it!
 		tt.Key(ui.Ctrl, ui.KeyJ)
 		tt.Frame()
-		if acc, ok := tt.AccessByRole(ui.RoleListItem, "internal/transport/ssh.go"); !ok || !acc.Selected {
-			t.Fatalf("expected custom <C-j> to select ssh.go, ok=%v acc=%+v", ok, acc)
+		if acc, ok := tt.AccessByRole(ui.RoleListItem, "internal/transport/tls.go"); !ok || !acc.Selected {
+			t.Fatalf("expected custom <C-j> to select tls.go, ok=%v acc=%+v", ok, acc)
 		}
 		tt.Key(0, ui.KeyTab)
 		tt.Frame()
 		if app.IsComposerAutocompleteOpen() {
 			t.Fatal("expected custom <Tab> -> completion.accept to accept and close popover")
 		}
-		if got := app.ComposerDraft(); got != "@internal/transport/ssh.go " {
-			t.Fatalf("expected draft %q after custom <Tab> accept, got %q", "@internal/transport/ssh.go ", got)
+		if got := app.ComposerDraft(); got != "@internal/transport/tls.go " {
+			t.Fatalf("expected draft %q after custom <Tab> accept, got %q", "@internal/transport/tls.go ", got)
 		}
 	})
+}
+
+func TestComposerAtDirectoryAutocompleteHighlightAndSubmit(t *testing.T) {
+	srv := newACMockServer()
+	srv.filesByWT["wt-ac-main"] = append(srv.filesByWT["wt-ac-main"], "docs/design specs/plan.md")
+
+	srv, app, tt, cleanup := setupACTestAppWithServer(t, srv, "en-US", 1360, 860, "sess-ac-1")
+	defer cleanup()
+
+	tt.Type("i")
+	tt.Type("Review @gui")
+	waitForACItems(t, tt, app, "file", 2)
+
+	// Exact folder basename match `apps/desktop/internal/gui/` ranks first ahead of files inside it.
+	if acc, ok := tt.AccessByRole(ui.RoleListItem, "apps/desktop/internal/gui/"); !ok || !acc.Selected {
+		t.Fatalf("expected apps/desktop/internal/gui/ selected first for @gui; ok=%v acc=%+v", ok, acc)
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if got := app.ComposerDraft(); got != "Review @apps/desktop/internal/gui/ " {
+		t.Fatalf("expected folder draft %q, got %q", "Review @apps/desktop/internal/gui/ ", got)
+	}
+
+	// Trailing-slash directory query `@internal/transport/` keeps directory first followed by direct children.
+	tt.Type("and @internal/transport/")
+	waitForACItems(t, tt, app, "file", 3)
+	if acc, ok := tt.AccessByRole(ui.RoleListItem, "internal/transport/"); !ok || !acc.Selected {
+		t.Fatalf("expected exact dir internal/transport/ selected first for @internal/transport/; ok=%v acc=%+v", ok, acc)
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+
+	// Folder containing spaces inserts quoted `@"docs/design specs/" `.
+	tt.Type("and @specs")
+	waitForACItems(t, tt, app, "file", 1)
+	if acc, ok := tt.AccessByRole(ui.RoleListItem, "docs/design specs/"); !ok || !acc.Selected {
+		t.Fatalf("expected spaced folder docs/design specs/ selected first for @specs; ok=%v acc=%+v", ok, acc)
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+
+	wantDraft := `Review @apps/desktop/internal/gui/ and @internal/transport/ and @"docs/design specs/" `
+	if got := app.ComposerDraft(); got != wantDraft {
+		t.Fatalf("unexpected draft after folder completions:\ngot:  %q\nwant: %q", got, wantDraft)
+	}
+
+	// Submit turn -> receives all 3 directory ContextAttachments cleanly.
+	tt.Key(0, ui.KeyEnter)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		srv.mu.Lock()
+		n := len(srv.turnCalls)
+		srv.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if len(srv.turnCalls) != 1 {
+		t.Fatalf("expected 1 turn.start call, got %d", len(srv.turnCalls))
+	}
+	gotAtts := srv.turnCalls[0].Attachments
+	// Canonical extraction precedence puts quoted @"..." before unquoted @dir/.
+	wantPaths := []string{
+		"docs/design specs/",
+		"apps/desktop/internal/gui/",
+		"internal/transport/",
+	}
+	if len(gotAtts) != len(wantPaths) {
+		t.Fatalf("expected %d directory attachments, got %+v", len(wantPaths), gotAtts)
+	}
+	for i, wp := range wantPaths {
+		if gotAtts[i].Kind != protocol.ContextAttachmentFile || gotAtts[i].Path != wp {
+			t.Fatalf("attachment[%d] = %+v, want file path %q", i, gotAtts[i], wp)
+		}
+	}
 }

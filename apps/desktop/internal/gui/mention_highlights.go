@@ -106,9 +106,10 @@ func (app *App) buildComposerMentionLookup(th *threadItem) (protocol.MentionLook
 	}
 
 	files, _ := app.candidateWorkspaceFiles(th)
-	knownExact := make(map[string]string, len(files)+len(app.composerPickedFiles))
-	byBase := make(map[string]string, len(files))
-	baseCount := make(map[string]int, len(files))
+	dirs := protocol.ExtractWorkspaceDirectories(files)
+	knownExact := make(map[string]string, len(files)+len(dirs)*2+len(app.composerPickedFiles))
+	byBase := make(map[string]string, len(files)+len(dirs))
+	baseCount := make(map[string]int, len(files)+len(dirs))
 
 	registerFile := func(fp string) {
 		clean := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(fp), "\\", "/"), "./")
@@ -119,6 +120,24 @@ func (app *App) buildComposerMentionLookup(th *threadItem) (protocol.MentionLook
 			return
 		}
 		knownExact[clean] = clean
+		if strings.HasSuffix(clean, "/") {
+			trimmed := strings.TrimRight(clean, "/")
+			if trimmed != "" && strings.ContainsRune(trimmed, '/') {
+				if _, exists := knownExact[trimmed]; !exists {
+					knownExact[trimmed] = clean
+				}
+			}
+			b := protocol.MentionPathDisplayBase(clean)
+			if b != "" && b != "/" {
+				baseCount[b]++
+				if baseCount[b] == 1 {
+					byBase[b] = clean
+				} else {
+					delete(byBase, b)
+				}
+			}
+			return
+		}
 		b := path.Base(clean)
 		baseCount[b]++
 		if baseCount[b] == 1 {
@@ -132,6 +151,9 @@ func (app *App) buildComposerMentionLookup(th *threadItem) (protocol.MentionLook
 	}
 	for _, fp := range files {
 		registerFile(fp)
+	}
+	for _, dirPath := range dirs {
+		registerFile(dirPath)
 	}
 
 	lookup := protocol.MentionLookup{

@@ -205,6 +205,42 @@ internal fun trimMentionTrailingAsciiPunctuation(raw: String): String =
 internal fun normalizeMentionFilePath(raw: String): String =
     raw.trim().replace('\\', '/').removePrefix("./")
 
+fun isMentionDirPath(raw: String): Boolean =
+    normalizeMentionFilePath(raw).endsWith("/")
+
+fun mentionPathDisplayBase(raw: String): String {
+    val clean = normalizeMentionFilePath(raw)
+    if (clean.isEmpty()) return ""
+    if (clean.endsWith("/")) {
+        val trimmed = clean.trimEnd('/')
+        if (trimmed.isEmpty()) return "/"
+        val b = trimmed.substringAfterLast('/')
+        return if (b.isEmpty() || b == ".") clean else "$b/"
+    }
+    val b = clean.substringAfterLast('/')
+    return if (b.isEmpty() || b == ".") clean else b
+}
+
+fun extractWorkspaceDirectories(files: Iterable<String>): List<String> {
+    val seen = LinkedHashSet<String>()
+    for (raw in files) {
+        val clean = normalizeMentionFilePath(raw)
+        if (clean.isEmpty() || clean == "." || clean == "..") continue
+        var cur = clean.trimEnd('/')
+        if (clean.endsWith("/") && cur.isNotEmpty() && cur != "." && cur != "..") {
+            seen += "$cur/"
+        }
+        while (true) {
+            val idx = cur.lastIndexOf('/')
+            if (idx <= 0) break
+            cur = cur.substring(0, idx)
+            if (cur.isEmpty() || cur == "." || cur == "..") break
+            seen += "$cur/"
+        }
+    }
+    return seen.sorted()
+}
+
 private fun pathBase(cleanPath: String): String {
     val trimmed = cleanPath.trimEnd('/')
     if (trimmed.isEmpty()) return ""
@@ -294,7 +330,7 @@ fun findMentionSpans(text: String, lookup: MentionLookup): List<MentionSpan> {
             end = end,
             kind = MentionSpanKind.FILE,
             target = trimmed,
-            label = pathBase(trimmed),
+            label = mentionPathDisplayBase(trimmed),
             startLine = startLine,
         )
     }
@@ -651,6 +687,23 @@ fun buildComposerMentionLookup(
         val clean = normalizeMentionFilePath(rawPath)
         if (clean.isEmpty() || !seenFiles.add(clean)) return
         exactFiles[clean] = clean
+        if (clean.endsWith("/")) {
+            val trimmed = clean.trimEnd('/')
+            if (trimmed.isNotEmpty() && trimmed.contains('/') && trimmed !in exactFiles) {
+                exactFiles[trimmed] = clean
+            }
+            val b = mentionPathDisplayBase(clean)
+            if (b.isNotEmpty() && b != "/") {
+                val next = (baseCount[b] ?: 0) + 1
+                baseCount[b] = next
+                if (next == 1) {
+                    uniqueFileBase[b] = clean
+                } else {
+                    uniqueFileBase.remove(b)
+                }
+            }
+            return
+        }
         val b = pathBase(clean)
         if (b.isNotEmpty() && b != "." && b != "/") {
             val next = (baseCount[b] ?: 0) + 1
@@ -665,6 +718,7 @@ fun buildComposerMentionLookup(
 
     worktreeFiles.forEach(::registerFile)
     modifiedFiles.forEach(::registerFile)
+    extractWorkspaceDirectories(worktreeFiles + modifiedFiles).forEach(::registerFile)
 
     return MentionLookup(
         sessionById = sessionById,
@@ -701,6 +755,23 @@ fun buildBubbleMentionLookup(
         val clean = normalizeMentionFilePath(rawPath)
         if (clean.isEmpty() || !seenFiles.add(clean)) return
         exactFiles[clean] = clean
+        if (clean.endsWith("/")) {
+            val trimmed = clean.trimEnd('/')
+            if (trimmed.isNotEmpty() && trimmed.contains('/') && trimmed !in exactFiles) {
+                exactFiles[trimmed] = clean
+            }
+            val b = mentionPathDisplayBase(clean)
+            if (b.isNotEmpty() && b != "/") {
+                val next = (baseCount[b] ?: 0) + 1
+                baseCount[b] = next
+                if (next == 1) {
+                    uniqueFileBase[b] = clean
+                } else {
+                    uniqueFileBase.remove(b)
+                }
+            }
+            return
+        }
         val b = pathBase(clean)
         if (b.isNotEmpty() && b != "." && b != "/") {
             val next = (baseCount[b] ?: 0) + 1

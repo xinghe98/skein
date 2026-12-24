@@ -41,6 +41,7 @@ type composerACItem struct {
 	InputHint           string
 	Badge               string
 	FilePath            string
+	IsDir               bool
 	Modified            bool
 	IsSession           bool
 	SessionID           string
@@ -784,27 +785,52 @@ func (app *App) buildFileACItems(th *threadItem, query string) []composerACItem 
 	if len(files) == 0 {
 		return nil
 	}
+	dirs := protocol.ExtractWorkspaceDirectories(files)
 	m := app.msgs()
 	q := strings.ToLower(strings.TrimSpace(strings.TrimLeft(strings.ReplaceAll(query, "\\", "/"), "\"")))
+	q = strings.TrimPrefix(q, "./")
 
 	type rankedFile struct {
 		path     string
+		isDir    bool
 		modified bool
 		score    int
+		depth    int
 	}
-	ranked := make([]rankedFile, 0, min(len(files), composerACMaxVisible*2))
-	for _, fp := range files {
+	ranked := make([]rankedFile, 0, min(len(files)+len(dirs), composerACMaxVisible*2))
+	appendCandidate := func(fp string, isDir bool) {
 		score, ok := scoreFilePathMatch(fp, q)
 		if !ok {
-			continue
+			return
 		}
+		trimmed := strings.TrimRight(fp, "/")
 		ranked = append(ranked, rankedFile{
 			path:     fp,
-			modified: modified[fp],
+			isDir:    isDir,
+			modified: !isDir && modified[fp],
 			score:    score,
+			depth:    strings.Count(trimmed, "/"),
 		})
 	}
+	for _, fp := range files {
+		appendCandidate(fp, false)
+	}
+	for _, dirPath := range dirs {
+		appendCandidate(dirPath, true)
+	}
 	sort.Slice(ranked, func(i, j int) bool {
+		if q == "" {
+			if ranked[i].modified != ranked[j].modified {
+				return ranked[i].modified
+			}
+			if ranked[i].depth != ranked[j].depth {
+				return ranked[i].depth < ranked[j].depth
+			}
+			if len(ranked[i].path) != len(ranked[j].path) {
+				return len(ranked[i].path) < len(ranked[j].path)
+			}
+			return ranked[i].path < ranked[j].path
+		}
 		if ranked[i].score != ranked[j].score {
 			return ranked[i].score < ranked[j].score
 		}
@@ -822,8 +848,15 @@ func (app *App) buildFileACItems(th *threadItem, query string) []composerACItem 
 
 	out := make([]composerACItem, 0, len(ranked))
 	for _, rf := range ranked {
-		base := path.Base(rf.path)
-		dir := path.Dir(rf.path)
+		var base, dir string
+		if rf.isDir {
+			trimmed := strings.TrimRight(rf.path, "/")
+			base = path.Base(trimmed) + "/"
+			dir = path.Dir(trimmed)
+		} else {
+			base = path.Base(rf.path)
+			dir = path.Dir(rf.path)
+		}
 		if dir == "." {
 			dir = ""
 		}
@@ -842,6 +875,7 @@ func (app *App) buildFileACItems(th *threadItem, query string) []composerACItem 
 			Secondary:  dir,
 			Badge:      badge,
 			FilePath:   rf.path,
+			IsDir:      rf.isDir,
 			Modified:   rf.modified,
 		})
 	}
@@ -914,29 +948,56 @@ func (app *App) buildCommandACItems(th *threadItem, query string) []composerACIt
 	return out
 }
 
-// scoreFilePathMatch ranks normalized workspace file paths:
-// 0 = exact basename prefix, 1 = segment/word-start match, 2 = substring match, 3 = ordered subsequence.
+// scoreFilePathMatch ranks normalized workspace file and directory paths:
+// 0 = exact basename/path match, 1 = basename prefix or direct child of queried dir,
+// 2 = segment/word-start or deeper prefix match, 3 = substring match, 4 = ordered subsequence.
 func scoreFilePathMatch(fp, queryLower string) (int, bool) {
 	if queryLower == "" {
 		return 0, true
 	}
 	lower := strings.ToLower(fp)
-	base := strings.ToLower(path.Base(fp))
-	if strings.HasPrefix(base, queryLower) {
+	isDir := strings.HasSuffix(lower, "/")
+	trimmed := strings.TrimRight(lower, "/")
+	base := path.Base(trimmed)
+
+	if strings.HasSuffix(queryLower, "/") {
+		if lower == queryLower || (isDir && base+"/" == queryLower) {
+			return 0, true
+		}
+		if strings.HasPrefix(lower, queryLower) {
+			rest := strings.TrimRight(strings.TrimPrefix(lower, queryLower), "/")
+			if rest != "" && !strings.ContainsRune(rest, '/') {
+				return 1, true
+			}
+			return 2, true
+		}
+		if strings.Contains(lower, queryLower) {
+			return 3, true
+		}
+		if isSubsequenceLower(lower, queryLower) {
+			return 4, true
+		}
+		return 0, false
+	}
+
+	if base == queryLower || trimmed == queryLower {
 		return 0, true
+	}
+	if strings.HasPrefix(base, queryLower) {
+		return 1, true
 	}
 	if idx := strings.Index(lower, queryLower); idx >= 0 {
 		if idx == 0 {
-			return 1, true
+			return 2, true
 		}
 		prev := lower[idx-1]
 		if prev == '/' || prev == '-' || prev == '_' || prev == '.' || prev == ' ' {
-			return 1, true
+			return 2, true
 		}
-		return 2, true
+		return 3, true
 	}
 	if isSubsequenceLower(lower, queryLower) {
-		return 3, true
+		return 4, true
 	}
 	return 0, false
 }
@@ -1324,7 +1385,7 @@ func formatContextAttachmentChips(atts []protocol.ContextAttachment) []string {
 			continue
 		}
 		clean := strings.ReplaceAll(strings.TrimSpace(a.Path), "\\", "/")
-		out = append(out, "@"+path.Base(clean))
+		out = append(out, "@"+protocol.MentionPathDisplayBase(clean))
 	}
 	return out
 }
@@ -1664,7 +1725,13 @@ func (app *App) renderComposerAutocompleteOverlay(_ ThemeSpec, anchor ui.Element
 
 									if it.Kind == composerACFiles {
 										glyphCol := mentionColorForKind(curSpec, protocol.MentionKindFile)
-										ui.Text("◫").Style(s.FontSize(11), s.NoShrink(true), s.TextColor(glyphCol))
+										if it.IsDir && iconFolder != nil {
+											ui.Icon(iconFolder).
+												AccessHidden(true).
+												Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(glyphCol))
+										} else {
+											ui.Text("◫").Style(s.FontSize(11), s.NoShrink(true), s.TextColor(glyphCol))
+										}
 										ui.Text(it.Primary).
 											Style(s.FontSize(12), s.FontWeight(s.Bold), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.Text))
 										if it.Secondary != "" {

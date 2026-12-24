@@ -5811,7 +5811,10 @@ func formatTimelineAttachmentChips(atts []protocol.ContextAttachment, anns []pro
 		if p == "" {
 			continue
 		}
-		base := filepath.Base(strings.ReplaceAll(p, "\\", "/"))
+		base := protocol.MentionPathDisplayBase(p)
+		if base == "" {
+			base = filepath.Base(strings.ReplaceAll(p, "\\", "/"))
+		}
 		if a.StartLine > 0 {
 			out = append(out, fmt.Sprintf("@%s:L%d", base, a.StartLine))
 		} else {

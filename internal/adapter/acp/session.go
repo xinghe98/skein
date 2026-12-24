@@ -1775,7 +1775,10 @@ func buildPromptBlocks(cwd string, caps acp.PromptCapabilities, req adapter.Turn
 				}))
 				continue
 			}
-			name := filepath.Base(att.Path)
+			name := protocol.MentionPathDisplayBase(att.Path)
+			if name == "" {
+				name = filepath.Base(att.Path)
+			}
 			blocks = append(blocks, acp.ResourceLinkBlock(name, uri))
 			continue
 		}
@@ -1891,6 +1894,9 @@ func resolveAttachmentText(cwd string, att protocol.ContextAttachment) string {
 		return ""
 	}
 	defer func() { _ = f.Close() }()
+	if info, statErr := f.Stat(); statErr == nil && info.IsDir() {
+		return ""
+	}
 
 	readLimit := maxEmbeddedAttachmentTextBytes
 	if att.StartLine > 0 {

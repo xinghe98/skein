@@ -112,3 +112,65 @@ func TestBuildBubbleMentionLookup_NoFalsePositives(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractWorkspaceDirectoriesAndDirectoryMentions(t *testing.T) {
+	files := []string{
+		"README.md",
+		"apps/desktop/internal/gui/app.go",
+		"apps/desktop/internal/gui/settings.go",
+		"docs/design specs/v2.md",
+		"./internal\\transport\\tls.go",
+	}
+	dirs := ExtractWorkspaceDirectories(files)
+	wantDirs := []string{
+		"apps/",
+		"apps/desktop/",
+		"apps/desktop/internal/",
+		"apps/desktop/internal/gui/",
+		"docs/",
+		"docs/design specs/",
+		"internal/",
+		"internal/transport/",
+	}
+	if len(dirs) != len(wantDirs) {
+		t.Fatalf("ExtractWorkspaceDirectories len=%d (%v), want %d (%v)", len(dirs), dirs, len(wantDirs), wantDirs)
+	}
+	for i := range wantDirs {
+		if dirs[i] != wantDirs[i] {
+			t.Fatalf("dirs[%d]=%q, want %q", i, dirs[i], wantDirs[i])
+		}
+	}
+	if got := MentionPathDisplayBase("apps/desktop/internal/gui/"); got != "gui/" {
+		t.Fatalf("MentionPathDisplayBase(dir) = %q, want %q", got, "gui/")
+	}
+	if got := MentionPathDisplayBase("apps/desktop/internal/gui/app.go"); got != "app.go" {
+		t.Fatalf("MentionPathDisplayBase(file) = %q, want %q", got, "app.go")
+	}
+
+	atts := []ContextAttachment{
+		{Kind: ContextAttachmentFile, Path: "apps/desktop/internal/gui/"},
+		{Kind: ContextAttachmentFile, Path: "docs/design specs/"},
+		{Kind: ContextAttachmentRole, Path: "review", Content: "codex/gpt-5.3"},
+	}
+	lookup := BuildBubbleMentionLookup(atts, nil, nil)
+	prompt := `请让@review看看@apps/desktop/internal/gui/这个目录和@"docs/design specs/"里的文档，还有@gui/简写`
+	spans, extracted := FindMentionSpans(prompt, lookup)
+	if len(spans) != 4 {
+		t.Fatalf("expected 4 spans (role + 3 dir refs), got %d: %+v", len(spans), spans)
+	}
+	if got := prompt[spans[0].Start:spans[0].End]; got != "@review" || spans[0].Kind != MentionKindRole {
+		t.Fatalf("span[0]=%q kind=%s, want @review role", got, spans[0].Kind)
+	}
+	if got := prompt[spans[1].Start:spans[1].End]; got != "@apps/desktop/internal/gui/" || spans[1].Target != "apps/desktop/internal/gui/" || spans[1].Label != "gui/" {
+		t.Fatalf("span[1]=%q (%+v), want @apps/desktop/internal/gui/", got, spans[1])
+	}
+	if got := prompt[spans[2].Start:spans[2].End]; got != `@"docs/design specs/"` || spans[2].Target != "docs/design specs/" || spans[2].Label != "design specs/" {
+		t.Fatalf("span[2]=%q (%+v), want @\"docs/design specs/\"", got, spans[2])
+	}
+	if got := prompt[spans[3].Start:spans[3].End]; got != "@gui/" || spans[3].Target != "apps/desktop/internal/gui/" {
+		t.Fatalf("span[3]=%q (%+v), want @gui/ -> apps/desktop/internal/gui/", got, spans[3])
+	}
+	if len(extracted) != 3 {
+		t.Fatalf("expected 3 deduplicated attachments (2 dirs + 1 role), got %+v", extracted)
+	}
+}
