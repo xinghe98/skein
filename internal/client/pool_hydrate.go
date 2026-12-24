@@ -41,6 +41,35 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 		ctx = context.Background()
 	}
 
+	hydratingActive := false
+	p.mu.Lock()
+	if e, ok := p.hosts[trimmedHostID]; ok {
+		e.hydratingCount++
+		e.state.Hydrating = true
+		hydratingActive = true
+	}
+	p.mu.Unlock()
+	defer func() {
+		if !hydratingActive {
+			return
+		}
+		cleared := false
+		p.mu.Lock()
+		if e, ok := p.hosts[trimmedHostID]; ok {
+			if e.hydratingCount > 0 {
+				e.hydratingCount--
+			}
+			if e.hydratingCount == 0 && e.state.Hydrating {
+				e.state.Hydrating = false
+				cleared = true
+			}
+		}
+		p.mu.Unlock()
+		if cleared {
+			p.notifySubscribers()
+		}
+	}()
+
 	var (
 		errMu sync.Mutex
 		errs  []error
@@ -260,6 +289,17 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 			}
 		}
 		p.proj.syncSessionApprovalState(sid)
+	}
+	if hydratingActive {
+		if e, ok := p.hosts[trimmedHostID]; ok {
+			if e.hydratingCount > 0 {
+				e.hydratingCount--
+			}
+			if e.hydratingCount == 0 {
+				e.state.Hydrating = false
+			}
+		}
+		hydratingActive = false
 	}
 	p.mu.Unlock()
 	p.notifySubscribers()

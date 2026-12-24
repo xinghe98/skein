@@ -467,6 +467,9 @@ type App struct {
 	toastIsError bool
 
 	hookInitialized      bool
+	hookBaselinedHosts   map[string]bool
+	hookPrevHostPhase    map[string]client.ConnectionPhase
+	hydratingHostOps     map[string]int
 	hookSeenSessions     map[string]bool
 	hookSessionRunning   map[string]bool
 	hookSessionError     map[string]bool
@@ -933,6 +936,9 @@ func New(opts Options) *App {
 		peekDetailsExpanded:        make(map[string]bool),
 		peekDeferredIDs:            make(map[string]bool),
 		autoSummonSeenIDs:          make(map[string]bool),
+		hookBaselinedHosts:         make(map[string]bool),
+		hookPrevHostPhase:          make(map[string]client.ConnectionPhase),
+		hydratingHostOps:           make(map[string]int),
 		approvalEscalationTier:     make(map[string]client.EscalationTier),
 		approvalNudged:             make(map[string]bool),
 		chattyPingHistory:          make(map[string][]time.Time),

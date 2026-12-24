@@ -620,6 +620,10 @@ func (app *App) HasPendingAutoSummon() bool {
 // -----------------------------------------------------------------------------
 
 func (app *App) evaluateApprovalEscalations(now time.Time) bool {
+	return app.evaluateApprovalEscalationsWithBaseline(now, false)
+}
+
+func (app *App) evaluateApprovalEscalationsWithBaseline(now time.Time, forceBaseline bool) bool {
 	if app == nil {
 		return false
 	}
@@ -635,6 +639,7 @@ func (app *App) evaluateApprovalEscalations(now time.Time) bool {
 
 	activeIDs := make(map[string]bool, len(app.allPendingApprovals))
 	visualChanged := false
+	playNudgeSound := false
 
 	for _, item := range app.allPendingApprovals {
 		apprID := item.Request.ApprovalID
@@ -667,11 +672,20 @@ func (app *App) evaluateApprovalEscalations(now time.Time) bool {
 
 		if tier == client.EscalationNudge && app.escalationEnabledFlag() && !app.approvalNudged[apprID] {
 			app.approvalNudged[apprID] = true
-			if app.sound != nil {
-				app.sound.Play(SoundCueAttention)
+			hostID := item.HostID
+			if hostID == "" && th != nil {
+				hostID = th.HostID
 			}
-			app.notifyDesktopApprovalEscalated(item, waitStart, now)
+			isBaseline := forceBaseline || !app.isHostHookBaselined(hostID)
+			if !isBaseline {
+				playNudgeSound = true
+				app.notifyDesktopApprovalEscalated(item, waitStart, now)
+			}
 		}
+	}
+
+	if playNudgeSound && app.sound != nil {
+		app.sound.Play(SoundCueAttention)
 	}
 
 	for id := range app.approvalEscalationTier {

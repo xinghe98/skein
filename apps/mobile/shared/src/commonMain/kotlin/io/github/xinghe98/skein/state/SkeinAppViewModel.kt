@@ -3810,7 +3810,7 @@ class SkeinAppViewModel(
             escalationTierByApprovalId.clear()
             _uiState.update { it.copy(escalatedApprovalTiers = emptyMap()) }
         } else {
-            evaluateWaitingEscalations(nowMs = nowMsProvider(), isBaseline = false)
+            evaluateWaitingEscalations(nowMs = nowMsProvider(), isBaseline = true)
         }
     }
 
@@ -3957,6 +3957,7 @@ class SkeinAppViewModel(
     fun evaluateWaitingEscalations(
         nowMs: Long = nowMsProvider(),
         isBaseline: Boolean = false,
+        baselinedHostIds: Set<String>? = null,
     ) {
         val state = _uiState.value
         if (!state.waitingEscalationEnabled) {
@@ -3981,6 +3982,19 @@ class SkeinAppViewModel(
             val sess = state.findSession(req.sessionId)
             if (sess?.muted == true || sess?.archived == true) continue
 
+            val hostId = sess?.hostId?.trim().orEmpty()
+            val approvalBaseline = isBaseline || (
+                baselinedHostIds != null &&
+                    !state.demoMode &&
+                    if (hostId.isNotEmpty()) {
+                        hostId !in baselinedHostIds
+                    } else if (state.hosts.size == 1) {
+                        state.hosts.first().host.id.trim() !in baselinedHostIds
+                    } else {
+                        "" !in baselinedHostIds
+                    }
+                )
+
             val createdMs = IsoTimeParser.parseEpochMillis(req.createdAt)
                 ?: approvalFirstSeenMsById.getOrPut(id) { nowMs }
             val waitingMs = (nowMs - createdMs).coerceAtLeast(0L)
@@ -3988,7 +4002,7 @@ class SkeinAppViewModel(
             val prevTier = escalationTierByApprovalId[id] ?: EscalationTier.NONE
             if (tier.ordinal > prevTier.ordinal) {
                 escalationTierByApprovalId[id] = tier
-                if (!isBaseline && tier == EscalationTier.NUDGE) {
+                if (!approvalBaseline && tier == EscalationTier.NUDGE) {
                     shouldNudgeSound = true
                     nudgeToasts += req to waitingMs
                 }
@@ -8704,10 +8718,11 @@ class SkeinAppViewModel(
 
         val newlyLiveHostIds = if (hasSeenInitialSnapshot) enteredLiveHostIds else emptySet()
 
+        val baselinedHostsBefore = hydratedBaselineHosts.toSet()
         hasSeenInitialSnapshot = true
         snap.hosts.forEach { hs ->
             val hid = hs.host.id.trim()
-            if (hid.isNotEmpty() && (hs.phase == ProtocolConstants.PHASE_LIVE || isDemo)) {
+            if (hid.isNotEmpty() && ((hs.phase == ProtocolConstants.PHASE_LIVE && !hs.hydrating) || isDemo)) {
                 hydratedBaselineHosts.add(hid)
             }
         }
@@ -9135,7 +9150,11 @@ class SkeinAppViewModel(
         if (newUnmutedApprovalsForPeek.isNotEmpty() && _uiState.value.autoSummonPeek) {
             scheduleAutoSummonPeekIfEligible()
         }
-        evaluateWaitingEscalations(nowMs = nowMs, isBaseline = !wasSeenInitialSnapshot)
+        evaluateWaitingEscalations(
+            nowMs = nowMs,
+            isBaseline = !wasSeenInitialSnapshot,
+            baselinedHostIds = baselinedHostsBefore,
+        )
         val postState = _uiState.value
         if (!postState.demoMode) {
             val openSid = (postState.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId

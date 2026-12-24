@@ -2,7 +2,7 @@
   "name": "skein",
   "slug": "skein",
   "identifier": "io.github.xinghe98.skein",
-  "version": "0.1.24",
+  "version": "0.1.25",
   "license": "MIT",
   "icon": "resources/icon.png",
   "main": ".",

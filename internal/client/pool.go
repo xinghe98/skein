@@ -25,7 +25,7 @@ import (
 
 const (
 	defaultClientName         = "skein-client"
-	defaultClientVersion      = "0.1.24"
+	defaultClientVersion      = "0.1.25"
 	defaultWSSDialTimeout     = 4 * time.Second
 	defaultResumePingTimeout  = 2 * time.Second
 	defaultWSSCandidateStagger = 150 * time.Millisecond
@@ -150,6 +150,7 @@ type hostEntry struct {
 	activeConnectStartedAt time.Time
 
 	conn                   *RPCConn
+	hydratingCount         int
 	harnessesUpdatedOnConn bool
 	rolesUpdatedOnConn     bool
 	catchingUp             bool

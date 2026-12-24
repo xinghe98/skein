@@ -507,7 +507,7 @@ func (app *App) renderSettingsProjectMemoriesDrawer(spec ThemeSpec, pg *projectG
 			// Add / Update form
 			ui.Column().Style(s.Width(s.Fill), s.Gap(Space1), s.Padding(Space1, 0, 0, 0)).Children(func() {
 				ui.Text(m.SettingsProjectMemoriesAddTitle()).Style(s.FontSize(11.5), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-				renderSegmentedControl("settings-memory-scope-"+pg.ID, []segmentedOption{
+				app.renderSegmentedControl("settings-memory-scope-"+pg.ID, []segmentedOption{
 					{ID: "project", Label: m.SettingsProjectMemoryScopeProject()},
 					{ID: "template", Label: m.SettingsProjectMemoryScopeTemplate()},
 					{ID: "office", Label: m.SettingsProjectMemoryScopeOffice()},

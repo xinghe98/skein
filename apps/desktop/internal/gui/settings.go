@@ -28,7 +28,7 @@ const (
 	settingsPageUsage      = "usage"
 	settingsPageAbout      = "about"
 
-	desktopAppVersion = "0.1.24"
+	desktopAppVersion = "0.1.25"
 )
 
 type segmentedOption struct {
@@ -302,37 +302,174 @@ type segmentedMatchKey struct {
 
 type settingsNavMatchKey struct{}
 
-func renderSegmentedControl(keyPrefix string, options []segmentedOption, selectedFn func() string, onSelect func(string)) {
+func shouldUseSegmentedTrack(options []segmentedOption) bool {
+	if len(options) < 2 || len(options) > 5 {
+		return false
+	}
+	var estWidth float32 = SpaceHair * 2
+	for i, opt := range options {
+		if i > 0 {
+			estWidth += SpaceHair
+		}
+		var labelW float32
+		for _, r := range opt.Label {
+			if r > 0x7F {
+				labelW += 13.0
+			} else {
+				labelW += 7.5
+			}
+		}
+		estWidth += labelW + SpaceSnug*2
+	}
+	return estWidth <= 360.0
+}
+
+func (app *App) renderSegmentedControl(keyPrefix string, options []segmentedOption, selectedFn func() string, onSelect func(string)) {
+	if shouldUseSegmentedTrack(options) {
+		app.renderSegmentedTrackControl(keyPrefix, options, selectedFn, onSelect)
+		return
+	}
+	app.renderSegmentedChipControl(keyPrefix, options, selectedFn, onSelect)
+}
+
+func (app *App) renderSegmentedTrackControl(keyPrefix string, options []segmentedOption, selectedFn func() string, onSelect func(string)) {
+	thumbRadius := NestedRadius(RadiusLG, SpaceHair)
 	ui.Row().Key("seg-"+keyPrefix).
 		Role(ui.RoleRadioGroup).
-		Style(s.Gap(4), s.Wrap(true)).
+		Style(
+			s.Align(s.Center),
+			s.Padding(SpaceHair),
+			s.Gap(SpaceHair),
+			s.Radius(RadiusLG),
+			s.Background(func() s.Color {
+				app.themeRev.Get()
+				return app.currentTheme().Tokens.SliderTrackBg
+			}),
+		).
 		Children(func() {
 			for _, opt := range options {
 				opt := opt
 				isActive := func() bool {
 					return selectedFn() == opt.ID
 				}
+				isInactive := func() bool {
+					return !isActive()
+				}
 				btn := ui.ButtonBase().Key("seg-" + keyPrefix + "-" + opt.ID).
 					Role(ui.RoleRadio).
 					Checked(isActive).
 					Label(opt.Label).
+					Group().
 					KeepFocus().
 					Style(
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.NoShrink(true),
-						s.Padding(4, 10),
+						s.Padding(Space1, SpaceSnug),
+						s.Radius(thumbRadius),
+						s.Cursor(s.CursorPointer),
+						s.Background(s.Transparent),
+						s.When(isInactive,
+							s.Hover(s.Background(s.Palette.Text.Alpha(0.06))),
+							s.Pressed(s.Background(s.Palette.Text.Alpha(0.10))),
+						),
+						s.When(isActive, s.ZIndex(1)),
+						transitionInteractiveColors().attr(),
+					)
+				btn.Children(func() {
+					ui.Show(isActive, func() {
+						ui.Box().Key("seg-ind-" + keyPrefix + "-" + opt.ID).
+							AccessHidden(true).
+							Style(
+								s.Position(s.Absolute),
+								s.Top(0),
+								s.Right(0),
+								s.Bottom(0),
+								s.Left(0),
+								s.ZIndex(-1),
+								s.Radius(thumbRadius),
+								s.Background(func() s.Color {
+									app.themeRev.Get()
+									spec := app.currentTheme()
+									if spec.Dark {
+										return spec.UI.SurfaceHover
+									}
+									return spec.UI.Surface
+								}),
+								s.BorderWidth(1),
+								s.BorderColor(func() s.Color {
+									app.themeRev.Get()
+									spec := app.currentTheme()
+									if spec.Dark {
+										return spec.UI.Text.Alpha(0.10)
+									}
+									return spec.UI.Text.Alpha(0.08)
+								}),
+								s.Shadow(func() s.BoxShadow {
+									app.themeRev.Get()
+									return s.BoxShadow{
+										X:     0,
+										Y:     1,
+										Blur:  2,
+										Color: app.currentTheme().Tokens.ComposerShadow,
+									}
+								}),
+								transitionMatchIndicator(segmentedMatchKey{group: keyPrefix}).attr(),
+							)
+					})
+					ui.Text(opt.Label).Style(
+						s.SingleLine(true),
+						s.FontWeight(s.Medium),
+						s.TextColor(s.Palette.TextMuted),
+						s.GroupHover(s.TextColor(s.Palette.Text)),
+						s.When(isActive, s.TextColor(s.Palette.Text)),
+					)
+				})
+				btn.OnClick(func() {
+					if !ui.Untrack(isActive) {
+						onSelect(opt.ID)
+					}
+				})
+			}
+		})
+}
+
+func (app *App) renderSegmentedChipControl(keyPrefix string, options []segmentedOption, selectedFn func() string, onSelect func(string)) {
+	ui.Row().Key("seg-"+keyPrefix).
+		Role(ui.RoleRadioGroup).
+		Style(s.Gap(Space1), s.Wrap(true)).
+		Children(func() {
+			for _, opt := range options {
+				opt := opt
+				isActive := func() bool {
+					return selectedFn() == opt.ID
+				}
+				isInactive := func() bool {
+					return !isActive()
+				}
+				btn := ui.ButtonBase().Key("seg-" + keyPrefix + "-" + opt.ID).
+					Role(ui.RoleRadio).
+					Checked(isActive).
+					Label(opt.Label).
+					Group().
+					KeepFocus().
+					Style(
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.NoShrink(true),
+						s.Padding(Space1, SpaceSnug),
 						s.Radius(RadiusMD),
 						s.BorderWidth(1),
 						s.Cursor(s.CursorPointer),
 						s.Background(s.Palette.Surface),
 						s.BorderColor(s.Palette.Border),
-						s.Hover(s.Background(s.Palette.SurfaceHover)),
-						s.Pressed(s.Background(s.Palette.SurfacePressed)),
+						s.When(isInactive,
+							s.Hover(s.Background(s.Palette.SurfaceHover)),
+							s.Pressed(s.Background(s.Palette.SurfacePressed)),
+						),
 						s.When(isActive,
-							s.Background(s.Palette.SurfaceHover),
-							s.BorderColor(s.Palette.Accent.Alpha(0.35)),
-							s.TextColor(s.Palette.Text),
+							s.Background(s.Transparent),
+							s.BorderColor(s.Transparent),
 							s.ZIndex(1),
 						),
 						transitionInteractiveColors().attr(),
@@ -349,26 +486,31 @@ func renderSegmentedControl(keyPrefix string, options []segmentedOption, selecte
 								s.Left(-1),
 								s.ZIndex(-1),
 								s.Radius(RadiusMD),
+								s.Background(func() s.Color {
+									app.themeRev.Get()
+									spec := app.currentTheme()
+									if spec.Dark {
+										return spec.UI.SurfaceHover
+									}
+									return spec.Tokens.SliderTrackBg
+								}),
 								s.BorderWidth(1),
-								s.BorderColor(s.Palette.Accent),
+								s.BorderColor(func() s.Color {
+									app.themeRev.Get()
+									spec := app.currentTheme()
+									if spec.Dark {
+										return spec.UI.Text.Alpha(0.18)
+									}
+									return spec.UI.Text.Alpha(0.14)
+								}),
 								transitionMatchIndicator(segmentedMatchKey{group: keyPrefix}).attr(),
-							).
-							Children(func() {
-								ui.Box().AccessHidden(true).Style(
-									s.Position(s.Absolute),
-									s.Left(Space2),
-									s.Right(Space2),
-									s.Bottom(0),
-									s.Height(2),
-									s.Radius(1),
-									s.Background(s.Palette.Accent),
-								)
-							})
+							)
 					})
 					ui.Text(opt.Label).Style(
 						s.SingleLine(true),
 						s.FontWeight(s.Medium),
 						s.TextColor(s.Palette.TextMuted),
+						s.GroupHover(s.TextColor(s.Palette.Text)),
 						s.When(isActive, s.TextColor(s.Palette.Text)),
 					)
 				})
@@ -1605,7 +1747,7 @@ func (app *App) renderSettingRowNotifyOnPeerAlert(_ ThemeSpec) {
 func (app *App) renderSettingRowApprovalPolicy(_ ThemeSpec) {
 	m := app.msgs()
 	renderSettingsRow("approval-policy", m.SettingsRowApprovalBoundary(), m.SettingsRowApprovalBoundaryDesc(), func() {
-		renderSegmentedControl("approval-mode", []segmentedOption{
+		app.renderSegmentedControl("approval-mode", []segmentedOption{
 			{ID: "boundary", Label: m.SettingsApprovalBoundaryMode()},
 			{ID: "ask_all", Label: m.SettingsApprovalAskAllMode()},
 		}, func() string {
@@ -1672,7 +1814,7 @@ func (app *App) renderSettingRowChattyMuteSuggestion(_ ThemeSpec) {
 func (app *App) renderSettingRowLanguage(_ ThemeSpec) {
 	m := app.msgs()
 	renderSettingsRow("language", m.SettingsRowLanguage(), m.SettingsRowLanguageDesc(), func() {
-		renderSegmentedControl("lang", []segmentedOption{
+		app.renderSegmentedControl("lang", []segmentedOption{
 			{ID: "auto", Label: m.SettingsLangAuto()},
 			{ID: "en-US", Label: m.SettingsLangEn()},
 			{ID: "zh-CN", Label: m.SettingsLangZh()},
@@ -1731,7 +1873,7 @@ func (app *App) renderSettingRowDefaultHarness(_ ThemeSpec) {
 			return b.String()
 		}, func(_ string) {
 			opts := app.defaultHarnessOptions()
-			renderSegmentedControl("default-harness", opts, func() string {
+			app.renderSegmentedControl("default-harness", opts, func() string {
 				app.settingsRev.Get()
 				return strings.TrimSpace(app.defaultHarness)
 			}, func(next string) {
@@ -1748,7 +1890,7 @@ func (app *App) renderSettingRowDefaultEnvMode(_ ThemeSpec) {
 		{ID: "worktree", Label: m.EnvModeWorktree()},
 	}
 	renderSettingsRow("default-env-mode", m.SettingsRowDefaultEnvMode(), m.SettingsRowDefaultEnvModeDesc(), func() {
-		renderSegmentedControl("default-env-mode", opts, func() string {
+		app.renderSegmentedControl("default-env-mode", opts, func() string {
 			app.settingsRev.Get()
 			return normalizeEnvMode(app.envMode)
 		}, func(next string) {
@@ -1767,7 +1909,7 @@ func (app *App) renderSettingRowEditorPreset(_ ThemeSpec) {
 		{ID: "hx", Label: "hx"},
 	}
 	renderSettingsRow("editor-preset", m.SettingsRowEditorPreset(), m.SettingsRowEditorPresetDesc(), func() {
-		renderSegmentedControl("editor-preset", presets, func() string {
+		app.renderSegmentedControl("editor-preset", presets, func() string {
 			app.settingsRev.Get()
 			return strings.ToLower(app.EditorDisplayName())
 		}, func(next string) {
@@ -1952,7 +2094,7 @@ func (app *App) renderSettingRowCustomThemes(_ ThemeSpec) {
 			for _, cn := range customNames {
 				opts = append(opts, segmentedOption{ID: cn, Label: cn})
 			}
-			renderSegmentedControl("custom-theme", opts, func() string {
+			app.renderSegmentedControl("custom-theme", opts, func() string {
 				app.themeRev.Get()
 				app.settingsRev.Get()
 				return app.currentTheme().Name
@@ -1971,7 +2113,7 @@ func (app *App) renderSettingRowCustomThemes(_ ThemeSpec) {
 func (app *App) renderSettingRowStatusbar(_ ThemeSpec) {
 	m := app.msgs()
 	renderSettingsRow("statusbar", m.SettingsRowStatusbar(), m.SettingsRowStatusbarDesc(), func() {
-		renderSegmentedControl("statusbar", []segmentedOption{
+		app.renderSegmentedControl("statusbar", []segmentedOption{
 			{ID: "minimal", Label: m.SettingsStatusbarMinimal()},
 			{ID: "lualine", Label: m.SettingsStatusbarLualine()},
 			{ID: "hidden", Label: m.SettingsStatusbarHidden()},
@@ -2024,7 +2166,7 @@ func (app *App) renderSettingRowSidebarView(_ ThemeSpec) {
 		})
 	}
 	renderSettingsRow("sidebar-view", m.SettingsRowSidebarView(), m.SettingsRowSidebarViewDesc(), func() {
-		renderSegmentedControl("sidebar-view", opts, func() string {
+		app.renderSegmentedControl("sidebar-view", opts, func() string {
 			app.settingsRev.Get()
 			app.sidebarRev.Get()
 			return string(client.NormalizeSidebarGroupMode(app.sidebarView))
@@ -2045,7 +2187,7 @@ func (app *App) renderSettingRowSidebarSort(_ ThemeSpec) {
 		})
 	}
 	renderSettingsRow("sidebar-sort", m.SettingsRowSidebarSort(), m.SettingsRowSidebarSortDesc(), func() {
-		renderSegmentedControl("sidebar-sort", opts, func() string {
+		app.renderSegmentedControl("sidebar-sort", opts, func() string {
 			app.settingsRev.Get()
 			app.sidebarRev.Get()
 			return string(client.NormalizeSidebarSortOrder(app.sidebarSort))
@@ -2058,7 +2200,7 @@ func (app *App) renderSettingRowSidebarSort(_ ThemeSpec) {
 func (app *App) renderSettingRowDiffOrder(_ ThemeSpec) {
 	m := app.msgs()
 	renderSettingsRow("diff-order", m.SettingsRowDiffOrder(), m.SettingsRowDiffOrderDesc(), func() {
-		renderSegmentedControl("diff-order", []segmentedOption{
+		app.renderSegmentedControl("diff-order", []segmentedOption{
 			{ID: DiffOrderSmart, Label: m.DiffOrderSmart()},
 			{ID: DiffOrderAlpha, Label: m.DiffOrderAlpha()},
 		}, func() string {
@@ -2175,7 +2317,7 @@ func (app *App) renderSettingRowVimMode(_ ThemeSpec) {
 func (app *App) renderSettingRowPreset(_ ThemeSpec) {
 	m := app.msgs()
 	renderSettingsRow("preset", m.SettingsRowPreset(), m.SettingsRowPresetDesc(), func() {
-		renderSegmentedControl("preset", []segmentedOption{
+		app.renderSegmentedControl("preset", []segmentedOption{
 			{ID: string(vim.PresetQwertyHJKL), Label: string(vim.PresetQwertyHJKL)},
 			{ID: string(vim.PresetColemakNEUI), Label: string(vim.PresetColemakNEUI)},
 		}, func() string {
@@ -2191,7 +2333,7 @@ func (app *App) renderSettingRowPreset(_ ThemeSpec) {
 func (app *App) renderSettingRowMatchMode(_ ThemeSpec) {
 	m := app.msgs()
 	renderSettingsRow("match-mode", m.SettingsRowMatchMode(), m.SettingsRowMatchModeDesc(), func() {
-		renderSegmentedControl("match-mode", []segmentedOption{
+		app.renderSegmentedControl("match-mode", []segmentedOption{
 			{ID: string(vim.MatchLogical), Label: m.SettingsMatchLogical()},
 			{ID: string(vim.MatchPhysical), Label: m.SettingsMatchPhysical()},
 		}, func() string {
@@ -2207,7 +2349,7 @@ func (app *App) renderSettingRowMatchMode(_ ThemeSpec) {
 func (app *App) renderSettingRowSubmitFocus(_ ThemeSpec) {
 	m := app.msgs()
 	renderSettingsRow("submit-focus", m.SettingsRowSubmitFocus(), m.SettingsRowSubmitFocusDesc(), func() {
-		renderSegmentedControl("submit-focus", []segmentedOption{
+		app.renderSegmentedControl("submit-focus", []segmentedOption{
 			{ID: "timeline", Label: m.SettingsSubmitFocusTimeline()},
 			{ID: "composer", Label: m.SettingsSubmitFocusComposer()},
 		}, func() string {
@@ -2225,7 +2367,7 @@ func (app *App) renderSettingRowSubmitFocus(_ ThemeSpec) {
 func (app *App) renderSettingRowIMEMode(_ ThemeSpec) {
 	m := app.msgs()
 	renderSettingsRow("ime-mode", m.SettingsRowIMEMode(), m.SettingsRowIMEModeDesc(), func() {
-		renderSegmentedControl("ime-mode", []segmentedOption{
+		app.renderSegmentedControl("ime-mode", []segmentedOption{
 			{ID: "remember", Label: m.SettingsIMERemember()},
 			{ID: "off_on_normal", Label: m.SettingsIMEOffOnNormal()},
 			{ID: "always_off", Label: m.SettingsIMEAlwaysOff()},
@@ -2567,9 +2709,15 @@ func (app *App) renderSettingsHostsPage(_ ThemeSpec) {
 										ui.Button(m.RemoteHostConnect()).Key("btn-host-conn-" + hs.Host.ID).
 											Label(m.RemoteHostConnectLabel(hs.Host.Name)).Style(s.Padding(3, 8)).
 											OnClick(func() {
+												app.beginHostSync(hs.Host.ID)
 												app.bgWG.Add(1)
 												go func(id string) {
 													defer app.bgWG.Done()
+													defer func() {
+														app.endHostSync(id)
+														app.poolDirty.Store(true)
+														app.invalidateUI()
+													}()
 													ctx, cancel := context.WithTimeout(app.bgCtx, 60*time.Second)
 													defer cancel()
 													if err := app.pool.ConnectHost(ctx, id); err != nil {
@@ -2579,8 +2727,6 @@ func (app *App) renderSettingsHostsPage(_ ThemeSpec) {
 													} else {
 														app.refreshHostWorkspace(app.bgCtx, id)
 													}
-													app.poolDirty.Store(true)
-													app.invalidateUI()
 												}(hs.Host.ID)
 											})
 									}

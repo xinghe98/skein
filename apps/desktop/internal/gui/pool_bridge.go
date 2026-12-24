@@ -948,15 +948,81 @@ func (app *App) refreshOpenedProjectAsync(hostID, projectID string) {
 }
 
 func (app *App) refreshHostWorkspace(ctx context.Context, hostID string) {
-	if app.pool == nil || strings.TrimSpace(hostID) == "" {
+	trimmed := strings.TrimSpace(hostID)
+	if app.pool == nil || trimmed == "" {
 		return
 	}
+	app.beginHostSync(trimmed)
+	defer func() {
+		app.endHostSync(trimmed)
+		app.poolDirty.Store(true)
+		app.invalidateUI()
+	}()
 	callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
-	_ = app.pool.HydrateHostWorkspace(callCtx, hostID)
-	app.poolDirty.Store(true)
-	app.invalidateUI()
+	_ = app.pool.HydrateHostWorkspace(callCtx, trimmed)
+}
+
+func (app *App) beginHostSync(hostID string) {
+	if app == nil {
+		return
+	}
+	hid := strings.TrimSpace(hostID)
+	if hid == "" {
+		return
+	}
+	app.poolMu.Lock()
+	if app.hydratingHostOps == nil {
+		app.hydratingHostOps = make(map[string]int)
+	}
+	app.hydratingHostOps[hid]++
+	app.poolMu.Unlock()
+}
+
+func (app *App) endHostSync(hostID string) {
+	if app == nil {
+		return
+	}
+	hid := strings.TrimSpace(hostID)
+	if hid == "" {
+		return
+	}
+	app.poolMu.Lock()
+	if n := app.hydratingHostOps[hid]; n > 1 {
+		app.hydratingHostOps[hid] = n - 1
+	} else {
+		delete(app.hydratingHostOps, hid)
+	}
+	app.poolMu.Unlock()
+}
+
+func (app *App) isHostSyncInFlight(hostID string) bool {
+	if app == nil {
+		return false
+	}
+	hid := strings.TrimSpace(hostID)
+	app.poolMu.Lock()
+	inFlight := app.bootConnecting || (hid != "" && app.hydratingHostOps[hid] > 0)
+	app.poolMu.Unlock()
+	return inFlight
+}
+
+func (app *App) isHostHookBaselined(hostID string) bool {
+	if app == nil {
+		return false
+	}
+	if app.pool == nil {
+		return true
+	}
+	hid := strings.TrimSpace(hostID)
+	if hid != "" {
+		return app.hookBaselinedHosts[hid]
+	}
+	if len(app.hosts) == 1 {
+		return app.hookBaselinedHosts[strings.TrimSpace(app.hosts[0].Host.ID)]
+	}
+	return app.hookBaselinedHosts[""]
 }
 
 func (app *App) clearThreadHydrateBackoff(sessionID string) {
@@ -3289,8 +3355,48 @@ func (app *App) emitLifecycleHooksFromSnapshotDelta(
 	if app.vim == nil {
 		return
 	}
-	initialized := app.hookInitialized
-	app.hookInitialized = true
+	if app.hookBaselinedHosts == nil {
+		app.hookBaselinedHosts = make(map[string]bool)
+	}
+	if app.hookPrevHostPhase == nil {
+		app.hookPrevHostPhase = make(map[string]client.ConnectionPhase)
+	}
+
+	hostStateByID := make(map[string]client.HostState, len(snap.Hosts))
+	for _, hs := range snap.Hosts {
+		hid := strings.TrimSpace(hs.Host.ID)
+		if hid != "" {
+			hostStateByID[hid] = hs
+		}
+	}
+
+	isHostBaselined := func(rawHostID string) bool {
+		hid := strings.TrimSpace(rawHostID)
+		if hid != "" {
+			return app.hookBaselinedHosts[hid]
+		}
+		if len(snap.Hosts) == 1 {
+			return app.hookBaselinedHosts[strings.TrimSpace(snap.Hosts[0].Host.ID)]
+		}
+		return app.hookBaselinedHosts[""]
+	}
+
+	isHostCatchingUp := func(rawHostID string) bool {
+		hid := strings.TrimSpace(rawHostID)
+		if hid == "" && len(snap.Hosts) == 1 {
+			hid = strings.TrimSpace(snap.Hosts[0].Host.ID)
+		}
+		if hid == "" {
+			return false
+		}
+		if app.isHostSyncInFlight(hid) {
+			return true
+		}
+		if hs, ok := hostStateByID[hid]; ok {
+			return hs.Hydrating || hs.Phase == client.PhaseSyncingSeq
+		}
+		return false
+	}
 
 	now := app.now()
 	nextSeen := make(map[string]bool, len(snap.Sessions))
@@ -3300,12 +3406,28 @@ func (app *App) emitLifecycleHooksFromSnapshotDelta(
 	nextPatches := make(map[string]string, len(snap.Sessions))
 	nextErrors := make(map[string]bool, len(snap.Sessions))
 	nextHostDisc := make(map[string]bool, len(snap.Hosts))
+	nextHostPhase := make(map[string]client.ConnectionPhase, len(snap.Hosts))
+
+	var (
+		playDone       bool
+		playNeedsInput bool
+		playAttention  bool
+	)
 
 	for _, hs := range snap.Hosts {
+		hid := strings.TrimSpace(hs.Host.ID)
 		isDisc := hs.Phase == client.PhaseDisconnected
 		nextHostDisc[hs.Host.ID] = isDisc
-		if initialized && isDisc && !app.hookHostDisconnected[hs.Host.ID] {
-			app.sound.Play(SoundCueAttention)
+		nextHostPhase[hid] = hs.Phase
+		prevPhase := app.hookPrevHostPhase[hid]
+		// Only alert on unexpected disconnect from a previously live, baselined host
+		// (never during initial startup connect, failed cold-boot dial, or manual disconnect).
+		if app.hookBaselinedHosts[hid] &&
+			prevPhase == client.PhaseLive &&
+			isDisc &&
+			hs.LastError != nil &&
+			!app.hookHostDisconnected[hs.Host.ID] {
+			playAttention = true
 			app.notifyDesktopHostDisconnected(hs)
 		}
 	}
@@ -3314,12 +3436,43 @@ func (app *App) emitLifecycleHooksFromSnapshotDelta(
 		if sess.Ephemeral {
 			continue
 		}
+		hostBaselined := isHostBaselined(sess.HostID)
+		hostCatchingUp := isHostCatchingUp(sess.HostID)
+		if hostBaselined && hostCatchingUp {
+			// Preserve pre-catchup baseline for this host while multi-page replay /
+			// re-hydration is in flight so intermediate replay pages never trigger bursts.
+			if app.hookSeenSessions[sess.ID] {
+				nextSeen[sess.ID] = true
+			}
+			if app.hookSessionRunning[sess.ID] {
+				nextRunning[sess.ID] = true
+			}
+			if app.hookSessionError[sess.ID] {
+				nextErrors[sess.ID] = true
+			}
+			if prevAppr, ok := app.hookSeenApprovals[sess.ID]; ok {
+				nextApprovals[sess.ID] = prevAppr
+			}
+			if list := snap.Approvals[sess.ID]; len(list) > 0 {
+				for _, rawReq := range list {
+					if rawReq.ApprovalID != "" && app.hookSeenApprovalIDs[rawReq.ApprovalID] {
+						nextApprovalIDs[rawReq.ApprovalID] = true
+					}
+				}
+			}
+			if prevPatch, ok := app.hookDiffPatches[sess.ID]; ok {
+				nextPatches[sess.ID] = prevPatch
+			}
+			continue
+		}
+
+		canEmit := hostBaselined && !hostCatchingUp
 		meta := map[string]string{
 			"harness":    string(sess.Harness),
 			"session_id": sess.ID,
 		}
 		nextSeen[sess.ID] = true
-		if initialized && !app.hookSeenSessions[sess.ID] {
+		if canEmit && !app.hookSeenSessions[sess.ID] {
 			_ = app.vim.EmitHook(vim.HookSessionCreated, meta)
 		}
 
@@ -3328,7 +3481,7 @@ func (app *App) emitLifecycleHooksFromSnapshotDelta(
 		if !sess.Unread {
 			delete(app.autoUnreadThreads, sess.ID)
 		}
-		if initialized {
+		if canEmit {
 			prevRunning := app.hookSessionRunning[sess.ID]
 			if !prevRunning && nowRunning {
 				delete(app.autoUnreadThreads, sess.ID)
@@ -3341,7 +3494,7 @@ func (app *App) emitLifecycleHooksFromSnapshotDelta(
 					app.doneInSightQuietEnabled(),
 				)
 				if !sess.Muted && !suppressedDone {
-					app.sound.Play(SoundCueDone)
+					playDone = true
 					app.notifyDesktopTurnCompleted(sess, snap)
 					app.recordBackgroundAttentionPing(sess.ID, sess.Title, sess.Muted, now)
 				}
@@ -3362,8 +3515,8 @@ func (app *App) emitLifecycleHooksFromSnapshotDelta(
 
 		isErr := sess.Status == protocol.SessionError
 		nextErrors[sess.ID] = isErr
-		if initialized && isErr && !app.hookSessionError[sess.ID] && !sess.Muted {
-			app.sound.Play(SoundCueAttention)
+		if canEmit && isErr && !app.hookSessionError[sess.ID] && !sess.Muted {
+			playAttention = true
 			app.notifyDesktopSessionError(sess, snap)
 			app.recordBackgroundAttentionPing(sess.ID, sess.Title, sess.Muted, now)
 		}
@@ -3378,10 +3531,19 @@ func (app *App) emitLifecycleHooksFromSnapshotDelta(
 				}
 				nextApprovalIDs[reqCopy.ApprovalID] = true
 				alreadySeen := app.hookSeenApprovalIDs[reqCopy.ApprovalID] || app.hookSeenApprovals[sess.ID] == reqCopy.ApprovalID
-				if initialized && !alreadySeen {
+				if !canEmit {
+					// Pre-existing approvals loaded during startup/hydration must not
+					// auto-summon Peek once the baseline completes.
+					if app.autoSummonSeenIDs == nil {
+						app.autoSummonSeenIDs = make(map[string]bool)
+					}
+					app.autoSummonSeenIDs[reqCopy.ApprovalID] = true
+					continue
+				}
+				if !alreadySeen {
 					_ = app.vim.EmitHook(vim.HookApprovalRequested, meta)
 					if !sess.Muted {
-						app.sound.Play(SoundCueNeedsInput)
+						playNeedsInput = true
 						app.notifyDesktopApprovalRequested(sess, &reqCopy, snap)
 						app.recordBackgroundAttentionPing(sess.ID, sess.Title, sess.Muted, now)
 						app.maybeScheduleAutoSummonForApproval(reqCopy, sess.Muted, now)
@@ -3406,7 +3568,7 @@ func (app *App) emitLifecycleHooksFromSnapshotDelta(
 			patch = app.hookDiffPatches[sess.ID]
 		}
 		nextPatches[sess.ID] = patch
-		if initialized && patch != "" && app.hookDiffPatches[sess.ID] != patch {
+		if canEmit && patch != "" && app.hookDiffPatches[sess.ID] != patch {
 			_ = app.vim.EmitHook(vim.HookDiffUpdated, meta)
 		}
 	}
@@ -3418,9 +3580,41 @@ func (app *App) emitLifecycleHooksFromSnapshotDelta(
 	app.hookDiffPatches = nextPatches
 	app.hookSessionError = nextErrors
 	app.hookHostDisconnected = nextHostDisc
+	app.hookPrevHostPhase = nextHostPhase
 
-	app.emitPeerLifecycleHooks(snap, initialized)
+	app.emitPeerLifecycleHooks(snap, isHostBaselined, isHostCatchingUp)
+
+	// Evaluate approval escalations BEFORE marking newly hydrated hosts as baselined
+	// so pre-existing >120s approvals record their visual tier & approvalNudged silently
+	// without firing startup sounds or OS notifications.
 	app.evaluateApprovalEscalations(now)
+
+	// Mark hosts whose initial connect + replay + workspace hydration has settled as baselined.
+	if len(snap.Hosts) == 0 {
+		app.hookBaselinedHosts[""] = true
+	} else {
+		for _, hs := range snap.Hosts {
+			hid := strings.TrimSpace(hs.Host.ID)
+			if hid == "" {
+				continue
+			}
+			if hs.Phase == client.PhaseLive && !hs.Hydrating && !app.isHostSyncInFlight(hid) {
+				app.hookBaselinedHosts[hid] = true
+			}
+		}
+	}
+	app.hookInitialized = true
+
+	// Coalesce cues per snapshot delta so simultaneous events never stutter audio playback.
+	if playNeedsInput {
+		app.sound.Play(SoundCueNeedsInput)
+	}
+	if playDone {
+		app.sound.Play(SoundCueDone)
+	}
+	if playAttention {
+		app.sound.Play(SoundCueAttention)
+	}
 }
 
 type peerHookCandidate struct {
@@ -3452,12 +3646,32 @@ func overlapHookKey(projectID string, ov protocol.FileOverlap) string {
 	return pid + "|" + strings.TrimSpace(ov.FilePath) + "|" + strings.Join(sids, ",")
 }
 
-func (app *App) emitPeerLifecycleHooks(snap client.StateSnapshot, initialized bool) {
+func (app *App) emitPeerLifecycleHooks(
+	snap client.StateSnapshot,
+	isHostBaselined func(string) bool,
+	isHostCatchingUp func(string) bool,
+) {
 	if app.hookSeenPeerMsgs == nil {
 		app.hookSeenPeerMsgs = make(map[string]bool)
 	}
 	if app.hookLastPeerMsgSeq == nil {
 		app.hookLastPeerMsgSeq = make(map[string]uint64)
+	}
+
+	projHostByID := make(map[string]string, len(snap.Projects))
+	for _, p := range snap.Projects {
+		if strings.TrimSpace(p.ID) != "" {
+			projHostByID[p.ID] = strings.TrimSpace(p.HostID)
+		}
+	}
+	resolveHostID := func(sessionID, projectID string) string {
+		if sess, ok := snap.Sessions[sessionID]; ok && strings.TrimSpace(sess.HostID) != "" {
+			return strings.TrimSpace(sess.HostID)
+		}
+		if hid := projHostByID[strings.TrimSpace(projectID)]; hid != "" {
+			return hid
+		}
+		return ""
 	}
 
 	// 1. PeerMessageReceived: deduplicated by message ID (and seq/timestamp fallback),
@@ -3512,6 +3726,12 @@ func (app *App) emitPeerLifecycleHooks(snap client.StateSnapshot, initialized bo
 		if targetSID == "" {
 			targetSID = cand.sessionID
 		}
+		targetHostID := resolveHostID(targetSID, pm.ProjectID)
+		hostBaselined := isHostBaselined(targetHostID)
+		hostCatchingUp := isHostCatchingUp(targetHostID)
+		if hostBaselined && hostCatchingUp {
+			continue
+		}
 		alreadySeen := app.hookSeenPeerMsgs[cand.key]
 		if !alreadySeen && strings.TrimSpace(pm.ID) == "" && pm.DeliveredSeq > 0 && pm.DeliveredSeq <= app.hookLastPeerMsgSeq[targetSID] {
 			alreadySeen = true
@@ -3520,7 +3740,7 @@ func (app *App) emitPeerLifecycleHooks(snap client.StateSnapshot, initialized bo
 		if pm.DeliveredSeq > app.hookLastPeerMsgSeq[targetSID] {
 			app.hookLastPeerMsgSeq[targetSID] = pm.DeliveredSeq
 		}
-		if !initialized || alreadySeen {
+		if !hostBaselined || alreadySeen {
 			continue
 		}
 		harness := ""
@@ -3562,9 +3782,9 @@ func (app *App) emitPeerLifecycleHooks(snap client.StateSnapshot, initialized bo
 	for _, pid := range projIDs {
 		for _, ov := range snap.PeerOverlaps[pid] {
 			key := overlapHookKey(pid, ov)
-			nextOverlaps[key] = true
-			if !initialized || app.hookSeenOverlaps[key] {
-				continue
+			ovProjID := strings.TrimSpace(ov.ProjectID)
+			if ovProjID == "" {
+				ovProjID = pid
 			}
 			sids := append([]string(nil), ov.SessionIDs...)
 			sort.Strings(sids)
@@ -3572,15 +3792,24 @@ func (app *App) emitPeerLifecycleHooks(snap client.StateSnapshot, initialized bo
 			if len(sids) > 0 {
 				primarySID = sids[0]
 			}
+			ovHostID := resolveHostID(primarySID, ovProjID)
+			hostBaselined := isHostBaselined(ovHostID)
+			hostCatchingUp := isHostCatchingUp(ovHostID)
+			if hostBaselined && hostCatchingUp {
+				if app.hookSeenOverlaps[key] {
+					nextOverlaps[key] = true
+				}
+				continue
+			}
+			nextOverlaps[key] = true
+			if !hostBaselined || app.hookSeenOverlaps[key] {
+				continue
+			}
 			harness := ""
 			if primarySID != "" {
 				if sess, ok := snap.Sessions[primarySID]; ok {
 					harness = string(sess.Harness)
 				}
-			}
-			ovProjID := strings.TrimSpace(ov.ProjectID)
-			if ovProjID == "" {
-				ovProjID = pid
 			}
 			meta := map[string]string{
 				"harness":       harness,

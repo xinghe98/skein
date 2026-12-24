@@ -978,7 +978,7 @@ func (app *App) renderSettingsUsagePage(spec ThemeSpec) {
 		ui.Row().Key("usage-filter-primary-row").
 			Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(Space3), s.Wrap(true)).
 			Children(func() {
-				renderSegmentedControl("usage-range", []segmentedOption{
+				app.renderSegmentedControl("usage-range", []segmentedOption{
 					{ID: string(protocol.UsageRangeToday), Label: m.UsageRangeToday()},
 					{ID: string(protocol.UsageRange7D), Label: m.UsageRange7d()},
 					{ID: string(protocol.UsageRange30D), Label: m.UsageRange30d()},
@@ -2981,7 +2981,7 @@ func (app *App) renderUsageDailyChartCard(spec ThemeSpec, m locales.Messages, da
 						s.Radius(RadiusSM),
 					)
 				})
-				renderSegmentedControl("usage-chart-metric", []segmentedOption{
+				app.renderSegmentedControl("usage-chart-metric", []segmentedOption{
 					{ID: "tokens", Label: m.UsageChartMetricTokens()},
 					{ID: "cost", Label: m.UsageChartMetricCost()},
 				}, func() string {

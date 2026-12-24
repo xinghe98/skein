@@ -120,9 +120,15 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 									app.retryLocalConnect()
 									return
 								}
+								app.beginHostSync(hid)
 								app.bgWG.Add(1)
 								go func() {
 									defer app.bgWG.Done()
+									defer func() {
+										app.endHostSync(hid)
+										app.poolDirty.Store(true)
+										app.invalidateUI()
+									}()
 									ctx, cancel := context.WithTimeout(app.bgCtx, reconnectTimeout)
 									defer cancel()
 									if err := app.pool.ConnectHost(ctx, hid); err != nil {
@@ -130,8 +136,6 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 									} else {
 										app.refreshHostWorkspace(app.bgCtx, hid)
 									}
-									app.poolDirty.Store(true)
-									app.invalidateUI()
 								}()
 							})
 					} else {

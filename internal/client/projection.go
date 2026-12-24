@@ -40,6 +40,7 @@ type HostState struct {
 	Host            protocol.HostInfo              `json:"host"`
 	ActiveMode      protocol.TransportMode         `json:"active_mode"`
 	Phase           ConnectionPhase                `json:"phase"`
+	Hydrating       bool                           `json:"hydrating,omitempty"`
 	SyncLocalSeq    uint64                         `json:"sync_local_seq"`
 	SyncTargetSeq   uint64                         `json:"sync_target_seq"`
 	LastError       *protocol.RPCError             `json:"last_error,omitempty"`

@@ -1883,7 +1883,7 @@ func (app *App) renderRoleInlineEditor(
 					ui.Text(curMsgs.SettingsRoleEditorEffortLabel()).Style(
 						s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text),
 					)
-					renderSegmentedControl("role-editor-effort", effortOpts, func() string {
+					app.renderSegmentedControl("role-editor-effort", effortOpts, func() string {
 						app.settingsRev.Get()
 						return app.rolesEditorEffort
 					}, func(next string) {
@@ -1898,7 +1898,7 @@ func (app *App) renderRoleInlineEditor(
 				ui.Text(m.SettingsRoleEditorAccessLabel()).Style(
 					s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text),
 				)
-				renderSegmentedControl("role-editor-access", accessOpts, func() string {
+				app.renderSegmentedControl("role-editor-access", accessOpts, func() string {
 					app.settingsRev.Get()
 					return string(app.rolesEditorAccessMode)
 				}, func(next string) {

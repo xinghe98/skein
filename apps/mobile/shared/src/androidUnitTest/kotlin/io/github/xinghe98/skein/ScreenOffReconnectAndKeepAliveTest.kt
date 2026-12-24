@@ -1,23 +1,32 @@
 package io.github.xinghe98.skein
 
+import io.github.xinghe98.skein.audio.NotificationSoundPrefs
+import io.github.xinghe98.skein.audio.SkeinSoundCue
+import io.github.xinghe98.skein.audio.SkeinSoundPlayer
 import io.github.xinghe98.skein.bridge.AndroidConnectionKeepAliveBridge
+import io.github.xinghe98.skein.bridge.AndroidFluidCloudNotifier
 import io.github.xinghe98.skein.bridge.AndroidKeepAliveHost
 import io.github.xinghe98.skein.bridge.BackgroundKeepAliveBridge
 import io.github.xinghe98.skein.bridge.BackgroundKeepAliveState
 import io.github.xinghe98.skein.bridge.ClientBridgeState
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.bridge.IssuedTokenEvent
+import io.github.xinghe98.skein.bridge.MobileNotificationEvent
 import io.github.xinghe98.skein.bridge.MobileNotificationPrefs
+import io.github.xinghe98.skein.bridge.NotificationBridge
 import io.github.xinghe98.skein.bridge.SecurityAlertEvent
 import io.github.xinghe98.skein.bridge.SkeinConnectionKeepAliveService
 import io.github.xinghe98.skein.bridge.SkeinMobileClient
-import io.github.xinghe98.skein.bridge.AndroidFluidCloudNotifier
+import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.HostInfo
 import io.github.xinghe98.skein.protocol.HostState
 import io.github.xinghe98.skein.protocol.PairingBundle
+import io.github.xinghe98.skein.protocol.PeerMessage
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.RPCError
+import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionDigest
+import io.github.xinghe98.skein.protocol.SessionTimeline
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.security.InMemoryTokenStore
 import io.github.xinghe98.skein.security.StoredHostRecord
@@ -538,4 +547,154 @@ class ScreenOffReconnectAndKeepAliveTest {
         assertTrue(enTitle.contains("reconnecting", ignoreCase = true))
         assertTrue(enBody.contains("Restoring", ignoreCase = true))
     }
+
+    @Test
+    fun `startup workspace hydration suppresses sounds and escalation alerts until hydrating completes`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val host = HostInfo(
+                id = "host-hydrate",
+                name = "work-box",
+                mode = ProtocolConstants.TRANSPORT_WSS,
+                address = "wss://192.168.1.30:49280/ws",
+            )
+            val nowMs = 1_766_577_600_000L // 2025-12-24T12:00:00Z
+            val soundPlayer = SkeinSoundPlayer(
+                initialPrefs = NotificationSoundPrefs(enabled = true, onDone = true, onInput = true, onAttention = true),
+                headlessMode = true,
+            )
+            val sentNotifications = mutableListOf<MobileNotificationEvent>()
+            val notifBridge = object : NotificationBridge {
+                override fun notify(event: MobileNotificationEvent) {
+                    sentNotifications += event
+                }
+            }
+            val client = ReconnectTestClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        hosts = listOf(
+                            HostState(
+                                host = host.copy(connected = true),
+                                activeMode = host.mode,
+                                phase = ProtocolConstants.PHASE_LIVE,
+                                hydrating = true,
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                nowMsProvider = { nowMs },
+                scope = this,
+                soundPlayer = soundPlayer,
+                notificationBridge = notifBridge,
+            )
+            vm.setAppInForeground(false)
+            runCurrent()
+
+            // Hydration Phase 1-3 delivers pre-existing errored session, >5min old approval,
+            // and historical peer alert while host.hydrating == true.
+            val oldApproval = ApprovalRequest(
+                approvalId = "appr-old-startup",
+                sessionId = "sess-old-wait",
+                kind = "command",
+                command = "terraform apply",
+                createdAt = "2025-12-24T11:50:00Z",
+            )
+            val hydratedSnap = StateSnapshot(
+                hosts = listOf(
+                    HostState(
+                        host = host.copy(connected = true),
+                        activeMode = host.mode,
+                        phase = ProtocolConstants.PHASE_LIVE,
+                        hydrating = true,
+                    ),
+                ),
+                sessions = mapOf(
+                    "sess-old-err" to Session(
+                        id = "sess-old-err",
+                        hostId = host.id,
+                        projectId = "proj-1",
+                        title = "Old Error",
+                        status = ProtocolConstants.SESSION_ERROR,
+                    ),
+                    "sess-old-wait" to Session(
+                        id = "sess-old-wait",
+                        hostId = host.id,
+                        projectId = "proj-1",
+                        title = "Old Waiting",
+                        status = ProtocolConstants.SESSION_WAITING_APPROVAL,
+                    ),
+                ),
+                approvals = mapOf("sess-old-wait" to listOf(oldApproval)),
+                timelines = mapOf(
+                    "sess-old-wait" to SessionTimeline(
+                        sessionId = "sess-old-wait",
+                        peerMessages = listOf(
+                            PeerMessage(
+                                id = "pmsg-old-startup",
+                                projectId = "proj-1",
+                                fromSessionId = "sess-peer",
+                                toSessionId = "sess-old-wait",
+                                kind = ProtocolConstants.PEER_MSG_ALERT,
+                                body = "Old peer alert",
+                                createdAt = "2025-12-24T11:45:00Z",
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            client.updateState { it.copy(snapshot = hydratedSnap) }
+            runCurrent()
+
+            // Hydration finishes (hydrating = false): baseline settles silently!
+            client.updateState {
+                it.copy(
+                    snapshot = hydratedSnap.copy(
+                        hosts = listOf(
+                            HostState(
+                                host = host.copy(connected = true),
+                                activeMode = host.mode,
+                                phase = ProtocolConstants.PHASE_LIVE,
+                                hydrating = false,
+                            ),
+                        ),
+                    ),
+                )
+            }
+            runCurrent()
+
+            assertTrue(
+                "Startup workspace hydration must play 0 sounds, got ${soundPlayer.recentCues()}",
+                soundPlayer.recentCues().isEmpty(),
+            )
+            assertTrue(
+                "Startup workspace hydration must dispatch 0 notifications, got $sentNotifications",
+                sentNotifications.isEmpty(),
+            )
+
+            // Subsequent genuine live approval DOES play NEEDS_INPUT and notify.
+            val liveApproval = ApprovalRequest(
+                approvalId = "appr-new-live",
+                sessionId = "sess-old-wait",
+                kind = "command",
+                command = "git push",
+                createdAt = "2025-12-24T12:00:00Z",
+            )
+            client.updateState { cur ->
+                cur.copy(
+                    snapshot = cur.snapshot.copy(
+                        approvals = mapOf("sess-old-wait" to listOf(oldApproval, liveApproval)),
+                    ),
+                )
+            }
+            runCurrent()
+
+            assertEquals(listOf(SkeinSoundCue.NEEDS_INPUT), soundPlayer.recentCues())
+            assertEquals(1, sentNotifications.size)
+
+            vm.close()
+        }
 }

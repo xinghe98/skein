@@ -591,6 +591,7 @@ data class HostState(
     val host: HostInfo = HostInfo(),
     @SerialName("active_mode") val activeMode: String = "",
     val phase: String = ProtocolConstants.PHASE_DISCONNECTED,
+    val hydrating: Boolean = false,
     @SerialName("sync_local_seq") val syncLocalSeq: Long = 0L,
     @SerialName("sync_target_seq") val syncTargetSeq: Long = 0L,
     @SerialName("last_error") val lastError: RPCError? = null,

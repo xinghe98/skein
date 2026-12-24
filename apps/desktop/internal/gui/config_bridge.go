@@ -1246,7 +1246,7 @@ func (app *App) setDoneInSightQuietPreference(enabled bool) {
 
 func (app *App) setEscalationEnabledPreference(enabled bool) {
 	app.escalationEnabled = enabled
-	app.evaluateApprovalEscalations(app.now())
+	app.evaluateApprovalEscalationsWithBaseline(app.now(), true)
 	app.persistConfigUpdates([]configFieldUpdate{
 		{Section: "notifications", Key: "escalation_enabled", Value: strconv.FormatBool(enabled)},
 	})

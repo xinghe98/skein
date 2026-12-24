@@ -984,7 +984,7 @@ func (app *App) renderSettingBlockKeymapInspector(_ ThemeSpec) {
 									Label: m.SettingsKeymapFilterConflict(catalog.ConflictCount),
 								})
 							}
-							renderSegmentedControl("keymap-filter-mode", filterOpts, func() string {
+							app.renderSegmentedControl("keymap-filter-mode", filterOpts, func() string {
 								app.settingsRev.Get()
 								if app.keymapFilterMode == "" {
 									return keymapFilterAll
@@ -1539,7 +1539,7 @@ func (app *App) renderKeymapRecorderModal(_ ThemeSpec) {
 								{ID: string(vim.ModeTerminal), Label: string(vim.ModeTerminal)},
 								{ID: string(vim.ModeOverlay), Label: string(vim.ModeOverlay)},
 							}
-							renderSegmentedControl("keymap-rec-mode", modeOpts, func() string {
+							app.renderSegmentedControl("keymap-rec-mode", modeOpts, func() string {
 								app.overlayRev.Get()
 								return app.keymapEditModeChoice
 							}, func(next string) {
@@ -1577,7 +1577,7 @@ func (app *App) renderKeymapRecorderModal(_ ThemeSpec) {
 									Label: app.localizedContextName(ctxVal),
 								})
 							}
-							renderSegmentedControl("keymap-rec-ctx", ctxOpts, func() string {
+							app.renderSegmentedControl("keymap-rec-ctx", ctxOpts, func() string {
 								app.overlayRev.Get()
 								return string(app.keymapEditContext)
 							}, func(next string) {

@@ -1906,9 +1906,15 @@ func (app *App) renderSidebarHostStatusPanel(_ func() bool) {
 																return
 															}
 															hid := hs.Host.ID
+															app.beginHostSync(hid)
 															app.bgWG.Add(1)
 															go func() {
 																defer app.bgWG.Done()
+																defer func() {
+																	app.endHostSync(hid)
+																	app.poolDirty.Store(true)
+																	app.invalidateUI()
+																}()
 																ctx, cancel := context.WithTimeout(app.bgCtx, 30*time.Second)
 																defer cancel()
 																if err := app.pool.ConnectHost(ctx, hid); err != nil {
@@ -1916,8 +1922,6 @@ func (app *App) renderSidebarHostStatusPanel(_ func() bool) {
 																} else {
 																	app.refreshHostWorkspace(app.bgCtx, hid)
 																}
-																app.poolDirty.Store(true)
-																app.invalidateUI()
 															}()
 														})
 													})

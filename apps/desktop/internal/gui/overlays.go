@@ -1370,9 +1370,15 @@ func (app *App) importPairingBundleJSON(rawJSON string) {
 	app.remoteModalErr = ""
 	app.notifyOverlay()
 	app.notifySettings()
+	app.beginHostSync(host.ID)
 	app.bgWG.Add(1)
 	go func() {
 		defer app.bgWG.Done()
+		defer func() {
+			app.endHostSync(host.ID)
+			app.poolDirty.Store(true)
+			app.invalidateUI()
+		}()
 		ctx, cancel := context.WithTimeout(app.bgCtx, 60*time.Second)
 		defer cancel()
 		if err := app.pool.ConnectHost(ctx, host.ID); err != nil {
@@ -1382,8 +1388,6 @@ func (app *App) importPairingBundleJSON(rawJSON string) {
 		} else {
 			app.refreshHostWorkspace(app.bgCtx, host.ID)
 		}
-		app.poolDirty.Store(true)
-		app.invalidateUI()
 	}()
 }
 
@@ -1519,9 +1523,15 @@ func (app *App) renderRemoteHostsModal(_ ThemeSpec) {
 													ui.Button(m.RemoteHostConnect()).Key("btn-host-conn-" + hs.Host.ID).
 														Label(m.RemoteHostConnectLabel(hs.Host.Name)).Style(style.Padding(3, 8)).
 														OnClick(func() {
+															app.beginHostSync(hs.Host.ID)
 															app.bgWG.Add(1)
 															go func(id string) {
 																defer app.bgWG.Done()
+																defer func() {
+																	app.endHostSync(id)
+																	app.poolDirty.Store(true)
+																	app.invalidateUI()
+																}()
 																ctx, cancel := context.WithTimeout(app.bgCtx, 60*time.Second)
 																defer cancel()
 																if err := app.pool.ConnectHost(ctx, id); err != nil {
@@ -1531,8 +1541,6 @@ func (app *App) renderRemoteHostsModal(_ ThemeSpec) {
 																} else {
 																	app.refreshHostWorkspace(app.bgCtx, id)
 																}
-																app.poolDirty.Store(true)
-																app.invalidateUI()
 															}(hs.Host.ID)
 														})
 												}

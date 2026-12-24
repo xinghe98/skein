@@ -233,8 +233,8 @@ class GomobileBridgeClient(
                 if (phase == ProtocolConstants.PHASE_DISCONNECTED) {
                     hydratedHosts.remove(hostID)
                 } else if (phase == ProtocolConstants.PHASE_LIVE) {
-                    snapshotSignals.trySend(-1L)
                     triggerAutoHydrateOnce(hostID)
+                    snapshotSignals.trySend(-1L)
                 }
             } catch (_: Throwable) {
             }
@@ -331,6 +331,12 @@ class GomobileBridgeClient(
         if (hostId.isBlank()) return
         if (hydratedHosts.containsKey(hostId)) return
         if (hydratingHosts.putIfAbsent(hostId, true) != null) return
+        _state.update { cur ->
+            val updated = cur.snapshot.hosts.map { hs ->
+                if (hs.host.id == hostId) hs.copy(hydrating = true) else hs
+            }
+            cur.copy(snapshot = cur.snapshot.copy(hosts = updated))
+        }
         clientScope.launch(ioDispatcher) {
             try {
                 val res = hydrateHostWorkspace(hostId)
@@ -339,6 +345,7 @@ class GomobileBridgeClient(
                 }
             } finally {
                 hydratingHosts.remove(hostId)
+                runCatching { refreshSnapshotInternal() }
             }
         }
     }
@@ -1959,7 +1966,20 @@ class GomobileBridgeClient(
     }
 
     private fun applySnapshotJson(raw: String) {
-        val snap = ProtocolJson.decodeFromString<StateSnapshot>(raw)
+        val decoded = ProtocolJson.decodeFromString<StateSnapshot>(raw)
+        val snap = if (hydratingHosts.isEmpty()) {
+            decoded
+        } else {
+            decoded.copy(
+                hosts = decoded.hosts.map { hs ->
+                    if (!hs.hydrating && hydratingHosts.containsKey(hs.host.id)) {
+                        hs.copy(hydrating = true)
+                    } else {
+                        hs
+                    }
+                },
+            )
+        }
         val digests = buildDigestsFromSnapshot(snap)
         _state.update { cur ->
             cur.copy(

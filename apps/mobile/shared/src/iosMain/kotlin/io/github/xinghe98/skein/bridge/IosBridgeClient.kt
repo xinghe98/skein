@@ -364,8 +364,8 @@ class IosBridgeClient(
             if (phase == ProtocolConstants.PHASE_DISCONNECTED) {
                 hydrateLock.withLock { hydratedHosts.remove(hostId) }
             } else if (phase == ProtocolConstants.PHASE_LIVE) {
-                snapshotSignals.trySend(-1L)
                 triggerAutoHydrateOnce(hostId)
+                snapshotSignals.trySend(-1L)
             }
         }
 
@@ -481,7 +481,21 @@ class IosBridgeClient(
     private fun arg(value: Long): JsonElement = JsonPrimitive(value)
 
     private fun applySnapshotJson(raw: String) {
-        val snap = ProtocolJson.decodeFromString<StateSnapshot>(raw)
+        val decoded = ProtocolJson.decodeFromString<StateSnapshot>(raw)
+        val activeHydrating = hydrateLock.withLock { hydratingHosts.toSet() }
+        val snap = if (activeHydrating.isEmpty()) {
+            decoded
+        } else {
+            decoded.copy(
+                hosts = decoded.hosts.map { hs ->
+                    if (!hs.hydrating && hs.host.id in activeHydrating) {
+                        hs.copy(hydrating = true)
+                    } else {
+                        hs
+                    }
+                },
+            )
+        }
         _state.update { cur ->
             cur.copy(snapshot = snap, digests = buildDigestsFromSnapshot(snap))
         }
@@ -523,6 +537,12 @@ class IosBridgeClient(
             }
         }
         if (!shouldStart) return
+        _state.update { cur ->
+            val updated = cur.snapshot.hosts.map { hs ->
+                if (hs.host.id == hostId) hs.copy(hydrating = true) else hs
+            }
+            cur.copy(snapshot = cur.snapshot.copy(hosts = updated))
+        }
         clientScope.launch {
             try {
                 val res = hydrateHostWorkspace(hostId)
@@ -531,6 +551,7 @@ class IosBridgeClient(
                 }
             } finally {
                 hydrateLock.withLock { hydratingHosts.remove(hostId) }
+                runCatching { refreshSnapshotInternal() }
             }
         }
     }
