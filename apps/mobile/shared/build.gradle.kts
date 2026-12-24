@@ -25,7 +25,7 @@ val resolvedVersionCode: Long =
 
 val resolvedVersionName: String =
     resolveGradleOrEnv("skein.versionName", "SKEIN_ANDROID_VERSION_NAME")
-        ?: "0.1.26"
+        ?: "0.1.27"
 
 val escapedVersionName: String = resolvedVersionName
     .replace("\\", "\\\\")

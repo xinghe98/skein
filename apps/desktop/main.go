@@ -60,9 +60,34 @@ func main() {
 
 	applyDebugAppName()
 
+	if shouldUseSingleInstanceLock(*homeFlag, *autoCloseMs) {
+		if !mygo.App.RequestSingleInstanceLock() {
+			return
+		}
+	}
+
 	if err := gui.EnsureBuiltinFontsRegistered(); err != nil {
 		log.Printf("skein: builtin UI font registration warning: %v", err)
 	}
+
+	trayCtrl := newDesktopTrayController(desktopTrayOptions{
+		OpenSettings: app.OpenSettings,
+	})
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		trayCtrl.MarkBeforeQuit()
+	})
+	mygo.App.OnQuitCanceled(func() {
+		trayCtrl.MarkQuitCanceled()
+	})
+	mygo.App.OnQuit(func() {
+		trayCtrl.Destroy()
+	})
+	mygo.App.OnActivate(func(bool) {
+		trayCtrl.ShowWindow()
+	})
+	mygo.App.OnSecondInstance(func([]string, string) {
+		trayCtrl.ShowWindow()
+	})
 
 	mygo.App.WhenReady(func() {
 		applyDebugDockIcon()
@@ -85,8 +110,28 @@ func main() {
 		win := mygo.NewWindow(winOpts)
 		applyDebugWindowIcon(win)
 		app.BindWindow(win)
+		trayCtrl.AttachWindow(win)
+		_ = trayCtrl.Init()
+
+		win.OnClose(func(e *mygo.CloseEvent) {
+			trayCtrl.HandleClose(e)
+		})
+		win.OnShow(func() {
+			trayCtrl.SetWindowState(true, win.IsMinimized())
+		})
+		win.OnHide(func() {
+			trayCtrl.SetWindowState(false, false)
+		})
+		win.OnMinimize(func() {
+			trayCtrl.SetWindowState(true, true)
+		})
+		win.OnRestore(func() {
+			trayCtrl.SetWindowState(true, false)
+		})
+
 		mygo.App.OnLocaleChanged(func(string) {
 			win.SetTitle(locales.AppTitle())
+			trayCtrl.RefreshLocale()
 		})
 
 		watchCtx, cancelWatch := context.WithCancel(context.Background())
@@ -95,6 +140,7 @@ func main() {
 		}
 
 		win.OnClosed(func() {
+			trayCtrl.Destroy()
 			cancelWatch()
 			app.Close()
 			_ = pool.Close()
@@ -103,7 +149,7 @@ func main() {
 		if *autoCloseMs > 0 {
 			go func() {
 				time.Sleep(time.Duration(*autoCloseMs) * time.Millisecond)
-				win.Close()
+				mygo.App.Quit()
 			}()
 		}
 	})

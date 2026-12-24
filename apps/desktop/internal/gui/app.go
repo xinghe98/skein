@@ -1203,6 +1203,17 @@ func (app *App) BindWindow(win *mygo.Window) {
 				app.cancelUnreadDwellClear()
 				syncNativeWindowChrome(win, app.currentTheme(), false)
 			}),
+			win.OnHide(func() {
+				app.windowFocused.Store(false)
+				app.cancelUnreadDwellClear()
+				if !app.headless {
+					app.saveCurrentComposerDraft()
+				}
+			}),
+			win.OnShow(func() {
+				app.notifySidebarAgeTick()
+				win.Invalidate()
+			}),
 		})
 		if app.localeOverride != "" {
 			mygo.App.SetLocale(app.localeOverride)
@@ -1250,6 +1261,14 @@ func (app *App) SetHeadlessWindowBlurredForTest(blurred bool) {
 		app.clearAutoUnreadOnFocusedActiveThread()
 		app.refreshUsageIfStaleOnFocus()
 	}
+}
+
+// OpenSettings opens the desktop Settings screen (used by system tray actions).
+func (app *App) OpenSettings() {
+	if app == nil {
+		return
+	}
+	app.openSettings("")
 }
 
 // Close releases optional native resources such as the Ghostty PTY session and background workers.

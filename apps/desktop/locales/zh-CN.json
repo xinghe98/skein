@@ -1507,5 +1507,10 @@
   "settingsRowWaitingEscalation": "等待超时提醒",
   "settingsRowWaitingEscalationDesc": "待审批超过 30 秒和 2 分钟时逐步升级提醒",
   "settingsRowChattyMuteSuggestion": "高频提醒静音建议",
-  "settingsRowChattyMuteSuggestionDesc": "后台会话短时间多次提醒时提示一键静音"
+  "settingsRowChattyMuteSuggestionDesc": "后台会话短时间多次提醒时提示一键静音",
+  "trayTooltip": "skein — 多 Agent 编排控制面",
+  "trayShowWindow": "显示 skein",
+  "trayHideWindow": "隐藏到托盘",
+  "trayOpenSettings": "设置…",
+  "trayQuit": "退出 skein"
 }

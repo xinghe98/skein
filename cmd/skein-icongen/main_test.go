@@ -65,25 +65,45 @@ func TestDeriveMaskedAndAdaptiveVariants(t *testing.T) {
 }
 
 func TestAssetsCoverEveryPlatformSize(t *testing.T) {
-	want := map[string]int{
-		"apps/desktop/resources/icon.png":                           1024,
-		"apps/desktop/resources/icon-256.png":                       256,
-		"apps/desktop/resources/icon-macos.png":                     1024,
-		androidRes + "/drawable-xxxhdpi/ic_launcher_foreground.png": 432,
-		androidRes + "/mipmap-mdpi/ic_launcher.png":                 48,
-		androidRes + "/mipmap-xxhdpi/ic_launcher_round.png":         144,
+	want := map[string]iconSpec{
+		"apps/desktop/resources/icon.png":                           {size: 1024, bodyFrac: 1, mask: maskSquircle},
+		"apps/desktop/resources/icon-256.png":                       {size: 256, bodyFrac: 1, mask: maskSquircle},
+		"apps/desktop/resources/icon-tray.png":                      {size: 64, bodyFrac: 1, mask: maskSquircle},
+		"apps/desktop/resources/icon-macos.png":                     {size: 1024, bodyFrac: macBodyFrac, mask: maskSquircle},
+		androidRes + "/drawable-xxxhdpi/ic_launcher_foreground.png": {size: 432, bodyFrac: adaptiveViewport, mask: maskNone},
+		androidRes + "/mipmap-mdpi/ic_launcher.png":                 {size: 48, bodyFrac: 1, mask: maskNone},
+		androidRes + "/mipmap-xxhdpi/ic_launcher_round.png":         {size: 144, bodyFrac: 1, mask: maskCircle},
 	}
-	got := map[string]int{}
+	got := map[string]iconSpec{}
 	for _, a := range assets() {
-		got[a.path] = a.spec.size
+		got[a.path] = a.spec
 	}
-	for p, size := range want {
-		if got[p] != size {
-			t.Errorf("%s: size %d, want %d", p, got[p], size)
+	for p, spec := range want {
+		if got[p] != spec {
+			t.Errorf("%s: spec %+v, want %+v", p, got[p], spec)
 		}
 	}
-	if len(got) != 3+len(androidDensities)*3 {
+	if len(got) != 4+len(androidDensities)*3 {
 		t.Errorf("asset count = %d", len(got))
+	}
+}
+
+func TestDeriveFullBleedSquircleHasTransparentCornersAndOpaqueEdges(t *testing.T) {
+	out := derive(testMaster(), iconSpec{size: 256, bodyFrac: 1, mask: maskSquircle})
+	if b := out.Bounds(); b.Dx() != 256 || b.Dy() != 256 {
+		t.Fatalf("size = %v", b)
+	}
+	if a := out.NRGBAAt(0, 0).A; a != 0 {
+		t.Fatalf("top-left corner alpha = %d, want 0 (transparent rounded corner)", a)
+	}
+	if a := out.NRGBAAt(255, 255).A; a != 0 {
+		t.Fatalf("bottom-right corner alpha = %d, want 0 (transparent rounded corner)", a)
+	}
+	if a := out.NRGBAAt(128, 1).A; a != 255 {
+		t.Fatalf("top edge midpoint alpha = %d, want 255 (full-bleed edge)", a)
+	}
+	if a := out.NRGBAAt(128, 128).A; a != 255 {
+		t.Fatalf("center alpha = %d, want 255", a)
 	}
 }
 

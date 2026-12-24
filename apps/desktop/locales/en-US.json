@@ -3517,5 +3517,10 @@
   "settingsRowWaitingEscalation": "Waiting escalation",
   "settingsRowWaitingEscalationDesc": "Escalate unanswered approvals after 30s and 2m",
   "settingsRowChattyMuteSuggestion": "Suggest muting chatty sessions",
-  "settingsRowChattyMuteSuggestionDesc": "Offer a quick mute action when a background session pings repeatedly"
+  "settingsRowChattyMuteSuggestionDesc": "Offer a quick mute action when a background session pings repeatedly",
+  "trayTooltip": "skein — Multi-Agent Control Plane",
+  "trayShowWindow": "Show skein",
+  "trayHideWindow": "Hide to Tray",
+  "trayOpenSettings": "Settings…",
+  "trayQuit": "Quit skein"
 }

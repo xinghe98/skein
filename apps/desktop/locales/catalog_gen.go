@@ -16561,3 +16561,53 @@ func SettingsRowChattyMuteSuggestionDesc() string {
 func (msgs Messages) SettingsRowChattyMuteSuggestionDesc() string {
 	return Catalog.Format(msgs.locale, "settingsRowChattyMuteSuggestionDesc", nil)
 }
+
+// TrayTooltip says "skein — Multi-Agent Control Plane"
+// in the language the app shows.
+func TrayTooltip() string { return In(i18n.Locale()).TrayTooltip() }
+
+// TrayTooltip says "skein — Multi-Agent Control Plane"
+// in the language of msgs.
+func (msgs Messages) TrayTooltip() string {
+	return Catalog.Format(msgs.locale, "trayTooltip", nil)
+}
+
+// TrayShowWindow says "Show skein"
+// in the language the app shows.
+func TrayShowWindow() string { return In(i18n.Locale()).TrayShowWindow() }
+
+// TrayShowWindow says "Show skein"
+// in the language of msgs.
+func (msgs Messages) TrayShowWindow() string {
+	return Catalog.Format(msgs.locale, "trayShowWindow", nil)
+}
+
+// TrayHideWindow says "Hide to Tray"
+// in the language the app shows.
+func TrayHideWindow() string { return In(i18n.Locale()).TrayHideWindow() }
+
+// TrayHideWindow says "Hide to Tray"
+// in the language of msgs.
+func (msgs Messages) TrayHideWindow() string {
+	return Catalog.Format(msgs.locale, "trayHideWindow", nil)
+}
+
+// TrayOpenSettings says "Settings…"
+// in the language the app shows.
+func TrayOpenSettings() string { return In(i18n.Locale()).TrayOpenSettings() }
+
+// TrayOpenSettings says "Settings…"
+// in the language of msgs.
+func (msgs Messages) TrayOpenSettings() string {
+	return Catalog.Format(msgs.locale, "trayOpenSettings", nil)
+}
+
+// TrayQuit says "Quit skein"
+// in the language the app shows.
+func TrayQuit() string { return In(i18n.Locale()).TrayQuit() }
+
+// TrayQuit says "Quit skein"
+// in the language of msgs.
+func (msgs Messages) TrayQuit() string {
+	return Catalog.Format(msgs.locale, "trayQuit", nil)
+}

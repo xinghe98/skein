@@ -210,7 +210,25 @@ func TestApplyDebugDockIcon(t *testing.T) {
 }
 
 func TestDerivedDebugIconsDecodeAndKeepOriginal(t *testing.T) {
-	// icon-256: pre-scaled 256x256 window icon.
+	// icon.png: full-bleed 1024x1024 rounded squircle (transparent corners, opaque edges & center).
+	img1024, err := png.Decode(bytes.NewReader(appIconPNG))
+	if err != nil {
+		t.Fatalf("decode embedded appIconPNG: %v", err)
+	}
+	if b := img1024.Bounds(); b.Dx() != 1024 || b.Dy() != 1024 {
+		t.Fatalf("expected 1024x1024 app icon, got %dx%d", b.Dx(), b.Dy())
+	}
+	if _, _, _, a := img1024.At(4, 4).RGBA(); a != 0 {
+		t.Fatalf("expected transparent rounded corner on app icon, alpha=%d", a)
+	}
+	if _, _, _, a := img1024.At(512, 4).RGBA(); a != 0xffff {
+		t.Fatalf("expected full-bleed opaque top edge on app icon, alpha=%d", a)
+	}
+	if _, _, _, a := img1024.At(512, 512).RGBA(); a != 0xffff {
+		t.Fatalf("expected opaque app icon center, alpha=%d", a)
+	}
+
+	// icon-256: pre-scaled 256x256 rounded window icon.
 	img256, err := png.Decode(bytes.NewReader(windowIconPNG))
 	if err != nil {
 		t.Fatalf("decode embedded windowIconPNG: %v", err)
@@ -218,7 +236,32 @@ func TestDerivedDebugIconsDecodeAndKeepOriginal(t *testing.T) {
 	if b := img256.Bounds(); b.Dx() != 256 || b.Dy() != 256 {
 		t.Fatalf("expected 256x256 window icon, got %dx%d", b.Dx(), b.Dy())
 	}
-	// icon-macos: 1024 transparent canvas with an opaque squircle body.
+	if _, _, _, a := img256.At(1, 1).RGBA(); a != 0 {
+		t.Fatalf("expected transparent rounded corner on 256px window icon, alpha=%d", a)
+	}
+	if _, _, _, a := img256.At(128, 128).RGBA(); a != 0xffff {
+		t.Fatalf("expected opaque 256px window icon center, alpha=%d", a)
+	}
+
+	// icon-tray: pre-scaled 64x64 rounded system tray icon.
+	if len(trayIconPNG) == 0 {
+		t.Fatal("expected embedded trayIconPNG to be non-empty")
+	}
+	imgTray, err := png.Decode(bytes.NewReader(trayIconPNG))
+	if err != nil {
+		t.Fatalf("decode embedded trayIconPNG: %v", err)
+	}
+	if b := imgTray.Bounds(); b.Dx() != 64 || b.Dy() != 64 {
+		t.Fatalf("expected 64x64 tray icon, got %dx%d", b.Dx(), b.Dy())
+	}
+	if _, _, _, a := imgTray.At(0, 0).RGBA(); a != 0 {
+		t.Fatalf("expected transparent rounded corner on 64px tray icon, alpha=%d", a)
+	}
+	if _, _, _, a := imgTray.At(32, 32).RGBA(); a != 0xffff {
+		t.Fatalf("expected opaque 64px tray icon center, alpha=%d", a)
+	}
+
+	// icon-macos: 1024 transparent canvas with an opaque Big Sur squircle body.
 	rawMac, err := os.ReadFile(filepath.Join("resources", "icon-macos.png"))
 	if err != nil {
 		t.Fatalf("read icon-macos.png: %v", err)
@@ -236,9 +279,9 @@ func TestDerivedDebugIconsDecodeAndKeepOriginal(t *testing.T) {
 	if _, _, _, a := mac.At(512, 512).RGBA(); a != 0xffff {
 		t.Fatalf("expected opaque macOS icon body, alpha=%d", a)
 	}
-	// The full-bleed icon stays the packaged icon and the non-darwin Dock icon.
+	// The rounded full-bleed icon is the packaged icon and the non-darwin Dock icon.
 	if runtime.GOOS != "darwin" && !bytes.Equal(dockIconPNG, appIconPNG) {
-		t.Fatal("expected Windows/Linux Dock icon to stay the full-bleed icon.png")
+		t.Fatal("expected Windows/Linux Dock icon to use the rounded full-bleed icon.png")
 	}
 	if runtime.GOOS == "darwin" && !bytes.Equal(dockIconPNG, rawMac) {
 		t.Fatal("expected macOS Dock icon to use resources/icon-macos.png")

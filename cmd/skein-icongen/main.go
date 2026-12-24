@@ -5,9 +5,10 @@
 // The master is a square, full-bleed cel-shaded illustration (>= 1024 px).
 // From it the tool writes:
 //
-//   - desktop: the packaged icon (1024), the pre-scaled Windows/Linux window
-//     icon (256) and the macOS Dock variant (an ~824 px Big Sur squircle on a
-//     transparent 1024 canvas);
+//   - desktop: the packaged rounded squircle icon (1024), the pre-scaled
+//     Windows/Linux rounded window icon (256), the pre-scaled rounded system
+//     tray icon (64), and the macOS Dock variant (an ~824 px Big Sur squircle
+//     on a transparent 1024 canvas);
 //   - Android: adaptive-icon foregrounds (the illustration fills the 72 dp
 //     visible viewport of the 108 dp layer), legacy square and round launcher
 //     icons, and the adaptive background color sampled from the master's top
@@ -85,8 +86,9 @@ var androidDensities = []struct {
 
 func assets() []asset {
 	out := []asset{
-		{"apps/desktop/resources/icon.png", iconSpec{1024, 1, maskNone}},
-		{"apps/desktop/resources/icon-256.png", iconSpec{256, 1, maskNone}},
+		{"apps/desktop/resources/icon.png", iconSpec{1024, 1, maskSquircle}},
+		{"apps/desktop/resources/icon-256.png", iconSpec{256, 1, maskSquircle}},
+		{"apps/desktop/resources/icon-tray.png", iconSpec{64, 1, maskSquircle}},
 		{"apps/desktop/resources/icon-macos.png", iconSpec{1024, macBodyFrac, maskSquircle}},
 	}
 	for _, d := range androidDensities {

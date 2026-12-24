@@ -1039,6 +1039,19 @@
         "apps/desktop/internal/gui/platform_render_windows.go",
         "apps/desktop/internal/gui/platform_render_other.go"
       ]
+    },
+    {
+      "id": "desktop_system_tray_and_rounded_icon",
+      "reason": "Desktop OS native system tray icon/menu, close-window-to-tray background keep-alive, single-instance window restoration, and rounded desktop/Windows app icon assets; mobile platforms have no desktop system tray or window close button and instead use Android Foreground Keep-Alive / Fluid Cloud, iOS ActivityKit Live Activity, and Android adaptive / iOS app icons",
+      "paths": [
+        "apps/desktop/tray.go",
+        "apps/desktop/tray_test.go",
+        "apps/desktop/main.go",
+        "apps/desktop/icon.go",
+        "apps/desktop/resources/icon.png",
+        "apps/desktop/resources/icon-256.png",
+        "apps/desktop/resources/icon-tray.png"
+      ]
     }
   ],
   "mobile_only_native_surfaces": [
