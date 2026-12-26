@@ -435,17 +435,19 @@ func (m *Manager) List(ctx context.Context, repoRoot string) ([]protocol.Worktre
 
 		if info, statErr := os.Stat(e.path); statErr == nil && info.IsDir() {
 			wt.UpdatedAt = info.ModTime().UTC()
-			dirty, dirtyErr := m.isWorktreeDirty(ctx, e.path)
+			probeCtx, probeCancel := context.WithTimeout(ctx, 3*time.Second)
+			dirty, dirtyErr := m.isWorktreeDirty(probeCtx, e.path)
 			if dirtyErr == nil {
 				wt.Dirty = dirty
 			}
-			if dirty || dirtyErr != nil {
-				if diffPayload, diffErr := m.diffChecked(ctx, e.path, true); diffErr == nil {
+			if (dirty || dirtyErr != nil) && probeCtx.Err() == nil {
+				if diffPayload, diffErr := m.diffChecked(probeCtx, e.path, true); diffErr == nil {
 					wt.Additions = diffPayload.TotalAdditions
 					wt.Deletions = diffPayload.TotalDeletions
 					wt.ChangedFiles = len(diffPayload.Files)
 				}
 			}
+			probeCancel()
 		}
 
 		result[idx] = wt

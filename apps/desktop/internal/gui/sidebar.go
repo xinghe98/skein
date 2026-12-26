@@ -3652,11 +3652,21 @@ func (app *App) renderProjectGroupByID(projID string, shortcutSlots *ui.Memo[map
 				if pg == nil {
 					return
 				}
+				alreadyDraftForProject := app.draftProjectMode && app.selectedProjectID == pg.ID
+				app.selectedProjIdx = projIdx
+				app.selectedProjectID = pg.ID
+				if len(app.unpinnedThreadsForProject(pg)) == 0 && len(pg.Threads) == 0 && !alreadyDraftForProject {
+					if app.collapsedProjects == nil {
+						app.collapsedProjects = make(map[string]bool)
+					}
+					app.collapsedProjects[pg.ID] = false
+					app.openDraftProjectMode(projIdx)
+					app.notifySidebar()
+					return
+				}
 				if app.collapsedProjects == nil {
 					app.collapsedProjects = make(map[string]bool)
 				}
-				app.selectedProjIdx = projIdx
-				app.selectedProjectID = pg.ID
 				app.collapsedProjects[pg.ID] = !app.collapsedProjects[pg.ID]
 				app.rebuildFlatThreads()
 				app.returnToNormalFocus(vim.CtxSidebar)
@@ -3805,7 +3815,27 @@ func (app *App) renderProjectGroupByID(projID string, shortcutSlots *ui.Memo[map
 						return pg != nil && len(app.unpinnedThreadsForProject(pg)) == 0 && !app.hasProjectNewDraft(pg.ID)
 					}, func() {
 						ui.Row().Key("proj-empty-"+projID).
-							Style(s.Width(s.Fill), s.Padding(SpaceTight, Space2, SpaceTight, sidebarTreeConnectorW), s.Gap(SpaceTight), s.Align(s.Center)).
+							Role(ui.RoleButton).
+							Label(func() string {
+								app.shellRev.Get()
+								return app.msgs().SidebarProjectEmptyThreads()
+							}).
+							Style(s.Width(s.Fill), s.Padding(SpaceTight, Space2, SpaceTight, sidebarTreeConnectorW), s.Gap(SpaceTight), s.Align(s.Center),
+								s.Cursor(s.CursorPointer),
+								s.Hover(s.Background(s.Palette.SurfaceHover)),
+							).
+							OnClick(func() {
+								projIdx, pg := resolveProj()
+								if pg == nil || app.sessionCreateInFlight {
+									return
+								}
+								if app.collapsedProjects == nil {
+									app.collapsedProjects = make(map[string]bool)
+								}
+								app.collapsedProjects[pg.ID] = false
+								app.openDraftProjectMode(projIdx)
+								app.notifySidebar()
+							}).
 							Children(func() {
 								ui.Text(func() string {
 									app.shellRev.Get()

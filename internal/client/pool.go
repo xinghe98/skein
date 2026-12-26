@@ -25,7 +25,7 @@ import (
 
 const (
 	defaultClientName         = "skein-client"
-	defaultClientVersion      = "0.1.30"
+	defaultClientVersion      = "0.1.31"
 	defaultWSSDialTimeout     = 4 * time.Second
 	defaultResumePingTimeout  = 2 * time.Second
 	defaultWSSCandidateStagger = 150 * time.Millisecond
@@ -3746,17 +3746,19 @@ func (p *Pool) OpenProject(ctx context.Context, hostID, rootPath, name string) (
 		p.mu.Unlock()
 		p.notifySubscribers()
 
+		syncCtx, syncCancel := context.WithTimeout(ctx, 2*time.Second)
 		var syncWG sync.WaitGroup
 		syncWG.Add(2)
 		go func() {
 			defer syncWG.Done()
-			p.syncBranchesBestEffort(ctx, hostID, proj.ID)
+			p.syncBranchesBestEffort(syncCtx, hostID, proj.ID)
 		}()
 		go func() {
 			defer syncWG.Done()
-			p.syncProjectPeersBestEffort(ctx, hostID, proj.ID)
+			p.syncProjectPeersBestEffort(syncCtx, hostID, proj.ID)
 		}()
 		syncWG.Wait()
+		syncCancel()
 	}
 	return proj, nil
 }

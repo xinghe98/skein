@@ -177,6 +177,7 @@ type App struct {
 	pendingOpenProjSucceeded    bool
 	pendingOpenProjClearDraft   bool
 	pendingOpenProjID           string
+	pendingOpenProjHostID       string
 	pendingFocusProjectID       string
 	pendingOpenProjErr          string
 	pendingDraftSessionDone      bool
@@ -274,6 +275,8 @@ type App struct {
 	openProjDraft              *ui.Signal[string]
 	openProjHandle             ui.Element
 	openProjInFlight           bool
+	openProjCancel             context.CancelFunc
+	openProjReqSeq             uint64
 	openProjModalErr           string
 	openProjTargetHostID       string
 	openProjFocusPending       bool
@@ -7093,7 +7096,7 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 				app.notifyOverlay()
 				return true
 			}
-			if !app.openProjInFlight && !app.browseDirInFlight {
+			if !app.browseDirInFlight {
 				app.closeOpenProjectModal(true)
 			}
 			return true

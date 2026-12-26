@@ -808,3 +808,67 @@ func TestProbeOfficeToolchain(t *testing.T) {
 		}
 	}
 }
+
+func TestFolderTrackerSkipsBuildCachesAndFastFingerprintsLargeBinaries(t *testing.T) {
+	ctx := context.Background()
+	wsRoot := t.TempDir()
+
+	// Populate ignored build/cache directories so FolderTracker never walks them.
+	for _, ignored := range []string{"build", "app/build", ".gradle", ".kotlin", "target", "dist", "out", "vendor"} {
+		dir := filepath.Join(wsRoot, filepath.FromSlash(ignored))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "artifact.class"), []byte("compiled-cache"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Create a multi-megabyte binary .apk file + real source file.
+	if err := os.WriteFile(filepath.Join(wsRoot, "README.md"), []byte("# bfdX\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	apkPath := filepath.Join(wsRoot, "新百福钉.apk")
+	apkPayload := bytes.Repeat([]byte{0x50, 0x4b, 0x03, 0x04, 0x00, 0x7f, 0x11, 0x22}, 512*1024) // 4 MiB binary
+	if err := os.WriteFile(apkPath, apkPayload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tracker := office.NewFolderTracker()
+	start := time.Now()
+	if err := tracker.CaptureBaseline(ctx, wsRoot); err != nil {
+		t.Fatalf("CaptureBaseline: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("CaptureBaseline took too long (%v), expected fast sampled binary fingerprint", elapsed)
+	}
+
+	// Mutate ignored build directories: diff MUST remain empty.
+	if err := os.WriteFile(filepath.Join(wsRoot, "build", "new.dex"), []byte("ignored-dex"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsRoot, "app", "build", "gen.kt"), []byte("ignored-gen"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	diffClean, err := tracker.ComputeDiff(ctx, wsRoot)
+	if err != nil {
+		t.Fatalf("ComputeDiff after build cache writes: %v", err)
+	}
+	if len(diffClean.Files) != 0 {
+		t.Fatalf("expected 0 changed files from ignored build caches, got: %+v", diffClean.Files)
+	}
+
+	// Mutate tail bytes of the 4 MiB binary APK in-place (same size, newer mtime): sampled hash must detect 'M'.
+	time.Sleep(15 * time.Millisecond)
+	apkPayload[len(apkPayload)-1] ^= 0xff
+	if err := os.WriteFile(apkPath, apkPayload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	diffMod, err := tracker.ComputeDiff(ctx, wsRoot)
+	if err != nil {
+		t.Fatalf("ComputeDiff after APK modification: %v", err)
+	}
+	if len(diffMod.Files) != 1 || diffMod.Files[0].Path != "新百福钉.apk" || diffMod.Files[0].Status != "M" || !diffMod.Files[0].Binary {
+		t.Fatalf("expected binary modification on 新百福钉.apk, got: %+v", diffMod.Files)
+	}
+}

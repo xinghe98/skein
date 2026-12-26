@@ -23,7 +23,10 @@ import (
 
 const (
 	maxTrackerTextSnapshotBytes = 512 << 10 // 512 KiB max inline text snapshot for unified diffs
-	maxTrackerHashBytes         = 64 << 20  // 64 MiB max streaming hash per file
+	maxTrackerFullTextHashBytes = 2 << 20   // 2 MiB max full-stream text hash before tail-sampled hashing
+	maxTrackerHashBytes         = 64 << 20  // 64 MiB hard cap
+	fastSampleChunkBytes        = 8192      // 8 KiB head/tail sample chunk for binary & large files
+	maxTrackerVisitedFiles      = 8000      // hard cap on tracked regular files per plain-folder workspace
 	defaultArtifactListLimit    = 200
 )
 
@@ -349,8 +352,15 @@ func normalizeTrackerRoot(workspaceRoot string) (key, absRoot string, err error)
 }
 
 func shouldIgnoreTrackerDir(name string) bool {
-	switch strings.ToLower(name) {
-	case ".git", ".skein", "node_modules", ".venv", "venv", "__pycache__", ".idea", ".vscode":
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case ".git", ".skein", "node_modules", "vendor",
+		".next", ".nuxt", ".svelte-kit", ".turbo",
+		"dist", "build", "out", "target",
+		".gradle", ".kotlin",
+		".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".tox",
+		".cache", "coverage",
+		".idea", ".vscode",
+		"pods", "deriveddata", "cmakefiles", ".externalnativebuild", ".cxx":
 		return true
 	default:
 		return false
@@ -372,50 +382,70 @@ func shouldIgnoreTrackerFile(name string) bool {
 
 func scanWorkspaceFingerprints(ctx context.Context, rootAbs string, reuse map[string]fileFingerprint) (map[string]fileFingerprint, error) {
 	snap := make(map[string]fileFingerprint)
-	err := filepath.WalkDir(rootAbs, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
-		}
+	queue := []string{rootAbs}
+	visited := 0
+
+	for len(queue) > 0 && visited < maxTrackerVisitedFiles {
 		if ctx != nil && ctx.Err() != nil {
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
-		name := d.Name()
-		if d.IsDir() {
-			if p != rootAbs && shouldIgnoreTrackerDir(name) {
-				return filepath.SkipDir
+		curDir := queue[0]
+		queue = queue[1:]
+
+		entries, readErr := os.ReadDir(curDir)
+		if readErr != nil {
+			if curDir == rootAbs {
+				return nil, readErr
 			}
-			return nil
+			continue
 		}
-		if d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		if shouldIgnoreTrackerFile(name) {
-			return nil
-		}
-		rel, err := filepath.Rel(rootAbs, p)
-		if err != nil {
-			return nil
-		}
-		relSlash := filepath.ToSlash(rel)
-		info, err := d.Info()
-		if err != nil || !info.Mode().IsRegular() {
-			return nil
-		}
-		if reuse != nil {
-			if prev, ok := reuse[relSlash]; ok && prev.Size == info.Size() && prev.ModTimeUnixNano == info.ModTime().UnixNano() {
-				snap[relSlash] = prev
-				return nil
+
+		for _, d := range entries {
+			if ctx != nil && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			name := d.Name()
+			fullPath := filepath.Join(curDir, name)
+			if d.IsDir() {
+				if !shouldIgnoreTrackerDir(name) {
+					queue = append(queue, fullPath)
+				}
+				continue
+			}
+			if d.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			if shouldIgnoreTrackerFile(name) {
+				continue
+			}
+			rel, err := filepath.Rel(rootAbs, fullPath)
+			if err != nil {
+				continue
+			}
+			relSlash := filepath.ToSlash(rel)
+			info, err := d.Info()
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			visited++
+			if reuse != nil {
+				if prev, ok := reuse[relSlash]; ok && prev.Size == info.Size() && prev.ModTimeUnixNano == info.ModTime().UnixNano() {
+					snap[relSlash] = prev
+					if visited >= maxTrackerVisitedFiles {
+						break
+					}
+					continue
+				}
+			}
+			fp, err := computeFileFingerprint(fullPath, info)
+			if err != nil {
+				continue
+			}
+			snap[relSlash] = fp
+			if visited >= maxTrackerVisitedFiles {
+				break
 			}
 		}
-		fp, err := computeFileFingerprint(p, info)
-		if err != nil {
-			return nil
-		}
-		snap[relSlash] = fp
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
 	return snap, nil
 }
@@ -427,10 +457,72 @@ func computeFileFingerprint(absPath string, info os.FileInfo) (fileFingerprint, 
 	}
 	defer f.Close()
 
+	size := info.Size()
+	knownBin := isKnownBinaryExt(absPath)
+
+	// Probe first 8 KiB to detect binary payloads without streaming hundreds of megabytes.
+	var probe [fastSampleChunkBytes]byte
+	probeN, probeErr := io.ReadFull(f, probe[:])
+	if probeErr != nil && probeErr != io.EOF && probeErr != io.ErrUnexpectedEOF {
+		return fileFingerprint{}, probeErr
+	}
+	headSlice := probe[:probeN]
+	isBin := knownBin || bytesLookBinary(headSlice)
+
+	// Fast sampled fingerprint for binary files (e.g. .apk, .xlsx, .pdf, .zip) and large (>2 MiB) text files:
+	// hashes exact file length + head sample + tail 8 KiB sample (and captures 512 KiB head snapshot for large text).
+	if isBin || size > maxTrackerFullTextHashBytes {
+		h := sha256.New()
+		fmt.Fprintf(h, "sz:%d\n", size)
+		_, _ = h.Write(headSlice)
+
+		headText := ""
+		if !isBin {
+			var head bytes.Buffer
+			head.Write(headSlice)
+			if head.Len() < maxTrackerTextSnapshotBytes {
+				remain := maxTrackerTextSnapshotBytes - head.Len()
+				extra := make([]byte, remain)
+				n, rErr := io.ReadFull(f, extra)
+				if rErr != nil && rErr != io.EOF && rErr != io.ErrUnexpectedEOF {
+					return fileFingerprint{}, rErr
+				}
+				if n > 0 {
+					head.Write(extra[:n])
+					_, _ = h.Write(extra[:n])
+				}
+			}
+			headText = head.String()
+		}
+
+		if size > int64(probeN) {
+			tailOffset := size - fastSampleChunkBytes
+			if tailOffset < int64(probeN) {
+				tailOffset = int64(probeN)
+			}
+			var tail [fastSampleChunkBytes]byte
+			if tn, tErr := f.ReadAt(tail[:], tailOffset); tn > 0 && (tErr == nil || tErr == io.EOF) {
+				_, _ = h.Write(tail[:tn])
+			}
+		}
+
+		return fileFingerprint{
+			Size:            size,
+			ModTimeUnixNano: info.ModTime().UnixNano(),
+			SHA256:          hex.EncodeToString(h.Sum(nil)),
+			Binary:          isBin,
+			HeadText:        headText,
+		}, nil
+	}
+
 	h := sha256.New()
 	var head bytes.Buffer
+	if probeN > 0 {
+		_, _ = h.Write(headSlice)
+		head.Write(headSlice)
+	}
+	total := int64(probeN)
 	buf := make([]byte, 32*1024)
-	var total int64
 
 	for total < maxTrackerHashBytes {
 		n, readErr := f.Read(buf)
@@ -455,19 +547,12 @@ func computeFileFingerprint(absPath string, info os.FileInfo) (fileFingerprint, 
 		}
 	}
 
-	headBytes := head.Bytes()
-	isBin := isKnownBinaryExt(absPath) || bytesLookBinary(headBytes)
-	headText := ""
-	if !isBin {
-		headText = string(headBytes)
-	}
-
 	return fileFingerprint{
-		Size:            info.Size(),
+		Size:            size,
 		ModTimeUnixNano: info.ModTime().UnixNano(),
 		SHA256:          hex.EncodeToString(h.Sum(nil)),
-		Binary:          isBin,
-		HeadText:        headText,
+		Binary:          false,
+		HeadText:        head.String(),
 	}, nil
 }
 
@@ -491,7 +576,10 @@ func isKnownBinaryExt(filePath string) bool {
 	}
 	ext := strings.ToLower(path.Ext(strings.ReplaceAll(filePath, `\`, "/")))
 	switch ext {
-	case ".xlsb", ".docm", ".pptm", ".sqlite", ".sqlite3", ".db", ".parquet", ".exe", ".dll", ".so", ".dylib", ".bin", ".tar", ".gz":
+	case ".xlsb", ".docm", ".pptm", ".sqlite", ".sqlite3", ".db", ".parquet",
+		".exe", ".dll", ".so", ".dylib", ".bin", ".tar", ".gz", ".xz", ".bz2", ".zst",
+		".zip", ".7z", ".rar", ".apk", ".aab", ".ap_", ".dex", ".ipa", ".jar", ".war", ".ear", ".class",
+		".iso", ".dmg", ".pkg", ".msi", ".whl", ".pyc", ".pyo", ".o", ".a", ".lib", ".obj", ".pdb", ".wasm":
 		return true
 	default:
 		return false

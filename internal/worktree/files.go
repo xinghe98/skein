@@ -2,8 +2,6 @@ package worktree
 
 import (
 	"context"
-	"errors"
-	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -21,19 +19,40 @@ const (
 	maxWalkVisitedFiles   = 5000
 )
 
-var errWalkFileCapReached = errors.New("walk visited file limit reached")
-
 var skipWalkDirs = map[string]bool{
-	".git":         true,
-	".skein":       true,
-	"node_modules": true,
-	"vendor":       true,
-	".next":        true,
-	"dist":         true,
-	"build":        true,
-	"target":       true,
-	".venv":        true,
-	"__pycache__":  true,
+	".git":                 true,
+	".skein":               true,
+	".gradle":              true,
+	".kotlin":              true,
+	".idea":                true,
+	".vscode":              true,
+	"node_modules":         true,
+	"vendor":               true,
+	".next":                true,
+	".nuxt":                true,
+	".svelte-kit":          true,
+	".turbo":               true,
+	"dist":                 true,
+	"build":                true,
+	"out":                  true,
+	"target":               true,
+	".venv":                true,
+	"venv":                 true,
+	"__pycache__":          true,
+	".pytest_cache":        true,
+	".mypy_cache":          true,
+	".tox":                 true,
+	".cache":               true,
+	"coverage":             true,
+	"pods":                 true,
+	"deriveddata":          true,
+	"cmakefiles":           true,
+	".externalnativebuild": true,
+	".cxx":                 true,
+}
+
+func isSkippedWalkDir(name string) bool {
+	return skipWalkDirs[strings.ToLower(strings.TrimSpace(name))]
 }
 
 func isSkippedWorkspaceFileName(name string) bool {
@@ -103,11 +122,26 @@ func (m *Manager) ListFiles(ctx context.Context, dir, query string, limit int) (
 
 	trimmedQuery := strings.TrimSpace(query)
 	if trimmedQuery == "" {
-		sort.Strings(candidates)
 		truncated = len(candidates) > limit || walkTruncated
 		if len(candidates) > limit {
+			// Prioritize non-hidden shallow workspace files when truncating full index fetches
+			// so hidden dot-directories cannot starve root and shallow project sources.
+			sort.Slice(candidates, func(i, j int) bool {
+				hi := hasHiddenDirSegment(candidates[i])
+				hj := hasHiddenDirSegment(candidates[j])
+				if hi != hj {
+					return !hi
+				}
+				di := strings.Count(candidates[i], "/")
+				dj := strings.Count(candidates[j], "/")
+				if di != dj {
+					return di < dj
+				}
+				return candidates[i] < candidates[j]
+			})
 			candidates = candidates[:limit]
 		}
+		sort.Strings(candidates)
 		if candidates == nil {
 			candidates = []string{}
 		}
@@ -179,56 +213,77 @@ func (m *Manager) collectWorkspaceFiles(ctx context.Context, dir string) ([]stri
 	return walkWorkspaceFiles(ctx, dir)
 }
 
+func hasHiddenDirSegment(normSlash string) bool {
+	for {
+		seg, rest, hasSlash := strings.Cut(normSlash, "/")
+		if !hasSlash {
+			return false
+		}
+		if strings.HasPrefix(seg, ".") && seg != "." {
+			return true
+		}
+		normSlash = rest
+	}
+}
+
 func walkWorkspaceFiles(ctx context.Context, dir string) ([]string, bool, error) {
 	seen := make(map[string]struct{})
 	files := make([]string, 0)
 	visited := 0
 	walkTruncated := false
 
-	walkErr := filepath.WalkDir(dir, func(curPath string, d fs.DirEntry, err error) error {
+	// Breadth-first directory traversal ensures root and shallow workspace files are
+	// always indexed before any deep third-party subdirectory can exhaust maxWalkVisitedFiles.
+	queue := []string{dir}
+	for len(queue) > 0 {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
+			return nil, false, ctxErr
 		}
+		curDir := queue[0]
+		queue = queue[1:]
+
+		entries, err := os.ReadDir(curDir)
 		if err != nil {
-			if curPath == dir {
-				return err
+			if curDir == dir {
+				return nil, false, err
 			}
-			if d != nil && d.IsDir() {
-				return filepath.SkipDir
+			continue
+		}
+
+		for _, d := range entries {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, false, ctxErr
 			}
-			return nil
-		}
-		if d.IsDir() {
-			if curPath != dir && skipWalkDirs[d.Name()] {
-				return filepath.SkipDir
+			name := d.Name()
+			fullPath := filepath.Join(curDir, name)
+			if d.IsDir() {
+				if !isSkippedWalkDir(name) {
+					queue = append(queue, fullPath)
+				}
+				continue
 			}
-			return nil
+			if isSkippedWorkspaceFileName(name) {
+				continue
+			}
+			visited++
+			if visited > maxWalkVisitedFiles {
+				walkTruncated = true
+				return files, walkTruncated, nil
+			}
+			rel, relErr := filepath.Rel(dir, fullPath)
+			if relErr != nil {
+				continue
+			}
+			norm := normalizeSlash(rel)
+			if norm == "" || norm == "." {
+				continue
+			}
+			if _, dup := seen[norm]; dup {
+				continue
+			}
+			seen[norm] = struct{}{}
+			files = append(files, norm)
 		}
-		if isSkippedWorkspaceFileName(d.Name()) {
-			return nil
-		}
-		visited++
-		if visited > maxWalkVisitedFiles {
-			walkTruncated = true
-			return errWalkFileCapReached
-		}
-		rel, relErr := filepath.Rel(dir, curPath)
-		if relErr != nil {
-			return nil
-		}
-		norm := normalizeSlash(rel)
-		if norm == "" || norm == "." {
-			return nil
-		}
-		if _, dup := seen[norm]; dup {
-			return nil
-		}
-		seen[norm] = struct{}{}
-		files = append(files, norm)
-		return nil
-	})
-	if walkErr != nil && !errors.Is(walkErr, errWalkFileCapReached) {
-		return nil, false, walkErr
 	}
 	return files, walkTruncated, nil
 }

@@ -1616,7 +1616,9 @@ func (s *Server) handleProjectOpen(ctx context.Context, params ProjectOpenParams
 	}
 
 	if wsKind == protocol.WorkspaceKindFolder {
-		s.ensureFolderBaseline(ctx, rootPath)
+		probeCtx, probeCancel := context.WithTimeout(ctx, 4*time.Second)
+		newlyCaptured := s.ensureFolderBaseline(probeCtx, rootPath)
+		timedOut := probeCtx.Err() != nil
 		wt := protocol.WorktreeInfo{
 			ID:         worktree.FolderWorktreeID(rootPath),
 			ProjectID:  proj.ID,
@@ -1627,13 +1629,17 @@ func (s *Server) handleProjectOpen(ctx context.Context, params ProjectOpenParams
 			IsMain:     true,
 			UpdatedAt:  now,
 		}
-		if s.folderTracker != nil {
-			if diff, diffErr := s.folderTracker.ComputeDiff(ctx, rootPath); diffErr == nil {
+		if !newlyCaptured && !timedOut && s.folderTracker != nil {
+			if diff, diffErr := s.folderTracker.ComputeDiff(probeCtx, rootPath); diffErr == nil {
 				wt.Additions = diff.TotalAdditions
 				wt.Deletions = diff.TotalDeletions
 				wt.ChangedFiles = len(diff.Files)
 				wt.Dirty = diff.Patch != "" || len(diff.Files) > 0
 			}
+		}
+		probeCancel()
+		if timedOut {
+			s.scheduleFolderBaselineWarmup(rootPath)
 		}
 		if err := s.store.UpsertWorktree(ctx, wt); err != nil {
 			return ProjectOpenResult{}, err
@@ -1730,7 +1736,9 @@ func (s *Server) handleWorktreeList(ctx context.Context, projectID string) ([]pr
 		return nil, err
 	}
 	if !proj.IsGit() {
-		s.ensureFolderBaseline(ctx, proj.RootPath)
+		probeCtx, probeCancel := context.WithTimeout(ctx, 4*time.Second)
+		newlyCaptured := s.ensureFolderBaseline(probeCtx, proj.RootPath)
+		timedOut := probeCtx.Err() != nil
 		existing, _ := s.store.ListWorktrees(ctx, proj.ID)
 		var wt protocol.WorktreeInfo
 		if len(existing) > 0 {
@@ -1745,14 +1753,18 @@ func (s *Server) handleWorktreeList(ctx context.Context, projectID string) ([]pr
 				UpdatedAt: time.Now().UTC(),
 			}
 		}
-		if s.folderTracker != nil {
-			if diff, diffErr := s.folderTracker.ComputeDiff(ctx, wt.Path); diffErr == nil {
+		if !newlyCaptured && !timedOut && s.folderTracker != nil {
+			if diff, diffErr := s.folderTracker.ComputeDiff(probeCtx, wt.Path); diffErr == nil {
 				wt.Additions = diff.TotalAdditions
 				wt.Deletions = diff.TotalDeletions
 				wt.ChangedFiles = len(diff.Files)
 				wt.Dirty = diff.Patch != "" || len(diff.Files) > 0
 				wt.UpdatedAt = time.Now().UTC()
 			}
+		}
+		probeCancel()
+		if timedOut {
+			s.scheduleFolderBaselineWarmup(proj.RootPath)
 		}
 		_ = s.store.UpsertWorktree(ctx, wt)
 		if s.orch != nil && !wt.Dirty && wt.Additions == 0 && wt.Deletions == 0 {

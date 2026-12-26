@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -239,16 +240,9 @@ func (app *App) syncComposerAutocompleteState() {
 		return
 	}
 
-	start, end, prefix := buf.TokenRangeAtCursor()
-	var kind composerACKind
-	var query string
-	switch {
-	case strings.HasPrefix(prefix, "@"):
-		kind = composerACFiles
-		query = prefix[1:]
-	case strings.HasPrefix(prefix, "/"):
-		kind = composerACCommands
-		query = prefix[1:]
+	start, end, kind, query := detectComposerAutocompleteToken(text, cur)
+	switch kind {
+	case composerACFiles, composerACCommands:
 	default:
 		app.composerACKind = composerACNone
 		app.composerACQuery = ""
@@ -285,6 +279,89 @@ func (app *App) syncComposerAutocompleteState() {
 	} else if app.composerACIdx < 0 {
 		app.composerACIdx = 0
 	}
+}
+
+func isComposerACTokenStopRune(r rune) bool {
+	if unicode.IsSpace(r) {
+		return true
+	}
+	switch r {
+	case '"', '\'', '`', '[', ']', '(', ')', '{', '}', '<', '>',
+		'，', '。', '、', '；', '：', '！', '？', '（', '）', '【', '】', '《', '》', '「', '」', '『', '』', '“', '”', '‘', '’':
+		return true
+	}
+	return false
+}
+
+// detectComposerAutocompleteToken resolves the active /command, @file, or unclosed
+// @"file with spaces trigger before cursor on the current line, returning UTF-8
+// byte offsets [start, end). Unlike whitespace-only tokenization it honors
+// protocol mention prefix boundaries after CJK characters and punctuation while
+// rejecting email/path prefixes (a@b.com, dir/@foo).
+func detectComposerAutocompleteToken(text string, cursor int) (start, end int, kind composerACKind, query string) {
+	cur := max(0, min(cursor, len(text)))
+	for cur > 0 && cur < len(text) && !utf8.RuneStart(text[cur]) {
+		cur--
+	}
+	if cur == 0 {
+		return 0, 0, composerACNone, ""
+	}
+
+	lineStart := strings.LastIndexAny(text[:cur], "\n\r") + 1
+	linePrefix := text[lineStart:cur]
+
+	// 1. Unclosed quoted @" path on the current line (spaces allowed inside).
+	if qRel := strings.LastIndex(linePrefix, "@\""); qRel >= 0 {
+		afterOpen := linePrefix[qRel+2:]
+		if !strings.ContainsAny(afterOpen, "\"\r\n") {
+			absQ := lineStart + qRel
+			boundaryOK := absQ == 0
+			if !boundaryOK {
+				prevR, _ := utf8.DecodeLastRuneInString(text[:absQ])
+				boundaryOK = protocol.IsBracketMentionPrefixBoundary(prevR)
+			}
+			if boundaryOK {
+				return absQ, cur, composerACFiles, afterOpen
+			}
+		}
+	}
+
+	// 2a. Whitespace-delimited /slash command (preserves legacy command trigger).
+	wsStart := len(linePrefix)
+	for wsStart > 0 {
+		r, sz := utf8.DecodeLastRuneInString(linePrefix[:wsStart])
+		if unicode.IsSpace(r) {
+			break
+		}
+		wsStart -= sz
+	}
+	if strings.HasPrefix(linePrefix[wsStart:], "/") {
+		return lineStart + wsStart, cur, composerACCommands, linePrefix[wsStart+1:]
+	}
+
+	// 2b. Unquoted @query: scan back to the nearest @ without crossing whitespace
+	// or stop punctuation. CJK characters after @ remain part of the query.
+	for i := cur; i > lineStart; {
+		r, sz := utf8.DecodeLastRuneInString(text[:i])
+		if isComposerACTokenStopRune(r) {
+			break
+		}
+		i -= sz
+		if r != '@' {
+			continue
+		}
+		boundaryOK := i == 0
+		if !boundaryOK {
+			prevR, _ := utf8.DecodeLastRuneInString(text[:i])
+			boundaryOK = protocol.IsMentionPrefixBoundary(prevR)
+		}
+		if boundaryOK {
+			return i, cur, composerACFiles, text[i+1 : cur]
+		}
+		return 0, 0, composerACNone, ""
+	}
+
+	return 0, 0, composerACNone, ""
 }
 
 func (app *App) ensureWorktreeFilesLoaded(th *threadItem) {
@@ -1071,8 +1148,8 @@ func (app *App) acceptComposerAutocomplete(idx int) bool {
 	ctrl := app.composerCtrl
 	ctrl.syncFromEditorInInsert()
 
-	start, end, prefix := ctrl.buf.TokenRangeAtCursor()
-	if !strings.HasPrefix(prefix, "@") && !strings.HasPrefix(prefix, "/") {
+	start, end, kind, _ := detectComposerAutocompleteToken(ctrl.buf.Text(), ctrl.buf.Cursor())
+	if kind == composerACNone {
 		start = app.composerACStartByte
 		end = app.composerACEndByte
 	}

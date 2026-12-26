@@ -110,8 +110,9 @@ type Server struct {
 	updateMgr         *updateManager
 	harnessUpgradeMgr *HarnessUpgradeManager
 
-	folderBaseMu    sync.Mutex
-	folderBaselines map[string]bool
+	folderBaseMu       sync.Mutex
+	folderBaselines    map[string]bool
+	folderBaseInFlight map[string]chan struct{}
 
 	toolchainMu       sync.Mutex
 	toolchainCache    protocol.OfficeToolchainReport
@@ -186,7 +187,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	version := strings.TrimSpace(cfg.DaemonVersion)
 	if version == "" {
-		version = "0.1.30-wave2"
+		version = "0.1.31-wave2"
 	}
 
 	localToken := strings.TrimSpace(cfg.LocalToken)

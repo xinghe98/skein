@@ -571,25 +571,59 @@ func truncateRunesDaemon(s string, maxRunes int) string {
 // Server Folder Baseline & Office RPC Handlers
 // -----------------------------------------------------------------------------
 
-func (s *Server) ensureFolderBaseline(ctx context.Context, rootPath string) {
+func (s *Server) ensureFolderBaseline(ctx context.Context, rootPath string) bool {
 	if s.folderTracker == nil || strings.TrimSpace(rootPath) == "" {
-		return
+		return false
 	}
 	key := normalizeComparePath(rootPath)
 	s.folderBaseMu.Lock()
 	if s.folderBaselines == nil {
 		s.folderBaselines = make(map[string]bool)
 	}
-	captured := s.folderBaselines[key]
+	if s.folderBaselines[key] {
+		s.folderBaseMu.Unlock()
+		return false
+	}
+	if s.folderBaseInFlight == nil {
+		s.folderBaseInFlight = make(map[string]chan struct{})
+	}
+	if waitCh, busy := s.folderBaseInFlight[key]; busy {
+		s.folderBaseMu.Unlock()
+		if ctx != nil {
+			select {
+			case <-waitCh:
+			case <-ctx.Done():
+			}
+		} else {
+			<-waitCh
+		}
+		return false
+	}
+	doneCh := make(chan struct{})
+	s.folderBaseInFlight[key] = doneCh
 	s.folderBaseMu.Unlock()
-	if captured {
+
+	err := s.folderTracker.CaptureBaseline(ctx, rootPath)
+
+	s.folderBaseMu.Lock()
+	if err == nil {
+		s.folderBaselines[key] = true
+	}
+	delete(s.folderBaseInFlight, key)
+	close(doneCh)
+	s.folderBaseMu.Unlock()
+	return err == nil
+}
+
+func (s *Server) scheduleFolderBaselineWarmup(rootPath string) {
+	if s.folderTracker == nil || strings.TrimSpace(rootPath) == "" {
 		return
 	}
-	if err := s.folderTracker.CaptureBaseline(ctx, rootPath); err == nil {
-		s.folderBaseMu.Lock()
-		s.folderBaselines[key] = true
-		s.folderBaseMu.Unlock()
-	}
+	go func() {
+		warmCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = s.ensureFolderBaseline(warmCtx, rootPath)
+	}()
 }
 
 func (s *Server) clearFolderBaseline(rootPath string) {

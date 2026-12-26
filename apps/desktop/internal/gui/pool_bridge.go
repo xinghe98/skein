@@ -316,6 +316,8 @@ func (app *App) drainPendingAsyncStateCore() bool {
 	app.pendingOpenProjClearDraft = false
 	openProjID := app.pendingOpenProjID
 	app.pendingOpenProjID = ""
+	openProjHostID := app.pendingOpenProjHostID
+	app.pendingOpenProjHostID = ""
 	openProjErr := app.pendingOpenProjErr
 	app.pendingOpenProjErr = ""
 	draftSessDone := app.pendingDraftSessionDone
@@ -411,6 +413,7 @@ func (app *App) drainPendingAsyncStateCore() bool {
 		openProjSucceeded ||
 		clearProjDraft ||
 		openProjID != "" ||
+		openProjHostID != "" ||
 		openProjErr != "" ||
 		draftSessDone ||
 		draftCreatedSessID != "" ||
@@ -493,6 +496,18 @@ func (app *App) drainPendingAsyncStateCore() bool {
 		if app.settingsOpen {
 			app.settingsOpen = false
 			app.stopUsageAutoRefreshTicker()
+		}
+		targetOpenHost := strings.TrimSpace(openProjHostID)
+		if targetOpenHost == "" {
+			for _, pg := range app.projects {
+				if pg != nil && pg.ID == openProjID {
+					targetOpenHost = strings.TrimSpace(pg.HostID)
+					break
+				}
+			}
+		}
+		if targetOpenHost != "" && app.effectiveSidebarHostFilter() != "" && !app.matchesSidebarHostFilter(targetOpenHost) {
+			app.SetSidebarHostFilter(normalizeSidebarHostID(targetOpenHost))
 		}
 		if openProjID != "" {
 			app.selectedProjectID = openProjID

@@ -2830,6 +2830,22 @@ private fun SessionsHostSwitcherTrigger(
         HostSwitcherTone.LIVE -> colors.text
         HostSwitcherTone.OFFLINE -> colors.textMuted
     }
+    val statusSummary = when {
+        summary.mode == HostSwitcherMode.EMPTY -> primaryLabel
+        summary.mode == HostSwitcherMode.ALL_HOSTS && !summary.activeConnecting && summary.liveCount > 0 ->
+            skeinString(SkeinStr.sessions_host_online_count, summary.liveCount, summary.totalCount)
+        summary.tone == HostSwitcherTone.LIVE ->
+            skeinString(SkeinStr.sessions_host_online_named, primaryLabel)
+        summary.tone == HostSwitcherTone.OFFLINE ->
+            skeinString(SkeinStr.sessions_host_offline_named, primaryLabel)
+        else -> primaryLabel
+    }
+    val detailsDescription = skeinString(SkeinStr.sidebar_host_toggle_details_cd)
+    val triggerContentDescription = if (statusSummary.isBlank()) {
+        detailsDescription
+    } else {
+        "$statusSummary · $detailsDescription"
+    }
     val borderColor by animateColorAsState(
         targetValue = if (sheetOpen) colors.activeControlTint.copy(alpha = 0.45f) else tokens.hairlineBorder,
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
@@ -2845,7 +2861,8 @@ private fun SessionsHostSwitcherTrigger(
         pressedScale = 0.99f,
         modifier = modifier
             .fillMaxWidth()
-            .height(36.dp),
+            .height(36.dp)
+            .semantics { contentDescription = triggerContentDescription },
     ) {
         Row(
             modifier = Modifier

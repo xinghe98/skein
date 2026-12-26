@@ -3183,12 +3183,18 @@ fun detectAutocompleteTrigger(text: String, cursor: Int = text.length): Autocomp
             tokenEnd = safeCursor,
         )
     }
-    // Quoted `@"file with spaces` mention trigger (unclosed quote before caret)
-    val quotedStart = beforeCursor.lastIndexOf("@\"")
-    if (quotedStart >= 0) {
-        val boundaryOk = quotedStart == 0 || beforeCursor[quotedStart - 1].isWhitespace()
+    // Restrict unquoted/quoted token scans to the current line before the caret.
+    val lineBreak = maxOf(beforeCursor.lastIndexOf('\n'), beforeCursor.lastIndexOf('\r'))
+    val lineStart = lineBreak + 1
+
+    // Quoted `@"file with spaces` mention trigger (unclosed quote on current line before caret)
+    val linePrefix = beforeCursor.substring(lineStart)
+    val quotedRel = linePrefix.lastIndexOf("@\"")
+    if (quotedRel >= 0) {
+        val quotedStart = lineStart + quotedRel
+        val boundaryOk = quotedStart == 0 || isBracketMentionPrefixBoundary(beforeCursor[quotedStart - 1])
         val afterOpenQuote = beforeCursor.substring(quotedStart + 2)
-        if (boundaryOk && !afterOpenQuote.contains('"') && !afterOpenQuote.contains('\n')) {
+        if (boundaryOk && !afterOpenQuote.contains('"') && !afterOpenQuote.contains('\n') && !afterOpenQuote.contains('\r')) {
             return AutocompleteTrigger(
                 kind = AutocompleteKind.FILES,
                 query = afterOpenQuote,
@@ -3197,17 +3203,27 @@ fun detectAutocompleteTrigger(text: String, cursor: Int = text.length): Autocomp
             )
         }
     }
-    // Trailing unquoted `@mention` token before caret
-    val lastSpace = beforeCursor.indexOfLast { it.isWhitespace() }
-    val tokenStart = lastSpace + 1
-    val token = beforeCursor.substring(tokenStart)
-    if (token.startsWith("@")) {
-        return AutocompleteTrigger(
-            kind = AutocompleteKind.FILES,
-            query = token.drop(1),
-            tokenStart = tokenStart,
-            tokenEnd = safeCursor,
-        )
+
+    // Trailing unquoted `@query` before caret: CJK characters after `@` belong to the
+    // query, while whitespace/stop punctuation closes the token. Mirrors desktop
+    // `detectComposerAutocompleteToken` and `protocol.IsMentionPrefixBoundary`.
+    var idx = safeCursor - 1
+    while (idx >= lineStart) {
+        val ch = beforeCursor[idx]
+        if (isFileMentionStopChar(ch)) break
+        if (ch == '@') {
+            val boundaryOk = idx == 0 || isMentionPrefixBoundary(beforeCursor[idx - 1])
+            if (boundaryOk) {
+                return AutocompleteTrigger(
+                    kind = AutocompleteKind.FILES,
+                    query = beforeCursor.substring(idx + 1),
+                    tokenStart = idx,
+                    tokenEnd = safeCursor,
+                )
+            }
+            break
+        }
+        idx--
     }
     return AutocompleteTrigger(AutocompleteKind.NONE, "", 0, 0)
 }

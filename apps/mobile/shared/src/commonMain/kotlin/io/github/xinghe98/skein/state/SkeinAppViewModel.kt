@@ -4393,12 +4393,26 @@ class SkeinAppViewModel(
                         existing = cur.projects,
                         opened = proj,
                     )
+                    val openedHost = proj.hostId.trim().ifEmpty {
+                        hostId.trim().ifEmpty { "host-local" }
+                    }
+                    val scopeEntries = SidebarGroupingFallback.buildSidebarHostScopeEntries(
+                        hosts = cur.hosts,
+                        projects = mergedProjects,
+                        sessions = cur.sessions,
+                    )
+                    val nextHostFilter = if (cur.selectedHostFilterId.isNotBlank() && cur.selectedHostFilterId.trim() != openedHost) {
+                        SidebarGroupingFallback.normalizeSidebarHostFilter(openedHost, scopeEntries)
+                    } else {
+                        cur.selectedHostFilterId
+                    }
                     val updatedState = cur.copy(
                         projects = mergedProjects,
                         projectOpenModalVisible = false,
                         preselectedProjectHostId = "",
                         projectModalDismissedEmpty = false,
                         projectDirBrowser = ProjectDirBrowserState(),
+                        selectedHostFilterId = nextHostFilter,
                     )
                     if (updatedState.groupMode == SessionGroupMode.PROJECTS) {
                         updatedState.copy(

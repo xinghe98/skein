@@ -177,3 +177,43 @@ func TestListFilesNonGitFallbackAndValidation(t *testing.T) {
 		t.Fatalf("non-git fuzzy match mismatch: got %v truncated=%v", matched, truncated)
 	}
 }
+
+func TestListFilesBFSPrioritizesShallowFilesOverDeepSubdirsAndHiddenCaches(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewManager("")
+	plainDir := t.TempDir()
+
+	// Ignored IDE/Gradle caches and native build folders.
+	for _, skip := range []string{".gradle", ".kotlin", ".idea", ".vscode", "out", "coverage", ".cxx"} {
+		for i := 0; i < 20; i++ {
+			writeTestFile(t, plainDir, fmt.Sprintf("%s/cache_%02d.bin", skip, i), "cache")
+		}
+	}
+	// Hidden non-skipped custom dot-dir with many files that sort before 'A'/'a' in ASCII.
+	for i := 0; i < 30; i++ {
+		writeTestFile(t, plainDir, fmt.Sprintf(".custom_meta/item_%02d.json", i), "{}")
+	}
+	// Root and shallow project files (including CJK APK name sorting at end of UTF-8).
+	writeTestFile(t, plainDir, "README.md", "# bfdX\n")
+	writeTestFile(t, plainDir, "build.gradle.kts", "plugins {}\n")
+	writeTestFile(t, plainDir, "新百福钉.apk", "binary")
+	writeTestFile(t, plainDir, "app/src/MainActivity.kt", "class MainActivity\n")
+
+	// Truncate full index fetch to limit=4 -> must retain all 4 shallow non-hidden project files!
+	files, truncated, err := mgr.ListFiles(ctx, plainDir, "", 4)
+	if err != nil {
+		t.Fatalf("ListFiles truncated plainDir: %v", err)
+	}
+	if !truncated {
+		t.Fatal("expected truncated=true when hidden .custom_meta exceeds limit=4")
+	}
+	want := []string{
+		"README.md",
+		"app/src/MainActivity.kt",
+		"build.gradle.kts",
+		"新百福钉.apk",
+	}
+	if !reflect.DeepEqual(files, want) {
+		t.Fatalf("shallow priority truncation mismatch:\ngot:  %v\nwant: %v", files, want)
+	}
+}

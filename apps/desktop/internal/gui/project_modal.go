@@ -122,9 +122,29 @@ func (app *App) openProjectModalForHost(hostID string) {
 	}
 }
 
+func (app *App) cancelOpenProjectInFlight() {
+	app.poolMu.Lock()
+	app.openProjReqSeq++
+	if app.openProjCancel != nil {
+		app.openProjCancel()
+		app.openProjCancel = nil
+	}
+	app.openProjInFlight = false
+	app.pendingOpenProjDone = false
+	app.pendingOpenProjSucceeded = false
+	app.pendingOpenProjClearDraft = false
+	app.pendingOpenProjID = ""
+	app.pendingOpenProjHostID = ""
+	app.pendingOpenProjErr = ""
+	app.poolMu.Unlock()
+}
+
 func (app *App) closeOpenProjectModal(userDismissed bool) {
 	if !ensureBool(&app.projectModalOpen).Peek() {
 		return
+	}
+	if app.openProjInFlight {
+		app.cancelOpenProjectInFlight()
 	}
 	ensureBool(&app.projectModalOpen).Set(false)
 	app.openProjModalErr = ""
@@ -352,15 +372,26 @@ func (app *App) submitOpenProject(rawPath string) {
 		if name == "" || name == "." || name == string(filepath.Separator) {
 			name = targetPath
 		}
+		ctx, cancel := context.WithTimeout(app.bgCtx, 15*time.Second)
+		app.poolMu.Lock()
+		app.openProjReqSeq++
+		reqSeq := app.openProjReqSeq
+		app.openProjCancel = cancel
+		app.pendingOpenProjHostID = ""
 		app.openProjInFlight = true
+		app.poolMu.Unlock()
 		app.notifyOverlay()
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
-			ctx, cancel := context.WithTimeout(app.bgCtx, 15*time.Second)
 			defer cancel()
 			opened, err := app.pool.OpenProject(ctx, hid, targetPath, name)
 			app.poolMu.Lock()
+			if reqSeq != app.openProjReqSeq {
+				app.poolMu.Unlock()
+				return
+			}
+			app.openProjCancel = nil
 			app.pendingOpenProjDone = true
 			if err != nil {
 				app.pendingOpenProjErr = app.localizeOpenProjectError(err)
@@ -368,12 +399,17 @@ func (app *App) submitOpenProject(rawPath string) {
 				app.pendingOpenProjSucceeded = true
 				app.pendingOpenProjClearDraft = true
 				app.pendingOpenProjID = opened.ID
+				pendingHostID := strings.TrimSpace(opened.HostID)
+				if pendingHostID == "" {
+					pendingHostID = hid
+				}
+				app.pendingOpenProjHostID = pendingHostID
 				app.pendingOpenProjErr = ""
 			}
 			app.poolMu.Unlock()
 			app.poolDirty.Store(true)
 			app.invalidateUI()
-			if err == nil && strings.TrimSpace(opened.ID) != "" {
+			if err == nil && strings.TrimSpace(opened.ID) != "" && ctx.Err() == nil {
 				app.refreshOpenedProjectAsync(hid, opened.ID)
 			}
 		}()
@@ -443,6 +479,9 @@ func (app *App) submitOpenProject(rawPath string) {
 	ensureBool(&app.projectModalOpen).Set(false)
 	app.projectModalDismissedEmpty = false
 	app.settingsOpen = false
+	if app.effectiveSidebarHostFilter() != "" && !app.matchesSidebarHostFilter(pg.HostID) {
+		app.SetSidebarHostFilter(normalizeSidebarHostID(pg.HostID))
+	}
 	app.createNewThread(newIdx)
 	app.returnToNormalFocus(vim.CtxTimeline)
 	app.notifyWorkspace()
@@ -764,7 +803,10 @@ func (app *App) renderRemoteDirectoryBrowserPanel(
 							app.shellRev.Get()
 							return app.msgs().CommonClose()
 						}).
-						Disabled(busyFn).
+						Disabled(func() bool {
+							app.overlayRev.Get()
+							return app.browseDirInFlight
+						}).
 						Style(
 							s.MinWidth(32),
 							s.MinHeight(32),
@@ -776,7 +818,7 @@ func (app *App) renderRemoteDirectoryBrowserPanel(
 							s.Pressed(s.Background(s.Palette.SurfaceHover)),
 						)
 					closeBtn.OnClick(func() {
-						if !isBusy() {
+						if !app.browseDirInFlight {
 							app.closeOpenProjectModal(true)
 						}
 					})
@@ -1251,7 +1293,7 @@ func (app *App) renderOpenProjectModal(_ ThemeSpec) {
 		}
 
 		// Strict modal scrim: backdrop click swallows pointer events and NEVER auto-dismisses;
-		// Escape closes the inline remote browser first, and is guarded while openProjInFlight || browseDirInFlight.
+		// Escape closes the inline remote browser first; while openProjInFlight it cancels the request.
 		backdrop.Key("open-project-modal-scrim").
 			Style(
 				s.Padding(Space5),
@@ -1267,7 +1309,7 @@ func (app *App) renderOpenProjectModal(_ ThemeSpec) {
 				app.exitRemoteDirectoryBrowser()
 				return
 			}
-			if !isBusy() {
+			if !app.browseDirInFlight {
 				app.closeOpenProjectModal(true)
 			}
 		})
@@ -1327,7 +1369,10 @@ func (app *App) renderOpenProjectModal(_ ThemeSpec) {
 								app.shellRev.Get()
 								return app.msgs().CommonClose()
 							}).
-							Disabled(busyFn).
+							Disabled(func() bool {
+								app.overlayRev.Get()
+								return app.browseDirInFlight
+							}).
 							Style(
 								s.MinWidth(32),
 								s.MinHeight(32),
@@ -1338,7 +1383,7 @@ func (app *App) renderOpenProjectModal(_ ThemeSpec) {
 								s.Pressed(s.Background(s.Palette.SurfaceHover)),
 							)
 						closeBtn.OnClick(func() {
-							if !isBusy() {
+							if !app.browseDirInFlight {
 								app.closeOpenProjectModal(true)
 							}
 						})
@@ -1640,7 +1685,7 @@ func (app *App) renderOpenProjectModal(_ ThemeSpec) {
 							}).
 							OnTextKey(func(k ui.TextKey) bool {
 								if k.Key == ui.KeyEscape && k.Mods == 0 {
-									if !isBusy() {
+									if !app.browseDirInFlight {
 										app.closeOpenProjectModal(true)
 									}
 									return true
@@ -1722,10 +1767,13 @@ func (app *App) renderOpenProjectModal(_ ThemeSpec) {
 							app.shellRev.Get()
 							return app.msgs().CommonCancel()
 						}).Key("btn-project-modal-cancel").
-							Disabled(busyFn).
+							Disabled(func() bool {
+								app.overlayRev.Get()
+								return app.browseDirInFlight
+							}).
 							Style(s.Padding(6, 14)).
 							OnClick(func() {
-								if !isBusy() {
+								if !app.browseDirInFlight {
 									app.closeOpenProjectModal(true)
 								}
 							})

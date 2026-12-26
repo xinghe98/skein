@@ -22,6 +22,9 @@ func (app *App) openSidebarHostMenu() {
 	}
 	wasOverlay := app.vim != nil && app.vim.Mode() == vim.ModeOverlay
 	app.closeComposerNonModalPopovers()
+	ensureBool(&app.peekOverlayOpen).Set(false)
+	ensureBool(&app.usageQuotasDrawerOpen).Set(false)
+	app.closeAttachMenu()
 	app.resetNewThreadProjectPickerForDismiss()
 	ensureBool(&app.sidebarGroupMenuOpen).Set(false)
 	ensureBool(&app.pickerOpen).Set(false)
@@ -302,7 +305,16 @@ func (app *App) renderSidebarHostHeaderSwitcher(isCompact func() bool) {
 			s.FontWeight(600),
 			s.SingleLine(true),
 			s.MinWidth(0),
-			s.TextColor(s.Palette.Text),
+			s.TextColor(func() s.Color {
+				app.sidebarRev.Get()
+				app.shellRev.Get()
+				_, sum := computeSummary()
+				if sum.Tone == client.HostSwitcherToneOffline && sum.Mode != client.HostSwitcherModeEmpty {
+					return s.Palette.TextMuted
+				}
+				return s.Palette.Text
+			}),
+			s.GroupHover(s.TextColor(s.Palette.Text)),
 		).TruncateMiddle()
 
 		// 3. Optional compact status pill (only when !isCompact() in AllHosts non-connecting state).

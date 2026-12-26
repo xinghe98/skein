@@ -211,7 +211,8 @@
         "apps/desktop/internal/gui/archived_modal_test.go",
         "apps/desktop/internal/gui/session_auto_title_test.go",
         "apps/desktop/internal/gui/project_modal.go",
-        "apps/desktop/internal/gui/remote_browse_test.go"
+        "apps/desktop/internal/gui/remote_browse_test.go",
+        "apps/desktop/internal/gui/ux_regression_fixes_test.go"
       ],
       "mobile": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/SidebarGroupingFallback.kt",
@@ -231,7 +232,8 @@
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/SessionAutoTitleAndSwipeTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/NewSessionProjectPickerParityTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ArchivedSessionsTest.kt",
-        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ProjectDirBrowserParityTest.kt"
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ProjectDirBrowserParityTest.kt",
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/UxParityRegressionTest.kt"
       ]
     },
     {
