@@ -1042,3 +1042,323 @@ func TestTimelineTurnMetricsInPlaceStreamingReservedFooterAndMarkdownDashPipe(t 
 		t.Errorf("outside store writes: %v", sw)
 	}
 }
+
+func TestReconcileTimelineMessagesLiveMultiSegmentExpansionInheritanceAndComposerFocus(t *testing.T) {
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+	})
+	defer app.Close()
+
+	assertUniquePositiveIDs := func(stage string, msgs []*timelineMessage) {
+		t.Helper()
+		seen := make(map[int]string, len(msgs))
+		for i, m := range msgs {
+			if m == nil {
+				continue
+			}
+			if m.ID <= 0 {
+				t.Fatalf("%s: msgs[%d] (%q) has non-positive ID %d", stage, i, m.MsgKey, m.ID)
+			}
+			if prev, dup := seen[m.ID]; dup {
+				t.Fatalf("%s: duplicate ID %d between %q and msgs[%d] (%q)", stage, m.ID, prev, i, m.MsgKey)
+			}
+			seen[m.ID] = m.MsgKey
+		}
+	}
+
+	t0 := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	sess := protocol.Session{
+		ID:        "sess-live-multi",
+		Harness:   protocol.HarnessOMP,
+		Status:    protocol.SessionRunning,
+		UpdatedAt: t0,
+	}
+
+	// Phase 1: Pre-msg-1 tool & thought -> pending-0 ("turn-pending-sess-live-multi-t-multi").
+	tl1 := &client.SessionTimeline{
+		SessionID: sess.ID,
+		Messages: []client.TimelineMessage{
+			{ID: "u-1", Seq: 1, TurnID: "t-multi", Role: protocol.RoleUser, Content: "Run multi-segment flow", Timestamp: t0},
+		},
+		Thoughts: []client.ThoughtBlock{
+			{ThoughtID: "th-1", Seq: 2, TurnID: "t-multi", Content: "Pre-msg-1 thought", DurationMs: 250, Completed: true, Timestamp: t0.Add(100 * time.Millisecond)},
+		},
+		ToolCalls: []client.ToolCallState{
+			{ToolCallID: "tc-1", Seq: 3, TurnID: "t-multi", Name: "read_file", Kind: "read", Status: "done", Timestamp: t0.Add(200 * time.Millisecond)},
+		},
+	}
+	msgs1 := app.buildTimelineFromSnapshotWithState(sess, tl1, protocol.DiffUpdatedPayload{}, client.StateSnapshot{})
+	reconcileTimelineMessages(nil, msgs1)
+	assertUniquePositiveIDs("Phase 1", msgs1)
+	if len(msgs1) != 2 {
+		t.Fatalf("Phase 1: expected 2 rows, got %d", len(msgs1))
+	}
+	pending0Key := pendingTurnSegmentKey(sess.ID, "t-multi", 0)
+	if msgs1[1].MsgKey != pending0Key {
+		t.Fatalf("Phase 1: expected MsgKey=%q, got %q", pending0Key, msgs1[1].MsgKey)
+	}
+	pending0Ptr := msgs1[1]
+	pending0ID := pending0Ptr.ID
+	// Simulate user expanding thought/tools/detail on pending-0 before msg-1 arrives.
+	app.thoughtExpanded[pending0Key] = true
+	app.toolsExpanded[pending0Key] = true
+	app.activityItemExpanded[pending0Key+"|tc-1"] = true
+
+	// Phase 2: msg-1 arrives -> adopts pending-0 pointer & ID and inherits segment-0 expansion state.
+	tl2 := &client.SessionTimeline{
+		SessionID: sess.ID,
+		Messages: []client.TimelineMessage{
+			tl1.Messages[0],
+			{ID: "msg-1", Seq: 4, TurnID: "t-multi", Role: protocol.RoleAssistant, Harness: protocol.HarnessOMP, Content: "LIVE_SEGMENT_ONE_BODY", Streaming: false, Timestamp: t0.Add(400 * time.Millisecond)},
+		},
+		Thoughts:  tl1.Thoughts,
+		ToolCalls: tl1.ToolCalls,
+	}
+	msgs2 := app.buildTimelineFromSnapshotWithState(sess, tl2, protocol.DiffUpdatedPayload{}, client.StateSnapshot{})
+	reconcileTimelineMessages(msgs1, msgs2)
+	assertUniquePositiveIDs("Phase 2", msgs2)
+	if len(msgs2) != 2 {
+		t.Fatalf("Phase 2: expected 2 rows, got %d", len(msgs2))
+	}
+	if msgs2[1] != pending0Ptr || msgs2[1].ID != pending0ID || msgs2[1].MsgKey != "msg-1" {
+		t.Fatalf("Phase 2: expected msg-1 to reuse pending-0 ptr/ID (%p/%d), got (%p/%d/%q)",
+			pending0Ptr, pending0ID, msgs2[1], msgs2[1].ID, msgs2[1].MsgKey)
+	}
+	if !msgs2[1].ThoughtOpen || !app.toolsExpanded["msg-1"] || !app.activityItemExpanded["msg-1|tc-1"] {
+		t.Fatalf("Phase 2: expected msg-1 to inherit pending-0 expansion state (thought=%v tools=%v item=%v)",
+			msgs2[1].ThoughtOpen, app.toolsExpanded["msg-1"], app.activityItemExpanded["msg-1|tc-1"])
+	}
+
+	// Phase 3: Post-msg-1 tool arrives -> emits pending-1 ("...-seg-1") with a distinct ID.
+	tl3 := &client.SessionTimeline{
+		SessionID: sess.ID,
+		Messages:  tl2.Messages,
+		Thoughts: []client.ThoughtBlock{
+			tl1.Thoughts[0],
+			{ThoughtID: "th-2", Seq: 5, TurnID: "t-multi", Content: "Post-msg-1 thought", DurationMs: 300, Completed: true, Timestamp: t0.Add(600 * time.Millisecond)},
+		},
+		ToolCalls: []client.ToolCallState{
+			tl1.ToolCalls[0],
+			{ToolCallID: "tc-2", Seq: 6, TurnID: "t-multi", Name: "edit_file", Kind: "edit", Status: "running", Timestamp: t0.Add(700 * time.Millisecond)},
+		},
+	}
+	msgs3 := app.buildTimelineFromSnapshotWithState(sess, tl3, protocol.DiffUpdatedPayload{}, client.StateSnapshot{})
+	reconcileTimelineMessages(msgs2, msgs3)
+	assertUniquePositiveIDs("Phase 3", msgs3)
+	if len(msgs3) != 3 {
+		t.Fatalf("Phase 3: expected 3 rows [User, msg-1, pending-1], got %d", len(msgs3))
+	}
+	pending1Key := pendingTurnSegmentKey(sess.ID, "t-multi", 1)
+	if msgs3[1] != pending0Ptr || msgs3[1].ID != pending0ID {
+		t.Fatalf("Phase 3: msg-1 lost pending-0 ptr/ID")
+	}
+	if msgs3[2].MsgKey != pending1Key {
+		t.Fatalf("Phase 3: expected pending-1 key %q, got %q", pending1Key, msgs3[2].MsgKey)
+	}
+	pending1Ptr := msgs3[2]
+	pending1ID := pending1Ptr.ID
+	if pending1ID == pending0ID {
+		t.Fatalf("Phase 3: pending-1 ID %d collided with msg-1 ID %d", pending1ID, pending0ID)
+	}
+	app.thoughtExpanded[pending1Key] = true
+	app.toolsExpanded[pending1Key] = true
+	app.activityItemExpanded[pending1Key+"|tc-2"] = true
+
+	// Phase 4: msg-2 arrives -> adopts pending-1 ptr/ID and inherits segment-1 expansion state.
+	sess.Status = protocol.SessionIdle
+	tl4 := &client.SessionTimeline{
+		SessionID: sess.ID,
+		Messages: []client.TimelineMessage{
+			tl1.Messages[0],
+			tl2.Messages[1],
+			{ID: "msg-2", Seq: 7, TurnID: "t-multi", Role: protocol.RoleAssistant, Harness: protocol.HarnessOMP, Content: "LIVE_SEGMENT_TWO_BODY", Streaming: false, Timestamp: t0.Add(900 * time.Millisecond)},
+		},
+		Thoughts: tl3.Thoughts,
+		ToolCalls: []client.ToolCallState{
+			tl1.ToolCalls[0],
+			{ToolCallID: "tc-2", Seq: 6, TurnID: "t-multi", Name: "edit_file", Kind: "edit", Status: "done", Timestamp: t0.Add(700 * time.Millisecond)},
+		},
+	}
+	msgs4 := app.buildTimelineFromSnapshotWithState(sess, tl4, protocol.DiffUpdatedPayload{}, client.StateSnapshot{})
+	reconcileTimelineMessages(msgs3, msgs4)
+	assertUniquePositiveIDs("Phase 4", msgs4)
+	if len(msgs4) != 3 {
+		t.Fatalf("Phase 4: expected 3 rows [User, msg-1, msg-2], got %d", len(msgs4))
+	}
+	if msgs4[1] != pending0Ptr || msgs4[1].ID != pending0ID || msgs4[1].MsgKey != "msg-1" {
+		t.Fatalf("Phase 4: expected msg-1 to keep pending-0 ptr/ID (%p/%d), got (%p/%d/%q)",
+			pending0Ptr, pending0ID, msgs4[1], msgs4[1].ID, msgs4[1].MsgKey)
+	}
+	if msgs4[2] != pending1Ptr || msgs4[2].ID != pending1ID || msgs4[2].MsgKey != "msg-2" {
+		t.Fatalf("Phase 4: expected msg-2 to adopt pending-1 ptr/ID (%p/%d), got (%p/%d/%q)",
+			pending1Ptr, pending1ID, msgs4[2], msgs4[2].ID, msgs4[2].MsgKey)
+	}
+	if !msgs4[2].ThoughtOpen || !app.toolsExpanded["msg-2"] || !app.activityItemExpanded["msg-2|tc-2"] {
+		t.Fatalf("Phase 4: expected msg-2 to inherit pending-1 expansion state (thought=%v tools=%v item=%v)",
+			msgs4[2].ThoughtOpen, app.toolsExpanded["msg-2"], app.activityItemExpanded["msg-2|tc-2"])
+	}
+
+	// Phase 5: Repeated reconciliation + composer focus (enterComposerInsert -> notifyTimeline()).
+	prev := msgs4
+	for i := 0; i < 3; i++ {
+		next := app.buildTimelineFromSnapshotWithState(sess, tl4, protocol.DiffUpdatedPayload{}, client.StateSnapshot{})
+		reconcileTimelineMessages(prev, next)
+		assertUniquePositiveIDs("Phase 5 repeat", next)
+		prev = next
+	}
+	if prev[1] != pending0Ptr || prev[1].ID != pending0ID || prev[2] != pending1Ptr || prev[2].ID != pending1ID {
+		t.Fatalf("Phase 5: repeated reconcile altered adopted pointers/IDs")
+	}
+
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active smoke thread")
+	}
+	th.PendingApproval = nil
+	th.Status = protocol.SessionIdle
+	th.Messages = prev
+	app.planSteps = nil
+	app.notifyTimelineList()
+	app.notifyTimeline()
+
+	tt := ui.NewTester(app.View, 1380, 1200)
+	tt.Frame()
+	if !tt.HasText("LIVE_SEGMENT_ONE_BODY") || !tt.HasText("LIVE_SEGMENT_TWO_BODY") {
+		t.Fatalf("expected both msg-1 and msg-2 visible before composer focus; texts=%v", tt.Texts())
+	}
+
+	app.enterComposerInsert("i")
+	app.notifyTimeline()
+	tt.Frame()
+	app.focusComposerNormal()
+	app.notifyTimeline()
+	tt.Frame()
+
+	if !tt.HasText("LIVE_SEGMENT_ONE_BODY") || !tt.HasText("LIVE_SEGMENT_TWO_BODY") {
+		t.Fatalf("expected both msg-1 and msg-2 to remain visible after composer focus / notifyTimeline(); texts=%v", tt.Texts())
+	}
+}
+
+func TestReconcileTimelineMessagesDefensiveUniqueIDsGuard(t *testing.T) {
+	assertUniquePositive := func(t *testing.T, msgs []*timelineMessage) {
+		t.Helper()
+		seen := make(map[int]int, len(msgs))
+		for i, m := range msgs {
+			if m == nil {
+				continue
+			}
+			if m.ID <= 0 {
+				t.Fatalf("msgs[%d] (%q) has non-positive ID %d", i, m.MsgKey, m.ID)
+			}
+			if prev, dup := seen[m.ID]; dup {
+				t.Fatalf("duplicate ID %d at msgs[%d] (%q) and msgs[%d] (%q)", m.ID, prev, msgs[prev].MsgKey, i, m.MsgKey)
+			}
+			seen[m.ID] = i
+		}
+	}
+
+	t.Run("empty_prev_deduplicates_colliding_and_nonpositive_ids", func(t *testing.T) {
+		build := func() []*timelineMessage {
+			return []*timelineMessage{
+				{ID: 42, MsgKey: "m-1", Role: protocol.RoleUser, Content: "hi"},
+				{ID: 42, MsgKey: "m-2", Role: protocol.RoleAssistant, Content: "first"},
+				{ID: 0, MsgKey: "m-3", Role: protocol.RoleAssistant, Content: "zero"},
+				{ID: -7, MsgKey: "m-4", Role: protocol.RoleAssistant, Content: "neg"},
+				{ID: 42, MsgKey: "", TurnID: "t1", Role: protocol.RoleAssistant, Content: "empty-key"},
+			}
+		}
+		msgsA := build()
+		reconcileTimelineMessages(nil, msgsA)
+		assertUniquePositive(t, msgsA)
+		if msgsA[0].ID != 42 {
+			t.Fatalf("expected first valid row to retain ID=42, got %d", msgsA[0].ID)
+		}
+
+		// Reallocation must be deterministic across identical inputs.
+		msgsB := build()
+		reconcileTimelineMessages(nil, msgsB)
+		assertUniquePositive(t, msgsB)
+		for i := range msgsA {
+			if msgsA[i].ID != msgsB[i].ID {
+				t.Fatalf("non-deterministic fallback ID at index %d: %d vs %d", i, msgsA[i].ID, msgsB[i].ID)
+			}
+		}
+	})
+
+	t.Run("colliding_prev_pending_id_not_adopted_by_second_segment", func(t *testing.T) {
+		prevMsg1 := &timelineMessage{ID: 777, MsgKey: "msg-1", TurnID: "t1", Role: protocol.RoleAssistant, Content: "one"}
+		prevPending := &timelineMessage{ID: 777, MsgKey: "turn-pending-s-t1", TurnID: "t1", Role: protocol.RoleAssistant}
+		prevMsgs := []*timelineMessage{prevMsg1, prevPending}
+
+		msgs := []*timelineMessage{
+			{ID: 1001, MsgKey: "msg-1", TurnID: "t1", Role: protocol.RoleAssistant, Content: "one"},
+			{ID: 1002, MsgKey: "msg-2", TurnID: "t1", Role: protocol.RoleAssistant, Content: "two"},
+		}
+		reconcileTimelineMessages(prevMsgs, msgs)
+		assertUniquePositive(t, msgs)
+		if msgs[0] != prevMsg1 || msgs[0].ID != 777 {
+			t.Fatalf("expected msg-1 to keep prevMsg1 pointer and ID=777, got ptr=%p id=%d", msgs[0], msgs[0].ID)
+		}
+		if msgs[1].ID == 777 || msgs[1].ID != 1002 {
+			t.Fatalf("expected msg-2 to skip colliding pending ID 777 and keep its own ID=1002, got %d", msgs[1].ID)
+		}
+	})
+
+	t.Run("colliding_prev_msgkey_rows_preserve_pointers_with_unique_ids", func(t *testing.T) {
+		pm0 := &timelineMessage{ID: 555, MsgKey: "msg-a", Role: protocol.RoleAssistant, Content: "a"}
+		pm1 := &timelineMessage{ID: 555, MsgKey: "msg-b", Role: protocol.RoleAssistant, Content: "b"}
+		prevMsgs := []*timelineMessage{pm0, pm1}
+
+		msgs := []*timelineMessage{
+			{ID: 2001, MsgKey: "msg-a", Role: protocol.RoleAssistant, Content: "a-updated"},
+			{ID: 2002, MsgKey: "msg-b", Role: protocol.RoleAssistant, Content: "b-updated"},
+		}
+		reconcileTimelineMessages(prevMsgs, msgs)
+		assertUniquePositive(t, msgs)
+		if msgs[0] != pm0 || msgs[0].ID != 555 {
+			t.Fatalf("expected msg-a to keep pm0 pointer and ID=555, got ptr=%p id=%d", msgs[0], msgs[0].ID)
+		}
+		if msgs[1] != pm1 || msgs[1].ID != 2002 {
+			t.Fatalf("expected msg-b to keep pm1 pointer and use non-colliding ID=2002, got ptr=%p id=%d", msgs[1], msgs[1].ID)
+		}
+	})
+
+	t.Run("unmatched_new_row_colliding_with_adopted_id_reallocated", func(t *testing.T) {
+		pm0 := &timelineMessage{ID: 999, MsgKey: "msg-1", TurnID: "t1", Role: protocol.RoleAssistant, Content: "one"}
+		prevMsgs := []*timelineMessage{pm0}
+
+		msgs := []*timelineMessage{
+			{ID: 111, MsgKey: "msg-1", TurnID: "t1", Role: protocol.RoleAssistant, Content: "one"},
+			{ID: 999, MsgKey: "turn-pending-s-t1", TurnID: "t1", Role: protocol.RoleAssistant},
+		}
+		reconcileTimelineMessages(prevMsgs, msgs)
+		assertUniquePositive(t, msgs)
+		if msgs[0] != pm0 || msgs[0].ID != 999 {
+			t.Fatalf("expected msg-1 to keep adopted ID=999, got ptr=%p id=%d", msgs[0], msgs[0].ID)
+		}
+		if msgs[1].ID == 999 {
+			t.Fatalf("expected colliding unmatched row to receive fresh ID != 999")
+		}
+	})
+
+	t.Run("pass1_invalid_prev_id_does_not_steal_later_pass1_stable_id", func(t *testing.T) {
+		pm0 := &timelineMessage{ID: 0, MsgKey: "msg-a", Role: protocol.RoleAssistant, Content: "a"}
+		pm1 := &timelineMessage{ID: 888, MsgKey: "msg-b", Role: protocol.RoleAssistant, Content: "b"}
+		prevMsgs := []*timelineMessage{pm0, pm1}
+
+		msgs := []*timelineMessage{
+			// Raw nm.ID happens to collide with pm1.ID; Pass 1 must let pm1 claim 888 first.
+			{ID: 888, MsgKey: "msg-a", Role: protocol.RoleAssistant, Content: "a-updated"},
+			{ID: 3002, MsgKey: "msg-b", Role: protocol.RoleAssistant, Content: "b-updated"},
+		}
+		reconcileTimelineMessages(prevMsgs, msgs)
+		assertUniquePositive(t, msgs)
+		if msgs[1] != pm1 || msgs[1].ID != 888 {
+			t.Fatalf("expected later Pass-1 row msg-b to keep its stable prev ID=888, got ptr=%p id=%d", msgs[1], msgs[1].ID)
+		}
+		if msgs[0] != pm0 || msgs[0].ID == 888 || msgs[0].ID <= 0 {
+			t.Fatalf("expected msg-a to preserve pm0 pointer and receive non-colliding positive ID != 888, got ptr=%p id=%d", msgs[0], msgs[0].ID)
+		}
+	})
+}

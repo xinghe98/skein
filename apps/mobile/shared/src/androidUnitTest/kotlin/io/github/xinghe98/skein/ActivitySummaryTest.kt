@@ -1276,4 +1276,235 @@ class ActivitySummaryTest {
         assertEquals(ProtocolConstants.ACTIVITY_ACCESS_EXECUTE, deniedItem.accessKind)
         assertEquals(ProtocolConstants.APPROVAL_DECISION_DENIED, deniedItem.approvalDecision)
     }
+
+    @Test
+    fun `resolveForTurn and resolveForTurnIndexed recover unkeyed stripped toolCalls and linked follow-ups from canonical summary identically`() {
+        val turn1Cmd = ActivityItem(
+            id = "tc-t1-cmd",
+            turnId = "turn-1",
+            seq = 2L,
+            category = ProtocolConstants.ACTIVITY_CATEGORY_COMMAND,
+            kind = "command",
+            name = "bash",
+            title = "go test ./...",
+            command = "go test ./...",
+            output = "ok",
+            status = "done",
+        )
+        val unkeyedSubagent = ActivityItem(
+            id = "tc-unkeyed-sa",
+            turnId = "",
+            seq = 6L,
+            category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+            kind = "subagent",
+            name = "invoke_subagent",
+            title = "Unkeyed Specialist",
+            status = "done",
+            collab = SubagentCollab(
+                kind = ProtocolConstants.COLLAB_KIND_ASSIGNMENT,
+                role = "Unkeyed Specialist",
+                displayName = "Unkeyed Specialist",
+                phase = ProtocolConstants.COLLAB_PHASE_DISPATCHED,
+                brief = "Inspect unkeyed tool call path",
+                followUps = listOf(CollabFollowUp(itemId = "tc-unkeyed-fu", text = "Also check mobile")),
+            ),
+        )
+        val linkedFollowUp = ActivityItem(
+            id = "tc-unkeyed-fu",
+            turnId = "",
+            seq = 7L,
+            category = ProtocolConstants.ACTIVITY_CATEGORY_TOOL,
+            kind = "tool",
+            name = "send_message",
+            title = "Also check mobile",
+            status = "done",
+            collab = SubagentCollab(
+                kind = ProtocolConstants.COLLAB_KIND_FOLLOWUP,
+                linkedItemId = "tc-unkeyed-sa",
+                brief = "Also check mobile",
+            ),
+        )
+        val turn2Extra = ActivityItem(
+            id = "tc-t2-extra",
+            turnId = "turn-2",
+            seq = 8L,
+            category = ProtocolConstants.ACTIVITY_CATEGORY_TOOL,
+            kind = "read",
+            name = "read_file",
+            title = "read_file",
+            status = "done",
+        )
+
+        val canonicalSummary = ActivitySummaryFallback.fromItems(
+            listOf(turn1Cmd, unkeyedSubagent, linkedFollowUp, turn2Extra),
+        )
+        val itemsByTurn = ActivitySummaryFallback.groupItemsByTurn(canonicalSummary)
+
+        // Stripped unkeyed ToolCallState (CompactSnapshotForMobile cleared input=null, output="").
+        val strippedUnkeyedTool = ToolCallState(
+            toolCallId = "tc-unkeyed-sa",
+            seq = 6L,
+            turnId = "",
+            name = "invoke_subagent",
+            kind = "subagent",
+            input = null,
+            output = "",
+            status = "done",
+        )
+
+        // 1. Blank turnId (unkeyedTools synthetic block) in a multi-turn session (isSoleActivityTurn = false).
+        val expectedUnkeyed = ActivitySummaryFallback.resolveForTurn(
+            canonicalTimelineSummary = canonicalSummary,
+            turnId = "",
+            turnToolCalls = listOf(strippedUnkeyedTool),
+            turnWorkLogs = emptyList(),
+            isSoleActivityTurn = false,
+        )
+        val actualUnkeyed = ActivitySummaryFallback.resolveForTurnIndexed(
+            turnId = "",
+            itemsByTurn = itemsByTurn,
+            turnToolCalls = listOf(strippedUnkeyedTool),
+            turnWorkLogs = emptyList(),
+            canonicalTimelineSummary = canonicalSummary,
+            isSoleActivityTurn = false,
+        )
+        assertEquals(expectedUnkeyed, actualUnkeyed)
+        assertEquals(listOf("tc-unkeyed-sa", "tc-unkeyed-fu"), actualUnkeyed.items.map { it.id })
+        assertEquals(1, actualUnkeyed.subagentCount)
+        assertEquals(1, actualUnkeyed.totalCount)
+        assertEquals("Unkeyed Specialist", actualUnkeyed.items.first().collab?.displayName)
+        assertEquals(ProtocolConstants.COLLAB_PHASE_DISPATCHED, actualUnkeyed.items.first().collab?.phase)
+
+        // 2. Keyed turn ("turn-2") whose raw tool matches a canonical item whose item.turnId was blank:
+        //    both resolveForTurn and resolveForTurnIndexed recover the blank-turnId item AND keep turn-2 items.
+        val strippedKeyedTool = strippedUnkeyedTool.copy(turnId = "turn-2")
+        val expectedKeyed = ActivitySummaryFallback.resolveForTurn(
+            canonicalTimelineSummary = canonicalSummary,
+            turnId = "turn-2",
+            turnToolCalls = listOf(strippedKeyedTool),
+            turnWorkLogs = emptyList(),
+            isSoleActivityTurn = false,
+        )
+        val actualKeyed = ActivitySummaryFallback.resolveForTurnIndexed(
+            turnId = "turn-2",
+            itemsByTurn = itemsByTurn,
+            turnToolCalls = listOf(strippedKeyedTool),
+            turnWorkLogs = emptyList(),
+            canonicalTimelineSummary = canonicalSummary,
+            isSoleActivityTurn = false,
+        )
+        assertEquals(expectedKeyed, actualKeyed)
+        assertEquals(listOf("tc-unkeyed-sa", "tc-unkeyed-fu", "tc-t2-extra"), actualKeyed.items.map { it.id })
+        assertEquals("Unkeyed Specialist", actualKeyed.items.first().collab?.displayName)
+
+        // 3. End-to-end buildInterleavedTimelineItems preserves unkeyed stripped subagent metadata.
+        val timeline = SessionTimeline(
+            sessionId = "sess-unkeyed-compact",
+            messages = listOf(
+                TimelineMessage(id = "u1", seq = 1L, turnId = "turn-1", role = ProtocolConstants.ROLE_USER, content = "Run tests"),
+                TimelineMessage(id = "a1", seq = 3L, turnId = "turn-1", role = ProtocolConstants.ROLE_ASSISTANT, content = "Passed"),
+                TimelineMessage(id = "u2", seq = 5L, turnId = "turn-2", role = ProtocolConstants.ROLE_USER, content = "Delegate"),
+            ),
+            toolCalls = listOf(
+                ToolCallState(toolCallId = "tc-t1-cmd", seq = 2L, turnId = "turn-1", name = "bash", kind = "execute", input = null, output = "", status = "done"),
+                strippedUnkeyedTool,
+            ),
+            activitySummary = canonicalSummary,
+        )
+        val blocks = buildInterleavedTimelineItems(
+            timeline = timeline,
+            sessionHarness = ProtocolConstants.HARNESS_AGY,
+            isSessionRunning = true,
+        ).filterIsInstance<TimelineDisplayItem.AssistantTurnBlock>()
+        val subagentBlock = blocks.firstOrNull { blk -> blk.activitySummary.subagentCount > 0 }
+        assertNotNull("Expected subagent block in timeline", subagentBlock)
+        val renderedSubagent = subagentBlock!!.activitySummary.subagentItems().single()
+        assertEquals("Unkeyed Specialist", renderedSubagent.collab?.displayName)
+        assertEquals(ProtocolConstants.COLLAB_PHASE_DISPATCHED, renderedSubagent.collab?.phase)
+    }
+
+    @Test
+    fun resolveCanonicalItemsByRawIds_blocksCrossTurnFollowUpLeakAndAllowsTurnMatchedBlankWorkLog() {
+        val canonicalSummary = ActivitySummaryFallback.fromItems(
+            listOf(
+                ActivityItem(
+                    id = "sa-unkeyed-t1",
+                    seq = 2L,
+                    turnId = "",
+                    category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+                    title = "Turn 1 Specialist",
+                    status = "done",
+                    collab = SubagentCollab(
+                        kind = ProtocolConstants.COLLAB_KIND_ASSIGNMENT,
+                        role = "Specialist",
+                        displayName = "Turn 1 Specialist",
+                        phase = ProtocolConstants.COLLAB_PHASE_REPORTED,
+                    ),
+                ),
+                ActivityItem(
+                    id = "wl-t1-0",
+                    seq = 3L,
+                    turnId = "turn-1",
+                    category = ProtocolConstants.ACTIVITY_CATEGORY_TOOL,
+                    title = "Legacy worklog note",
+                    status = "done",
+                ),
+                ActivityItem(
+                    id = "fu-t2",
+                    seq = 12L,
+                    turnId = "turn-2",
+                    category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+                    title = "Follow-up from Turn 2",
+                    status = "done",
+                    collab = SubagentCollab(
+                        kind = ProtocolConstants.COLLAB_KIND_FOLLOWUP,
+                        displayName = "Turn 1 Specialist",
+                        linkedItemId = "sa-unkeyed-t1",
+                        phase = ProtocolConstants.COLLAB_PHASE_REPORTED,
+                    ),
+                ),
+            ),
+        )
+        val itemsByTurn = ActivitySummaryFallback.groupItemsByTurn(canonicalSummary)
+        val strippedTool = ToolCallState(
+            toolCallId = "sa-unkeyed-t1",
+            seq = 2L,
+            turnId = "turn-1",
+            name = "invoke_subagent",
+            kind = "subagent",
+            input = null,
+            output = "",
+            status = "done",
+        )
+        val blankIdTurn1WorkLog = WorkLogPayload(
+            entryId = "",
+            seq = 3L,
+            turnId = "turn-1",
+            kind = "tool",
+            title = "Legacy worklog note",
+            status = "done",
+        )
+
+        val expected = ActivitySummaryFallback.resolveForTurn(
+            canonicalTimelineSummary = canonicalSummary,
+            turnId = "turn-1",
+            turnToolCalls = listOf(strippedTool),
+            turnWorkLogs = listOf(blankIdTurn1WorkLog),
+            isSoleActivityTurn = false,
+            restrictToRawIds = false,
+        )
+        val actual = ActivitySummaryFallback.resolveForTurnIndexed(
+            turnId = "turn-1",
+            itemsByTurn = itemsByTurn,
+            turnToolCalls = listOf(strippedTool),
+            turnWorkLogs = listOf(blankIdTurn1WorkLog),
+            canonicalTimelineSummary = canonicalSummary,
+            isSoleActivityTurn = false,
+            restrictToRawIds = false,
+        )
+        assertEquals(expected, actual)
+        assertEquals(listOf("sa-unkeyed-t1", "wl-t1-0"), actual.items.map { it.id })
+        assertEquals("Turn 1 Specialist", actual.items.first().collab?.displayName)
+        assertTrue("Cross-turn follow-up from turn-2 must not leak into turn-1", actual.items.none { it.id == "fu-t2" })
+    }
 }

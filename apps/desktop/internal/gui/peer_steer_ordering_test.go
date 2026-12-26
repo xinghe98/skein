@@ -296,6 +296,27 @@ func stringSlicesEqual(a, b []string) bool {
 	return true
 }
 
+func assertUniqueTimelineRowIDs(t *testing.T, phase string, rows []gui.TimelineMessageDebugForTest) {
+	t.Helper()
+	seenIDs := make(map[int]string, len(rows))
+	seenKeys := make(map[string]int, len(rows))
+	for i, r := range rows {
+		if r.ID <= 0 {
+			t.Fatalf("%s: row[%d] (%q) has non-positive ID %d", phase, i, r.MsgKey, r.ID)
+		}
+		if prevKey, dup := seenIDs[r.ID]; dup {
+			t.Fatalf("%s: duplicate timeline row ID %d between %q and row[%d] %q; rows=%+v", phase, r.ID, prevKey, i, r.MsgKey, rows)
+		}
+		seenIDs[r.ID] = r.MsgKey
+		if r.MsgKey != "" {
+			if prevIdx, dup := seenKeys[r.MsgKey]; dup {
+				t.Fatalf("%s: duplicate timeline MsgKey %q between row[%d] and row[%d]; rows=%+v", phase, r.MsgKey, prevIdx, i, rows)
+			}
+			seenKeys[r.MsgKey] = i
+		}
+	}
+}
+
 func TestDesktopTimeline_PostSteerAndPostQuestionActivityRendersBelowBarrierNotAboveMsg1(t *testing.T) {
 	mock := newPeerMockDaemon("host-local")
 	baseTS := time.Now().UTC().Add(-3 * time.Minute).Truncate(time.Millisecond)
@@ -407,6 +428,7 @@ func TestDesktopTimeline_PostSteerAndPostQuestionActivityRendersBelowBarrierNotA
 	})
 
 	rows1 := waitSeq(8, "Phase 1 post-ask_question live activity")
+	assertUniqueTimelineRowIDs(t, "Phase 1", rows1)
 	if len(rows1) != 3 {
 		t.Fatalf("Phase 1: expected 3 rows [User, msg-1, live-post-msg1], got %d: %+v", len(rows1), rows1)
 	}
@@ -423,7 +445,7 @@ func TestDesktopTimeline_PostSteerAndPostQuestionActivityRendersBelowBarrierNotA
 	if rows1[1].HasTurnMetrics {
 		t.Fatalf("Phase 1: msg-1 must NOT hold live TurnMetrics while post-msg-1 card is active, got %+v", rows1[1])
 	}
-	if rows1[2].MsgKey != "turn-pending-sess-beta-turn-1" || rows1[2].Done {
+	if rows1[2].MsgKey != "turn-pending-sess-beta-turn-1-seg-1" || rows1[2].Done {
 		t.Fatalf("Phase 1: expected live post-msg-1 pending card below msg-1, got %+v", rows1[2])
 	}
 	if !stringSlicesEqual(rows1[2].ToolCallIDs, []string{"tc-ask", "tc-read-pre"}) ||
@@ -456,6 +478,7 @@ func TestDesktopTimeline_PostSteerAndPostQuestionActivityRendersBelowBarrierNotA
 	})
 
 	rows2 := waitSeq(12, "Phase 2 post-Steer1 live activity")
+	assertUniqueTimelineRowIDs(t, "Phase 2", rows2)
 	// Expected: [User(0), msg-1(1), pre-steer1(2), Steer1(3), live-post-steer1(4)]
 	if len(rows2) != 5 {
 		t.Fatalf("Phase 2: expected 5 rows [User, msg-1, pre-steer1, Steer1, live-post-steer1], got %d: %+v", len(rows2), rows2)
@@ -463,7 +486,7 @@ func TestDesktopTimeline_PostSteerAndPostQuestionActivityRendersBelowBarrierNotA
 	if len(rows2[1].ToolCallIDs) != 0 || len(rows2[1].ActivityItemIDs) != 0 || rows2[1].HasTurnMetrics {
 		t.Fatalf("Phase 2: msg-1 must stay clean without post-steer tools/activity/TurnMetrics: %+v", rows2[1])
 	}
-	if rows2[2].MsgKey != "turn-pending-sess-beta-turn-1" || !rows2[2].Done ||
+	if rows2[2].MsgKey != "turn-pending-sess-beta-turn-1-seg-1" || !rows2[2].Done ||
 		!stringSlicesEqual(rows2[2].ActivityItemIDs, []string{"tc-ask", "tc-read-pre"}) || rows2[2].HasTurnMetrics {
 		t.Fatalf("Phase 2: pre-steer1 card must be settled above Steer1 with scoped activity only, got %+v", rows2[2])
 	}
@@ -471,7 +494,7 @@ func TestDesktopTimeline_PostSteerAndPostQuestionActivityRendersBelowBarrierNotA
 		t.Fatalf("Phase 2: expected Steer1 bubble at index 3, got %+v", rows2[3])
 	}
 	postSteer := rows2[4]
-	if postSteer.MsgKey != "turn-pending-sess-beta-turn-1-seg-1" || postSteer.Done || !postSteer.ThoughtStreaming {
+	if postSteer.MsgKey != "turn-pending-sess-beta-turn-1-seg-2" || postSteer.Done || !postSteer.ThoughtStreaming {
 		t.Fatalf("Phase 2: expected live post-steer1 card at index 4, got %+v", postSteer)
 	}
 	if !strings.Contains(postSteer.ThoughtText, "Checking skeind peer roles for @task...") ||
@@ -510,6 +533,7 @@ func TestDesktopTimeline_PostSteerAndPostQuestionActivityRendersBelowBarrierNotA
 	})
 
 	rows3 := waitSeq(16, "Phase 3 live waiting placeholder below Steer2")
+	assertUniqueTimelineRowIDs(t, "Phase 3", rows3)
 	// Expected: [User(0), msg-1(1), pre-steer1(2), Steer1(3), pre-steer2(4), Steer2(5), waiting-placeholder(6)]
 	if len(rows3) != 7 {
 		t.Fatalf("Phase 3: expected 7 rows with live waiting placeholder below Steer2, got %d: %+v", len(rows3), rows3)
@@ -530,7 +554,7 @@ func TestDesktopTimeline_PostSteerAndPostQuestionActivityRendersBelowBarrierNotA
 	}
 	adoptedRowID := waitPlaceholder.ID
 
-	// Phase 4a: Post-Steer2 tool arrives first -> creates turn-pending-...-seg-2 adopting the waiting placeholder's row ID.
+	// Phase 4a: Post-Steer2 tool arrives first -> creates turn-pending-...-seg-3 adopting the waiting placeholder's row ID.
 	push(17, 165, protocol.EventToolCallStarted, protocol.ToolCallPayload{
 		ToolCallID: "tc-write-prompt",
 		Name:       "write_file",
@@ -538,20 +562,21 @@ func TestDesktopTimeline_PostSteerAndPostQuestionActivityRendersBelowBarrierNotA
 		Status:     "done",
 	})
 	rows4a := waitSeq(17, "Phase 4a post-Steer2 tool card")
+	assertUniqueTimelineRowIDs(t, "Phase 4a", rows4a)
 	if len(rows4a) != 7 {
 		t.Fatalf("Phase 4a: expected 7 rows, got %d: %+v", len(rows4a), rows4a)
 	}
-	if rows4a[6].MsgKey != "turn-pending-sess-beta-turn-1-seg-2" || rows4a[6].Done {
-		t.Fatalf("Phase 4a: expected live seg-2 pending card at index 6, got %+v", rows4a[6])
+	if rows4a[6].MsgKey != "turn-pending-sess-beta-turn-1-seg-3" || rows4a[6].Done {
+		t.Fatalf("Phase 4a: expected live seg-3 pending card at index 6, got %+v", rows4a[6])
 	}
 	if rows4a[6].ID != adoptedRowID {
-		t.Fatalf("Phase 4a: expected seg-2 pending card to adopt waiting placeholder row ID %d, got %d", adoptedRowID, rows4a[6].ID)
+		t.Fatalf("Phase 4a: expected seg-3 pending card to adopt waiting placeholder row ID %d, got %d", adoptedRowID, rows4a[6].ID)
 	}
 	if !stringSlicesEqual(rows4a[6].ActivityItemIDs, []string{"tc-write-prompt"}) {
-		t.Fatalf("Phase 4a: expected seg-2 activity scoped to tc-write-prompt, got %+v", rows4a[6])
+		t.Fatalf("Phase 4a: expected seg-3 activity scoped to tc-write-prompt, got %+v", rows4a[6])
 	}
 
-	// Phase 4b: msg-2 arrives -> reconcileTimelineMessages must adopt the post-steer seg-2 pending card's row ID
+	// Phase 4b: msg-2 arrives -> reconcileTimelineMessages must adopt the post-steer seg-3 pending card's row ID
 	// even though msg-1 in the same turn already matched by MsgKey!
 	push(18, 170, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
 		MessageID: "msg-2",
@@ -559,6 +584,7 @@ func TestDesktopTimeline_PostSteerAndPostQuestionActivityRendersBelowBarrierNotA
 		Content:   "现已并行派发 @task 子任务：",
 	})
 	rows4b := waitSeq(18, "Phase 4b msg-2 adopts post-steer pending card")
+	assertUniqueTimelineRowIDs(t, "Phase 4b", rows4b)
 	if len(rows4b) != 7 {
 		t.Fatalf("Phase 4b: expected 7 rows after msg-2 adopts seg-2 pending card, got %d: %+v", len(rows4b), rows4b)
 	}
@@ -614,6 +640,7 @@ func TestDesktopTimeline_PostSteerAndPostQuestionActivityRendersBelowBarrierNotA
 	})
 
 	rows4 := waitSeq(22, "Phase 4c completed multi-segment turn")
+	assertUniqueTimelineRowIDs(t, "Phase 4c", rows4)
 	// Expected: [User(0), msg-1(1), pre-steer1(2), Steer1(3), pre-steer2(4), Steer2(5), msg-2(6), msg-3(7)]
 	if len(rows4) != 8 {
 		t.Fatalf("Phase 4: expected 8 rows after completion, got %d: %+v", len(rows4), rows4)
@@ -1153,4 +1180,402 @@ func TestBuildTimelineFromSnapshotCollapsesDegenerateDotAndWhitespaceFillers(t *
 			t.Fatalf("expected zero tools/worklogs on literal '.' reply, got %+v", rows[1])
 		}
 	})
+}
+
+func TestDesktopTimeline_LiveMultiSegmentTurnKeepsUniqueIDsAndSurvivesComposerFocus(t *testing.T) {
+	mock := newPeerMockDaemon("host-local")
+	baseTS := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Millisecond)
+	sid := "sess-beta"
+	turnID := "turn-multi-live-1"
+
+	for i := range mock.sessions {
+		if mock.sessions[i].ID == sid {
+			mock.sessions[i].Harness = protocol.HarnessAntigravity
+			mock.sessions[i].Status = protocol.SessionRunning
+			mock.sessions[i].UpdatedAt = baseTS
+		}
+	}
+
+	mustMarshal := func(v any) json.RawMessage {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("json.Marshal: %v", err)
+		}
+		return b
+	}
+
+	pool := connectPeerMockPool(t, mock)
+	defer pool.Close()
+	hydratePeerWorkspace(t, pool, "host-local")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 1600)
+	app.SyncFromPool()
+	if !app.JumpToThread("host-local", sid) {
+		t.Fatalf("expected JumpToThread(%s) to succeed", sid)
+	}
+	tt.Frame()
+
+	push := func(seq uint64, offsetSec int, typ protocol.EventType, payload any) {
+		mock.PushEvent(protocol.EventEnvelope{
+			Seq:       seq,
+			SessionID: sid,
+			TurnID:    turnID,
+			Type:      typ,
+			Timestamp: baseTS.Add(time.Duration(offsetSec) * time.Second),
+			Payload:   mustMarshal(payload),
+		})
+	}
+	waitSeq := func(wantSeq uint64, desc string) []gui.TimelineMessageDebugForTest {
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			hs, ok := pool.HostState("host-local")
+			return ok && hs.SyncLocalSeq >= wantSeq
+		}, desc)
+		app.SyncFromPool()
+		tt.Frame()
+		return app.InspectThreadTimelineForTest("host-local", sid)
+	}
+
+	// Phase 1: Pre-msg-1 tool emits pending-0 ("turn-pending-sess-beta-turn-multi-live-1").
+	push(1, 1, protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID:  turnID,
+		Prompt:  "Fix multi-segment timeline collision",
+		Harness: protocol.HarnessAntigravity,
+	})
+	push(2, 2, protocol.EventToolCallStarted, protocol.ToolCallPayload{
+		ToolCallID: "tc-pre-1",
+		Name:       "read_file",
+		Kind:       "read",
+		Status:     "done",
+	})
+
+	rows1 := waitSeq(2, "Phase 1 pre-msg-1 pending-0")
+	assertUniqueTimelineRowIDs(t, "MultiSegment Phase 1", rows1)
+	if len(rows1) != 2 {
+		t.Fatalf("Phase 1: expected 2 rows [User, pending-0], got %d: %+v", len(rows1), rows1)
+	}
+	if rows1[1].MsgKey != "turn-pending-sess-beta-turn-multi-live-1" {
+		t.Fatalf("Phase 1: expected pending-0 key, got %q", rows1[1].MsgKey)
+	}
+	pending0ID := rows1[1].ID
+
+	// Phase 2: msg-1 arrives and adopts pending-0's row ID.
+	push(3, 3, protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+		MessageID: "msg-1",
+		Role:      protocol.RoleAssistant,
+		Delta:     "MULTI_SEG_REPLY_ONE_ALPHA",
+	})
+	push(4, 4, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "msg-1",
+		Role:      protocol.RoleAssistant,
+		Content:   "MULTI_SEG_REPLY_ONE_ALPHA",
+	})
+
+	rows2 := waitSeq(4, "Phase 2 msg-1 adopts pending-0")
+	assertUniqueTimelineRowIDs(t, "MultiSegment Phase 2", rows2)
+	if len(rows2) != 2 {
+		t.Fatalf("Phase 2: expected 2 rows [User, msg-1], got %d: %+v", len(rows2), rows2)
+	}
+	if rows2[1].MsgKey != "msg-1" || rows2[1].ID != pending0ID {
+		t.Fatalf("Phase 2: expected msg-1 to retain pending-0 ID %d, got %+v", pending0ID, rows2[1])
+	}
+
+	// Phase 3: Post-msg-1 tool arrives -> MUST create seg-1 pending card with a distinct row ID.
+	push(5, 6, protocol.EventToolCallStarted, protocol.ToolCallPayload{
+		ToolCallID: "tc-post-1",
+		Name:       "edit_file",
+		Kind:       "edit",
+		Status:     "running",
+	})
+
+	rows3 := waitSeq(5, "Phase 3 post-msg-1 pending-1")
+	assertUniqueTimelineRowIDs(t, "MultiSegment Phase 3", rows3)
+	if len(rows3) != 3 {
+		t.Fatalf("Phase 3: expected 3 rows [User, msg-1, pending-1], got %d: %+v", len(rows3), rows3)
+	}
+	if rows3[1].MsgKey != "msg-1" || rows3[1].ID != pending0ID {
+		t.Fatalf("Phase 3: expected msg-1 to keep pending-0 ID %d, got %+v", pending0ID, rows3[1])
+	}
+	if rows3[2].MsgKey != "turn-pending-sess-beta-turn-multi-live-1-seg-1" {
+		t.Fatalf("Phase 3: expected seg-1 pending key, got %+v", rows3[2])
+	}
+	pending1ID := rows3[2].ID
+	if pending1ID == pending0ID {
+		t.Fatalf("Phase 3: pending-1 ID collided with msg-1/pending-0 ID %d", pending0ID)
+	}
+
+	// Phase 4: Tool finishes and msg-2 streams + completes, adopting pending-1's ID.
+	push(6, 7, protocol.EventToolCallUpdated, protocol.ToolCallUpdatePayload{
+		ToolCallID: "tc-post-1",
+		Status:     "done",
+	})
+	push(7, 8, protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+		MessageID: "msg-2",
+		Role:      protocol.RoleAssistant,
+		Delta:     "MULTI_SEG_REPLY_TWO_OMEGA",
+	})
+	push(8, 9, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "msg-2",
+		Role:      protocol.RoleAssistant,
+		Content:   "MULTI_SEG_REPLY_TWO_OMEGA",
+	})
+	push(9, 10, protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID:     turnID,
+		StopReason: "end_turn",
+		DurationMs: 9000,
+	})
+	mock.PushEvent(protocol.EventEnvelope{
+		Seq:       10,
+		SessionID: sid,
+		Type:      protocol.EventSessionUpdated,
+		Timestamp: baseTS.Add(11 * time.Second),
+		Payload: mustMarshal(protocol.Session{
+			ID:         sid,
+			ProjectID:  "proj-peer",
+			WorktreeID: "wt-beta",
+			HostID:     "host-local",
+			Title:      "Beta Handler Tests",
+			Harness:    protocol.HarnessAntigravity,
+			Status:     protocol.SessionIdle,
+			UpdatedAt:  baseTS.Add(11 * time.Second),
+		}),
+	})
+
+	rows4 := waitSeq(10, "Phase 4 msg-2 adopts pending-1")
+	assertUniqueTimelineRowIDs(t, "MultiSegment Phase 4", rows4)
+	if len(rows4) != 3 {
+		t.Fatalf("Phase 4: expected 3 rows [User, msg-1, msg-2], got %d: %+v", len(rows4), rows4)
+	}
+	if rows4[1].MsgKey != "msg-1" || rows4[1].ID != pending0ID {
+		t.Fatalf("Phase 4: expected msg-1 to retain pending-0 ID %d, got %+v", pending0ID, rows4[1])
+	}
+	if rows4[2].MsgKey != "msg-2" || rows4[2].ID != pending1ID {
+		t.Fatalf("Phase 4: expected msg-2 to adopt pending-1 ID %d, got %+v", pending1ID, rows4[2])
+	}
+
+	checkBothVisible := func(stage string) {
+		t.Helper()
+		texts := tt.Texts()
+		idx1 := indexInTexts(texts, "MULTI_SEG_REPLY_ONE_ALPHA")
+		idx2 := indexInTexts(texts, "MULTI_SEG_REPLY_TWO_OMEGA")
+		if idx1 < 0 || idx2 < 0 || idx1 >= idx2 {
+			t.Fatalf("%s: expected both msg-1 and msg-2 rendered in order (idx1=%d idx2=%d); texts=%v", stage, idx1, idx2, texts)
+		}
+	}
+	checkBothVisible("Phase 4 initial render")
+
+	// Phase 5: Repeated SyncFromPool + clicking/focusing the composer (triggers notifyTimeline()).
+	for i := 0; i < 3; i++ {
+		app.SyncFromPool()
+		tt.Frame()
+	}
+	clickedComposer := false
+	for _, node := range tt.AccessAll() {
+		if node.Role == ui.RoleTextField && node.Bounds.W > 100 && node.Bounds.H > 10 {
+			tt.ClickAt(ui.Point{
+				X: node.Bounds.X + node.Bounds.W/2,
+				Y: node.Bounds.Y + node.Bounds.H/2,
+			})
+			clickedComposer = true
+			break
+		}
+	}
+	if !clickedComposer {
+		// Fallback to entering composer insert mode via Vim keybinding if textbox role differs.
+		tt.Type("i")
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	// Also enter insert mode via 'i' to guarantee enterComposerInsert -> notifyTimeline() ran.
+	tt.Type("i")
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	rowsAfterFocus := app.InspectThreadTimelineForTest("host-local", sid)
+	assertUniqueTimelineRowIDs(t, "Phase 5 after composer focus", rowsAfterFocus)
+	if len(rowsAfterFocus) != 3 || rowsAfterFocus[1].ID != pending0ID || rowsAfterFocus[2].ID != pending1ID {
+		t.Fatalf("Phase 5: expected stable IDs [%d, %d] after composer focus, got %+v", pending0ID, pending1ID, rowsAfterFocus)
+	}
+	checkBothVisible("Phase 5 after composer focus")
+
+	// Phase 6: Switching away to another session and back keeps both segments intact.
+	if !app.JumpToThread("host-local", "sess-alpha") {
+		t.Fatalf("expected JumpToThread(sess-alpha) to succeed")
+	}
+	tt.Frame()
+	if !app.JumpToThread("host-local", sid) {
+		t.Fatalf("expected JumpToThread(%s) return to succeed", sid)
+	}
+	tt.Frame()
+	checkBothVisible("Phase 6 after session switch round-trip")
+}
+
+func TestDesktopTimeline_MultiSegmentSteerAndPeerSteerInterleavingUniqueKeysAndIDs(t *testing.T) {
+	mock := newPeerMockDaemon("host-local")
+	baseTS := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Millisecond)
+	sid := "sess-beta"
+	turnID := "turn-interleave-1"
+
+	for i := range mock.sessions {
+		if mock.sessions[i].ID == sid {
+			mock.sessions[i].Harness = protocol.HarnessAntigravity
+			mock.sessions[i].Status = protocol.SessionRunning
+			mock.sessions[i].UpdatedAt = baseTS
+		}
+	}
+
+	mustMarshal := func(v any) json.RawMessage {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("json.Marshal: %v", err)
+		}
+		return b
+	}
+
+	pool := connectPeerMockPool(t, mock)
+	defer pool.Close()
+	hydratePeerWorkspace(t, pool, "host-local")
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 1800)
+	app.SyncFromPool()
+	if !app.JumpToThread("host-local", sid) {
+		t.Fatalf("expected JumpToThread(%s) to succeed", sid)
+	}
+	tt.Frame()
+
+	push := func(seq uint64, offsetSec int, typ protocol.EventType, payload any) {
+		mock.PushEvent(protocol.EventEnvelope{
+			Seq:       seq,
+			SessionID: sid,
+			TurnID:    turnID,
+			Type:      typ,
+			Timestamp: baseTS.Add(time.Duration(offsetSec) * time.Second),
+			Payload:   mustMarshal(payload),
+		})
+	}
+	waitSeq := func(wantSeq uint64, desc string) []gui.TimelineMessageDebugForTest {
+		waitForCondition(t, tt, 3*time.Second, func() bool {
+			hs, ok := pool.HostState("host-local")
+			return ok && hs.SyncLocalSeq >= wantSeq
+		}, desc)
+		app.SyncFromPool()
+		tt.Frame()
+		return app.InspectThreadTimelineForTest("host-local", sid)
+	}
+
+	// Step 1: pending-0 before steer.
+	push(1, 1, protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID:  turnID,
+		Prompt:  "Refactor timeline",
+		Harness: protocol.HarnessAntigravity,
+	})
+	push(2, 2, protocol.EventToolCallStarted, protocol.ToolCallPayload{
+		ToolCallID: "tc-pre-steer",
+		Name:       "read_file",
+		Kind:       "read",
+		Status:     "done",
+	})
+	rows1 := waitSeq(2, "Step 1 pending-0")
+	assertUniqueTimelineRowIDs(t, "Interleave Step 1", rows1)
+	if len(rows1) != 2 || rows1[1].MsgKey != "turn-pending-sess-beta-turn-interleave-1" {
+		t.Fatalf("Step 1: expected pending-0, got %+v", rows1)
+	}
+
+	// Step 2: Human steer arrives -> pending-0 flushes above steer; waiting placeholder appears below.
+	push(3, 4, protocol.EventTurnSteered, protocol.TurnSteeredPayload{
+		TurnID:      turnID,
+		Instruction: "INTERLEAVE_HUMAN_STEER",
+	})
+	rows2 := waitSeq(3, "Step 2 human steer")
+	assertUniqueTimelineRowIDs(t, "Interleave Step 2", rows2)
+
+	// Step 3: msg-1 arrives below steer.
+	push(4, 6, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "msg-1",
+		Role:      protocol.RoleAssistant,
+		Content:   "INTERLEAVE_MSG_ONE",
+	})
+	rows3 := waitSeq(4, "Step 3 msg-1")
+	assertUniqueTimelineRowIDs(t, "Interleave Step 3", rows3)
+
+	// Step 4: Post-msg-1 tool arrives -> creates pending card with seg-2 (0=pre-steer, 1=msg-1, 2=post-msg-1).
+	push(5, 8, protocol.EventToolCallStarted, protocol.ToolCallPayload{
+		ToolCallID: "tc-post-msg1",
+		Name:       "edit_file",
+		Kind:       "edit",
+		Status:     "done",
+	})
+	rows4 := waitSeq(5, "Step 4 post-msg-1 tool")
+	assertUniqueTimelineRowIDs(t, "Interleave Step 4", rows4)
+	if len(rows4) != 5 || rows4[4].MsgKey != "turn-pending-sess-beta-turn-interleave-1-seg-2" {
+		t.Fatalf("Step 4: expected seg-2 pending card after pre-steer(0) + msg-1(1), got %+v", rows4)
+	}
+	seg2ID := rows4[4].ID
+
+	// Step 5: Peer steer arrives, then post-peer-steer tool, then msg-2 completes.
+	push(6, 10, protocol.EventTurnSteered, protocol.TurnSteeredPayload{
+		TurnID:      turnID,
+		Instruction: "[skein peer overlap] INTERLEAVE_PEER_OVERLAP touched by sess-alpha",
+	})
+	rows5 := waitSeq(6, "Step 5 peer steer")
+	assertUniqueTimelineRowIDs(t, "Interleave Step 5", rows5)
+	if rows5[4].ID != seg2ID {
+		t.Fatalf("Step 5: expected pre-peer-steer seg-2 card to keep ID %d, got %+v", seg2ID, rows5[4])
+	}
+
+	push(7, 12, protocol.EventToolCallStarted, protocol.ToolCallPayload{
+		ToolCallID: "tc-post-peer",
+		Name:       "run_command",
+		Kind:       "execute",
+		Status:     "done",
+	})
+	rows6 := waitSeq(7, "Step 6 post-peer-steer tool")
+	assertUniqueTimelineRowIDs(t, "Interleave Step 6", rows6)
+	if len(rows6) != 7 || rows6[6].MsgKey != "turn-pending-sess-beta-turn-interleave-1-seg-3" {
+		t.Fatalf("Step 6: expected seg-3 pending card below peer steer, got %+v", rows6)
+	}
+	seg3ID := rows6[6].ID
+
+	push(8, 14, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+		MessageID: "msg-2",
+		Role:      protocol.RoleAssistant,
+		Content:   "INTERLEAVE_MSG_TWO",
+	})
+	push(9, 15, protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID:     turnID,
+		StopReason: "end_turn",
+	})
+	rows7 := waitSeq(9, "Step 7 msg-2 completed")
+	assertUniqueTimelineRowIDs(t, "Interleave Step 7", rows7)
+	if len(rows7) != 7 || rows7[6].MsgKey != "msg-2" || rows7[6].ID != seg3ID {
+		t.Fatalf("Step 7: expected msg-2 to adopt seg-3 ID %d, got %+v", seg3ID, rows7)
+	}
+
+	texts := tt.Texts()
+	idxSteer := indexInTexts(texts, "INTERLEAVE_HUMAN_STEER")
+	idxMsg1 := indexInTexts(texts, "INTERLEAVE_MSG_ONE")
+	idxPeer := indexInTexts(texts, "INTERLEAVE_PEER_OVERLAP")
+	idxMsg2 := indexInTexts(texts, "INTERLEAVE_MSG_TWO")
+	if idxSteer < 0 || idxMsg1 < 0 || idxPeer < 0 || idxMsg2 < 0 ||
+		!(idxSteer < idxMsg1 && idxMsg1 < idxPeer && idxPeer < idxMsg2) {
+		t.Fatalf("expected chronological render order steer(%d) < msg1(%d) < peer(%d) < msg2(%d); texts=%v",
+			idxSteer, idxMsg1, idxPeer, idxMsg2, texts)
+	}
 }

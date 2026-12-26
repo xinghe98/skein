@@ -42,6 +42,8 @@ import io.github.xinghe98.skein.protocol.ATTENTION_ESCALATE_RING_MS
 import io.github.xinghe98.skein.protocol.ATTENTION_QUIET_WINDOW_MS
 import io.github.xinghe98.skein.protocol.ATTENTION_READ_DWELL_MS
 import io.github.xinghe98.skein.protocol.ActiveSubagentItem
+import io.github.xinghe98.skein.protocol.ActivityItem
+import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.ActivitySummaryFallback
 import io.github.xinghe98.skein.protocol.AppUpdateCheckResult
 import io.github.xinghe98.skein.protocol.AppUpdateDownloadState
@@ -111,10 +113,12 @@ import io.github.xinghe98.skein.protocol.SlashCommand
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
+import io.github.xinghe98.skein.protocol.ToolCallState
 import io.github.xinghe98.skein.protocol.UsageQuotasParams
 import io.github.xinghe98.skein.protocol.UsageQuotasResult
 import io.github.xinghe98.skein.protocol.UsageSummaryParams
 import io.github.xinghe98.skein.protocol.UsageSummaryResult
+import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.protocol.WorkspaceArtifactsResult
 import io.github.xinghe98.skein.protocol.WorkspaceBackupEntry
 import io.github.xinghe98.skein.protocol.WorkspaceReadFileResult
@@ -8976,10 +8980,7 @@ class SkeinAppViewModel(
                                 prevTl.copy(lastError = preservedLastError)
                             }
                         } else {
-                            val isEmptyPlaceholder = snapTl.messages.isEmpty() &&
-                                snapTl.toolCalls.isEmpty() &&
-                                snapTl.thoughts.isEmpty() &&
-                                snapTl.workLog.isEmpty()
+                            val isEmptyPlaceholder = !snapTl.hasConversationHistory()
                             val preservedLastError = snapTl.lastError ?: if (isEmptyPlaceholder && canPreserveError) {
                                 prevTl.lastError
                             } else {
@@ -9588,12 +9589,16 @@ class SkeinAppViewModel(
             "${payload.error.errorCode.trim().ifBlank { payload.error.code.toString() }}|${payload.error.message.trim()}"
 
         private fun SessionTimeline.hasConversationHistory(): Boolean =
-            messages.isNotEmpty() || thoughts.isNotEmpty() || toolCalls.isNotEmpty() || workLog.isNotEmpty()
+            messages.isNotEmpty() ||
+                thoughts.isNotEmpty() ||
+                toolCalls.isNotEmpty() ||
+                workLog.isNotEmpty() ||
+                activitySummary?.hasActivity == true
 
         private fun SessionTimeline.isTranscriptBlank(): Boolean =
             !hasConversationHistory() && optimistic.isEmpty()
 
-        private fun mergeOlderHydratedHistory(
+        internal fun mergeOlderHydratedHistory(
             prevTl: SessionTimeline,
             snapTl: SessionTimeline,
         ): SessionTimeline? {
@@ -9652,8 +9657,8 @@ class SkeinAppViewModel(
             }
 
             val snapWorkLogIds = snapTl.workLog.mapNotNullTo(HashSet()) { it.entryId.takeIf(String::isNotBlank) }
-            val olderTurnIds = olderMessages.mapNotNullTo(HashSet()) { it.turnId.takeIf(String::isNotBlank) }
-            val snapTurnIds = snapTl.messages.mapNotNullTo(HashSet()) { it.turnId.takeIf(String::isNotBlank) }
+            val olderTurnIds = olderMessages.mapNotNullTo(HashSet()) { it.turnId.trim().takeIf(String::isNotEmpty) }
+            val snapTurnIds = snapTl.messages.mapNotNullTo(HashSet()) { it.turnId.trim().takeIf(String::isNotEmpty) }
             val seenWorkLogIds = HashSet<String>(prevTl.workLog.size)
             val olderWorkLogs = prevTl.workLog.filter { wl ->
                 val notDuplicate = if (wl.entryId.isNotBlank()) {
@@ -9661,9 +9666,20 @@ class SkeinAppViewModel(
                 } else {
                     wl !in snapTl.workLog
                 }
-                val belongsToOlderTurn = wl.turnId.isBlank() || wl.turnId in olderTurnIds || wl.turnId !in snapTurnIds
+                val tid = wl.turnId.trim()
+                val belongsToOlderTurn = tid.isEmpty() || tid in olderTurnIds || tid !in snapTurnIds
                 notDuplicate && belongsToOlderTurn
             }
+
+            val mergedActivitySummary = mergeOlderActivitySummary(
+                prevSummary = prevTl.activitySummary,
+                snapTl = snapTl,
+                minSnapMsgPositiveSeq = minSnapPositiveSeq,
+                olderTurnIds = olderTurnIds,
+                snapTurnIds = snapTurnIds,
+                olderToolCalls = olderToolCalls,
+                olderWorkLogs = olderWorkLogs,
+            )
 
             return snapTl.copy(
                 messages = olderMessages + snapTl.messages,
@@ -9671,9 +9687,115 @@ class SkeinAppViewModel(
                 toolCalls = olderToolCalls + snapTl.toolCalls,
                 workLog = olderWorkLogs + snapTl.workLog,
                 turns = if (prevTl.turns.isEmpty()) snapTl.turns else prevTl.turns + snapTl.turns,
-                activitySummary = snapTl.activitySummary ?: prevTl.activitySummary,
+                activitySummary = mergedActivitySummary,
                 timelineIncomplete = snapTl.timelineIncomplete,
             )
+        }
+
+        private fun mergeOlderActivitySummary(
+            prevSummary: ActivitySummary?,
+            snapTl: SessionTimeline,
+            minSnapMsgPositiveSeq: Long?,
+            olderTurnIds: Set<String>,
+            snapTurnIds: Set<String>,
+            olderToolCalls: List<ToolCallState>,
+            olderWorkLogs: List<WorkLogPayload>,
+        ): ActivitySummary? {
+            val hasPrevCanonical = prevSummary != null && prevSummary.items.isNotEmpty()
+            val hasSnapCanonical = snapTl.activitySummary != null && snapTl.activitySummary.items.isNotEmpty()
+            if (!hasPrevCanonical) {
+                if (!hasSnapCanonical || (olderToolCalls.isEmpty() && olderWorkLogs.isEmpty())) {
+                    return snapTl.activitySummary ?: prevSummary
+                }
+                val snapItems = snapTl.activitySummary!!.items
+                val snapItemIds = snapItems.mapNotNullTo(HashSet(snapItems.size)) {
+                    it.id.trim().takeIf(String::isNotEmpty)
+                }
+                val synthesizedOlder = ActivitySummaryFallback.summarize(olderToolCalls, olderWorkLogs).items
+                val seenOlderItemIds = HashSet<String>(synthesizedOlder.size)
+                val olderItems = ArrayList<ActivityItem>(synthesizedOlder.size)
+                for (item in synthesizedOlder) {
+                    val cleanId = item.id.trim()
+                    val notDuplicate = if (cleanId.isNotEmpty()) {
+                        cleanId !in snapItemIds && seenOlderItemIds.add(cleanId)
+                    } else {
+                        item !in snapItems
+                    }
+                    if (notDuplicate) {
+                        olderItems.add(item)
+                    }
+                }
+                return if (olderItems.isEmpty()) {
+                    snapTl.activitySummary
+                } else {
+                    ActivitySummaryFallback.fromItems(olderItems + snapItems)
+                }
+            }
+
+            val prevItems = prevSummary!!.items
+            val snapItems = when {
+                hasSnapCanonical -> snapTl.activitySummary!!.items
+                snapTl.toolCalls.isNotEmpty() || snapTl.workLog.isNotEmpty() ->
+                    ActivitySummaryFallback.summarize(snapTl.toolCalls, snapTl.workLog).items
+                else -> emptyList()
+            }
+
+            val snapItemIds = HashSet<String>(snapItems.size)
+            val snapActivityTurnIds = HashSet<String>(snapItems.size)
+            var minSnapSeq = minSnapMsgPositiveSeq ?: Long.MAX_VALUE
+            for (item in snapItems) {
+                val id = item.id.trim()
+                if (id.isNotEmpty()) snapItemIds.add(id)
+                val tid = item.turnId.trim()
+                if (tid.isNotEmpty()) snapActivityTurnIds.add(tid)
+                if (item.seq > 0L && item.seq < minSnapSeq) {
+                    minSnapSeq = item.seq
+                }
+            }
+
+            val olderRawIds = HashSet<String>(olderToolCalls.size + olderWorkLogs.size)
+            for (tc in olderToolCalls) {
+                val id = tc.toolCallId.trim()
+                if (id.isNotEmpty()) olderRawIds.add(id)
+            }
+            for (wl in olderWorkLogs) {
+                val id = wl.entryId.trim()
+                if (id.isNotEmpty()) olderRawIds.add(id)
+            }
+
+            val seenOlderItemIds = HashSet<String>(prevItems.size)
+            val olderItems = ArrayList<ActivityItem>(prevItems.size)
+            for (item in prevItems) {
+                val cleanId = item.id.trim()
+                val notDuplicate = if (cleanId.isNotEmpty()) {
+                    cleanId !in snapItemIds && seenOlderItemIds.add(cleanId)
+                } else {
+                    item !in snapItems
+                }
+                if (!notDuplicate) continue
+
+                val tid = item.turnId.trim()
+                val linkedId = item.collab?.linkedItemId?.trim().orEmpty()
+                val matchesOlderRaw = (cleanId.isNotEmpty() && cleanId in olderRawIds) ||
+                    (linkedId.isNotEmpty() && linkedId in olderRawIds)
+                val belongsToOlderHistory = when {
+                    minSnapSeq < Long.MAX_VALUE && item.seq > 0L ->
+                        item.seq < minSnapSeq ||
+                            (tid.isNotEmpty() && tid in olderTurnIds && tid !in snapTurnIds && tid !in snapActivityTurnIds)
+                    tid.isNotEmpty() ->
+                        (tid !in snapTurnIds && tid !in snapActivityTurnIds && (olderTurnIds.isEmpty() || tid in olderTurnIds || matchesOlderRaw)) ||
+                            (tid in olderTurnIds && (tid !in snapActivityTurnIds || matchesOlderRaw))
+                    else ->
+                        minSnapSeq == Long.MAX_VALUE || matchesOlderRaw
+                }
+                if (belongsToOlderHistory) {
+                    olderItems.add(item)
+                }
+            }
+            if (olderItems.isEmpty()) {
+                return snapTl.activitySummary
+            }
+            return ActivitySummaryFallback.fromItems(olderItems + snapItems)
         }
 
         internal fun parseIsoEpochMs(iso: String): Long {

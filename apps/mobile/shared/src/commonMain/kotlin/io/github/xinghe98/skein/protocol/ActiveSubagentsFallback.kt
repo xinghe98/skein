@@ -250,15 +250,23 @@ private fun resolveActiveSubagentsWithIndex(
     parentId: String,
 ): List<ActiveSubagentItem> {
     val parentTL = timelines[parentId]
+    val parentSess = allSessions[parentId]
+    val parentRunning = parentSess != null && isSessionEffectivelyRunning(parentSess, parentTL)
+    val latestTurn = resolveLatestTimelineTurn(parentTL)
     // Pre-index parent subagent ActivityItems by childSessionId so live child sessions
     // can inherit rich title/model/role/source-item metadata without duplicating rows.
+    // Prefer canonical parentTL.activitySummary over recomputing from toolCalls/workLog
+    // so mobile-compacted snapshots (whose toolCalls have stripped input/output) preserve
+    // full colleague metadata and phase.
     val parentSubagentItems = ArrayList<ActivityItem>()
     val parentByChildId = HashMap<String, ActivityItem>()
-    if (parentTL != null && (parentTL.activitySummary != null || parentTL.toolCalls.isNotEmpty() || parentTL.workLog.isNotEmpty())) {
-        val summary = if (parentTL.toolCalls.isNotEmpty() || parentTL.workLog.isNotEmpty()) {
-            ActivitySummaryFallback.summarize(parentTL.toolCalls, parentTL.workLog)
-        } else {
-            parentTL.resolvedActivitySummary()
+    if (parentTL != null) {
+        val summary = when {
+            parentTL.activitySummary != null && parentTL.activitySummary.items.isNotEmpty() ->
+                parentTL.activitySummary
+            parentTL.toolCalls.isNotEmpty() || parentTL.workLog.isNotEmpty() ->
+                ActivitySummaryFallback.summarize(parentTL.toolCalls, parentTL.workLog)
+            else -> ActivitySummary()
         }
         for (item in summary.items) {
             if (item.category != ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT) continue
@@ -343,7 +351,8 @@ private fun resolveActiveSubagentsWithIndex(
     // 2. Active parent timeline subagent entries (handles pure in-harness subagents with no
     // daemon child session, plus bootstrapping cross-harness spawns before session.created arrives).
     for (item in parentSubagentItems) {
-        if (!isTimelineSubagentItemActive(item)) continue
+        val itemTurnActive = isParentTurnActiveForSubagentItem(parentTL, parentRunning, latestTurn, item)
+        if (!isTimelineSubagentItemActive(item, itemTurnActive)) continue
         val cid = item.collab?.childSessionId?.trim().orEmpty()
         if (cid.isNotEmpty()) {
             if ("sess:$cid" in byKey) continue
@@ -416,7 +425,232 @@ private fun resolveActiveSubagentsWithIndex(
     )
 }
 
-private fun isTimelineSubagentItemActive(item: ActivityItem): Boolean {
+private data class LatestTimelineTurn(
+    val turnId: String = "",
+    val minSeq: Long = 0L,
+    val maxSeq: Long = 0L,
+)
+
+private fun isParentTurnActiveForSubagentItem(
+    parentTL: SessionTimeline?,
+    parentRunning: Boolean,
+    latestTurn: LatestTimelineTurn,
+    item: ActivityItem,
+): Boolean {
+    if (!parentRunning) return false
+    val tid = item.turnId.trim()
+    if (tid.isNotEmpty()) {
+        if (parentTL?.turns?.get(tid)?.completed == true) {
+            return false
+        }
+        if (latestTurn.turnId.isNotEmpty() && tid != latestTurn.turnId) {
+            return false
+        }
+        return true
+    }
+    // Unkeyed (blank turnId) item: settle it when its positive sequence strictly
+    // predates the start of the active latest turn, or falls within an already-completed
+    // latest turn.
+    if (item.seq > 0L) {
+        if (latestTurn.minSeq > 0L && item.seq < latestTurn.minSeq) {
+            return false
+        }
+        if (latestTurn.turnId.isNotEmpty() &&
+            parentTL?.turns?.get(latestTurn.turnId)?.completed == true &&
+            latestTurn.maxSeq > 0L &&
+            item.seq <= latestTurn.maxSeq
+        ) {
+            return false
+        }
+    }
+    return true
+}
+
+private fun resolveLatestTimelineTurn(tl: SessionTimeline?): LatestTimelineTurn {
+    if (tl == null) return LatestTimelineTurn()
+    var bestSeq = 0L
+    var bestTurnId = ""
+    val sequencedTurns = HashSet<String>()
+    val minSeqByTurn = HashMap<String, Long>()
+    val maxSeqByTurn = HashMap<String, Long>()
+    val superseded = HashSet<String>()
+    val sliceTails = ArrayList<String>(5)
+
+    fun recordTurnSeq(tid: String, seq: Long) {
+        if (tid.isEmpty() || seq <= 0L) return
+        sequencedTurns.add(tid)
+        val prevMin = minSeqByTurn[tid]
+        if (prevMin == null || seq < prevMin) {
+            minSeqByTurn[tid] = seq
+        }
+        val prevMax = maxSeqByTurn[tid]
+        if (prevMax == null || seq > prevMax) {
+            maxSeqByTurn[tid] = seq
+        }
+    }
+
+    fun isCompleted(tid: String): Boolean =
+        tid.isNotEmpty() && tl.turns[tid]?.completed == true
+
+    fun mergeSlice(
+        sliceBestSeq: Long,
+        sliceBestTurn: String,
+        sliceTail: String,
+        sliceTurns: List<String>,
+    ) {
+        if (sliceBestSeq > 0L && sliceBestTurn.isNotEmpty()) {
+            if (sliceBestSeq > bestSeq) {
+                bestSeq = sliceBestSeq
+                bestTurnId = sliceBestTurn
+            } else if (sliceBestSeq == bestSeq && sliceBestTurn != bestTurnId) {
+                if (isCompleted(bestTurnId) && !isCompleted(sliceBestTurn)) {
+                    bestTurnId = sliceBestTurn
+                }
+            }
+        }
+        if (sliceTail.isNotEmpty()) {
+            for (tid in sliceTurns) {
+                if (tid.isNotEmpty() && tid != sliceTail) {
+                    superseded.add(tid)
+                }
+            }
+            sliceTails.add(sliceTail)
+        }
+    }
+
+    if (tl.messages.isNotEmpty()) {
+        var sBestSeq = 0L
+        var sBestTurn = ""
+        var sTail = ""
+        val sTurns = ArrayList<String>(tl.messages.size)
+        for (m in tl.messages) {
+            val tid = m.turnId.trim()
+            if (tid.isEmpty()) continue
+            sTail = tid
+            sTurns.add(tid)
+            recordTurnSeq(tid, m.seq)
+            recordTurnSeq(tid, m.lastSeq)
+            val seq = maxOf(m.seq, m.lastSeq)
+            if (seq > 0L && seq >= sBestSeq) {
+                sBestSeq = seq
+                sBestTurn = tid
+            }
+        }
+        mergeSlice(sBestSeq, sBestTurn, sTail, sTurns)
+    }
+
+    if (tl.thoughts.isNotEmpty()) {
+        var sBestSeq = 0L
+        var sBestTurn = ""
+        var sTail = ""
+        val sTurns = ArrayList<String>(tl.thoughts.size)
+        for (th in tl.thoughts) {
+            val tid = th.turnId.trim()
+            if (tid.isEmpty()) continue
+            sTail = tid
+            sTurns.add(tid)
+            if (th.seq > 0L) {
+                recordTurnSeq(tid, th.seq)
+                if (th.seq >= sBestSeq) {
+                    sBestSeq = th.seq
+                    sBestTurn = tid
+                }
+            }
+        }
+        mergeSlice(sBestSeq, sBestTurn, sTail, sTurns)
+    }
+
+    if (tl.toolCalls.isNotEmpty()) {
+        var sBestSeq = 0L
+        var sBestTurn = ""
+        var sTail = ""
+        val sTurns = ArrayList<String>(tl.toolCalls.size)
+        for (tc in tl.toolCalls) {
+            val tid = tc.turnId.trim()
+            if (tid.isEmpty()) continue
+            sTail = tid
+            sTurns.add(tid)
+            if (tc.seq > 0L) {
+                recordTurnSeq(tid, tc.seq)
+                if (tc.seq >= sBestSeq) {
+                    sBestSeq = tc.seq
+                    sBestTurn = tid
+                }
+            }
+        }
+        mergeSlice(sBestSeq, sBestTurn, sTail, sTurns)
+    }
+
+    if (tl.workLog.isNotEmpty()) {
+        var sBestSeq = 0L
+        var sBestTurn = ""
+        var sTail = ""
+        val sTurns = ArrayList<String>(tl.workLog.size)
+        for (wl in tl.workLog) {
+            val tid = wl.turnId.trim()
+            if (tid.isEmpty()) continue
+            sTail = tid
+            sTurns.add(tid)
+            if (wl.seq > 0L) {
+                recordTurnSeq(tid, wl.seq)
+                if (wl.seq >= sBestSeq) {
+                    sBestSeq = wl.seq
+                    sBestTurn = tid
+                }
+            }
+        }
+        mergeSlice(sBestSeq, sBestTurn, sTail, sTurns)
+    }
+
+    val summaryItems = tl.activitySummary?.items
+    if (!summaryItems.isNullOrEmpty()) {
+        var sBestSeq = 0L
+        var sBestTurn = ""
+        var sTail = ""
+        val sTurns = ArrayList<String>(summaryItems.size)
+        for (it in summaryItems) {
+            val tid = it.turnId.trim()
+            if (tid.isEmpty()) continue
+            sTail = tid
+            sTurns.add(tid)
+            if (it.seq > 0L) {
+                recordTurnSeq(tid, it.seq)
+                if (it.seq >= sBestSeq) {
+                    sBestSeq = it.seq
+                    sBestTurn = tid
+                }
+            }
+        }
+        mergeSlice(sBestSeq, sBestTurn, sTail, sTurns)
+    }
+
+    var tailTurnId = ""
+    for (tail in sliceTails) {
+        if (tail in superseded) continue
+        if (tailTurnId.isNotEmpty() && !isCompleted(tailTurnId) && isCompleted(tail)) continue
+        tailTurnId = tail
+    }
+    if (tailTurnId.isEmpty() && sliceTails.isNotEmpty()) {
+        tailTurnId = sliceTails.last()
+    }
+
+    val resolved = when {
+        bestSeq == 0L -> tailTurnId
+        tailTurnId.isNotEmpty() &&
+            tailTurnId != bestTurnId &&
+            tailTurnId !in sequencedTurns &&
+            !isCompleted(tailTurnId) &&
+            (bestTurnId in superseded || isCompleted(bestTurnId)) -> tailTurnId
+        else -> bestTurnId
+    }
+    return LatestTimelineTurn(
+        turnId = resolved,
+        minSeq = minSeqByTurn[resolved] ?: 0L,
+        maxSeq = maxSeqByTurn[resolved] ?: 0L,
+    )
+}
+
+private fun isTimelineSubagentItemActive(item: ActivityItem, turnActive: Boolean): Boolean {
     if (item.category != ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT) return false
     val collab = item.collab
     if (collab != null) {
@@ -426,6 +660,7 @@ private fun isTimelineSubagentItemActive(item: ActivityItem): Boolean {
             ProtocolConstants.COLLAB_PHASE_PENDING,
             -> return false
             ProtocolConstants.COLLAB_PHASE_WORKING -> return true
+            ProtocolConstants.COLLAB_PHASE_DISPATCHED -> return turnActive
         }
     }
     return item.active && ActivitySummaryFallback.normalizeStatus(item.status) == "running"

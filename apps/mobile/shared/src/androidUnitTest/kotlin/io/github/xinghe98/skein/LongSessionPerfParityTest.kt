@@ -7,6 +7,10 @@ import io.github.xinghe98.skein.bridge.SkeinMobileClient
 import io.github.xinghe98.skein.protocol.ActivityItem
 import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.ActivitySummaryFallback
+import io.github.xinghe98.skein.protocol.CollabBriefSection
+import io.github.xinghe98.skein.protocol.CollabFollowUp
+import io.github.xinghe98.skein.protocol.CollabSubTask
+import io.github.xinghe98.skein.protocol.CollabUpdate
 import io.github.xinghe98.skein.protocol.DiffFileStat
 import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
 import io.github.xinghe98.skein.protocol.FileLocation
@@ -27,6 +31,9 @@ import io.github.xinghe98.skein.protocol.SessionSourceContext
 import io.github.xinghe98.skein.protocol.SessionTimeline
 import io.github.xinghe98.skein.protocol.SidebarGroup
 import io.github.xinghe98.skein.protocol.StateSnapshot
+import io.github.xinghe98.skein.protocol.SubagentCollab
+import io.github.xinghe98.skein.protocol.SubagentRunMeta
+import io.github.xinghe98.skein.protocol.SubagentTelemetry
 import io.github.xinghe98.skein.protocol.ThoughtBlock
 import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.TokenUsage
@@ -42,6 +49,7 @@ import io.github.xinghe98.skein.state.SkeinAppViewModel
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.screens.TimelineDisplayItem
 import io.github.xinghe98.skein.ui.screens.buildInterleavedTimelineItems
+import io.github.xinghe98.skein.ui.screens.computeTimelineContentFingerprint
 import io.github.xinghe98.skein.ui.screens.resolveCachedInterleavedTimelineItems
 import io.github.xinghe98.skein.ui.screens.resolvePrecomputedOrFallbackGroups
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -889,5 +897,162 @@ class LongSessionPerfParityTest {
         // 4. Null provider + empty groupedSessions uses SidebarGroupingFallback cleanly.
         val resolvedFallback = resolvePrecomputedOrFallbackGroups(staleModeState.copy(groupedSessions = emptyList()), null)
         assertEquals(listOf("harness:codex"), resolvedFallback.map { it.key })
+    }
+
+    @Test
+    fun `computeTimelineContentFingerprint and timelineProjectionCache invalidate on item collab and workLog subagent mutations with unchanged status`() {
+        val sid = "sess-collab-fp-invalidation"
+        val baseCollab = SubagentCollab(
+            kind = ProtocolConstants.COLLAB_KIND_ASSIGNMENT,
+            childSessionId = "child-1",
+            role = "Researcher",
+            harness = ProtocolConstants.HARNESS_AGY,
+            displayName = "Researcher",
+            phase = ProtocolConstants.COLLAB_PHASE_DISPATCHED,
+            conversationId = "conv-1",
+            summary = "Investigating",
+            brief = "Audit timeline cache behavior",
+            briefSections = listOf(CollabBriefSection(kind = "task", heading = "Task", body = "Check cache")),
+            subTasks = listOf(CollabSubTask(name = "s1", agent = "self", task = "Inspect A")),
+            updates = listOf(CollabUpdate(text = "Step 1", at = "2026-12-26T04:00:00Z")),
+            handoff = "",
+            followUps = emptyList(),
+            metrics = SubagentTelemetry(costUsd = 0.01, totalTokens = 100L, durationMs = 500L),
+        )
+        val baseSubMeta = SubagentRunMeta(
+            childSessionId = "child-1",
+            role = "Researcher",
+            harness = ProtocolConstants.HARNESS_AGY,
+            model = "gemini-4-neon",
+            prompt = "Audit cache",
+            finalReply = "",
+            durationMs = 500L,
+            usage = TokenUsage(inputTokens = 80L, outputTokens = 20L),
+        )
+        val baseItem = ActivityItem(
+            id = "sa-1",
+            turnId = "turn-1",
+            seq = 2L,
+            category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+            name = "invoke_subagent",
+            title = "Researcher",
+            status = "done",
+            active = false,
+            updatedAt = "2026-12-26T04:00:00Z",
+            collab = baseCollab,
+        )
+        val fillerTailItem = ActivityItem(
+            id = "tc-tail-1",
+            turnId = "turn-2",
+            seq = 5L,
+            category = ProtocolConstants.ACTIVITY_CATEGORY_TOOL,
+            name = "read_file",
+            title = "tail-1",
+            status = "done",
+        )
+        val fillerTailItem2 = ActivityItem(
+            id = "tc-tail-2",
+            turnId = "turn-2",
+            seq = 6L,
+            category = ProtocolConstants.ACTIVITY_CATEGORY_TOOL,
+            name = "read_file",
+            title = "tail-2",
+            status = "done",
+        )
+        val baseTl = SessionTimeline(
+            sessionId = sid,
+            messages = listOf(
+                TimelineMessage(id = "u1", seq = 1L, turnId = "turn-1", role = ProtocolConstants.ROLE_USER, content = "Go"),
+                TimelineMessage(id = "a1", seq = 3L, turnId = "turn-1", role = ProtocolConstants.ROLE_ASSISTANT, content = "Running"),
+                TimelineMessage(id = "u2", seq = 4L, turnId = "turn-2", role = ProtocolConstants.ROLE_USER, content = "Next"),
+            ),
+            workLog = listOf(
+                WorkLogPayload(
+                    entryId = "sa-1",
+                    turnId = "turn-1",
+                    seq = 2L,
+                    kind = "subagent",
+                    title = "Researcher",
+                    summary = "Investigating",
+                    status = "done",
+                    subagent = baseSubMeta,
+                ),
+            ),
+            activitySummary = ActivitySummaryFallback.fromItems(listOf(baseItem, fillerTailItem, fillerTailItem2)),
+        )
+
+        val baseFp = computeTimelineContentFingerprint(baseTl)
+        val cachedBase = resolveCachedInterleavedTimelineItems(
+            timeline = baseTl,
+            sessionId = sid,
+            sessionHarness = ProtocolConstants.HARNESS_AGY,
+            isSessionRunning = true,
+        )
+        // Identical structural copy hits cache cleanly.
+        val clonedBase = baseTl.copy(
+            activitySummary = baseTl.activitySummary!!.copy(
+                items = baseTl.activitySummary!!.items.map { it.copy(collab = it.collab?.copy()) },
+            ),
+        )
+        assertEquals(baseFp, computeTimelineContentFingerprint(clonedBase))
+        assertSame(
+            cachedBase,
+            resolveCachedInterleavedTimelineItems(
+                timeline = clonedBase,
+                sessionId = sid,
+                sessionHarness = ProtocolConstants.HARNESS_AGY,
+                isSessionRunning = true,
+            ),
+        )
+
+        fun withCollab(mutated: SubagentCollab): SessionTimeline = baseTl.copy(
+            activitySummary = ActivitySummaryFallback.fromItems(
+                listOf(baseItem.copy(collab = mutated), fillerTailItem, fillerTailItem2),
+            ),
+        )
+
+        val collabMutations = listOf(
+            "phase" to baseCollab.copy(phase = ProtocolConstants.COLLAB_PHASE_REPORTED),
+            "handoff" to baseCollab.copy(handoff = "Completed audit with 0 regressions."),
+            "updates" to baseCollab.copy(updates = baseCollab.updates + CollabUpdate(text = "Step 2", at = "2026-12-26T04:01:00Z")),
+            "followUps" to baseCollab.copy(followUps = listOf(CollabFollowUp(itemId = "fu-1", text = "Follow up"))),
+            "displayName" to baseCollab.copy(displayName = "FixerAgent"),
+            "brief" to baseCollab.copy(brief = "Audit timeline cache behavior!"),
+            "briefSections" to baseCollab.copy(briefSections = listOf(CollabBriefSection(kind = "task", heading = "Task", body = "Check other"))),
+            "subTasks" to baseCollab.copy(subTasks = listOf(CollabSubTask(name = "s1", agent = "self", task = "Inspect B"))),
+            "metrics" to baseCollab.copy(metrics = baseCollab.metrics!!.copy(totalTokens = 250L, costUsd = 0.03)),
+        )
+        for ((label, mutatedCollab) in collabMutations) {
+            val mutatedTl = withCollab(mutatedCollab)
+            val mutatedFp = computeTimelineContentFingerprint(mutatedTl)
+            assertFalse(
+                "Expected TimelineContentFingerprint to change on collab.$label mutation (item.status stayed identical)",
+                baseFp == mutatedFp,
+            )
+            val reprojected = resolveCachedInterleavedTimelineItems(
+                timeline = mutatedTl,
+                sessionId = sid,
+                sessionHarness = ProtocolConstants.HARNESS_AGY,
+                isSessionRunning = true,
+            )
+            assertNotSame("Expected cache invalidation on collab.$label mutation", cachedBase, reprojected)
+        }
+
+        // WorkLogPayload.subagent mutations with identical status/title/summary must also change fingerprint.
+        val wlMutations = listOf(
+            "finalReply" to baseSubMeta.copy(finalReply = "Final subagent reply"),
+            "model" to baseSubMeta.copy(model = "gemini-4-pro"),
+            "usage" to baseSubMeta.copy(usage = TokenUsage(inputTokens = 80L, outputTokens = 120L)),
+        )
+        for ((label, mutatedMeta) in wlMutations) {
+            val mutatedTl = baseTl.copy(
+                workLog = listOf(baseTl.workLog.single().copy(subagent = mutatedMeta)),
+            )
+            val mutatedFp = computeTimelineContentFingerprint(mutatedTl)
+            assertFalse(
+                "Expected TimelineContentFingerprint to change on workLog.subagent.$label mutation",
+                baseFp == mutatedFp,
+            )
+        }
     }
 }

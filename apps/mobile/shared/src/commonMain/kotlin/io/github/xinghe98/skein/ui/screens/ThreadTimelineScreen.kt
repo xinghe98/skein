@@ -201,6 +201,8 @@ import io.github.xinghe98.skein.protocol.ResolvedModelRole
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionErrorPayload
 import io.github.xinghe98.skein.protocol.SessionTimeline
+import io.github.xinghe98.skein.protocol.SubagentCollab
+import io.github.xinghe98.skein.protocol.SubagentRunMeta
 import io.github.xinghe98.skein.protocol.ThoughtBlock
 import io.github.xinghe98.skein.protocol.TimelineLiveStatusFallback
 import io.github.xinghe98.skein.protocol.TimelineLiveStatusInput
@@ -2368,6 +2370,129 @@ private fun fastStringHash(s: String): Int {
     return h
 }
 
+private fun hashSubagentCollab(c: SubagentCollab): Int {
+    var h = 17
+    h = 31 * h + c.kind.hashCode()
+    h = 31 * h + c.childSessionId.hashCode()
+    h = 31 * h + c.role.hashCode()
+    h = 31 * h + c.harness.hashCode()
+    h = 31 * h + c.displayName.hashCode()
+    h = 31 * h + c.nameSource.hashCode()
+    h = 31 * h + c.monogram.hashCode()
+    h = 31 * h + c.ordinal
+    h = 31 * h + c.toneIndex
+    h = 31 * h + c.summary.length
+    h = 31 * h + fastStringHash(c.summary)
+    h = 31 * h + c.brief.length
+    h = 31 * h + fastStringHash(c.brief)
+    h = 31 * h + (if (c.briefTruncated) 1 else 0)
+    h = 31 * h + c.briefOriginalBytes
+    h = 31 * h + c.typeCode.hashCode()
+    h = 31 * h + c.typeRaw.hashCode()
+    h = 31 * h + c.modelCode.hashCode()
+    h = 31 * h + c.modelRaw.hashCode()
+    h = 31 * h + c.modelDisplay.hashCode()
+    h = 31 * h + c.effort.hashCode()
+    h = 31 * h + (if (c.ephemeral) 1 else 0)
+    h = 31 * h + c.workspaceCode.hashCode()
+    h = 31 * h + c.phase.hashCode()
+    h = 31 * h + c.conversationId.hashCode()
+    h = 31 * h + c.handoff.length
+    h = 31 * h + fastStringHash(c.handoff)
+    h = 31 * h + c.recipient.hashCode()
+    h = 31 * h + c.linkedItemId.hashCode()
+
+    val sections = c.briefSections
+    h = 31 * h + sections.size
+    for (i in sections.indices) {
+        val sec = sections[i]
+        h = 31 * h + sec.kind.hashCode()
+        h = 31 * h + sec.heading.hashCode()
+        h = 31 * h + sec.body.length
+        h = 31 * h + fastStringHash(sec.body)
+    }
+
+    val subTasks = c.subTasks
+    h = 31 * h + subTasks.size
+    for (i in subTasks.indices) {
+        val st = subTasks[i]
+        h = 31 * h + st.name.hashCode()
+        h = 31 * h + st.agent.hashCode()
+        h = 31 * h + st.task.length
+        h = 31 * h + fastStringHash(st.task)
+    }
+
+    val updates = c.updates
+    h = 31 * h + updates.size
+    for (i in updates.indices) {
+        val upd = updates[i]
+        h = 31 * h + upd.at.hashCode()
+        h = 31 * h + upd.text.length
+        h = 31 * h + fastStringHash(upd.text)
+    }
+
+    val followUps = c.followUps
+    h = 31 * h + followUps.size
+    for (i in followUps.indices) {
+        val fu = followUps[i]
+        h = 31 * h + fu.itemId.hashCode()
+        h = 31 * h + fu.at.hashCode()
+        h = 31 * h + fu.text.length
+        h = 31 * h + fastStringHash(fu.text)
+    }
+
+    val m = c.metrics
+    if (m != null) {
+        h = 31 * h + 1
+        h = 31 * h + m.costUsd.toBits().hashCode()
+        h = 31 * h + m.costSource.hashCode()
+        h = 31 * h + m.tokensPerSec.toBits().hashCode()
+        h = 31 * h + m.throughputTier.hashCode()
+        h = 31 * h + m.totalTokens.hashCode()
+        h = 31 * h + m.inputTokens.hashCode()
+        h = 31 * h + m.outputTokens.hashCode()
+        h = 31 * h + m.reasoningTokens.hashCode()
+        h = 31 * h + m.cachedTokens.hashCode()
+        h = 31 * h + m.cacheWriteTokens.hashCode()
+        h = 31 * h + m.durationMs.hashCode()
+        h = 31 * h + m.activeStreamMs.hashCode()
+        h = 31 * h + m.ttftMs.hashCode()
+    }
+    return h
+}
+
+private fun hashSubagentRunMeta(meta: SubagentRunMeta): Int {
+    var h = 17
+    h = 31 * h + meta.childSessionId.hashCode()
+    h = 31 * h + meta.role.hashCode()
+    h = 31 * h + meta.harness.hashCode()
+    h = 31 * h + meta.model.hashCode()
+    h = 31 * h + meta.reasoningEffort.hashCode()
+    h = 31 * h + (if (meta.ephemeral) 1 else 0)
+    h = 31 * h + meta.prompt.length
+    h = 31 * h + fastStringHash(meta.prompt)
+    h = 31 * h + meta.finalReply.length
+    h = 31 * h + fastStringHash(meta.finalReply)
+    h = 31 * h + meta.durationMs.hashCode()
+    h = 31 * h + meta.activeStreamMs.hashCode()
+    h = 31 * h + meta.ttftMs.hashCode()
+    h = 31 * h + meta.tokensPerSec.toBits().hashCode()
+    val u = meta.usage
+    if (u != null) {
+        h = 31 * h + 1
+        h = 31 * h + u.inputTokens.hashCode()
+        h = 31 * h + u.outputTokens.hashCode()
+        h = 31 * h + u.reasoningTokens.hashCode()
+        h = 31 * h + u.cachedTokens.hashCode()
+        h = 31 * h + u.cacheWriteTokens.hashCode()
+        h = 31 * h + u.costUsd.toBits().hashCode()
+        h = 31 * h + u.costSource.hashCode()
+        h = 31 * h + u.contextTokens.hashCode()
+        h = 31 * h + u.contextWindow.hashCode()
+    }
+    return h
+}
+
 internal fun computeTimelineContentFingerprint(timeline: SessionTimeline): TimelineContentFingerprint {
     val messages = timeline.messages
     val msgCount = messages.size
@@ -2493,10 +2618,14 @@ internal fun computeTimelineContentFingerprint(timeline: SessionTimeline): Timel
         workLogsMetaHash = 31 * workLogsMetaHash + wl.filePaths.size
         workLogsMetaHash = 31 * workLogsMetaHash + wl.additions
         workLogsMetaHash = 31 * workLogsMetaHash + wl.deletions
+        val wlSub = wl.subagent
+        val wlSubHash = if (wlSub != null) hashSubagentRunMeta(wlSub) else 0
+        workLogsMetaHash = 31 * workLogsMetaHash + wlSubHash
         if (active || idx >= workLogTailStart) {
             tailAndActiveWorkLogHash = 31 * tailAndActiveWorkLogHash + idx
             tailAndActiveWorkLogHash = 31 * tailAndActiveWorkLogHash + wl.title.hashCode()
             tailAndActiveWorkLogHash = 31 * tailAndActiveWorkLogHash + wl.summary.hashCode()
+            tailAndActiveWorkLogHash = 31 * tailAndActiveWorkLogHash + wlSubHash
         }
     }
 
@@ -2522,12 +2651,16 @@ internal fun computeTimelineContentFingerprint(timeline: SessionTimeline): Timel
             activitySummaryItemsMetaHash = 31 * activitySummaryItemsMetaHash + item.durationMs.hashCode()
             activitySummaryItemsMetaHash = 31 * activitySummaryItemsMetaHash + item.filePaths.size
             activitySummaryItemsMetaHash = 31 * activitySummaryItemsMetaHash + item.updatedAt.hashCode()
+            val itemCollab = item.collab
+            val itemCollabHash = if (itemCollab != null) hashSubagentCollab(itemCollab) else 0
+            activitySummaryItemsMetaHash = 31 * activitySummaryItemsMetaHash + itemCollabHash
             if (item.active || idx >= actTailStart) {
                 activitySummaryTailAndActiveHash = 31 * activitySummaryTailAndActiveHash + idx
                 activitySummaryTailAndActiveHash = 31 * activitySummaryTailAndActiveHash + item.title.hashCode()
                 activitySummaryTailAndActiveHash = 31 * activitySummaryTailAndActiveHash + item.summary.hashCode()
                 activitySummaryTailAndActiveHash = 31 * activitySummaryTailAndActiveHash + item.command.hashCode()
                 activitySummaryTailAndActiveHash = 31 * activitySummaryTailAndActiveHash + fastStringHash(item.output)
+                activitySummaryTailAndActiveHash = 31 * activitySummaryTailAndActiveHash + itemCollabHash
             }
         }
     }

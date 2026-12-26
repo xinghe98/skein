@@ -5,6 +5,9 @@ import io.github.xinghe98.skein.bridge.IssuedTokenEvent
 import io.github.xinghe98.skein.bridge.LocalPresenterRules
 import io.github.xinghe98.skein.bridge.SecurityAlertEvent
 import io.github.xinghe98.skein.bridge.SkeinMobileClient
+import io.github.xinghe98.skein.protocol.ActivityItem
+import io.github.xinghe98.skein.protocol.ActivitySummary
+import io.github.xinghe98.skein.protocol.ActivitySummaryFallback
 import io.github.xinghe98.skein.protocol.HostInfo
 import io.github.xinghe98.skein.protocol.HostState
 import io.github.xinghe98.skein.protocol.PairingBundle
@@ -18,9 +21,13 @@ import io.github.xinghe98.skein.protocol.SessionSortOrder
 import io.github.xinghe98.skein.protocol.SessionTimeline
 import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.StateSnapshot
+import io.github.xinghe98.skein.protocol.SubagentCollab
 import io.github.xinghe98.skein.protocol.ThoughtBlock
 import io.github.xinghe98.skein.protocol.TimelineMessage
+import io.github.xinghe98.skein.protocol.ToolCallState
+import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
+import io.github.xinghe98.skein.protocol.resolveActiveSubagentsForParent
 import io.github.xinghe98.skein.security.InMemoryTokenStore
 import io.github.xinghe98.skein.security.StoredHostRecord
 import io.github.xinghe98.skein.state.DetailRoute
@@ -575,5 +582,321 @@ class HydrationSyncParityTest {
             contractMethods,
             swiftCases,
         )
+    }
+
+    @Test
+    fun `mergeOlderHydratedHistory preserves older turns activitySummary collab items and avoids resurrecting replaced current-turn items`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val sid = "sess-merge-activity"
+            val host = HostInfo(id = "host-1", name = "dev", mode = ProtocolConstants.TRANSPORT_RELAY, connected = true)
+            val liveHost = HostState(host = host, activeMode = host.mode, phase = ProtocolConstants.PHASE_LIVE)
+            val sess = Session(
+                id = sid,
+                hostId = host.id,
+                projectId = "proj-1",
+                title = "Subagent Merge Test",
+                status = ProtocolConstants.SESSION_RUNNING,
+            )
+
+            val olderSubagentItem = ActivityItem(
+                id = "sa-old-1",
+                turnId = "turn-1",
+                seq = 2L,
+                category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+                name = "invoke_subagent",
+                title = "Architecture Auditor",
+                status = "done",
+                active = false,
+                collab = SubagentCollab(
+                    kind = ProtocolConstants.COLLAB_KIND_ASSIGNMENT,
+                    role = "Architecture Auditor",
+                    displayName = "Architecture Auditor",
+                    phase = ProtocolConstants.COLLAB_PHASE_REPORTED,
+                    brief = "Audit layer 1 boundaries",
+                    handoff = "All boundaries clean.",
+                ),
+            )
+            val replacedCurrentTurnItem = ActivityItem(
+                id = "tc-replaced-in-t2",
+                turnId = "turn-2",
+                seq = 12L,
+                category = ProtocolConstants.ACTIVITY_CATEGORY_TOOL,
+                name = "read_file",
+                title = "Stale item removed in newer snapshot",
+                status = "done",
+            )
+            val newerSubagentItem = ActivityItem(
+                id = "sa-new-2",
+                turnId = "turn-2",
+                seq = 11L,
+                category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+                name = "invoke_subagent",
+                title = "Live Mobile Worker",
+                status = "done",
+                active = false,
+                collab = SubagentCollab(
+                    kind = ProtocolConstants.COLLAB_KIND_ASSIGNMENT,
+                    role = "Live Mobile Worker",
+                    displayName = "Live Mobile Worker",
+                    phase = ProtocolConstants.COLLAB_PHASE_DISPATCHED,
+                    summary = "Checking subagent cards",
+                ),
+            )
+
+            // Previously hydrated full compacted timeline (turns 1 & 2, toolCalls stripped).
+            val prevTl = SessionTimeline(
+                sessionId = sid,
+                timelineIncomplete = false,
+                messages = listOf(
+                    TimelineMessage(id = "u1", seq = 1L, turnId = "turn-1", role = ProtocolConstants.ROLE_USER, content = "Audit"),
+                    TimelineMessage(id = "a1", seq = 3L, turnId = "turn-1", role = ProtocolConstants.ROLE_ASSISTANT, content = "Audited"),
+                    TimelineMessage(id = "u2", seq = 10L, turnId = "turn-2", role = ProtocolConstants.ROLE_USER, content = "Fix mobile"),
+                ),
+                toolCalls = listOf(
+                    ToolCallState(toolCallId = "sa-old-1", seq = 2L, turnId = "turn-1", name = "invoke_subagent", kind = "subagent", input = null, output = "", status = "done"),
+                    ToolCallState(toolCallId = "sa-new-2", seq = 11L, turnId = "turn-2", name = "invoke_subagent", kind = "subagent", input = null, output = "", status = "done"),
+                ),
+                activitySummary = ActivitySummaryFallback.fromItems(
+                    listOf(olderSubagentItem, newerSubagentItem, replacedCurrentTurnItem),
+                ),
+            )
+
+            // Newer incomplete compacted snapshot containing only turn-2 (without turn-1 and without tc-replaced-in-t2).
+            val snapTl = SessionTimeline(
+                sessionId = sid,
+                timelineIncomplete = true,
+                messages = listOf(
+                    TimelineMessage(id = "u2", seq = 10L, turnId = "turn-2", role = ProtocolConstants.ROLE_USER, content = "Fix mobile"),
+                ),
+                toolCalls = listOf(
+                    ToolCallState(toolCallId = "sa-new-2", seq = 11L, turnId = "turn-2", name = "invoke_subagent", kind = "subagent", input = null, output = "", status = "done"),
+                ),
+                activitySummary = ActivitySummaryFallback.fromItems(listOf(newerSubagentItem)),
+            )
+
+            // Direct unit check on mergeOlderHydratedHistory:
+            val directMerged = SkeinAppViewModel.mergeOlderHydratedHistory(prevTl, snapTl)
+            assertTrue("Expected non-null merged timeline", directMerged != null)
+            val mergedSummary = directMerged!!.activitySummary!!
+            assertEquals(listOf("sa-old-1", "sa-new-2"), mergedSummary.items.map { it.id })
+            assertEquals(2, mergedSummary.subagentCount)
+            assertEquals(2, mergedSummary.totalCount)
+            assertEquals("Architecture Auditor", mergedSummary.items[0].collab?.displayName)
+            assertEquals("All boundaries clean.", mergedSummary.items[0].collab?.handoff)
+            assertEquals("Live Mobile Worker", mergedSummary.items[1].collab?.displayName)
+            assertFalse(
+                "Deleted/replaced item from current snapshot turn must not be resurrected",
+                mergedSummary.items.any { it.id == "tc-replaced-in-t2" },
+            )
+
+            // End-to-end ViewModel check across exit (closeDetail) + snapshot update + re-entry (openThread):
+            val client = RecordingHydrationClient(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        hosts = listOf(liveHost),
+                        sessions = mapOf(sid to sess),
+                        timelines = mapOf(sid to prevTl),
+                    ),
+                ),
+            )
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            vm.openThread(sid)
+            vm.closeDetail()
+            client.updateState { cur ->
+                cur.copy(snapshot = cur.snapshot.copy(timelines = mapOf(sid to snapTl)))
+            }
+            vm.openThread(sid)
+
+            val reenteredTl = vm.uiState.value.timelines[sid]!!
+            assertEquals(
+                listOf("sa-old-1", "sa-new-2"),
+                reenteredTl.activitySummary?.items?.map { it.id },
+            )
+            val activeSubs = resolveActiveSubagentsForParent(
+                parentId = sid,
+                sessions = vm.uiState.value.sessions,
+                timelines = vm.uiState.value.timelines,
+                approvals = vm.uiState.value.approvals,
+                peerPresences = vm.uiState.value.peerPresences,
+            )
+            assertEquals(listOf("sa-new-2"), activeSubs.map { it.sourceItemId })
+            assertEquals("Live Mobile Worker", activeSubs.single().title)
+
+            vm.close()
+        }
+
+    @Test
+    fun mergeOlderHydratedHistory_guardsFutureTurnsBoundaryTurnsNullPrevSummaryAndMultiHop() {
+        val sid = "sess_merge_edges"
+        val t1Item = ActivityItem(
+            id = "sa-t1",
+            seq = 2L,
+            turnId = "turn-1",
+            category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+            title = "Turn 1 Auditor",
+            status = "done",
+            collab = SubagentCollab(
+                kind = ProtocolConstants.COLLAB_KIND_ASSIGNMENT,
+                role = "Auditor",
+                displayName = "Turn 1 Auditor",
+                phase = ProtocolConstants.COLLAB_PHASE_REPORTED,
+            ),
+        )
+        val t2Item = ActivityItem(
+            id = "sa-t2",
+            seq = 11L,
+            turnId = "turn-2",
+            category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+            title = "Turn 2 Builder",
+            status = "done",
+            collab = SubagentCollab(
+                kind = ProtocolConstants.COLLAB_KIND_ASSIGNMENT,
+                role = "Builder",
+                displayName = "Turn 2 Builder",
+                phase = ProtocolConstants.COLLAB_PHASE_REPORTED,
+            ),
+        )
+        val t2ReplacedUnseq = ActivityItem(
+            id = "tc-t2-replaced-unseq",
+            seq = 0L,
+            turnId = "turn-2",
+            category = ProtocolConstants.ACTIVITY_CATEGORY_COMMAND,
+            title = "Deleted stale item",
+            status = "done",
+        )
+        val t3FutureItem = ActivityItem(
+            id = "sa-t3-future",
+            seq = 21L,
+            turnId = "turn-3",
+            category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+            title = "Orphaned Future Worker",
+            status = "done",
+        )
+
+        // 1. Discarded future turn (seq >= minSnapSeq) must NOT be prepended before snapItems,
+        //    and a deleted seq=0 item on a boundary-spanning turn must NOT be resurrected.
+        val prevWithFutureAndBoundary = SessionTimeline(
+            sessionId = sid,
+            messages = listOf(
+                TimelineMessage(id = "u1", seq = 1L, turnId = "turn-1", role = ProtocolConstants.ROLE_USER, content = "T1"),
+                TimelineMessage(id = "u2", seq = 10L, turnId = "turn-2", role = ProtocolConstants.ROLE_USER, content = "T2"),
+                TimelineMessage(id = "a2", seq = 15L, turnId = "turn-2", role = ProtocolConstants.ROLE_ASSISTANT, content = "T2 done"),
+                TimelineMessage(id = "u3", seq = 20L, turnId = "turn-3", role = ProtocolConstants.ROLE_USER, content = "T3"),
+            ),
+            activitySummary = ActivitySummaryFallback.fromItems(listOf(t1Item, t2ReplacedUnseq, t2Item, t3FutureItem)),
+        )
+        val snapBoundaryOnlyT2 = SessionTimeline(
+            sessionId = sid,
+            timelineIncomplete = true,
+            messages = listOf(
+                TimelineMessage(id = "a2", seq = 15L, turnId = "turn-2", role = ProtocolConstants.ROLE_ASSISTANT, content = "T2 done"),
+            ),
+            activitySummary = ActivitySummaryFallback.fromItems(listOf(t2Item)),
+        )
+        val mergedBoundary = SkeinAppViewModel.mergeOlderHydratedHistory(prevWithFutureAndBoundary, snapBoundaryOnlyT2)
+        assertTrue(mergedBoundary != null)
+        assertEquals(
+            listOf("sa-t1", "sa-t2"),
+            mergedBoundary!!.activitySummary!!.items.map { it.id },
+        )
+
+        // 2. prevTl with null activitySummary + raw olderToolCalls merged with snapTl having
+        //    non-empty activitySummary must synthesize and keep older tool activity.
+        val prevWithoutSummary = SessionTimeline(
+            sessionId = sid,
+            messages = listOf(
+                TimelineMessage(id = "u1", seq = 1L, turnId = "turn-1", role = ProtocolConstants.ROLE_USER, content = "T1"),
+                TimelineMessage(id = "u2", seq = 10L, turnId = "turn-2", role = ProtocolConstants.ROLE_USER, content = "T2"),
+            ),
+            toolCalls = listOf(
+                ToolCallState(
+                    toolCallId = "tc-legacy-t1",
+                    seq = 2L,
+                    turnId = "turn-1",
+                    name = "bash",
+                    kind = "execute",
+                    input = ProtocolJson.parseToJsonElement("""{"command":"go test ./..."}"""),
+                    status = "done",
+                ),
+            ),
+            activitySummary = null,
+        )
+        val snapT2Summary = SessionTimeline(
+            sessionId = sid,
+            timelineIncomplete = true,
+            messages = listOf(
+                TimelineMessage(id = "u2", seq = 10L, turnId = "turn-2", role = ProtocolConstants.ROLE_USER, content = "T2"),
+            ),
+            activitySummary = ActivitySummaryFallback.fromItems(listOf(t2Item)),
+        )
+        val mergedFromNullPrev = SkeinAppViewModel.mergeOlderHydratedHistory(prevWithoutSummary, snapT2Summary)
+        assertTrue(mergedFromNullPrev != null)
+        assertEquals(
+            listOf("tc-legacy-t1", "sa-t2"),
+            mergedFromNullPrev!!.activitySummary!!.items.map { it.id },
+        )
+
+        // 3. Multi-hop consecutive incomplete snapshots preserve T1 -> T2 -> T3 without duplicates.
+        val t3Item = ActivityItem(
+            id = "sa-t3",
+            seq = 21L,
+            turnId = "turn-3",
+            category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+            title = "Turn 3 Verifier",
+            status = "done",
+        )
+        val hydratedT1T2 = SessionTimeline(
+            sessionId = sid,
+            messages = listOf(
+                TimelineMessage(id = "u1", seq = 1L, turnId = "turn-1", role = ProtocolConstants.ROLE_USER, content = "T1"),
+                TimelineMessage(id = "u2", seq = 10L, turnId = "turn-2", role = ProtocolConstants.ROLE_USER, content = "T2"),
+            ),
+            activitySummary = ActivitySummaryFallback.fromItems(listOf(t1Item, t2Item)),
+        )
+        val hop1 = SkeinAppViewModel.mergeOlderHydratedHistory(
+            hydratedT1T2,
+            SessionTimeline(
+                sessionId = sid,
+                timelineIncomplete = true,
+                messages = listOf(
+                    TimelineMessage(id = "u2", seq = 10L, turnId = "turn-2", role = ProtocolConstants.ROLE_USER, content = "T2"),
+                ),
+                activitySummary = ActivitySummaryFallback.fromItems(listOf(t2Item)),
+            ),
+        )!!
+        val hop2 = SkeinAppViewModel.mergeOlderHydratedHistory(
+            hop1,
+            SessionTimeline(
+                sessionId = sid,
+                timelineIncomplete = true,
+                messages = listOf(
+                    TimelineMessage(id = "u2", seq = 10L, turnId = "turn-2", role = ProtocolConstants.ROLE_USER, content = "T2"),
+                    TimelineMessage(id = "u3", seq = 20L, turnId = "turn-3", role = ProtocolConstants.ROLE_USER, content = "T3"),
+                ),
+                activitySummary = ActivitySummaryFallback.fromItems(listOf(t2Item, t3Item)),
+            ),
+        )!!
+        val hop3 = SkeinAppViewModel.mergeOlderHydratedHistory(
+            hop2,
+            SessionTimeline(
+                sessionId = sid,
+                timelineIncomplete = true,
+                messages = listOf(
+                    TimelineMessage(id = "u3", seq = 20L, turnId = "turn-3", role = ProtocolConstants.ROLE_USER, content = "T3"),
+                ),
+                activitySummary = ActivitySummaryFallback.fromItems(listOf(t3Item)),
+            ),
+        )!!
+        assertEquals(
+            listOf("sa-t1", "sa-t2", "sa-t3"),
+            hop3.activitySummary!!.items.map { it.id },
+        )
+        assertEquals(3, hop3.activitySummary!!.totalCount)
     }
 }

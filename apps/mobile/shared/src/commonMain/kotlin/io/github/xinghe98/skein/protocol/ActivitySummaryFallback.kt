@@ -124,6 +124,19 @@ object ActivitySummaryFallback {
             }
         }
 
+        if (hasRaw && canonicalTimelineSummary != null && canonicalTimelineSummary.items.isNotEmpty()) {
+            val byRawIds = resolveCanonicalItemsByRawIds(
+                canonicalItems = canonicalTimelineSummary.items,
+                cleanTurnId = cleanTurnId,
+                turnToolCalls = turnToolCalls,
+                turnWorkLogs = turnWorkLogs,
+                restrictToRawIds = restrictToRawIds,
+            )
+            if (byRawIds != null) {
+                return byRawIds
+            }
+        }
+
         return if (hasRaw) {
             summarize(turnToolCalls, turnWorkLogs)
         } else {
@@ -181,11 +194,87 @@ object ActivitySummaryFallback {
             }
         }
 
+        if (hasRaw && canonicalTimelineSummary != null && canonicalTimelineSummary.items.isNotEmpty()) {
+            val byRawIds = resolveCanonicalItemsByRawIds(
+                canonicalItems = canonicalTimelineSummary.items,
+                cleanTurnId = cleanTurnId,
+                turnToolCalls = turnToolCalls,
+                turnWorkLogs = turnWorkLogs,
+                restrictToRawIds = restrictToRawIds,
+            )
+            if (byRawIds != null) {
+                return byRawIds
+            }
+        }
+
         return if (hasRaw) {
             summarize(turnToolCalls, turnWorkLogs)
         } else {
             ActivitySummary()
         }
+    }
+
+    private fun resolveCanonicalItemsByRawIds(
+        canonicalItems: List<ActivityItem>,
+        cleanTurnId: String,
+        turnToolCalls: List<ToolCallState>,
+        turnWorkLogs: List<WorkLogPayload>,
+        restrictToRawIds: Boolean,
+    ): ActivitySummary? {
+        if (canonicalItems.isEmpty()) return null
+        val includeExtraTurnItems = !restrictToRawIds && cleanTurnId.isNotEmpty()
+        val rawIds = HashSet<String>(turnToolCalls.size + turnWorkLogs.size)
+        var hasBlankTurnMatchedRaw = false
+        for (tc in turnToolCalls) {
+            val id = tc.toolCallId.trim()
+            if (id.isEmpty()) {
+                if (!includeExtraTurnItems || tc.turnId.trim() != cleanTurnId) return null
+                hasBlankTurnMatchedRaw = true
+                continue
+            }
+            rawIds.add(id)
+        }
+        for (wl in turnWorkLogs) {
+            val id = wl.entryId.trim()
+            if (id.isEmpty()) {
+                if (!includeExtraTurnItems || wl.turnId.trim() != cleanTurnId) return null
+                hasBlankTurnMatchedRaw = true
+                continue
+            }
+            rawIds.add(id)
+        }
+        if (rawIds.isEmpty()) return null
+
+        val filtered = ArrayList<ActivityItem>(rawIds.size)
+        val coveredIds = HashSet<String>(rawIds.size)
+        var matchedExtraTurnItem = false
+        for (item in canonicalItems) {
+            val itemId = item.id.trim()
+            val itemTurnId = item.turnId.trim()
+            val directMatch = itemId.isNotEmpty() && itemId in rawIds
+            val linkedFollowUpMatch = !directMatch &&
+                item.collab?.kind == ProtocolConstants.COLLAB_KIND_FOLLOWUP &&
+                (cleanTurnId.isEmpty() || itemTurnId.isEmpty() || itemTurnId == cleanTurnId) &&
+                item.collab.linkedItemId.trim().let { it.isNotEmpty() && it in rawIds }
+            val turnMatch = !directMatch && !linkedFollowUpMatch &&
+                includeExtraTurnItems && itemTurnId == cleanTurnId
+            if (directMatch || linkedFollowUpMatch || turnMatch) {
+                filtered.add(item)
+                if (directMatch) {
+                    coveredIds.add(itemId)
+                }
+                if (turnMatch) {
+                    matchedExtraTurnItem = true
+                }
+            }
+        }
+        if (filtered.isEmpty() ||
+            !rawIds.all { it in coveredIds } ||
+            (hasBlankTurnMatchedRaw && !matchedExtraTurnItem)
+        ) {
+            return null
+        }
+        return fromItems(filtered)
     }
 
     private fun resolveTurnScopedItemsForRaw(

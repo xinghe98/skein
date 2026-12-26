@@ -23,6 +23,9 @@ import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.protocol.SubagentCollab
 import io.github.xinghe98.skein.protocol.SubagentRunMeta
+import io.github.xinghe98.skein.protocol.TimelineMessage
+import io.github.xinghe98.skein.protocol.ToolCallState
+import io.github.xinghe98.skein.protocol.TurnSummary
 import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.protocol.buildActiveSubagentsByParent
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
@@ -514,4 +517,306 @@ class ActiveSubagentsParityTest {
 
             vm.close()
         }
+
+    @Test
+    fun `compacted mobile snapshot prefers canonical activitySummary over stripped toolCalls and handles dispatched phase 1 to 1 with Go`() {
+        val parentId = "sess_parent_compact"
+        val runningParent = Session(
+            id = parentId,
+            hostId = "local",
+            projectId = "proj1",
+            title = "Parent",
+            harness = ProtocolConstants.HARNESS_AGY,
+            status = ProtocolConstants.SESSION_RUNNING,
+            updatedAt = "2026-12-26T04:00:00Z",
+        )
+        val idleParent = runningParent.copy(status = ProtocolConstants.SESSION_IDLE)
+
+        // Simulate CompactSnapshotForMobile output: toolCalls has stripped input=null and output="",
+        // while canonical activitySummary preserves full SubagentCollab metadata and dispatched/working phases.
+        val compactedTimeline = SessionTimeline(
+            sessionId = parentId,
+            messages = listOf(
+                TimelineMessage(
+                    id = "u1",
+                    seq = 1L,
+                    turnId = "turn-1",
+                    role = ProtocolConstants.ROLE_USER,
+                    content = "Run subagents",
+                ),
+            ),
+            toolCalls = listOf(
+                ToolCallState(
+                    toolCallId = "call_working",
+                    seq = 2L,
+                    turnId = "turn-1",
+                    name = "invoke_subagent",
+                    kind = "subagent",
+                    input = null,
+                    output = "",
+                    status = "running",
+                ),
+                ToolCallState(
+                    toolCallId = "call_dispatched",
+                    seq = 3L,
+                    turnId = "turn-1",
+                    name = "invoke_subagent",
+                    kind = "subagent",
+                    input = null,
+                    output = "",
+                    status = "done",
+                ),
+            ),
+            activitySummary = ActivitySummary(
+                subagentCount = 2,
+                totalCount = 2,
+                activeCount = 1,
+                items = listOf(
+                    ActivityItem(
+                        id = "call_working",
+                        turnId = "turn-1",
+                        seq = 2L,
+                        category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+                        name = "invoke_subagent",
+                        title = "Codebase Researcher",
+                        status = "running",
+                        active = true,
+                        collab = SubagentCollab(
+                            kind = ProtocolConstants.COLLAB_KIND_ASSIGNMENT,
+                            role = "Codebase Researcher",
+                            displayName = "Codebase Researcher",
+                            modelDisplay = "Gemini Pro",
+                            phase = ProtocolConstants.COLLAB_PHASE_WORKING,
+                            summary = "Auditing snapshot compaction",
+                            brief = "Inspect active subagent projection",
+                        ),
+                    ),
+                    ActivityItem(
+                        id = "call_dispatched",
+                        turnId = "turn-1",
+                        seq = 3L,
+                        category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+                        name = "invoke_subagent",
+                        title = "Mobile Fixer",
+                        status = "done",
+                        active = false,
+                        collab = SubagentCollab(
+                            kind = ProtocolConstants.COLLAB_KIND_ASSIGNMENT,
+                            role = "Mobile Fixer",
+                            displayName = "Mobile Fixer",
+                            modelDisplay = "Gemini Pro",
+                            phase = ProtocolConstants.COLLAB_PHASE_DISPATCHED,
+                            conversationId = "conv_disp_1",
+                            summary = "Fixing timeline cache",
+                            brief = "Update fingerprint hashing",
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        // 1. Running parent on Turn 1 -> both working and dispatched survive with full metadata.
+        val activeRunning = resolveActiveSubagentsForParent(
+            parentId = parentId,
+            sessions = listOf(runningParent),
+            timelines = mapOf(parentId to compactedTimeline),
+            approvals = emptyList(),
+            peerPresences = emptyMap(),
+        )
+        assertEquals(2, activeRunning.size)
+        val bySource = activeRunning.associateBy { it.sourceItemId }
+        assertEquals("Codebase Researcher", bySource.getValue("call_working").title)
+        assertEquals("Codebase Researcher", bySource.getValue("call_working").role)
+        assertEquals("Gemini Pro", bySource.getValue("call_working").model)
+        assertEquals("Mobile Fixer", bySource.getValue("call_dispatched").title)
+        assertEquals("Mobile Fixer", bySource.getValue("call_dispatched").role)
+        assertEquals("Fixing timeline cache", bySource.getValue("call_dispatched").activityDetail)
+
+        // 2. Idle parent -> dispatched item settles (never produces ghost badge); working-only item checked separately.
+        val dispatchedOnlyTimeline = compactedTimeline.copy(
+            toolCalls = listOf(compactedTimeline.toolCalls[1]),
+            activitySummary = ActivitySummary(
+                subagentCount = 1,
+                totalCount = 1,
+                items = listOf(compactedTimeline.activitySummary!!.items[1]),
+            ),
+        )
+        val activeIdle = resolveActiveSubagentsForParent(
+            parentId = parentId,
+            sessions = listOf(idleParent),
+            timelines = mapOf(parentId to dispatchedOnlyTimeline),
+            approvals = emptyList(),
+            peerPresences = emptyMap(),
+        )
+        assertTrue("Idle parent must never emit ghost dispatched badge: $activeIdle", activeIdle.isEmpty())
+
+        // 3. Turn 1 marked Completed while parent is running -> dispatched settles.
+        val completedTurn1Tl = dispatchedOnlyTimeline.copy(
+            turns = mapOf("turn-1" to TurnSummary(turnId = "turn-1", completed = true)),
+        )
+        assertTrue(
+            resolveActiveSubagentsForParent(
+                parentId = parentId,
+                sessions = listOf(runningParent),
+                timelines = mapOf(parentId to completedTurn1Tl),
+                approvals = emptyList(),
+                peerPresences = emptyMap(),
+            ).isEmpty(),
+        )
+
+        // 4. Turn 2 starts while Turn 1 Completed flag wasn't set yet (sequenced + unsequenced legacy worklog):
+        //    Turn 1 dispatched must NOT resurrect, Turn 2 dispatched IS active.
+        val turn2DispatchedItem = ActivityItem(
+            id = "call_dispatched_t2",
+            turnId = "turn-2",
+            seq = 11L,
+            category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+            name = "invoke_subagent",
+            title = "Turn 2 Verifier",
+            status = "done",
+            active = false,
+            collab = SubagentCollab(
+                kind = ProtocolConstants.COLLAB_KIND_ASSIGNMENT,
+                role = "Turn 2 Verifier",
+                displayName = "Turn 2 Verifier",
+                phase = ProtocolConstants.COLLAB_PHASE_DISPATCHED,
+                summary = "Running tests",
+            ),
+        )
+        val turn2SeqTl = dispatchedOnlyTimeline.copy(
+            messages = listOf(
+                TimelineMessage(id = "u1", seq = 1L, turnId = "turn-1", role = ProtocolConstants.ROLE_USER, content = "First"),
+                TimelineMessage(id = "a1", seq = 4L, turnId = "turn-1", role = ProtocolConstants.ROLE_ASSISTANT, content = "Done"),
+                TimelineMessage(id = "u2", seq = 10L, turnId = "turn-2", role = ProtocolConstants.ROLE_USER, content = "Second"),
+            ),
+            workLog = listOf(
+                WorkLogPayload(entryId = "wl-legacy", turnId = "turn-1", seq = 0L, kind = "tool", title = "Legacy", status = "done"),
+            ),
+            activitySummary = ActivitySummary(
+                subagentCount = 2,
+                totalCount = 2,
+                items = listOf(dispatchedOnlyTimeline.activitySummary!!.items.single(), turn2DispatchedItem),
+            ),
+        )
+        val activeTurn2 = resolveActiveSubagentsForParent(
+            parentId = parentId,
+            sessions = listOf(runningParent),
+            timelines = mapOf(parentId to turn2SeqTl),
+            approvals = emptyList(),
+            peerPresences = emptyMap(),
+        )
+        assertEquals(listOf("call_dispatched_t2"), activeTurn2.map { it.sourceItemId })
+
+        // 5. Turn 2 starts with Seq == 0 everywhere (tail-order fallback) and no Turn 2 tool calls yet:
+        //    Turn 1 dispatched must NOT resurrect.
+        val turn2UnseqTl = SessionTimeline(
+            sessionId = parentId,
+            messages = listOf(
+                TimelineMessage(id = "u1", seq = 0L, turnId = "turn-1", role = ProtocolConstants.ROLE_USER, content = "First"),
+                TimelineMessage(id = "a1", seq = 0L, turnId = "turn-1", role = ProtocolConstants.ROLE_ASSISTANT, content = "Done"),
+                TimelineMessage(id = "u2", seq = 0L, turnId = "turn-2", role = ProtocolConstants.ROLE_USER, content = "Second"),
+            ),
+            activitySummary = ActivitySummary(
+                subagentCount = 1,
+                totalCount = 1,
+                items = listOf(dispatchedOnlyTimeline.activitySummary!!.items.single().copy(seq = 0L)),
+            ),
+        )
+        assertTrue(
+            resolveActiveSubagentsForParent(
+                parentId = parentId,
+                sessions = listOf(runningParent),
+                timelines = mapOf(parentId to turn2UnseqTl),
+                approvals = emptyList(),
+                peerPresences = emptyMap(),
+            ).isEmpty(),
+        )
+
+        // 6. Settled child session still overrides dispatched timeline entry even while parent runs.
+        val settledChild = Session(
+            id = "sess_child_settled",
+            parentSessionId = parentId,
+            ephemeral = true,
+            status = ProtocolConstants.SESSION_IDLE,
+        )
+        val withChildTl = dispatchedOnlyTimeline.copy(
+            activitySummary = ActivitySummary(
+                subagentCount = 1,
+                totalCount = 1,
+                items = listOf(
+                    dispatchedOnlyTimeline.activitySummary!!.items.single().let { it ->
+                        it.copy(collab = it.collab!!.copy(childSessionId = settledChild.id))
+                    },
+                ),
+            ),
+        )
+        assertTrue(
+            resolveActiveSubagentsForParent(
+                parentId = parentId,
+                sessions = listOf(runningParent, settledChild),
+                timelines = mapOf(parentId to withChildTl),
+                approvals = emptyList(),
+                peerPresences = emptyMap(),
+            ).isEmpty(),
+        )
+
+        // 7. Unkeyed (blank turnId) dispatched subagent from Turn 1 (seq=2) must NOT resurrect
+        //    on Turn 2 (minSeq=10) or after Turn 1 completes (maxSeq=3), while an unkeyed
+        //    dispatched subagent emitted in Turn 2 (seq=11 >= 10) remains active.
+        val unkeyedT1Item = dispatchedOnlyTimeline.activitySummary!!.items.single().copy(
+            id = "call_unkeyed_t1",
+            turnId = "",
+            seq = 2L,
+        )
+        val unkeyedT2Item = turn2DispatchedItem.copy(
+            id = "call_unkeyed_t2",
+            turnId = "",
+            seq = 11L,
+        )
+        val unkeyedTurn2Tl = SessionTimeline(
+            sessionId = parentId,
+            messages = listOf(
+                TimelineMessage(id = "u1", seq = 1L, turnId = "turn-1", role = ProtocolConstants.ROLE_USER, content = "First"),
+                TimelineMessage(id = "a1", seq = 3L, turnId = "turn-1", role = ProtocolConstants.ROLE_ASSISTANT, content = "Done"),
+                TimelineMessage(id = "u2", seq = 10L, turnId = "turn-2", role = ProtocolConstants.ROLE_USER, content = "Second"),
+            ),
+            turns = mapOf("turn-1" to TurnSummary(turnId = "turn-1", completed = true)),
+            activitySummary = ActivitySummary(
+                subagentCount = 2,
+                totalCount = 2,
+                items = listOf(unkeyedT1Item, unkeyedT2Item),
+            ),
+        )
+        val activeUnkeyedTurn2 = resolveActiveSubagentsForParent(
+            parentId = parentId,
+            sessions = listOf(runningParent),
+            timelines = mapOf(parentId to unkeyedTurn2Tl),
+            approvals = emptyList(),
+            peerPresences = emptyMap(),
+        )
+        assertEquals(listOf("call_unkeyed_t2"), activeUnkeyedTurn2.map { it.sourceItemId })
+
+        val unkeyedCompletedTurn1Tl = SessionTimeline(
+            sessionId = parentId,
+            messages = listOf(
+                TimelineMessage(id = "u1", seq = 1L, turnId = "turn-1", role = ProtocolConstants.ROLE_USER, content = "First"),
+                TimelineMessage(id = "a1", seq = 3L, turnId = "turn-1", role = ProtocolConstants.ROLE_ASSISTANT, content = "Done"),
+            ),
+            turns = mapOf("turn-1" to TurnSummary(turnId = "turn-1", completed = true)),
+            activitySummary = ActivitySummary(
+                subagentCount = 1,
+                totalCount = 1,
+                items = listOf(unkeyedT1Item),
+            ),
+        )
+        assertTrue(
+            resolveActiveSubagentsForParent(
+                parentId = parentId,
+                sessions = listOf(runningParent),
+                timelines = mapOf(parentId to unkeyedCompletedTurn1Tl),
+                approvals = emptyList(),
+                peerPresences = emptyMap(),
+            ).isEmpty(),
+        )
+    }
 }

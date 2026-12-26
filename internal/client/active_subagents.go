@@ -132,12 +132,24 @@ func resolveActiveSubagentsWithIndex(
 	parentID string,
 ) []ActiveSubagentItem {
 	parentTL := snap.Timelines[parentID]
+	parentSess, hasParent := allSessions[parentID]
+	parentRunning := hasParent && IsSessionEffectivelyRunning(parentSess, parentTL)
+	latestTurn := resolveLatestTimelineTurn(parentTL)
 	// Pre-index parent subagent ActivityItems by ChildSessionID so live child sessions
 	// can inherit rich title/model/role/source-item metadata without duplicating rows.
+	// Prefer canonical parentTL.ActivitySummary over recomputing from ToolCalls/WorkLog
+	// so mobile-compacted snapshots (whose ToolCalls have stripped Input/Output) preserve
+	// full colleague metadata and phase.
 	var parentSubagentItems []ActivityItem
 	parentByChildID := make(map[string]ActivityItem)
-	if parentTL != nil && (len(parentTL.ToolCalls) > 0 || len(parentTL.WorkLog) > 0) {
-		summary := SummarizeActivity(parentTL.ToolCalls, parentTL.WorkLog)
+	if parentTL != nil {
+		var summary ActivitySummary
+		switch {
+		case parentTL.ActivitySummary != nil && len(parentTL.ActivitySummary.Items) > 0:
+			summary = *parentTL.ActivitySummary
+		case len(parentTL.ToolCalls) > 0 || len(parentTL.WorkLog) > 0:
+			summary = SummarizeActivity(parentTL.ToolCalls, parentTL.WorkLog)
+		}
 		for _, item := range summary.Items {
 			if item.Category != ActivityCategorySubagent {
 				continue
@@ -231,7 +243,8 @@ func resolveActiveSubagentsWithIndex(
 	// 2. Active parent timeline subagent entries (handles in-harness subagents with no
 	// child session, plus cross-harness spawns while bootstrapping before SessionCreated arrives).
 	for _, item := range parentSubagentItems {
-		if !isTimelineSubagentItemActive(item) {
+		itemTurnActive := isParentTurnActiveForSubagentItem(parentTL, parentRunning, latestTurn, item)
+		if !isTimelineSubagentItemActive(item, itemTurnActive) {
 			continue
 		}
 		cid := ""
@@ -320,7 +333,248 @@ func resolveActiveSubagentsWithIndex(
 	return items
 }
 
-func isTimelineSubagentItemActive(item ActivityItem) bool {
+type latestTimelineTurn struct {
+	turnID string
+	minSeq uint64
+	maxSeq uint64
+}
+
+func isParentTurnActiveForSubagentItem(
+	parentTL *SessionTimeline,
+	parentRunning bool,
+	latestTurn latestTimelineTurn,
+	item ActivityItem,
+) bool {
+	if !parentRunning {
+		return false
+	}
+	if tid := strings.TrimSpace(item.TurnID); tid != "" {
+		if parentTL != nil {
+			if ts, ok := parentTL.Turns[tid]; ok && ts.Completed {
+				return false
+			}
+		}
+		if latestTurn.turnID != "" && tid != latestTurn.turnID {
+			return false
+		}
+		return true
+	}
+	// Unkeyed (blank TurnID) item: settle it when its positive sequence strictly
+	// predates the start of the active latest turn, or falls within an already-completed
+	// latest turn.
+	if item.Seq > 0 {
+		if latestTurn.minSeq > 0 && item.Seq < latestTurn.minSeq {
+			return false
+		}
+		if latestTurn.turnID != "" &&
+			parentTL != nil &&
+			parentTL.Turns[latestTurn.turnID].Completed &&
+			latestTurn.maxSeq > 0 &&
+			item.Seq <= latestTurn.maxSeq {
+			return false
+		}
+	}
+	return true
+}
+
+func resolveLatestTimelineTurn(tl *SessionTimeline) latestTimelineTurn {
+	if tl == nil {
+		return latestTimelineTurn{}
+	}
+	var bestSeq uint64
+	bestTurnID := ""
+	sequencedTurns := make(map[string]bool)
+	minSeqByTurn := make(map[string]uint64)
+	maxSeqByTurn := make(map[string]uint64)
+	superseded := make(map[string]bool)
+	sliceTails := make([]string, 0, 5)
+
+	recordTurnSeq := func(tid string, seq uint64) {
+		if tid == "" || seq == 0 {
+			return
+		}
+		sequencedTurns[tid] = true
+		if prev, ok := minSeqByTurn[tid]; !ok || seq < prev {
+			minSeqByTurn[tid] = seq
+		}
+		if seq > maxSeqByTurn[tid] {
+			maxSeqByTurn[tid] = seq
+		}
+	}
+
+	isCompleted := func(tid string) bool {
+		if tid == "" || len(tl.Turns) == 0 {
+			return false
+		}
+		return tl.Turns[tid].Completed
+	}
+
+	mergeSlice := func(sliceBestSeq uint64, sliceBestTurn, sliceTail string, sliceTurns []string) {
+		if sliceBestSeq > 0 && sliceBestTurn != "" {
+			if sliceBestSeq > bestSeq {
+				bestSeq = sliceBestSeq
+				bestTurnID = sliceBestTurn
+			} else if sliceBestSeq == bestSeq && sliceBestTurn != bestTurnID {
+				if isCompleted(bestTurnID) && !isCompleted(sliceBestTurn) {
+					bestTurnID = sliceBestTurn
+				}
+			}
+		}
+		if sliceTail != "" {
+			for _, tid := range sliceTurns {
+				if tid != "" && tid != sliceTail {
+					superseded[tid] = true
+				}
+			}
+			sliceTails = append(sliceTails, sliceTail)
+		}
+	}
+
+	if len(tl.Messages) > 0 {
+		var sBestSeq uint64
+		sBestTurn := ""
+		sTail := ""
+		sTurns := make([]string, 0, len(tl.Messages))
+		for _, m := range tl.Messages {
+			tid := strings.TrimSpace(m.TurnID)
+			if tid == "" {
+				continue
+			}
+			sTail = tid
+			sTurns = append(sTurns, tid)
+			recordTurnSeq(tid, m.Seq)
+			recordTurnSeq(tid, m.LastSeq)
+			seq := max(m.Seq, m.LastSeq)
+			if seq > 0 && seq >= sBestSeq {
+				sBestSeq = seq
+				sBestTurn = tid
+			}
+		}
+		mergeSlice(sBestSeq, sBestTurn, sTail, sTurns)
+	}
+
+	if len(tl.Thoughts) > 0 {
+		var sBestSeq uint64
+		sBestTurn := ""
+		sTail := ""
+		sTurns := make([]string, 0, len(tl.Thoughts))
+		for _, th := range tl.Thoughts {
+			tid := strings.TrimSpace(th.TurnID)
+			if tid == "" {
+				continue
+			}
+			sTail = tid
+			sTurns = append(sTurns, tid)
+			if th.Seq > 0 {
+				recordTurnSeq(tid, th.Seq)
+				if th.Seq >= sBestSeq {
+					sBestSeq = th.Seq
+					sBestTurn = tid
+				}
+			}
+		}
+		mergeSlice(sBestSeq, sBestTurn, sTail, sTurns)
+	}
+
+	if len(tl.ToolCalls) > 0 {
+		var sBestSeq uint64
+		sBestTurn := ""
+		sTail := ""
+		sTurns := make([]string, 0, len(tl.ToolCalls))
+		for _, tc := range tl.ToolCalls {
+			tid := strings.TrimSpace(tc.TurnID)
+			if tid == "" {
+				continue
+			}
+			sTail = tid
+			sTurns = append(sTurns, tid)
+			if tc.Seq > 0 {
+				recordTurnSeq(tid, tc.Seq)
+				if tc.Seq >= sBestSeq {
+					sBestSeq = tc.Seq
+					sBestTurn = tid
+				}
+			}
+		}
+		mergeSlice(sBestSeq, sBestTurn, sTail, sTurns)
+	}
+
+	if len(tl.WorkLog) > 0 {
+		var sBestSeq uint64
+		sBestTurn := ""
+		sTail := ""
+		sTurns := make([]string, 0, len(tl.WorkLog))
+		for _, wl := range tl.WorkLog {
+			tid := strings.TrimSpace(wl.TurnID)
+			if tid == "" {
+				continue
+			}
+			sTail = tid
+			sTurns = append(sTurns, tid)
+			if wl.Seq > 0 {
+				recordTurnSeq(tid, wl.Seq)
+				if wl.Seq >= sBestSeq {
+					sBestSeq = wl.Seq
+					sBestTurn = tid
+				}
+			}
+		}
+		mergeSlice(sBestSeq, sBestTurn, sTail, sTurns)
+	}
+
+	if tl.ActivitySummary != nil && len(tl.ActivitySummary.Items) > 0 {
+		var sBestSeq uint64
+		sBestTurn := ""
+		sTail := ""
+		sTurns := make([]string, 0, len(tl.ActivitySummary.Items))
+		for _, it := range tl.ActivitySummary.Items {
+			tid := strings.TrimSpace(it.TurnID)
+			if tid == "" {
+				continue
+			}
+			sTail = tid
+			sTurns = append(sTurns, tid)
+			if it.Seq > 0 {
+				recordTurnSeq(tid, it.Seq)
+				if it.Seq >= sBestSeq {
+					sBestSeq = it.Seq
+					sBestTurn = tid
+				}
+			}
+		}
+		mergeSlice(sBestSeq, sBestTurn, sTail, sTurns)
+	}
+
+	tailTurnID := ""
+	for _, tail := range sliceTails {
+		if superseded[tail] {
+			continue
+		}
+		if tailTurnID != "" && !isCompleted(tailTurnID) && isCompleted(tail) {
+			continue
+		}
+		tailTurnID = tail
+	}
+	if tailTurnID == "" && len(sliceTails) > 0 {
+		tailTurnID = sliceTails[len(sliceTails)-1]
+	}
+
+	resolved := bestTurnID
+	if bestSeq == 0 {
+		resolved = tailTurnID
+	} else if tailTurnID != "" && tailTurnID != bestTurnID && !sequencedTurns[tailTurnID] && !isCompleted(tailTurnID) {
+		if superseded[bestTurnID] || isCompleted(bestTurnID) {
+			resolved = tailTurnID
+		}
+	}
+	return latestTimelineTurn{
+		turnID: resolved,
+		minSeq: minSeqByTurn[resolved],
+		maxSeq: maxSeqByTurn[resolved],
+	}
+}
+
+func isTimelineSubagentItemActive(item ActivityItem, turnActive bool) bool {
 	if item.Category != ActivityCategorySubagent {
 		return false
 	}
@@ -330,6 +584,8 @@ func isTimelineSubagentItemActive(item ActivityItem) bool {
 			return false
 		case "working":
 			return true
+		case "dispatched":
+			return turnActive
 		}
 	}
 	return item.Active && NormalizeActivityStatus(item.Status) == "running"

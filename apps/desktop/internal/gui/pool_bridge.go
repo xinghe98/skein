@@ -2338,6 +2338,8 @@ func (app *App) syncFromPool() {
 			} else {
 				reconcileTimelineMessages(promotedArchived.Messages, msgs)
 			}
+		} else if len(msgs) > 0 {
+			reconcileTimelineMessages(nil, msgs)
 		}
 		nextTh := threadItem{
 			ID:                  sess.ID,
@@ -2918,6 +2920,8 @@ func (app *App) syncViewingArchivedThreadFromSnapshot(
 		} else {
 			reconcileTimelineMessages(th.Messages, msgs)
 		}
+	} else if len(msgs) > 0 {
+		reconcileTimelineMessages(nil, msgs)
 	}
 	th.Messages = msgs
 	th.TimelineIncomplete = tl.TimelineIncomplete
@@ -3195,6 +3199,8 @@ func (app *App) syncEphemeralThreadsFromSnapshot(
 			} else {
 				reconcileTimelineMessages(prevTh.Messages, msgs)
 			}
+		} else if len(msgs) > 0 {
+			reconcileTimelineMessages(nil, msgs)
 		}
 
 		nextTh := threadItem{
@@ -5080,18 +5086,23 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 		}
 		atts := formatTimelineAttachmentChips(m.Attachments, m.Annotations)
 
+		pendingKey := ""
+		if m.Role == protocol.RoleAssistant && tid != "" {
+			segIdx := pendingCountByTurn[tid]
+			pendingCountByTurn[tid] = segIdx + 1
+			pendingKey = pendingTurnSegmentKey(sess.ID, tid, segIdx)
+		}
+
 		thoughtOpen := false
 		if open, exists := app.thoughtExpanded[key]; exists {
 			thoughtOpen = open
-		} else if m.Role == protocol.RoleAssistant && tid != "" {
-			pendingKey := pendingTurnSegmentKey(sess.ID, tid, pendingCountByTurn[tid])
+		} else if pendingKey != "" {
 			if open, exists := app.thoughtExpanded[pendingKey]; exists {
 				thoughtOpen = open
 				app.thoughtExpanded[key] = open
 			}
 		}
-		if m.Role == protocol.RoleAssistant && tid != "" {
-			pendingKey := pendingTurnSegmentKey(sess.ID, tid, pendingCountByTurn[tid])
+		if pendingKey != "" {
 			if _, exists := app.toolsExpanded[key]; !exists {
 				if open, hadPending := app.toolsExpanded[pendingKey]; hadPending {
 					app.toolsExpanded[key] = open
@@ -5615,7 +5626,7 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 		if needPending {
 			key := fmt.Sprintf("turn-pending-%s-%s", sess.ID, lastMsg.MsgKey)
 			if trimmedLastUserTurn != "" {
-				key = pendingTurnMsgKey(sess.ID, trimmedLastUserTurn)
+				key = pendingTurnSegmentKey(sess.ID, trimmedLastUserTurn, pendingCountByTurn[trimmedLastUserTurn])
 			}
 			startedAt := lastUserTimestamp
 			if startedAt.IsZero() {

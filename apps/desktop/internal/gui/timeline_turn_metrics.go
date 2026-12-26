@@ -341,111 +341,186 @@ func turnMetricsFromKey(k turnMetricsKey) *client.TurnMetrics {
 }
 
 // reconcileTimelineMessages preserves *timelineMessage pointers and virtual row
-// IDs across pool snapshot syncs:
-//  1. Matches by MsgKey first (falling back to ID), preserving pm.ID on nm before
-//     updating *pm in-place so previously adopted IDs stay invariant forever.
-//  2. Adopts any unused "turn-pending-*" assistant placeholder in the same turn
+// IDs across pool snapshot syncs while guaranteeing strictly unique positive
+// virtual row IDs across the resulting msgs slice:
+//  1. Matches by exact MsgKey first, preserving pm.ID on nm when valid and
+//     unclaimed so previously adopted IDs stay invariant across updates.
+//  2. Matches remaining rows by positive unclaimed ID.
+//  3. Adopts any unused "turn-pending-*" assistant placeholder in the same turn
 //     (including post-steer / post-intermediate-message placeholders such as
-//     "turn-pending-*-seg-N" or "turn-pending-*-steer-*") when the next assistant
-//     segment arrives, keeping nm.MsgKey while preventing virtual-list row teardown
-//     and height-cache wipes.
+//     "turn-pending-*-seg-N" or "turn-pending-*-steer-*") whose ID is positive
+//     and unclaimed when the next assistant segment arrives, keeping nm.MsgKey
+//     while preventing virtual-list row teardown and height-cache wipes.
+//  4. Runs a final uniqueness safety net over all rows (including when
+//     len(prevMsgs) == 0), deterministically allocating a fresh non-colliding
+//     positive ID for any row whose ID is <= 0 or already claimed.
 func reconcileTimelineMessages(prevMsgs, msgs []*timelineMessage) {
-	if len(prevMsgs) == 0 || len(msgs) == 0 {
+	if len(msgs) == 0 {
 		return
 	}
-	compatible := func(pm, nm *timelineMessage) bool {
-		return pm != nil && nm != nil &&
-			pm.Role == nm.Role &&
-			(pm.PeerCard != nil) == (nm.PeerCard != nil)
-	}
-	prevUsed := make([]bool, len(prevMsgs))
-	nextMatched := make([]bool, len(msgs))
-	prevIdxByKey := make(map[string]int, len(prevMsgs))
-	prevIdxByID := make(map[int]int, len(prevMsgs))
-	for pi, pm := range prevMsgs {
-		if pm == nil {
-			continue
-		}
-		if pm.MsgKey != "" {
-			if _, exists := prevIdxByKey[pm.MsgKey]; !exists {
-				prevIdxByKey[pm.MsgKey] = pi
-			}
-		}
-		if _, exists := prevIdxByID[pm.ID]; !exists {
-			prevIdxByID[pm.ID] = pi
-		}
-	}
+	usedIDs := make(map[int]bool, len(msgs))
+	finalizedID := make([]bool, len(msgs))
 
-	for i, nm := range msgs {
-		if nm == nil || nm.MsgKey == "" {
-			continue
+	if len(prevMsgs) > 0 {
+		compatible := func(pm, nm *timelineMessage) bool {
+			return pm != nil && nm != nil &&
+				pm.Role == nm.Role &&
+				(pm.PeerCard != nil) == (nm.PeerCard != nil)
 		}
-		if pi, ok := prevIdxByKey[nm.MsgKey]; ok && !prevUsed[pi] && compatible(prevMsgs[pi], nm) {
-			pm := prevMsgs[pi]
-			nm.ID = pm.ID
-			*pm = *nm
-			msgs[i] = pm
-			prevUsed[pi] = true
-			nextMatched[i] = true
-		}
-	}
-
-	for i, nm := range msgs {
-		if nm == nil || nextMatched[i] {
-			continue
-		}
-		if pi, ok := prevIdxByID[nm.ID]; ok && !prevUsed[pi] && compatible(prevMsgs[pi], nm) {
-			pm := prevMsgs[pi]
-			nm.ID = pm.ID
-			*pm = *nm
-			msgs[i] = pm
-			prevUsed[pi] = true
-			nextMatched[i] = true
-		}
-	}
-
-	for i, nm := range msgs {
-		if nm == nil || nextMatched[i] {
-			continue
-		}
-		if nm.Role != protocol.RoleAssistant || nm.PeerCard != nil {
-			continue
-		}
-		bestPi := -1
-		bestExact := false
-		bestDist := 0
+		prevUsed := make([]bool, len(prevMsgs))
+		nextMatched := make([]bool, len(msgs))
+		prevIdxByKey := make(map[string]int, len(prevMsgs))
+		prevIdxByID := make(map[int]int, len(prevMsgs))
 		for pi, pm := range prevMsgs {
-			if prevUsed[pi] || pm == nil || pm.Role != protocol.RoleAssistant || pm.PeerCard != nil {
+			if pm == nil {
 				continue
 			}
-			isPendingPlaceholder := strings.HasPrefix(pm.MsgKey, "turn-pending-") ||
-				(pm.TurnID == "" && nm.TurnID == "" && (strings.HasPrefix(pm.MsgKey, "thought-") || strings.HasPrefix(pm.MsgKey, "tool-")))
-			if !isPendingPlaceholder {
-				continue
+			if pm.MsgKey != "" {
+				if _, exists := prevIdxByKey[pm.MsgKey]; !exists {
+					prevIdxByKey[pm.MsgKey] = pi
+				}
 			}
-			exact := nm.TurnID != "" && pm.TurnID == nm.TurnID
-			if !exact && pm.TurnID != "" && nm.TurnID != "" {
-				continue
-			}
-			dist := pi - i
-			if dist < 0 {
-				dist = -dist
-			}
-			if bestPi < 0 || (exact && !bestExact) || (exact == bestExact && dist < bestDist) {
-				bestPi = pi
-				bestExact = exact
-				bestDist = dist
+			if pm.ID > 0 {
+				if _, exists := prevIdxByID[pm.ID]; !exists {
+					prevIdxByID[pm.ID] = pi
+				}
 			}
 		}
-		if bestPi >= 0 {
-			pm := prevMsgs[bestPi]
-			nm.ID = pm.ID
-			*pm = *nm
-			msgs[i] = pm
-			prevUsed[bestPi] = true
-			nextMatched[i] = true
+
+		// Pass 1: Match by exact MsgKey.
+		for i, nm := range msgs {
+			if nm == nil || nm.MsgKey == "" {
+				continue
+			}
+			if pi, ok := prevIdxByKey[nm.MsgKey]; ok && !prevUsed[pi] && compatible(prevMsgs[pi], nm) {
+				pm := prevMsgs[pi]
+				if pm.ID > 0 && !usedIDs[pm.ID] {
+					nm.ID = pm.ID
+					usedIDs[nm.ID] = true
+					finalizedID[i] = true
+				}
+				*pm = *nm
+				msgs[i] = pm
+				prevUsed[pi] = true
+				nextMatched[i] = true
+			}
+		}
+
+		// Pass 2: Match by positive unclaimed ID.
+		for i, nm := range msgs {
+			if nm == nil || nextMatched[i] || nm.ID <= 0 || usedIDs[nm.ID] {
+				continue
+			}
+			if pi, ok := prevIdxByID[nm.ID]; ok && !prevUsed[pi] && compatible(prevMsgs[pi], nm) {
+				pm := prevMsgs[pi]
+				if pm.ID > 0 && !usedIDs[pm.ID] {
+					nm.ID = pm.ID
+					*pm = *nm
+					msgs[i] = pm
+					prevUsed[pi] = true
+					nextMatched[i] = true
+					usedIDs[pm.ID] = true
+					finalizedID[i] = true
+				}
+			}
+		}
+
+		// Pass 3: Adopt an unused pending assistant placeholder in the same turn
+		// only when its ID is positive and unclaimed by any already-reconciled row.
+		for i, nm := range msgs {
+			if nm == nil || nextMatched[i] {
+				continue
+			}
+			if nm.Role != protocol.RoleAssistant || nm.PeerCard != nil {
+				continue
+			}
+			bestPi := -1
+			bestExact := false
+			bestDist := 0
+			for pi, pm := range prevMsgs {
+				if prevUsed[pi] || pm == nil || pm.Role != protocol.RoleAssistant || pm.PeerCard != nil {
+					continue
+				}
+				if pm.ID <= 0 || usedIDs[pm.ID] {
+					continue
+				}
+				isPendingPlaceholder := strings.HasPrefix(pm.MsgKey, "turn-pending-") ||
+					(pm.TurnID == "" && nm.TurnID == "" && (strings.HasPrefix(pm.MsgKey, "thought-") || strings.HasPrefix(pm.MsgKey, "tool-")))
+				if !isPendingPlaceholder {
+					continue
+				}
+				exact := nm.TurnID != "" && pm.TurnID == nm.TurnID
+				if !exact && pm.TurnID != "" && nm.TurnID != "" {
+					continue
+				}
+				dist := pi - i
+				if dist < 0 {
+					dist = -dist
+				}
+				if bestPi < 0 || (exact && !bestExact) || (exact == bestExact && dist < bestDist) {
+					bestPi = pi
+					bestExact = exact
+					bestDist = dist
+				}
+			}
+			if bestPi >= 0 {
+				pm := prevMsgs[bestPi]
+				nm.ID = pm.ID
+				*pm = *nm
+				msgs[i] = pm
+				prevUsed[bestPi] = true
+				nextMatched[i] = true
+				usedIDs[pm.ID] = true
+				finalizedID[i] = true
+			}
 		}
 	}
+
+	// Pass 4: Safety net enforcing strictly unique positive IDs across all rows,
+	// including when len(prevMsgs) == 0 or colliding IDs were present upstream.
+	for i, m := range msgs {
+		if m == nil || finalizedID[i] {
+			continue
+		}
+		if m.ID > 0 && !usedIDs[m.ID] {
+			usedIDs[m.ID] = true
+			finalizedID[i] = true
+			continue
+		}
+		m.ID = allocateUniqueTimelineMessageID(m, i, usedIDs)
+		usedIDs[m.ID] = true
+		finalizedID[i] = true
+	}
+}
+
+func allocateUniqueTimelineMessageID(m *timelineMessage, rowIdx int, usedIDs map[int]bool) int {
+	key := ""
+	if m != nil {
+		key = m.MsgKey
+		if key == "" {
+			key = fmt.Sprintf("%s:%s:%d", m.TurnID, m.Role, rowIdx)
+		}
+	} else {
+		key = fmt.Sprintf("row:%d", rowIdx)
+	}
+	for attempt := 0; attempt < 64; attempt++ {
+		cand := stableIntID(fmt.Sprintf("%s#row-%d", key, attempt))
+		if cand > 0 && !usedIDs[cand] {
+			return cand
+		}
+	}
+	cand := stableIntID(fmt.Sprintf("%s#fallback-%d", key, rowIdx))
+	if cand <= 0 {
+		cand = 1
+	}
+	for usedIDs[cand] {
+		if cand == math.MaxInt32 {
+			cand = 1
+		} else {
+			cand++
+		}
+	}
+	return cand
 }
 
 // renderTimelineAssistantFooter renders the compact, borderless inline footer
