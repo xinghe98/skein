@@ -465,12 +465,11 @@ func resolveLatestTimelineTurn(tl *SessionTimeline) latestTimelineTurn {
 			}
 			sTail = tid
 			sTurns = append(sTurns, tid)
-			if th.Seq > 0 {
-				recordTurnSeq(tid, th.Seq)
-				if th.Seq >= sBestSeq {
-					sBestSeq = th.Seq
-					sBestTurn = tid
-				}
+			recordTurnSeq(tid, th.Seq)
+			recordTurnSeq(tid, th.LastSeq)
+			if seq := max(th.Seq, th.LastSeq); seq > 0 && seq >= sBestSeq {
+				sBestSeq = seq
+				sBestTurn = tid
 			}
 		}
 		mergeSlice(sBestSeq, sBestTurn, sTail, sTurns)
@@ -488,12 +487,11 @@ func resolveLatestTimelineTurn(tl *SessionTimeline) latestTimelineTurn {
 			}
 			sTail = tid
 			sTurns = append(sTurns, tid)
-			if tc.Seq > 0 {
-				recordTurnSeq(tid, tc.Seq)
-				if tc.Seq >= sBestSeq {
-					sBestSeq = tc.Seq
-					sBestTurn = tid
-				}
+			recordTurnSeq(tid, tc.Seq)
+			recordTurnSeq(tid, tc.LastSeq)
+			if seq := max(tc.Seq, tc.LastSeq); seq > 0 && seq >= sBestSeq {
+				sBestSeq = seq
+				sBestTurn = tid
 			}
 		}
 		mergeSlice(sBestSeq, sBestTurn, sTail, sTurns)
@@ -580,15 +578,13 @@ func isTimelineSubagentItemActive(item ActivityItem, turnActive bool) bool {
 	}
 	if item.Collab != nil {
 		switch strings.ToLower(strings.TrimSpace(item.Collab.Phase)) {
-		case "reported", "failed", "pending":
+		case "reported", "failed":
 			return false
-		case "working":
-			return true
-		case "dispatched":
+		case "pending", "working", "dispatched":
 			return turnActive
 		}
 	}
-	return item.Active && NormalizeActivityStatus(item.Status) == "running"
+	return turnActive && item.Active && IsActivityStatusActive(item.Status)
 }
 
 func buildActiveSubagentFromActivityItem(key, childSessionID string, item ActivityItem) ActiveSubagentItem {

@@ -1168,12 +1168,14 @@ data class TimelineMessage(
     val harness: String = "",
     @SerialName("last_seq") val lastSeq: Long = 0L,
     @SerialName("updated_at") val updatedAt: String = "",
+    @SerialName("stop_reason") val stopReason: String = "",
 )
 
 @Serializable
 data class ThoughtBlock(
     @SerialName("thought_id") val thoughtId: String = "",
     val seq: Long = 0L,
+    @SerialName("last_seq") val lastSeq: Long = 0L,
     @SerialName("turn_id") val turnId: String = "",
     val content: String = "",
     @SerialName("duration_ms") val durationMs: Long = 0L,
@@ -1227,6 +1229,7 @@ data class FileLocation(
 data class ToolCallState(
     @SerialName("tool_call_id") val toolCallId: String = "",
     val seq: Long = 0L,
+    @SerialName("last_seq") val lastSeq: Long = 0L,
     @SerialName("turn_id") val turnId: String = "",
     val name: String = "",
     val kind: String = "",
@@ -1497,7 +1500,9 @@ data class ApprovalRequest(
     @SerialName("file_paths") val filePaths: List<String> = emptyList(),
 ) {
     val isQuestion: Boolean
-        get() = kind == ProtocolConstants.APPROVAL_QUESTION || questions.isNotEmpty()
+        get() = kind == ProtocolConstants.APPROVAL_QUESTION ||
+            boundary == ProtocolConstants.BOUNDARY_QUESTION ||
+            questions.isNotEmpty()
 }
 
 @Serializable
@@ -1734,6 +1739,22 @@ data class ParsedDiffFile(
 // -----------------------------------------------------------------------------
 
 @Serializable
+data class PeerTurnTriggerDto(
+    @SerialName("message_id") val messageId: String = "",
+    @SerialName("from_session_id") val fromSessionId: String = "",
+    @SerialName("from_title") val fromTitle: String = "",
+    @SerialName("from_harness") val fromHarness: String = "",
+    @SerialName("from_branch") val fromBranch: String = "",
+    val kind: String = "",
+    @SerialName("reply_to_id") val replyToId: String = "",
+    val body: String = "",
+    val artifacts: List<String> = emptyList(),
+    @SerialName("hop_depth") val hopDepth: Int = 0,
+    val steered: Boolean = false,
+    @SerialName("overlap_notice") val overlapNotice: Boolean = false,
+)
+
+@Serializable
 data class TimelineRenderItemDto(
     val key: String = "",
     val kind: String = "",
@@ -1752,8 +1773,15 @@ data class TimelineRenderItemDto(
     @SerialName("diff_files_count") val diffFilesCount: Int = 0,
     @SerialName("diff_additions") val diffAdditions: Int = 0,
     @SerialName("diff_deletions") val diffDeletions: Int = 0,
+    @SerialName("stop_reason") val stopReason: String = "",
     @SerialName("turn_metrics") val turnMetrics: TurnMetrics? = null,
     @SerialName("peer_message") val peerMessage: PeerMessage? = null,
+    @SerialName("peer_trigger") val peerTrigger: PeerTurnTriggerDto? = null,
+    @SerialName("peer_direction") val peerDirection: String = "",
+    @SerialName("peer_woke_turn") val peerWokeTurn: Boolean = false,
+    @SerialName("peer_steered_turn") val peerSteeredTurn: Boolean = false,
+    @SerialName("peer_reply_sender") val peerReplySender: String = "",
+    @SerialName("peer_reply_preview") val peerReplyPreview: String = "",
     val optimistic: OptimisticMessage? = null,
     @SerialName("session_error") val sessionError: SessionErrorPayload? = null,
 )
@@ -2079,6 +2107,8 @@ data class TurnQueuedPayload(
     @SerialName("session_id") val sessionId: String = "",
     val prompt: String = "",
     val attachments: List<ContextAttachment> = emptyList(),
+    @SerialName("client_msg_id") val clientMsgId: String = "",
+    val interrupt: Boolean = false,
     val action: String = "",
     val position: Int = 0,
 )

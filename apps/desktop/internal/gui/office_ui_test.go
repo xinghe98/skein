@@ -1570,3 +1570,87 @@ func TestOfficeConcurrentExternalAttachmentStagingCounter(t *testing.T) {
 		t.Fatalf("expected staging indicator cleared once all staged files finish; count=%d", app.attachStagingCount)
 	}
 }
+
+func TestOfficePreviewMDXSVGAndExecutableOpenGuard(t *testing.T) {
+	wsDir := t.TempDir()
+	svgPath := filepath.Join(wsDir, "logo.svg")
+	svgBytes := []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" fill="#2563eb"/></svg>`)
+	if err := os.WriteFile(svgPath, svgBytes, 0o644); err != nil {
+		t.Fatalf("write logo.svg: %v", err)
+	}
+	mdxPath := filepath.Join(wsDir, "guide.mdx")
+	if err := os.WriteFile(mdxPath, []byte("# Guide MDX\n\n## Build & Test\n\nRendered via **Markdown**.\n"), 0o644); err != nil {
+		t.Fatalf("write guide.mdx: %v", err)
+	}
+	ps1Path := filepath.Join(wsDir, "run.ps1")
+	if err := os.WriteFile(ps1Path, []byte("Write-Host ok\n"), 0o644); err != nil {
+		t.Fatalf("write run.ps1: %v", err)
+	}
+
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+	if pg := app.activeProject(); pg != nil {
+		pg.RootPath = wsDir
+		pg.HostID = "host-local"
+		pg.HostCapsule = "local"
+	}
+	if th := app.activeThread(); th != nil {
+		th.WorktreePath = wsDir
+		th.HostID = "host-local"
+		th.HostCapsule = "local"
+	}
+
+	// 1. Local artifact scan marks .svg and .mdx as previewable.
+	arts := scanLocalWorkspaceArtifacts(wsDir, "", "", 50)
+	var sawSVG, sawMDX bool
+	for _, a := range arts {
+		if a.Name == "logo.svg" && a.Previewable {
+			sawSVG = true
+		}
+		if a.Name == "guide.mdx" && a.Previewable {
+			sawMDX = true
+		}
+	}
+	if !sawSVG || !sawMDX {
+		t.Fatalf("expected logo.svg and guide.mdx previewable in local artifacts scan; got %+v", arts)
+	}
+
+	// 2. Preview Drawer decodes SVG cleanly via decodeMarkdownImageBytes.
+	app.openArtifactPreview("logo.svg", protocol.ArtifactCategoryImage)
+	if !app.previewOpen || app.previewImage == nil || app.previewErr != "" {
+		t.Fatalf("expected SVG preview loaded, got open=%v img=%v err=%q", app.previewOpen, app.previewImage, app.previewErr)
+	}
+
+	// 3. Preview Drawer renders .mdx as Markdown (not raw "# Guide MDX") and Outline jump works.
+	app.openArtifactPreview("guide.mdx", protocol.ArtifactCategoryDocument)
+	tt := ui.NewTester(app.View, 1440, 900)
+	tt.Frame()
+	if !tt.HasText("Guide MDX") || !tt.HasText("Build & Test") || tt.HasText("# Guide MDX") {
+		t.Fatalf("expected .mdx rendered as Markdown in Preview Drawer; texts=%v", tt.Texts())
+	}
+	app.setRightTab(rightTabOutline)
+	tt.Frame()
+	if !tt.HasText("Build & Test") {
+		t.Fatalf("expected Outline tab to show .mdx heading; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Build & Test"); err != nil {
+		t.Fatalf("click Outline heading: %v", err)
+	}
+
+	// 4. Artifacts browser omits Open action for dangerous executable script run.ps1.
+	app.closeArtifactPreview()
+	app.setRightTab(rightTabArtifacts)
+	app.ensureArtifactsLoaded(true)
+	tt.Frame()
+	if !tt.HasText("run.ps1") {
+		t.Fatalf("expected run.ps1 listed in Artifacts browser; texts=%v", tt.Texts())
+	}
+	// Check Preview toolbar also omits Open in App when previewing run.ps1.
+	app.openArtifactPreview("run.ps1", protocol.ArtifactCategoryCode)
+	tt.Frame()
+	if tt.HasText(app.msgs().PreviewOpenInApp()) {
+		t.Fatalf("expected Preview toolbar to omit %q for executable .ps1; texts=%v", app.msgs().PreviewOpenInApp(), tt.Texts())
+	}
+
+	assertZeroReactiveHygiene(t, tt, "office-preview-mdx-svg-exec-guard")
+}

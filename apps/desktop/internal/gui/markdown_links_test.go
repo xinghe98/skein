@@ -670,4 +670,185 @@ func TestDesktopMarkdownLinksHeadlessInteractions(t *testing.T) {
 		}
 		assertZeroReactiveHygiene(t, tt, "markdown-link-thought-block")
 	})
+
+	t.Run("SecurityBlocksOutsideWorkspaceAndExecutablesAndAllowsSVGAndAnchor", func(t *testing.T) {
+		fakeHome := t.TempDir()
+		t.Setenv("USERPROFILE", fakeHome)
+		t.Setenv("HOME", fakeHome)
+
+		wsDir := t.TempDir()
+		outsideDir := t.TempDir()
+		outsideDoc := filepath.Join(outsideDir, "secret.pdf")
+		if err := os.WriteFile(outsideDoc, []byte("%PDF-1.4"), 0o644); err != nil {
+			t.Fatalf("write outside pdf: %v", err)
+		}
+		wsExe := filepath.Join(wsDir, "payload.exe")
+		if err := os.WriteFile(wsExe, []byte("MZ"), 0o644); err != nil {
+			t.Fatalf("write payload.exe: %v", err)
+		}
+		wsPS1 := filepath.Join(wsDir, "deploy.ps1")
+		if err := os.WriteFile(wsPS1, []byte("Write-Host hi\n"), 0o644); err != nil {
+			t.Fatalf("write deploy.ps1: %v", err)
+		}
+		wsSVG := filepath.Join(wsDir, "diagram.svg")
+		svgBytes := []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><circle cx="20" cy="20" r="16" fill="#2563eb"/></svg>`)
+		if err := os.WriteFile(wsSVG, svgBytes, 0o644); err != nil {
+			t.Fatalf("write diagram.svg: %v", err)
+		}
+		brainDir := filepath.Join(fakeHome, ".gemini", "antigravity-cli", "brain", "conv-sec")
+		if err := os.MkdirAll(brainDir, 0o755); err != nil {
+			t.Fatalf("mkdir brainDir: %v", err)
+		}
+		brainNote := filepath.Join(brainDir, "plan.md")
+		if err := os.WriteFile(brainNote, []byte("# Plan\n"), 0o644); err != nil {
+			t.Fatalf("write brain plan.md: %v", err)
+		}
+
+		systemOpened := 0
+		editorOpened := ""
+		app := New(Options{
+			Headless:      true,
+			InitialLocale: "en-US",
+			SystemOpenLauncher: func(path string) error {
+				systemOpened++
+				return nil
+			},
+			EditorLauncher: func(bin string, args []string) error {
+				editorOpened = strings.Join(args, " ")
+				return nil
+			},
+		})
+		defer app.Close()
+
+		if pg := app.activeProject(); pg != nil {
+			pg.RootPath = wsDir
+			pg.HostID = "host-local"
+			pg.HostCapsule = "local"
+		}
+		th := app.activeThread()
+		th.HostID = "host-local"
+		th.HostCapsule = "local"
+		th.WorktreePath = wsDir
+		app.hostMap["host-local"] = client.HostState{
+			Host: protocol.HostInfo{
+				ID:   "host-local",
+				Name: "local",
+				Mode: protocol.TransportLocal,
+			},
+			ActiveMode: protocol.TransportLocal,
+		}
+
+		outsideURI := "file:///" + strings.TrimPrefix(filepath.ToSlash(outsideDoc), "/")
+		exeURI := "file:///" + strings.TrimPrefix(filepath.ToSlash(wsExe), "/")
+		ps1URI := "file:///" + strings.TrimPrefix(filepath.ToSlash(wsPS1), "/")
+		svgURI := "file:///" + strings.TrimPrefix(filepath.ToSlash(wsSVG), "/")
+		brainURI := "file:///" + strings.TrimPrefix(filepath.ToSlash(brainNote), "/")
+
+		// 1. Outside-workspace file:// is blocked with toast; Copy Path remains available in menu.
+		app.handleMarkdownLink(outsideURI)
+		if systemOpened != 0 || editorOpened != "" {
+			t.Fatalf("outside-workspace link must not launch OS app or editor (sys=%d ed=%q)", systemOpened, editorOpened)
+		}
+		if !app.toastIsError || !strings.Contains(app.toastText, "outside workspace") {
+			t.Fatalf("expected outside-workspace error toast, got (%v, %q)", app.toastIsError, app.toastText)
+		}
+
+		// 2. Executable inside workspace (.exe) is blocked with MarkdownLinkBlockedExecutable.
+		app.toastText = ""
+		app.handleMarkdownLink(exeURI)
+		if systemOpened != 0 || editorOpened != "" {
+			t.Fatalf("executable link must not launch OS app or editor (sys=%d ed=%q)", systemOpened, editorOpened)
+		}
+		if !app.toastIsError || !strings.Contains(app.toastText, "executable") {
+			t.Fatalf("expected blocked executable toast, got (%v, %q)", app.toastIsError, app.toastText)
+		}
+
+		// 3. Direct system-app helper blocks all dangerous script extensions (e.g. .ps1, .sh, .js, .lnk).
+		for _, badExt := range []string{"run.ps1", "run.sh", "run.bat", "run.cmd", "run.js", "run.vbs", "run.lnk", "run.msi", "run.dmg", "run.app"} {
+			if !isBlockedSystemOpenExecutable(badExt) {
+				t.Errorf("expected isBlockedSystemOpenExecutable(%q) == true", badExt)
+			}
+		}
+		parsedPS1, ok := app.parseMarkdownFileLinkForActiveContext(ps1URI)
+		if !ok {
+			t.Fatal("expected deploy.ps1 parsed")
+		}
+		app.toastText = ""
+		app.openMarkdownLocalFileWithSystemApp(parsedPS1, wsPS1)
+		if systemOpened != 0 || !app.toastIsError || !strings.Contains(app.toastText, "executable") {
+			t.Fatalf("expected openMarkdownLocalFileWithSystemApp(.ps1) blocked; sys=%d toast=(%v,%q)", systemOpened, app.toastIsError, app.toastText)
+		}
+
+		// 4. Allowed agent artifact (~/.gemini/antigravity-cli/brain/...) opens in editor cleanly.
+		app.handleMarkdownLink(brainURI)
+		if !strings.Contains(editorOpened, "plan.md") {
+			t.Fatalf("expected agent artifact plan.md opened in editor, got %q", editorOpened)
+		}
+
+		// 5. Clicking .svg link opens Skein's image preview drawer instead of $EDITOR!
+		editorOpened = ""
+		app.handleMarkdownLink(svgURI)
+		if editorOpened != "" {
+			t.Fatalf("expected .svg link to open preview drawer instead of editor, got editor=%q", editorOpened)
+		}
+		if !app.previewOpen || app.previewImage == nil || app.previewErr != "" {
+			t.Fatalf("expected .svg preview loaded in drawer, got open=%v img=%v err=%q", app.previewOpen, app.previewImage, app.previewErr)
+		}
+
+		// 6. Clicking a #heading anchor link delegates to scrollActiveMarkdownAnchor instead of no-op.
+		anchorMD := "# Top\n\nJump to [Build & Test](#build-test).\n\n## Build & Test\n\nDetails."
+		th.Messages = []*timelineMessage{
+			{
+				ID:      909,
+				Role:    protocol.RoleAssistant,
+				Harness: protocol.HarnessOMP,
+				Done:    true,
+				Content: anchorMD + "\n\nCheck [secret.pdf](" + outsideURI + ") and [deploy.ps1](" + ps1URI + ").",
+			},
+		}
+		app.closeArtifactPreview()
+		app.notifyTimeline()
+
+		tt := ui.NewTester(app.View, 1380, 860)
+		tt.Advance(2 * time.Second)
+
+		if !app.scrollActiveMarkdownAnchor(909, "#build-test") {
+			t.Fatal("expected #build-test anchor resolved in registered timeline message 909")
+		}
+		clickAccessLink(t, tt, "Build & Test")
+		if len(tt.OpenedURLs()) != 0 {
+			t.Fatalf("#build-test anchor link must scroll in-app, not open external URLs: %q", tt.OpenedURLs())
+		}
+
+		outLink, ok := tt.AccessByRole(ui.RoleLink, "secret.pdf")
+		if !ok {
+			t.Fatal("expected secret.pdf link")
+		}
+		tt.RightClickAt(ui.Point{X: outLink.Bounds.X + outLink.Bounds.W/2, Y: outLink.Bounds.Y + outLink.Bounds.H/2})
+		tt.Frame()
+		outMenu := tt.Menu()
+		if slices.Contains(outMenu, app.msgs().MarkdownLinkOpenSystemApp()) || slices.Contains(outMenu, app.msgs().MarkdownLinkRevealInFolder()) {
+			t.Fatalf("outside-workspace menu must omit OS launch/reveal, got %q", outMenu)
+		}
+		if !slices.Contains(outMenu, app.msgs().MarkdownLinkCopyPath()) {
+			t.Fatalf("outside-workspace menu must keep Copy Path, got %q", outMenu)
+		}
+		tt.CloseMenu()
+
+		ps1Link, ok := tt.AccessByRole(ui.RoleLink, "deploy.ps1")
+		if !ok {
+			t.Fatal("expected deploy.ps1 link")
+		}
+		tt.RightClickAt(ui.Point{X: ps1Link.Bounds.X + ps1Link.Bounds.W/2, Y: ps1Link.Bounds.Y + ps1Link.Bounds.H/2})
+		tt.Frame()
+		ps1Menu := tt.Menu()
+		if slices.Contains(ps1Menu, app.msgs().MarkdownLinkOpenSystemApp()) {
+			t.Fatalf("executable .ps1 menu must omit Open with System App, got %q", ps1Menu)
+		}
+		if !slices.Contains(ps1Menu, app.msgs().MarkdownLinkCopyPath()) {
+			t.Fatalf("executable .ps1 menu must keep Copy Path, got %q", ps1Menu)
+		}
+		tt.CloseMenu()
+		assertZeroReactiveHygiene(t, tt, "markdown-link-security-guards")
+	})
 }

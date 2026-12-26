@@ -425,7 +425,7 @@ private fun resolveActiveSubagentsWithIndex(
     )
 }
 
-private data class LatestTimelineTurn(
+internal data class LatestTimelineTurn(
     val turnId: String = "",
     val minSeq: Long = 0L,
     val maxSeq: Long = 0L,
@@ -466,7 +466,7 @@ private fun isParentTurnActiveForSubagentItem(
     return true
 }
 
-private fun resolveLatestTimelineTurn(tl: SessionTimeline?): LatestTimelineTurn {
+internal fun resolveLatestTimelineTurn(tl: SessionTimeline?): LatestTimelineTurn {
     if (tl == null) return LatestTimelineTurn()
     var bestSeq = 0L
     var bestTurnId = ""
@@ -549,12 +549,12 @@ private fun resolveLatestTimelineTurn(tl: SessionTimeline?): LatestTimelineTurn 
             if (tid.isEmpty()) continue
             sTail = tid
             sTurns.add(tid)
-            if (th.seq > 0L) {
-                recordTurnSeq(tid, th.seq)
-                if (th.seq >= sBestSeq) {
-                    sBestSeq = th.seq
-                    sBestTurn = tid
-                }
+            recordTurnSeq(tid, th.seq)
+            recordTurnSeq(tid, th.lastSeq)
+            val seq = maxOf(th.seq, th.lastSeq)
+            if (seq > 0L && seq >= sBestSeq) {
+                sBestSeq = seq
+                sBestTurn = tid
             }
         }
         mergeSlice(sBestSeq, sBestTurn, sTail, sTurns)
@@ -570,12 +570,12 @@ private fun resolveLatestTimelineTurn(tl: SessionTimeline?): LatestTimelineTurn 
             if (tid.isEmpty()) continue
             sTail = tid
             sTurns.add(tid)
-            if (tc.seq > 0L) {
-                recordTurnSeq(tid, tc.seq)
-                if (tc.seq >= sBestSeq) {
-                    sBestSeq = tc.seq
-                    sBestTurn = tid
-                }
+            recordTurnSeq(tid, tc.seq)
+            recordTurnSeq(tid, tc.lastSeq)
+            val seq = maxOf(tc.seq, tc.lastSeq)
+            if (seq > 0L && seq >= sBestSeq) {
+                sBestSeq = seq
+                sBestTurn = tid
             }
         }
         mergeSlice(sBestSeq, sBestTurn, sTail, sTurns)
@@ -657,13 +657,14 @@ private fun isTimelineSubagentItemActive(item: ActivityItem, turnActive: Boolean
         when (collab.phase.trim().lowercase()) {
             ProtocolConstants.COLLAB_PHASE_REPORTED,
             ProtocolConstants.COLLAB_PHASE_FAILED,
-            ProtocolConstants.COLLAB_PHASE_PENDING,
             -> return false
-            ProtocolConstants.COLLAB_PHASE_WORKING -> return true
-            ProtocolConstants.COLLAB_PHASE_DISPATCHED -> return turnActive
+            ProtocolConstants.COLLAB_PHASE_PENDING,
+            ProtocolConstants.COLLAB_PHASE_WORKING,
+            ProtocolConstants.COLLAB_PHASE_DISPATCHED,
+            -> return turnActive
         }
     }
-    return item.active && ActivitySummaryFallback.normalizeStatus(item.status) == "running"
+    return turnActive && item.active && ActivitySummaryFallback.isStatusActive(item.status)
 }
 
 private fun buildActiveSubagentFromActivityItem(

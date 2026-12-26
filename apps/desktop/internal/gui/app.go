@@ -260,12 +260,15 @@ type App struct {
 	pendingArchivedThreads []*threadItem
 
 	approvalInFlight           bool
+	questionDrafts             map[string]*questionDraftState
 	questionApprovalID         string
 	questionStepIdx            int
 	questionSelected           map[string]map[string]bool
 	questionOtherSig           *ui.Signal[string]
 	questionOtherMap           map[string]string
 	questionInputFocus         bool
+	turnMetricsExpanded        map[int]bool
+	userAttachExpanded         map[int]bool
 	mergeInFlight              bool
 	sendingNotes               bool
 	openProjDraft              *ui.Signal[string]
@@ -699,6 +702,8 @@ type App struct {
 	mdTableCache               *markdownTableBlockCache
 	mdMetaCache                *markdownMetaCache
 	activeMarkdownViews        map[int]*markdown.ViewElement
+	activeMarkdownChunkViews   map[int]map[int]*markdown.ViewElement
+	inlineImageStripExpanded   map[string]bool
 	composerDraft                string
 	sessionDrafts                map[string]composerDraftEntry
 	projectNewDrafts             map[string]projectNewDraftEntry
@@ -961,6 +966,8 @@ func New(opts Options) *App {
 		composerAttachmentMeta:        make(map[string]composerAttachmentInfo),
 		mdImageCache:                  newMarkdownImageCache(32),
 		activeMarkdownViews:           make(map[int]*markdown.ViewElement),
+		activeMarkdownChunkViews:      make(map[int]map[int]*markdown.ViewElement),
+		inlineImageStripExpanded:      make(map[string]bool),
 		projectMemoriesExpanded:       make(map[string]bool),
 		projectMemories:               make(map[string][]protocol.MemoryRecord),
 		projectMemoriesLoading:        make(map[string]bool),
@@ -975,9 +982,12 @@ func New(opts Options) *App {
 		imeMode:                    "remember",
 		editorCmd:                  "nvim",
 		editorCmdDraft:             ui.NewSignal("nvim"),
+		questionDrafts:             make(map[string]*questionDraftState),
 		questionSelected:           make(map[string]map[string]bool),
 		questionOtherSig:           ui.NewSignal(""),
 		questionOtherMap:           make(map[string]string),
+		turnMetricsExpanded:        make(map[int]bool),
+		userAttachExpanded:         make(map[int]bool),
 		defaultEnvMode:             "local",
 		envMode:                    "local",
 		draftAccessMode:            protocol.AccessFullAuto,
@@ -1882,6 +1892,7 @@ func (app *App) selectActiveThread(th *threadItem) {
 	}
 	app.vim.SetActiveTarget(th.ID)
 	app.syncActiveThreadPanelsFromPool(th)
+	app.captureMarkdownImageScopeSnapshot()
 	app.clearThreadHydrateBackoff(th.ID)
 	app.ensureThreadTimelineHydrated(th)
 	if switching {
@@ -2086,10 +2097,10 @@ func (app *App) startSidebarAgeTicker() {
 				app.postUI(func() {
 					now := app.now()
 					escChanged := app.evaluateApprovalEscalations(now)
-					if escChanged || app.hasSubMinuteReadIdleThread(now) || app.hasActiveAttentionOrWorkingThread() || tickNow%30 == 0 {
+					if escChanged || app.hasSubMinuteReadIdleThread(now) || app.hasActiveAttentionOrWorkingThread() || app.IsPeekOverlayOpen() || tickNow%30 == 0 {
 						app.notifySidebarAgeTick()
 					}
-					if escChanged || app.IsPeekOverlayOpen() {
+					if escChanged {
 						app.notifyOverlay()
 					}
 				})

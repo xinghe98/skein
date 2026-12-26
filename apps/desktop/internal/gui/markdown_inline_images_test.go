@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown/parser"
 	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/internal/transport"
 	"github.com/xinghe98/skein/pkg/protocol"
@@ -797,4 +798,119 @@ func TestInlineImageOverflowCapSubagentHandoffAndMixedDedup(t *testing.T) {
 	if sw := tt.StoreWrites(); len(sw) > 0 {
 		t.Errorf("store writes: %v", sw)
 	}
+}
+
+func TestInlineImagesDataURIBrokenErrorLinkedAffordanceEmphasisStripAndPersistExpand(t *testing.T) {
+	wsDir := t.TempDir()
+	designDir := filepath.Join(wsDir, "design")
+	if err := os.MkdirAll(designDir, 0o755); err != nil {
+		t.Fatalf("mkdir design: %v", err)
+	}
+	pngBytes := makeTestPNGSized(t, 48, 36, color.RGBA{R: 55, G: 130, B: 230, A: 255})
+	if err := os.WriteFile(filepath.Join(designDir, "linked.png"), pngBytes, 0o644); err != nil {
+		t.Fatalf("write linked.png: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(designDir, "quoted.png"), pngBytes, 0o644); err != nil {
+		t.Fatalf("write quoted.png: %v", err)
+	}
+
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+	if pg := app.activeProject(); pg != nil {
+		pg.RootPath = wsDir
+		pg.HostID = "host-local"
+	}
+	th := app.activeThread()
+	th.HostID = "host-local"
+	th.WorktreePath = wsDir
+	th.PendingApproval = nil
+
+	// 1. Offline data:image/png;base64 and data:image/svg+xml decode cleanly; non-image data: rejected.
+	validPNGDataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+	validSVGDataURI := `data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="blue"/></svg>`
+	if src, err := app.loadMarkdownImage(validPNGDataURI); err != nil || src == nil {
+		t.Fatalf("valid PNG data URI failed: src=%v err=%v", src, err)
+	}
+	if src, err := app.loadMarkdownImage(validSVGDataURI); err != nil || src == nil {
+		t.Fatalf("valid SVG data URI failed: src=%v err=%v", src, err)
+	}
+	if _, err := app.loadMarkdownImage("data:text/html,<script>alert(1)</script>"); err == nil {
+		t.Fatal("expected non-image data:text/html URI rejected")
+	}
+
+	// 2. stripParagraphImageSpans preserves valid emphasis delimiters when stripping mixed-para images.
+	checkStrip := func(md, want string) {
+		t.Helper()
+		d := parser.Parse(md)
+		_, spans, _ := extractParagraphLocalImages(d, 1)
+		got := stripParagraphImageSpans(d, 1, d.Block(1), spans)
+		if got != want {
+			t.Errorf("stripParagraphImageSpans(%q) = %q, want %q", md, got, want)
+		}
+	}
+	checkStrip("**See ![alt](design/linked.png)**", "**See**")
+	checkStrip("**![alt](design/linked.png) See**", "**See**")
+	checkStrip("*Note ![alt](design/linked.png)*", "*Note*")
+	checkStrip("**![alt](design/linked.png)**", "")
+
+	// 3. filterDesktopGalleryImageRefs keeps deep-quoted (>3) images un-suppressed while deduping shallow quotes.
+	shallowQuoteMD := "> See ![Quoted](design/quoted.png) here."
+	if filtered := filterDesktopGalleryImageRefs(shallowQuoteMD, protocol.ExtractMarkdownGalleryImageRefs(shallowQuoteMD)); len(filtered) != 0 {
+		t.Fatalf("shallow quote image is rendered in-place, expected 0 gallery dups, got %+v", filtered)
+	}
+	deepQuoteMD := "> > > > ![Deep](design/quoted.png)"
+	deepRefs := []protocol.MarkdownImageRef{{RawURL: "design/quoted.png", NormalizedPath: "design/quoted.png", Alt: "Deep", Explicit: true}}
+	if filtered := filterDesktopGalleryImageRefs(deepQuoteMD, deepRefs); len(filtered) != 1 {
+		t.Fatalf("depth-4 quote disables custom Block hook, expected gallery ref preserved, got %+v", filtered)
+	}
+
+	// 4. Headless render: linked image preserves external URL affordance, broken image shows error summary,
+	//    quote renders inline image cleanly, and data:image renders inline.
+	th.Messages = []*timelineMessage{
+		{
+			ID:      992,
+			MsgKey:  "img-reg-1",
+			Role:    protocol.RoleAssistant,
+			Harness: protocol.HarnessOMP,
+			Done:    true,
+			Content: strings.Join([]string{
+				"[![Badge Shot](design/linked.png)](https://example.com/docs)",
+				"",
+				"![Broken Asset](design/does_not_exist.png)",
+				"",
+				"![Inline Data](" + validPNGDataURI + ")",
+				"",
+				"> See ![Quoted Shot](design/quoted.png) inside quote.",
+			}, "\n"),
+		},
+	}
+	app.planSteps = nil
+	app.notifyAll()
+
+	tt := ui.NewTester(app.View, 1440, 900)
+	waitOfficeCond(t, tt, 3*time.Second, func() bool {
+		return tt.HasText("Badge Shot") &&
+			tt.HasText("example.com ↗") &&
+			tt.HasText("Broken Asset") &&
+			tt.HasText("File not found") &&
+			tt.HasText("Inline Data") &&
+			tt.HasText("Quoted Shot")
+	}, "linked image affordance, broken error summary, data URI image, and quoted inline image rendered")
+
+	// Clicking external link affordance on [![Badge Shot](design/linked.png)](https://example.com/docs) opens URL!
+	clickAccessLink(t, tt, "example.com ↗")
+	if got := tt.OpenedURLs(); len(got) == 0 || got[0] != "https://example.com/docs" {
+		t.Fatalf("expected external link affordance to open https://example.com/docs, got %q", got)
+	}
+
+	// 5. Persist expandAll state across virtual-list unmount/remount via isInlineImageStripExpanded.
+	stripKey := "persist-strip-test"
+	if app.isInlineImageStripExpanded(stripKey) {
+		t.Fatal("expected strip initially collapsed")
+	}
+	app.setInlineImageStripExpanded(stripKey, true)
+	if !app.isInlineImageStripExpanded(stripKey) {
+		t.Fatal("expected strip expanded state persisted on App")
+	}
+	assertZeroReactiveHygiene(t, tt, "inline-images-regression-suite")
 }

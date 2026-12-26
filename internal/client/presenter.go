@@ -90,6 +90,7 @@ type TimelineRenderItem struct {
 	DiffFilesCount         int                           `json:"diff_files_count,omitempty"`
 	DiffAdditions          int                           `json:"diff_additions,omitempty"`
 	DiffDeletions          int                           `json:"diff_deletions,omitempty"`
+	StopReason             string                        `json:"stop_reason,omitempty"`
 	TurnMetrics            *TurnMetrics                  `json:"turn_metrics,omitempty"`
 	PeerMessage            *protocol.PeerMessage         `json:"peer_message,omitempty"`
 	PeerTrigger            *PeerTurnTrigger              `json:"peer_trigger,omitempty"`
@@ -459,23 +460,6 @@ func BuildInterleavedTimeline(
 	triggerTSByPeerID := make(map[string]time.Time)
 	var syntheticPeerEntries []indexedTimelineEntry
 
-	hasActiveRemainingAfter := func(turnID string, cutoffSeq uint64) bool {
-		tid := strings.TrimSpace(turnID)
-		if tid == "" {
-			return false
-		}
-		if b := thoughtsByTurn[tid]; b != nil && b.hasRemainingAfter(cutoffSeq, func(tb ThoughtBlock) bool { return !tb.Completed }) {
-			return true
-		}
-		if b := toolsByTurn[tid]; b != nil && b.hasRemainingAfter(cutoffSeq, func(tc ToolCallState) bool { return IsActivityStatusActive(tc.Status) }) {
-			return true
-		}
-		if b := workLogsByTurn[tid]; b != nil && b.hasRemainingAfter(cutoffSeq, func(wl protocol.WorkLogPayload) bool { return IsActivityStatusActive(wl.Status) }) {
-			return true
-		}
-		return false
-	}
-
 	emitSyntheticAssistantForTurn := func(turnID string, maxSeq uint64, takeAll bool, settledByBarrier bool) {
 		tid := strings.TrimSpace(turnID)
 		if tid == "" {
@@ -714,8 +698,7 @@ func BuildInterleavedTimeline(
 				hasProse := strings.TrimSpace(msg.Content) != ""
 				shouldSplit := effEndSeq > 0 && (nextSteerSeqAfter[idx] > 0 ||
 					hasLaterAssistantInTurn[idx] ||
-					(hasProse && ((isSessionRunning && !isTurnCompleted(tid)) ||
-						hasActiveRemainingAfter(tid, effEndSeq))))
+					hasProse)
 				if shouldSplit {
 					cutoffSeq = effEndSeq
 				} else {
@@ -894,9 +877,12 @@ func BuildInterleavedTimeline(
 		existing.DiffDeletions = delTotal
 	}
 
-	// Attach per-turn token throughput and total token metrics to the final
-	// assistant render item of each turn so multi-segment turns do not duplicate badges.
+	// Attach per-turn token throughput, total token metrics, and non-normal StopReason
+	// to the final assistant render item of each turn so multi-segment turns do not
+	// duplicate badges while aggregating fallback text across all segments of the turn.
 	lastAssistantByTurn := make(map[string]int)
+	turnAssistantTexts := make(map[string][]string)
+	turnAssistantThoughts := make(map[string][]ThoughtBlock)
 	for i := range normalEntries {
 		item := &normalEntries[i].item
 		if item.Kind != TimelineKindAssistantTurn {
@@ -904,6 +890,12 @@ func BuildInterleavedTimeline(
 		}
 		if tid := strings.TrimSpace(item.TurnID); tid != "" {
 			lastAssistantByTurn[tid] = i
+			if item.Message != nil && item.Message.Content != "" {
+				turnAssistantTexts[tid] = append(turnAssistantTexts[tid], item.Message.Content)
+			}
+			if len(item.Thoughts) > 0 {
+				turnAssistantThoughts[tid] = append(turnAssistantThoughts[tid], item.Thoughts...)
+			}
 		}
 	}
 	for i := range normalEntries {
@@ -922,7 +914,30 @@ func BuildInterleavedTimeline(
 				summary = &sCopy
 			}
 		}
-		item.TurnMetrics = ComputeTurnMetrics(item.Harness, summary, item.Message, item.Thoughts, item.IsStreaming)
+		fallbackMsg := item.Message
+		fallbackThoughts := item.Thoughts
+		if tid != "" {
+			if texts := turnAssistantTexts[tid]; len(texts) > 1 || (fallbackMsg == nil && len(texts) > 0) {
+				fallbackMsg = &TimelineMessage{Content: strings.Join(texts, "\n")}
+			}
+			if allTh := turnAssistantThoughts[tid]; len(allTh) > len(fallbackThoughts) {
+				fallbackThoughts = allTh
+			}
+		}
+		item.TurnMetrics = ComputeTurnMetrics(item.Harness, summary, fallbackMsg, fallbackThoughts, item.IsStreaming)
+
+		var rawStopReason string
+		if summary != nil && strings.TrimSpace(summary.StopReason) != "" {
+			rawStopReason = summary.StopReason
+		} else if item.Message != nil && strings.TrimSpace(item.Message.StopReason) != "" {
+			rawStopReason = item.Message.StopReason
+		}
+		if sr := normalizeNonNormalStopReason(rawStopReason); sr != "" {
+			item.StopReason = sr
+			if item.Message != nil && item.Message.StopReason == "" {
+				item.Message.StopReason = sr
+			}
+		}
 	}
 
 	// Interleave PeerMessage entries chronologically / by delivered_seq via two-pointer merge.
@@ -1047,6 +1062,17 @@ func BuildInterleavedTimeline(
 	// project an immediate synthetic streaming thinking placeholder matching desktop pool_bridge.go.
 	if isSessionRunning && tl.LastError == nil && len(tl.Optimistic) == 0 && len(merged) > 0 {
 		last := merged[len(merged)-1]
+		if last.Kind == TimelineKindPeer && !last.PeerWokeTurn && !last.PeerSteeredTurn {
+			// Walk back past any trailing unrelated (ambient/broadcast) peer messages so they
+			// do not suppress the running turn's synthetic thinking placeholder.
+			for i := len(merged) - 2; i >= 0; i-- {
+				if merged[i].Kind == TimelineKindPeer && !merged[i].PeerWokeTurn && !merged[i].PeerSteeredTurn {
+					continue
+				}
+				last = merged[i]
+				break
+			}
+		}
 		if last.Kind == TimelineKindUser && last.Message != nil && !last.Message.Steered {
 			turnID := strings.TrimSpace(last.Message.TurnID)
 			if turnID == "" || !isTurnCompleted(turnID) {
@@ -1195,7 +1221,7 @@ func IsTransparentFillerAssistantMessage(
 	if !IsDegenerateToolFillerText(trimmed) {
 		return false
 	}
-	return turnHasToolOrWorkLog || turnHasNonFillerAssistant || turnHasSteer || isTurnRunning
+	return turnHasToolOrWorkLog || turnHasNonFillerAssistant || isTurnRunning
 }
 
 type turnSeqBucket[T any] struct {
@@ -2148,23 +2174,47 @@ func ComputeLiveActivityState(snap StateSnapshot) LiveActivitySnapshot {
 
 // --- Presenter internal helpers ---
 
+func sortPositiveSeqSlots[T any](items []T, seqOf func(T) uint64) {
+	if len(items) <= 1 {
+		return
+	}
+	allSeq := true
+	pos := make([]int, 0, len(items))
+	sequenced := make([]T, 0, len(items))
+	for i, it := range items {
+		if seqOf(it) > 0 {
+			pos = append(pos, i)
+			sequenced = append(sequenced, it)
+		} else {
+			allSeq = false
+		}
+	}
+	if len(sequenced) <= 1 {
+		return
+	}
+	if allSeq {
+		sort.SliceStable(items, func(i, j int) bool {
+			return seqOf(items[i]) < seqOf(items[j])
+		})
+		return
+	}
+	sort.SliceStable(sequenced, func(i, j int) bool {
+		return seqOf(sequenced[i]) < seqOf(sequenced[j])
+	})
+	for k, idx := range pos {
+		items[idx] = sequenced[k]
+	}
+}
+
 func orderMessagesForPresenter(in []TimelineMessage) []TimelineMessage {
 	if len(in) == 0 {
 		return nil
 	}
 	out := make([]TimelineMessage, len(in))
-	allSeq := true
 	for i, m := range in {
 		out[i] = cloneTimelineMessage(m)
-		if m.Seq == 0 {
-			allSeq = false
-		}
 	}
-	if allSeq && len(out) > 1 {
-		sort.SliceStable(out, func(i, j int) bool {
-			return out[i].Seq < out[j].Seq
-		})
-	}
+	sortPositiveSeqSlots(out, func(m TimelineMessage) uint64 { return m.Seq })
 	return out
 }
 
@@ -2173,18 +2223,7 @@ func orderThoughtsForPresenter(in []ThoughtBlock) []ThoughtBlock {
 		return nil
 	}
 	out := slices.Clone(in)
-	allSeq := true
-	for _, tb := range out {
-		if tb.Seq == 0 {
-			allSeq = false
-			break
-		}
-	}
-	if allSeq && len(out) > 1 {
-		sort.SliceStable(out, func(i, j int) bool {
-			return out[i].Seq < out[j].Seq
-		})
-	}
+	sortPositiveSeqSlots(out, func(tb ThoughtBlock) uint64 { return tb.Seq })
 	return out
 }
 
@@ -2193,18 +2232,7 @@ func orderToolCallsForPresenter(in []ToolCallState) []ToolCallState {
 		return nil
 	}
 	out := cloneToolCallSlice(in)
-	allSeq := true
-	for _, tc := range out {
-		if tc.Seq == 0 {
-			allSeq = false
-			break
-		}
-	}
-	if allSeq && len(out) > 1 {
-		sort.SliceStable(out, func(i, j int) bool {
-			return out[i].Seq < out[j].Seq
-		})
-	}
+	sortPositiveSeqSlots(out, func(tc ToolCallState) uint64 { return tc.Seq })
 	return out
 }
 
@@ -2251,41 +2279,90 @@ func IsSubsumedEphemeralSpawnPeerMessage(
 	return covered
 }
 
+func sortTimestampAndSeqSlots[T any](items []T, tsOf func(T) time.Time, seqOf func(T) uint64) {
+	if len(items) <= 1 {
+		return
+	}
+	allTS := true
+	allSeq := true
+	for _, it := range items {
+		if tsOf(it).IsZero() {
+			allTS = false
+		}
+		if seqOf(it) == 0 {
+			allSeq = false
+		}
+	}
+	tsLess := func(a, b T) bool {
+		ta, tb := tsOf(a), tsOf(b)
+		if !ta.Equal(tb) {
+			return ta.Before(tb)
+		}
+		sa, sb := seqOf(a), seqOf(b)
+		if sa == 0 {
+			sa = ^uint64(0)
+		}
+		if sb == 0 {
+			sb = ^uint64(0)
+		}
+		return sa < sb
+	}
+	switch {
+	case allTS:
+		sort.SliceStable(items, func(i, j int) bool {
+			return tsLess(items[i], items[j])
+		})
+	case allSeq:
+		sort.SliceStable(items, func(i, j int) bool {
+			return seqOf(items[i]) < seqOf(items[j])
+		})
+	default:
+		// Sort items with timestamps across their own slots and un-timestamped items
+		// with positive seqs across their own slots so a single Seq==0/zero-TS entry
+		// never aborts sorting the remaining items.
+		var tsPos, seqPos []int
+		var withTS, withSeqOnly []T
+		for i, it := range items {
+			if !tsOf(it).IsZero() {
+				tsPos = append(tsPos, i)
+				withTS = append(withTS, it)
+			} else if seqOf(it) > 0 {
+				seqPos = append(seqPos, i)
+				withSeqOnly = append(withSeqOnly, it)
+			}
+		}
+		if len(withTS) > 1 {
+			sort.SliceStable(withTS, func(i, j int) bool {
+				return tsLess(withTS[i], withTS[j])
+			})
+			for k, idx := range tsPos {
+				items[idx] = withTS[k]
+			}
+		}
+		if len(withSeqOnly) > 1 {
+			sort.SliceStable(withSeqOnly, func(i, j int) bool {
+				return seqOf(withSeqOnly[i]) < seqOf(withSeqOnly[j])
+			})
+			for k, idx := range seqPos {
+				items[idx] = withSeqOnly[k]
+			}
+		}
+	}
+}
+
 func orderPeerMessagesForPresenter(in []protocol.PeerMessage) []protocol.PeerMessage {
 	if len(in) == 0 {
 		return nil
 	}
 	out := make([]protocol.PeerMessage, len(in))
-	allSeq := true
-	allTS := true
 	for i, pm := range in {
 		out[i] = clonePeerMessage(pm)
-		if pm.DeliveredSeq == 0 {
-			allSeq = false
-		}
-		if pm.CreatedAt.IsZero() {
-			allTS = false
-		}
 	}
-	if len(out) <= 1 {
-		return out
-	}
-	switch {
-	case allTS:
-		sort.SliceStable(out, func(i, j int) bool {
-			if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
-				return out[i].CreatedAt.Before(out[j].CreatedAt)
-			}
-			if out[i].DeliveredSeq > 0 && out[j].DeliveredSeq > 0 && out[i].DeliveredSeq != out[j].DeliveredSeq {
-				return out[i].DeliveredSeq < out[j].DeliveredSeq
-			}
-			return false
-		})
-	case allSeq:
-		sort.SliceStable(out, func(i, j int) bool {
-			return out[i].DeliveredSeq < out[j].DeliveredSeq
-		})
-	}
+	sortTimestampAndSeqSlots(
+		out,
+		func(pm protocol.PeerMessage) time.Time { return pm.CreatedAt },
+		func(pm protocol.PeerMessage) uint64 { return pm.DeliveredSeq },
+	)
 	return out
 }
 
@@ -2328,35 +2405,11 @@ func peerEntryBeforeNormalEntry(p, n indexedTimelineEntry) bool {
 }
 
 func orderIndexedTimelineEntries(entries []indexedTimelineEntry) {
-	if len(entries) <= 1 {
-		return
-	}
-	allSeq := true
-	allTS := true
-	for _, e := range entries {
-		if e.seq == 0 {
-			allSeq = false
-		}
-		if e.ts.IsZero() {
-			allTS = false
-		}
-	}
-	switch {
-	case allTS:
-		sort.SliceStable(entries, func(i, j int) bool {
-			if !entries[i].ts.Equal(entries[j].ts) {
-				return entries[i].ts.Before(entries[j].ts)
-			}
-			if entries[i].seq > 0 && entries[j].seq > 0 && entries[i].seq != entries[j].seq {
-				return entries[i].seq < entries[j].seq
-			}
-			return false
-		})
-	case allSeq:
-		sort.SliceStable(entries, func(i, j int) bool {
-			return entries[i].seq < entries[j].seq
-		})
-	}
+	sortTimestampAndSeqSlots(
+		entries,
+		func(e indexedTimelineEntry) time.Time { return e.ts },
+		func(e indexedTimelineEntry) uint64 { return e.seq },
+	)
 }
 
 func mergeOrderedTimelineEntries(a, b []indexedTimelineEntry) []indexedTimelineEntry {

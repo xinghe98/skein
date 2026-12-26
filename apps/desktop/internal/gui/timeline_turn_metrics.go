@@ -523,18 +523,86 @@ func allocateUniqueTimelineMessageID(m *timelineMessage, rowIdx int, usedIDs map
 	return cand
 }
 
+// TimelineStopReasonColors returns WCAG AA (>= 4.5:1) semantic foreground and
+// background colors for a non-normal assistant turn stop reason pill.
+func TimelineStopReasonColors(spec ThemeSpec, reason string) (fg, bg style.Color) {
+	switch normalizeDesktopStopReason(reason) {
+	case "max_tokens":
+		col := spec.Tokens.StatusApproval
+		if !col.IsSet() {
+			col = spec.BadgeWarning
+		}
+		return col, col.Alpha(0.14)
+	case "error":
+		col := spec.Tokens.StatusFailed
+		if !col.IsSet() {
+			col = spec.BadgeDeletion
+		}
+		return col, col.Alpha(0.14)
+	case "cancelled":
+		fg = spec.UI.TextMuted
+		if !fg.IsSet() {
+			fg = style.Palette.TextMuted
+		}
+		bg = spec.Tokens.TrayBg
+		if !bg.IsSet() {
+			bg = style.Palette.SurfaceHover
+		}
+		return fg, bg
+	default:
+		return style.Transparent, style.Transparent
+	}
+}
+
+func (app *App) timelineStopReasonLabel(reason string) string {
+	m := app.msgs()
+	switch normalizeDesktopStopReason(reason) {
+	case "cancelled":
+		return m.TimelineStopReasonCancelled()
+	case "max_tokens":
+		return m.TimelineStopReasonMaxTokens()
+	case "error":
+		return m.TimelineStopReasonError()
+	default:
+		return ""
+	}
+}
+
+func (app *App) isTurnMetricsExpanded(msgID int) bool {
+	if app == nil || app.turnMetricsExpanded == nil {
+		return false
+	}
+	return app.turnMetricsExpanded[msgID]
+}
+
+func (app *App) setTurnMetricsExpanded(msgID int, open bool) {
+	if app == nil {
+		return
+	}
+	if app.turnMetricsExpanded == nil {
+		app.turnMetricsExpanded = make(map[int]bool)
+	}
+	if open {
+		app.turnMetricsExpanded[msgID] = true
+	} else {
+		delete(app.turnMetricsExpanded, msgID)
+	}
+}
+
 // renderTimelineAssistantFooter renders the compact, borderless inline footer
 // beneath an assistant reply, combining OMP-style turn throughput and end-to-end
-// total duration metrics and the optional diff summary on a single row
-// (non-wrapping while live to avoid digit-wrap height oscillation; reserving
-// assistantMetaRowH before token 1 arrives so mounting turn-metrics causes a
-// 0px vertical jump), with a click-to-toggle inline breakdown drawer.
+// total duration metrics, optional stop-reason status pill, and the optional diff
+// summary on a single row (non-wrapping while live to avoid digit-wrap height
+// oscillation; reserving assistantMetaRowH before token 1 arrives so mounting
+// turn-metrics causes a 0px vertical jump), with a click-to-toggle inline
+// breakdown drawer whose expansion state persists across virtual list unmounts.
 func (app *App) renderTimelineAssistantFooter(threadID string, msgID int, msgIdxFn func() int) {
 	c := ui.Current()
-	expanded := ui.NewSignal(false)
+	expanded := ui.NewSignal(app.isTurnMetricsExpanded(msgID))
 
 	type assistantFooterKey struct {
 		isLive     bool
+		stopReason string
 		hasMetrics bool
 		hasDiff    bool
 		canExport  bool
@@ -556,6 +624,10 @@ func (app *App) renderTimelineAssistantFooter(threadID string, msgID int, msgIdx
 			return assistantFooterKey{}
 		}
 		isLive := !curMsg.Done && curMsg.Role == protocol.RoleAssistant && curMsg.PeerCard == nil
+		stopReason := ""
+		if curMsg.Done && curMsg.Role == protocol.RoleAssistant && curMsg.PeerCard == nil {
+			stopReason = normalizeDesktopStopReason(curMsg.StopReason)
+		}
 		canExport := curMsg.Role == protocol.RoleAssistant && curMsg.Done && strings.TrimSpace(curMsg.Content) != ""
 		hasTables := false
 		hasOutline := false
@@ -566,6 +638,7 @@ func (app *App) renderTimelineAssistantFooter(threadID string, msgID int, msgIdx
 		}
 		return assistantFooterKey{
 			isLive:     isLive,
+			stopReason: stopReason,
 			hasMetrics: curMsg.TurnMetrics.HasDisplayData(),
 			hasDiff:    curMsg.ShowFilesChip,
 			canExport:  canExport,
@@ -573,7 +646,7 @@ func (app *App) renderTimelineAssistantFooter(threadID string, msgID int, msgIdx
 			hasOutline: hasOutline,
 		}
 	}, func(fk assistantFooterKey) {
-		if !fk.hasMetrics && !fk.hasDiff && !fk.canExport {
+		if !fk.hasMetrics && !fk.hasDiff && !fk.canExport && fk.stopReason == "" {
 			if fk.isLive {
 				ui.Box().Key(fmt.Sprintf("asst-footer-slot-%d", msgID)).
 					AccessHidden(true).
@@ -594,6 +667,41 @@ func (app *App) renderTimelineAssistantFooter(threadID string, msgID int, msgIdx
 					style.Align(style.Center),
 					style.Gap(SpaceSnug),
 				).Children(func() {
+					if fk.stopReason != "" {
+						reason := fk.stopReason
+						ui.Text(func() string {
+							app.themeRev.Get()
+							return app.timelineStopReasonLabel(reason)
+						}).Key(fmt.Sprintf("asst-stop-reason-%d", msgID)).
+							Role(ui.RoleStatus).
+							Style(
+								style.Font(platformChatFont()),
+								style.FontSize(chatBadgeFontSize),
+								style.FontWeight(style.Medium),
+								style.SingleLine(true),
+								style.NoShrink(true),
+								style.Padding(1, SpaceTight),
+								style.Radius(RadiusSM),
+								style.Dynamic(func() style.Attr {
+									app.themeRev.Get()
+									spec := app.currentTheme()
+									fg, bg := TimelineStopReasonColors(spec, reason)
+									if reason == "cancelled" {
+										return style.Of(
+											style.TextColor(fg),
+											style.Background(bg),
+											style.BorderWidth(1),
+											style.BorderColor(spec.Tokens.HairlineBorder),
+										)
+									}
+									return style.Of(
+										style.TextColor(fg),
+										style.Background(bg),
+										style.BorderWidth(0),
+									)
+								}),
+							)
+					}
 					if fk.hasMetrics {
 						app.renderTimelineTurnMetricsChip(c, threadID, msgID, msgIdxFn, expanded)
 					}
@@ -611,7 +719,7 @@ func (app *App) renderTimelineAssistantFooter(threadID string, msgID int, msgIdx
 							if !ref.show {
 								return
 							}
-							app.renderTimelineDiffSummaryChip(ref.th, ref.msg, !fk.hasMetrics)
+							app.renderTimelineDiffSummaryChip(ref.th, ref.msg, !fk.hasMetrics && fk.stopReason == "")
 						})
 					}
 					if fk.canExport {
@@ -726,7 +834,9 @@ func (app *App) renderTimelineTurnMetricsChip(
 		if shape.hasDetails {
 			btn.Expanded(func() bool { return expanded.Get() })
 			btn.OnClick(func() {
-				expanded.Set(!expanded.Peek())
+				next := !expanded.Peek()
+				app.setTurnMetricsExpanded(msgID, next)
+				expanded.Set(next)
 			})
 		}
 

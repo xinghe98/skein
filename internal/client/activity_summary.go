@@ -286,15 +286,57 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 	}
 
 	items := make([]ActivityItem, 0, len(toolCalls)+len(workLog))
-	indexByID := make(map[string]int, len(toolCalls)+len(workLog))
+	indexByTurnAndID := make(map[string]int, len(toolCalls)+len(workLog))
+	unkeyedByID := make(map[string]int)
+	latestByID := make(map[string]int, len(toolCalls)+len(workLog))
 	rawTCByIdx := make(map[int]ToolCallState, len(toolCalls))
 	rawWLsByIdx := make(map[int][]protocol.WorkLogPayload, len(workLog))
+
+	activityKey := func(turnID, id string) string {
+		return turnID + "\x00" + id
+	}
+	lookupActivityIdx := func(turnID, id string) int {
+		if id == "" {
+			return -1
+		}
+		if turnID != "" {
+			if idx, ok := indexByTurnAndID[activityKey(turnID, id)]; ok {
+				return idx
+			}
+			if idx, ok := unkeyedByID[id]; ok {
+				return idx
+			}
+			return -1
+		}
+		if idx, ok := unkeyedByID[id]; ok {
+			return idx
+		}
+		if idx, ok := latestByID[id]; ok {
+			return idx
+		}
+		return -1
+	}
+	recordActivityIdx := func(turnID, id string, idx int) {
+		if id == "" {
+			return
+		}
+		latestByID[id] = idx
+		if turnID != "" {
+			indexByTurnAndID[activityKey(turnID, id)] = idx
+			if prevUnkeyed, ok := unkeyedByID[id]; ok && prevUnkeyed == idx {
+				delete(unkeyedByID, id)
+			}
+		} else {
+			unkeyedByID[id] = idx
+		}
+	}
 
 	for i, tc := range toolCalls {
 		id := strings.TrimSpace(tc.ToolCallID)
 		if id == "" {
 			id = fmt.Sprintf("tc-%d-%d", tc.Seq, i)
 		}
+		turnID := strings.TrimSpace(tc.TurnID)
 		cat := ClassifyActivityCategory(tc.Kind, tc.Name)
 		status := NormalizeActivityStatus(tc.Status)
 		cmd := ""
@@ -311,7 +353,7 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 
 		item := ActivityItem{
 			ID:               id,
-			TurnID:           strings.TrimSpace(tc.TurnID),
+			TurnID:           turnID,
 			Seq:              tc.Seq,
 			Category:         cat,
 			AccessKind:       ClassifyActivityAccessKind(tc.Kind, tc.Name, string(cat)),
@@ -333,8 +375,9 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 			DurationMs:       durMs,
 		}
 
-		if existingIdx, ok := indexByID[id]; ok {
+		if existingIdx := lookupActivityIdx(turnID, id); existingIdx >= 0 {
 			items[existingIdx] = mergeActivityItems(items[existingIdx], item)
+			recordActivityIdx(items[existingIdx].TurnID, id, existingIdx)
 			prevTC := rawTCByIdx[existingIdx]
 			if len(bytes.TrimSpace(prevTC.Input)) == 0 && len(bytes.TrimSpace(tc.Input)) > 0 {
 				prevTC.Input = tc.Input
@@ -354,7 +397,7 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 			rawTCByIdx[existingIdx] = prevTC
 		} else {
 			idx := len(items)
-			indexByID[id] = idx
+			recordActivityIdx(turnID, id, idx)
 			items = append(items, item)
 			rawTCByIdx[idx] = tc
 		}
@@ -362,11 +405,10 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 
 	for i, wl := range workLog {
 		id := strings.TrimSpace(wl.EntryID)
+		wlTurnID := strings.TrimSpace(wl.TurnID)
 		matchedIdx := -1
 		if id != "" {
-			if idx, ok := indexByID[id]; ok {
-				matchedIdx = idx
-			}
+			matchedIdx = lookupActivityIdx(wlTurnID, id)
 		} else {
 			id = fmt.Sprintf("wl-%d", i)
 		}
@@ -381,8 +423,9 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 
 		if matchedIdx >= 0 {
 			existing := items[matchedIdx]
-			if existing.TurnID == "" && strings.TrimSpace(wl.TurnID) != "" {
-				existing.TurnID = strings.TrimSpace(wl.TurnID)
+			if existing.TurnID == "" && wlTurnID != "" {
+				existing.TurnID = wlTurnID
+				recordActivityIdx(existing.TurnID, id, matchedIdx)
 			}
 			// Preserve specific categories (e.g. subagent, command, edit) when the
 			// WorkLog carries a more specific classification than a generic tool call,
@@ -439,7 +482,7 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 
 		item := ActivityItem{
 			ID:         id,
-			TurnID:     strings.TrimSpace(wl.TurnID),
+			TurnID:     wlTurnID,
 			Seq:        wl.Seq,
 			Category:   wlCat,
 			AccessKind: ClassifyActivityAccessKind(wl.Kind, "", string(wlCat)),
@@ -457,7 +500,7 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 		}
 		idx := len(items)
 		if id != "" {
-			indexByID[id] = idx
+			recordActivityIdx(wlTurnID, id, idx)
 		}
 		items = append(items, item)
 		rawWLsByIdx[idx] = append(rawWLsByIdx[idx], wl)
@@ -477,9 +520,10 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 	unkeyedEdits := 0
 	for _, it := range items {
 		isLinkedFollowUp := it.Collab != nil && it.Collab.Kind == CollabKindFollowUp && it.Collab.LinkedItemID != ""
-		if !isLinkedFollowUp {
-			summary.TotalCount++
+		if isLinkedFollowUp {
+			continue
 		}
+		summary.TotalCount++
 		if it.Active {
 			summary.ActiveCount++
 			if it.Category == ActivityCategoryCommand {
@@ -513,9 +557,7 @@ func SummarizeActivity(toolCalls []ToolCallState, workLog []protocol.WorkLogPayl
 				unkeyedEdits++
 			}
 		default:
-			if !isLinkedFollowUp {
-				summary.ToolCount++
-			}
+			summary.ToolCount++
 		}
 	}
 	summary.EditedFileCount = len(summary.EditedFiles) + unkeyedEdits

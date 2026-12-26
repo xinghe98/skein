@@ -1234,5 +1234,17 @@
   "settings_notif_waiting_escalation": "Waiting escalation",
   "settings_notif_waiting_escalation_desc": "Escalate unanswered approvals after 30s and 2m",
   "settings_notif_chatty_mute_suggestion": "Suggest muting chatty sessions",
-  "settings_notif_chatty_mute_suggestion_desc": "Offer a quick mute action when a background session pings repeatedly"
+  "settings_notif_chatty_mute_suggestion_desc": "Offer a quick mute action when a background session pings repeatedly",
+  "tool_access_subagent": "Subagent",
+  "timeline_stop_reason_cancelled": "Stopped",
+  "timeline_stop_reason_max_tokens": "Output limit reached",
+  "timeline_stop_reason_error": "Interrupted by error",
+  "timeline_thought_bare": "Thought",
+  "timeline_loading_history": "Loading conversation…",
+  "markdown_code_toggle_wrap": "Toggle line wrap",
+  "image_zoom_in": "Zoom in",
+  "image_zoom_out": "Zoom out",
+  "markdown_image_open_external": "Open image link",
+  "markdown_image_svg_preview_hint": "Vector image (.svg)",
+  "markdown_table_scroll_hint": "Swipe horizontally for more"
 }

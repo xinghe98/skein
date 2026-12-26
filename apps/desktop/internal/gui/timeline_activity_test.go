@@ -1040,3 +1040,170 @@ func TestTimelineActivityAccessDotsApprovalChipsAndFastDurationRule(t *testing.T
 		t.Errorf("store writes: %v", sw)
 	}
 }
+
+func TestTimelineActivityTurnPendingAdoptionDetailHashExtraInputAndNonExpandableRow(t *testing.T) {
+	// 1. P3: Subagent access label bilingual coverage.
+	if got := activityAccessLabel(locales.In("en-US"), client.ActivityAccessSubagent); got != "Subagent" {
+		t.Fatalf("en-US ToolAccessSubagent = %q, want %q", got, "Subagent")
+	}
+	if got := activityAccessLabel(locales.In("zh-CN"), client.ActivityAccessSubagent); got != "子代理" {
+		t.Fatalf("zh-CN ToolAccessSubagent = %q, want %q", got, "子代理")
+	}
+
+	// 2. P2-6: hashActivityItemDetail distinguishes same-length content mutations.
+	itA := client.ActivityItem{ID: "tc-1", Command: "echo aaa", Output: "111", Summary: "ok"}
+	itB := client.ActivityItem{ID: "tc-1", Command: "echo bbb", Output: "111", Summary: "ok"}
+	if hashActivityItemDetail(itA) == hashActivityItemDetail(itB) {
+		t.Fatal("hashActivityItemDetail must detect same-length command mutation")
+	}
+	itC := client.ActivityItem{ID: "tc-1", Command: "echo aaa", Output: "222", Summary: "ok"}
+	if hashActivityItemDetail(itA) == hashActivityItemDetail(itC) {
+		t.Fatal("hashActivityItemDetail must detect same-length output mutation")
+	}
+
+	// 3. P2-7: activityInputHasExtraFields hides redundant command-only JSON, shows extra fields.
+	if activityInputHasExtraFields("go test ./...", `{"command":"go test ./..."}`) {
+		t.Fatal("command-only JSON input must not trigger redundant Input block")
+	}
+	if !activityInputHasExtraFields("go test ./...", `{"command":"go test ./...","timeout":30}`) {
+		t.Fatal("JSON input with extra fields must render Input block alongside Command")
+	}
+
+	// 4. P1-5: turn-pending-* placeholder adoption in-place (*pm = *nm) rebinds subagent foldKey!
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active thread")
+	}
+	th.PendingApproval = nil
+	baseTS := time.Date(2026, 4, 2, 11, 0, 0, 0, time.UTC)
+
+	pendingMsg := &timelineMessage{
+		ID:      910,
+		MsgKey:  "turn-pending-t-adopt",
+		TurnID:  "t-adopt",
+		Role:    protocol.RoleAssistant,
+		Harness: protocol.HarnessCodex,
+		ToolCalls: []client.ToolCallState{
+			{
+				ToolCallID: "tc-adopt-sub",
+				Seq:        1,
+				TurnID:     "t-adopt",
+				Name:       "invoke_subagent",
+				Kind:       "subagent",
+				Input:      json.RawMessage(`{"Role":"Schema Auditor","Prompt":"Check schema invariants"}`),
+				Output:     "Adopted colleague output visible",
+				Status:     "done",
+				Timestamp:  baseTS,
+				UpdatedAt:  baseTS.Add(time.Second),
+			},
+		},
+		Done: false,
+	}
+	populateMessageActivity(pendingMsg)
+
+	th.Messages = []*timelineMessage{
+		{ID: 909, MsgKey: "u-adopt", Role: protocol.RoleUser, Content: "Audit schema", Done: true},
+		pendingMsg,
+	}
+	app.planSteps = nil
+	app.notifyAll()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+	if !tt.HasText("Schema Auditor") {
+		t.Fatalf("expected pending subagent colleague card rendered; texts=%v", tt.Texts())
+	}
+
+	// Adopt placeholder in-place to final message key "msg-adopted-final".
+	adopted := &timelineMessage{
+		ID:        9999,
+		MsgKey:    "msg-adopted-final",
+		TurnID:    "t-adopt",
+		Role:      protocol.RoleAssistant,
+		Harness:   protocol.HarnessCodex,
+		ToolCalls: pendingMsg.ToolCalls,
+		Content:   "Schema audit complete.",
+		Done:      true,
+	}
+	populateMessageActivity(adopted)
+	nextMsgs := []*timelineMessage{th.Messages[0], adopted}
+	reconcileTimelineMessages(th.Messages, nextMsgs)
+	th.Messages = nextMsgs
+	if th.Messages[1] != pendingMsg || th.Messages[1].MsgKey != "msg-adopted-final" {
+		t.Fatalf("expected in-place Pass-3 adoption onto same pointer with new MsgKey, got ptr=%p key=%q",
+			th.Messages[1], th.Messages[1].MsgKey)
+	}
+	app.notifyTimeline()
+	tt.Frame()
+
+	// Locate / expand via the NEW foldKey ("msg-adopted-final") must open the colleague ledger!
+	newFoldKey := th.Messages[1].toolFoldKey()
+	if newFoldKey != "msg-adopted-final" {
+		t.Fatalf("expected updated foldKey 'msg-adopted-final', got %q", newFoldKey)
+	}
+	if app.activityItemExpanded == nil {
+		app.activityItemExpanded = make(map[string]bool)
+	}
+	app.activityItemExpanded[activityDetailKey(newFoldKey, "tc-adopt-sub")] = true
+	app.notifyTimeline()
+	tt.Frame()
+	if !tt.HasText("Adopted colleague output visible") {
+		t.Fatalf("subagent section still bound to stale foldKey after Pass-3 adoption! texts=%v", tt.Texts())
+	}
+
+	// 5. P3 & P2-7: Non-expandable activity row does NOT expose RoleButton;
+	//    command row with extra JSON fields renders both Command and Input blocks.
+	msg2 := &timelineMessage{
+		ID:      920,
+		MsgKey:  "msg-non-expandable",
+		Role:    protocol.RoleAssistant,
+		Harness: protocol.HarnessCodex,
+		ToolCalls: []client.ToolCallState{
+			{
+				ToolCallID: "tc-empty",
+				Seq:        1,
+				Name:       "ping_tool",
+				Kind:       "other",
+				Status:     "done",
+				Timestamp:  baseTS,
+			},
+			{
+				ToolCallID: "tc-extra-cmd",
+				Seq:        2,
+				Name:       "bash",
+				Kind:       "execute",
+				Input:      json.RawMessage(`{"command":"echo hi","timeout_ms":5000}`),
+				Output:     "hi",
+				Status:     "done",
+				Timestamp:  baseTS,
+			},
+		},
+		Content: "Done.",
+		Done:    true,
+	}
+	populateMessageActivity(msg2)
+	th.Messages = []*timelineMessage{
+		{ID: 919, MsgKey: "u-ne", Role: protocol.RoleUser, Content: "Run", Done: true},
+		msg2,
+	}
+	if app.toolsExpanded == nil {
+		app.toolsExpanded = make(map[string]bool)
+	}
+	app.toolsExpanded[msg2.toolFoldKey()] = true
+	app.activityItemExpanded[activityDetailKey(msg2.toolFoldKey(), "tc-extra-cmd")] = true
+	app.notifyTimelineList()
+	app.notifyTimeline()
+	tt.Frame()
+
+	if !tt.HasText("ping_tool") {
+		t.Fatalf("expected non-expandable ping_tool row rendered; texts=%v", tt.Texts())
+	}
+	if _, asBtn := tt.AccessByRole(ui.RoleButton, "ping_tool"); asBtn {
+		t.Fatal("non-expandable activity row must NOT expose RoleButton")
+	}
+	if !tt.HasText("timeout_ms") {
+		t.Fatalf("expected extra JSON field 'timeout_ms' rendered in Input block alongside Command; texts=%v", tt.Texts())
+	}
+}

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -107,9 +108,11 @@ fun TimelineLiveStatusBar(
     val isDisplayable = status.active && status.phase != TimelineLivePhase.NONE && rawLabelKey.isNotEmpty()
     var lastActiveStatus by remember { mutableStateOf<TimelineLiveStatus?>(null) }
     val statusByPhase = remember { mutableStateMapOf<TimelineLivePhase, TimelineLiveStatus>() }
-    if (isDisplayable) {
-        lastActiveStatus = status
-        statusByPhase[status.phase] = status
+    SideEffect {
+        if (isDisplayable) {
+            lastActiveStatus = status
+            statusByPhase[status.phase] = status
+        }
     }
     val displayStatus = if (isDisplayable) status else lastActiveStatus
 
@@ -230,7 +233,7 @@ fun TimelineLiveStatusBar(
                     Text(
                         text = phaseLabel,
                         color = tint,
-                        style = SkeinChatTypography.meta,
+                        style = SkeinTheme.chatStyle(SkeinChatTypography.meta),
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         softWrap = false,
@@ -242,7 +245,7 @@ fun TimelineLiveStatusBar(
                 Text(
                     text = detailText,
                     color = colors.textMuted,
-                    style = SkeinChatTypography.meta.copy(fontFeatureSettings = "tnum"),
+                    style = SkeinTheme.chatStyle(SkeinChatTypography.meta).copy(fontFeatureSettings = "tnum"),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),

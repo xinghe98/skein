@@ -1512,5 +1512,15 @@
   "trayShowWindow": "显示 skein",
   "trayHideWindow": "隐藏到托盘",
   "trayOpenSettings": "设置…",
-  "trayQuit": "退出 skein"
+  "trayQuit": "退出 skein",
+  "toolAccessSubagent": "子代理",
+  "timelineStopReasonCancelled": "已中止",
+  "timelineStopReasonMaxTokens": "已达输出上限",
+  "timelineStopReasonError": "因错误中断",
+  "timelineDiffNoFilesChanged": "+{additions} -{deletions} →",
+  "markdownLinkBlockedOutsideWorkspace": "已阻止打开工作区外的文件：{path}",
+  "markdownLinkBlockedExecutable": "已阻止直接运行可执行文件：{path}",
+  "markdownCodeCopy": "复制",
+  "markdownCodeCopied": "已复制",
+  "markdownCodeCopyLabel": "复制代码"
 }

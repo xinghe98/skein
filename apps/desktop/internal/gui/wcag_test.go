@@ -305,6 +305,18 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"MentionSession/UserBubbleLight", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), spec.SidebarBg)},
 			{"MentionRole/UserBubbleLight", u.Accent, gui.BlendOver(u.Accent.Alpha(0.14), spec.SidebarBg)},
 			{"MentionFile/UserBubbleLight", tok.Colleague2, gui.BlendOver(tok.Colleague2.Alpha(0.14), spec.SidebarBg)},
+			// System notice card & Colleague telemetry role pill on TrayBg (WCAG 2.1 AA >= 4.5:1)
+			{"RoleSystemCard/Text/TrayBg", u.Text, tok.TrayBg},
+			{"RoleSystemCard/LabelMuted/TrayBg", u.TextMuted, tok.TrayBg},
+			{"ColleagueTelemetryRolePill/TextMuted/TrayBg", u.TextMuted, tok.TrayBg},
+		}
+		for _, stopReason := range []string{"cancelled", "max_tokens", "error"} {
+			srFg, srBg := gui.TimelineStopReasonColors(spec, stopReason)
+			checks = append(checks, struct {
+				name string
+				fg   style.Color
+				bg   style.Color
+			}{"TimelineStopReason/" + stopReason + "/Background", srFg, gui.BlendOver(srBg, u.Background)})
 		}
 		for alertIdx, alertName := range []string{"Note", "Tip", "Important", "Warning", "Caution"} {
 			alertInk, alertBg, _, _ := gui.MarkdownAlertColors(spec, alertIdx)

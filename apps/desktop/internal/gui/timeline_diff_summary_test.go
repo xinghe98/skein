@@ -222,7 +222,10 @@ func TestTimelineDiffSummaryZeroFilesGraceful(t *testing.T) {
 
 	tt := ui.NewTester(app.View, 1380, 860)
 
-	for _, want := range []string{"0 files changed", "+1,499", "›"} {
+	if tt.HasText("0 files changed") {
+		t.Fatalf("zero-file summary must not show \"0 files changed\"; texts=%v", tt.Texts())
+	}
+	for _, want := range []string{"+1,499", "›"} {
 		if !tt.HasText(want) {
 			t.Fatalf("zero-file summary missing %q; texts=%v", want, tt.Texts())
 		}
@@ -231,7 +234,7 @@ func TestTimelineDiffSummaryZeroFilesGraceful(t *testing.T) {
 	if tt.HasText("-0") {
 		t.Fatalf("zero deletions must be omitted from the diff summary; texts=%v", tt.Texts())
 	}
-	wantLabel := "0 files changed +1,499 →"
+	wantLabel := "+1,499 →"
 	if _, ok := tt.AccessByRole(ui.RoleButton, wantLabel); !ok {
 		t.Fatalf("missing accessible RoleButton %q when diffFiles is empty", wantLabel)
 	}

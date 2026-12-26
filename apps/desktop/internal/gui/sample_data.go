@@ -228,6 +228,7 @@ type timelineMessage struct {
 	TurnMetrics      *client.TurnMetrics
 	Content          string
 	Done             bool
+	StopReason       string
 	ShowFilesChip    bool
 	FilesChanged     int // per-message diff snapshot (pool_bridge), rendered by the inline Diff summary
 	DiffAdd          int

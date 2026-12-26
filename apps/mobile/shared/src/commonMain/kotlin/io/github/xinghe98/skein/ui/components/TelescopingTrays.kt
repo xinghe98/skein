@@ -43,6 +43,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -172,6 +174,21 @@ internal fun buildQuestionAnswers(
         )
     }
 
+@Stable
+class QuestionDraftState(
+    initialStepIndex: Int = 0,
+    initialSelected: Map<String, Set<String>> = emptyMap(),
+    initialOther: Map<String, String> = emptyMap(),
+) {
+    var stepIndex by mutableIntStateOf(initialStepIndex)
+    val selectedByQuestion = mutableStateMapOf<String, Set<String>>().apply {
+        putAll(initialSelected)
+    }
+    val otherByQuestion = mutableStateMapOf<String, String>().apply {
+        putAll(initialOther)
+    }
+}
+
 @Composable
 fun TelescopingTraysStack(
     planSteps: List<PlanStep>,
@@ -208,18 +225,23 @@ fun TelescopingTraysStack(
     onOpenModelHarnessPicker: () -> Unit = {},
     onDismissSessionError: () -> Unit = {},
     pendingApprovalCount: Int = if (pendingApproval != null) 1 else 0,
+    questionDrafts: MutableMap<String, QuestionDraftState>? = null,
+    subagentsTrayExpanded: Boolean? = null,
+    onSubagentsTrayExpandedChange: ((Boolean) -> Unit)? = null,
 ) {
     val reducedMotion = rememberReducedMotion()
     var lastPlanSteps by remember { mutableStateOf(planSteps) }
-    if (planSteps.isNotEmpty()) lastPlanSteps = planSteps
     var lastActiveSubagents by remember(sessionId) { mutableStateOf(activeSubagents) }
-    if (activeSubagents.isNotEmpty()) lastActiveSubagents = activeSubagents
     var lastQueuedTurns by remember { mutableStateOf(queuedTurns) }
-    if (queuedTurns.isNotEmpty()) lastQueuedTurns = queuedTurns
     var lastErrorSnapshot by remember(sessionId) { mutableStateOf(lastError) }
-    if (lastError != null) lastErrorSnapshot = lastError
     var lastApprovalSnapshot by remember { mutableStateOf(pendingApproval) }
-    if (pendingApproval != null) lastApprovalSnapshot = pendingApproval
+    SideEffect {
+        if (planSteps.isNotEmpty()) lastPlanSteps = planSteps
+        if (activeSubagents.isNotEmpty()) lastActiveSubagents = activeSubagents
+        if (queuedTurns.isNotEmpty()) lastQueuedTurns = queuedTurns
+        if (lastError != null) lastErrorSnapshot = lastError
+        if (pendingApproval != null) lastApprovalSnapshot = pendingApproval
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -265,6 +287,8 @@ fun TelescopingTraysStack(
                         items = displayedSubagents,
                         onInspectSubagent = onInspectSubagent,
                         onLocateSubagent = onLocateSubagent,
+                        expanded = subagentsTrayExpanded,
+                        onExpandedChange = onSubagentsTrayExpandedChange,
                         modifier = Modifier
                             .width(step1W)
                             .padding(bottom = SpaceTight),
@@ -337,6 +361,7 @@ fun TelescopingTraysStack(
                             imageCacheScopeKey = imageCacheScopeKey,
                             recentArtifactPaths = recentArtifactPaths,
                             onPreviewArtifactPath = onPreviewArtifactPath,
+                            questionDrafts = questionDrafts,
                         )
                     } else {
                         ApprovalTelescopingBanner(
@@ -430,25 +455,29 @@ private fun PlanTelescopingTray(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                SkeinCompactSurface(
-                    onClick = onEditPlan,
-                    shape = CircleShape,
-                    color = SkeinTheme.chipBg,
-                    contentColor = colors.accent,
-                    pressedScale = 0.95f,
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onEditPlan),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 28.dp)
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                        contentAlignment = Alignment.Center,
+                    Surface(
+                        shape = CircleShape,
+                        color = SkeinTheme.chipBg,
+                        contentColor = colors.accent,
                     ) {
-                        Text(
-                            text = skeinString(SkeinStr.plan_tray_edit),
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                        Box(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = skeinString(SkeinStr.plan_tray_edit),
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
                 }
                 Icon(
@@ -539,15 +568,23 @@ private fun ActiveSubagentsTelescopingTray(
     items: List<ActiveSubagentItem>,
     onInspectSubagent: (String) -> Unit,
     onLocateSubagent: (ActiveSubagentItem) -> Unit,
+    expanded: Boolean? = null,
+    onExpandedChange: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (items.isEmpty()) return
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
-    var expanded by rememberSaveable(sessionId) { mutableStateOf(false) }
+    var localExpanded by rememberSaveable(sessionId) { mutableStateOf(false) }
+    val isExpanded = expanded ?: localExpanded
+    val toggleExpanded: () -> Unit = {
+        val next = !isExpanded
+        if (expanded == null) localExpanded = next
+        onExpandedChange?.invoke(next)
+    }
     val chevronRotation = SkeinMotion.rememberChevronRotation(
-        expanded = expanded,
+        expanded = isExpanded,
         label = "active-subagents-tray-chevron",
     )
 
@@ -594,7 +631,7 @@ private fun ActiveSubagentsTelescopingTray(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 48.dp)
-                    .clickable(role = Role.Button) { expanded = !expanded }
+                    .clickable(role = Role.Button, onClick = toggleExpanded)
                     .padding(start = 14.dp, end = 8.dp, top = Space1, bottom = Space1),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(SpaceTight),
@@ -643,26 +680,30 @@ private fun ActiveSubagentsTelescopingTray(
                 )
 
                 if (items.size == 1 && first.waitingApproval && first.childSessionId.isNotBlank()) {
-                    SkeinCompactSurface(
-                        onClick = { onInspectSubagent(first.childSessionId) },
-                        shape = CircleShape,
-                        color = lerp(SkeinTheme.chipBg, tokens.statusApproval, 0.18f),
-                        contentColor = tokens.statusApproval,
-                        pressedScale = 0.95f,
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) { onInspectSubagent(first.childSessionId) },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 28.dp)
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                            contentAlignment = Alignment.Center,
+                        Surface(
+                            shape = CircleShape,
+                            color = lerp(SkeinTheme.chipBg, tokens.statusApproval, 0.18f),
+                            contentColor = tokens.statusApproval,
                         ) {
-                            Text(
-                                text = skeinString(SkeinStr.subagent_tray_action_review),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                            Box(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = skeinString(SkeinStr.subagent_tray_action_review),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
                 }
@@ -679,7 +720,7 @@ private fun ActiveSubagentsTelescopingTray(
             }
 
             AnimatedVisibility(
-                visible = expanded,
+                visible = isExpanded,
                 enter = SkeinMotion.expandEnter(reducedMotion),
                 exit = SkeinMotion.collapseExit(reducedMotion),
             ) {
@@ -814,26 +855,30 @@ private fun ActiveSubagentsTelescopingTray(
                                     }
                                 }
 
-                                SkeinCompactSurface(
-                                    onClick = rowAction,
-                                    shape = CircleShape,
-                                    color = actionBg,
-                                    contentColor = actionFg,
-                                    pressedScale = 0.95f,
+                                Box(
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                        .clip(CircleShape)
+                                        .clickable(role = Role.Button, onClick = rowAction),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .defaultMinSize(minHeight = 28.dp)
-                                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                                        contentAlignment = Alignment.Center,
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = actionBg,
+                                        contentColor = actionFg,
                                     ) {
-                                        Text(
-                                            text = actionLabel,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = actionLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -958,34 +1003,39 @@ private fun QueueTelescopingTray(
                             }
                         } else if (presentation.showSteerNowAction) {
                             val steerEnabled = presentation.steerNowEnabled && !isHostSyncing
-                            SkeinCompactSurface(
-                                onClick = { onPromote(turn.queueId) },
-                                enabled = steerEnabled,
-                                shape = CircleShape,
-                                color = if (steerEnabled) {
-                                    lerp(SkeinTheme.chipBg, colors.statusSteer, 0.16f)
-                                } else {
-                                    SkeinTheme.chipBg.copy(alpha = 0.5f)
-                                },
-                                contentColor = if (steerEnabled) colors.statusSteer else colors.textMuted,
-                                pressedScale = 0.95f,
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = steerEnabled, role = Role.Button) {
+                                        onPromote(turn.queueId)
+                                    },
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = 32.dp)
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                                    contentAlignment = Alignment.Center,
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (steerEnabled) {
+                                        lerp(SkeinTheme.chipBg, colors.statusSteer, 0.16f)
+                                    } else {
+                                        SkeinTheme.chipBg.copy(alpha = 0.5f)
+                                    },
+                                    contentColor = if (steerEnabled) colors.statusSteer else colors.textMuted,
                                 ) {
-                                    Text(
-                                        text = if (presentation.isInterruptMode) {
-                                            skeinString(SkeinStr.queue_tray_interrupt_now)
-                                        } else {
-                                            skeinString(SkeinStr.queue_tray_steer_now)
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = if (presentation.isInterruptMode) {
+                                                skeinString(SkeinStr.queue_tray_interrupt_now)
+                                            } else {
+                                                skeinString(SkeinStr.queue_tray_steer_now)
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1285,95 +1335,122 @@ private fun ApprovalTelescopingBanner(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(Space2),
-            ) {
-                val approveOnceInteraction = remember { MutableInteractionSource() }
-                Button(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onApproveOnce()
-                    },
-                    enabled = !isSyncing,
-                    interactionSource = approveOnceInteraction,
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 44.dp)
-                        .skeinPressScale(approveOnceInteraction, pressedScale = 0.96f),
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = Space2, vertical = Space2),
-                    colors = skeinPrimaryButtonColors(
-                        containerColor = tokens.statusDone,
-                        contentColor = colors.accentText,
-                    ),
-                ) {
-                    Text(
-                        text = skeinString(SkeinStr.approvals_approve_once),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                SkeinCompactSurface(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onApproveSession()
-                    },
-                    enabled = !isSyncing,
-                    modifier = Modifier.weight(1f),
-                    shape = CircleShape,
-                    color = SkeinTheme.chipBg,
-                    contentColor = if (isSyncing) colors.textMuted else colors.text,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 40.dp)
-                            .padding(horizontal = Space2, vertical = Space2),
-                        contentAlignment = Alignment.Center,
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val stackNarrow = maxWidth < 380.dp
+                val approveOnceButton: @Composable (Modifier) -> Unit = { btnMod ->
+                    val approveOnceInteraction = remember { MutableInteractionSource() }
+                    Button(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onApproveOnce()
+                        },
+                        enabled = !isSyncing,
+                        interactionSource = approveOnceInteraction,
+                        modifier = btnMod
+                            .defaultMinSize(minHeight = 44.dp)
+                            .skeinPressScale(approveOnceInteraction, pressedScale = 0.96f),
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = Space2, vertical = Space2),
+                        colors = skeinPrimaryButtonColors(
+                            containerColor = tokens.statusDone,
+                            contentColor = colors.accentText,
+                        ),
                     ) {
                         Text(
-                            text = skeinString(SkeinStr.approvals_approve_session),
+                            text = skeinString(SkeinStr.approvals_approve_once),
                             style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-
-                SkeinCompactSurface(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onDeny()
-                    },
-                    enabled = !isSyncing,
-                    modifier = Modifier.weight(1f),
-                    shape = CircleShape,
-                    color = if (isSyncing) {
-                        SkeinTheme.chipBg.copy(alpha = 0.5f)
-                    } else {
-                        lerp(SkeinTheme.chipBg, tokens.statusFailed, 0.14f)
-                    },
-                    contentColor = if (isSyncing) colors.textMuted else tokens.statusFailed,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 40.dp)
-                            .padding(horizontal = Space2, vertical = Space2),
-                        contentAlignment = Alignment.Center,
+                val approveSessionButton: @Composable (Modifier) -> Unit = { btnMod ->
+                    SkeinCompactSurface(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onApproveSession()
+                        },
+                        enabled = !isSyncing,
+                        modifier = btnMod,
+                        shape = CircleShape,
+                        color = SkeinTheme.chipBg,
+                        contentColor = if (isSyncing) colors.textMuted else colors.text,
                     ) {
-                        Text(
-                            text = skeinString(SkeinStr.approvals_deny),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 44.dp)
+                                .padding(horizontal = Space2, vertical = Space2),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = skeinString(SkeinStr.approvals_approve_session),
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                val denyButton: @Composable (Modifier) -> Unit = { btnMod ->
+                    SkeinCompactSurface(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onDeny()
+                        },
+                        enabled = !isSyncing,
+                        modifier = btnMod,
+                        shape = CircleShape,
+                        color = if (isSyncing) {
+                            SkeinTheme.chipBg.copy(alpha = 0.5f)
+                        } else {
+                            lerp(SkeinTheme.chipBg, tokens.statusFailed, 0.14f)
+                        },
+                        contentColor = if (isSyncing) colors.textMuted else tokens.statusFailed,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 44.dp)
+                                .padding(horizontal = Space2, vertical = Space2),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = skeinString(SkeinStr.approvals_deny),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                if (stackNarrow) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(Space2),
+                    ) {
+                        approveOnceButton(Modifier.fillMaxWidth())
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(Space2),
+                        ) {
+                            approveSessionButton(Modifier.weight(1f))
+                            denyButton(Modifier.weight(1f))
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Space2),
+                    ) {
+                        approveOnceButton(Modifier.weight(1f))
+                        approveSessionButton(Modifier.weight(1f))
+                        denyButton(Modifier.weight(1f))
                     }
                 }
             }
@@ -1396,6 +1473,7 @@ fun StructuredQuestionTrayCard(
     imageCacheScopeKey: String = "",
     recentArtifactPaths: List<String> = emptyList(),
     onPreviewArtifactPath: ((String) -> Unit)? = null,
+    questionDrafts: MutableMap<String, QuestionDraftState>? = null,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -1403,22 +1481,27 @@ fun StructuredQuestionTrayCard(
     val haptics = LocalHapticFeedback.current
     val questions = approval.questions
 
-    var stepIndex by remember(approval.approvalId) { mutableIntStateOf(0) }
-    val selectedByQuestion = remember(approval.approvalId) {
-        mutableStateMapOf<String, Set<String>>()
-    }
-    val otherByQuestion = remember(approval.approvalId) {
-        mutableStateMapOf<String, String>().apply {
+    val draft = remember(approval.approvalId, questionDrafts) {
+        val createInitial = {
+            val initOther = linkedMapOf<String, String>()
             questions.forEachIndexed { idx, q ->
                 val qid = q.id.ifBlank { "q_$idx" }
                 if (q.options.isEmpty() && q.initialValue.isNotBlank()) {
-                    this[qid] = q.initialValue
+                    initOther[qid] = q.initialValue
                 }
             }
+            QuestionDraftState(initialOther = initOther)
+        }
+        if (questionDrafts != null) {
+            questionDrafts.getOrPut(approval.approvalId, createInitial)
+        } else {
+            createInitial()
         }
     }
+    val selectedByQuestion = draft.selectedByQuestion
+    val otherByQuestion = draft.otherByQuestion
 
-    val safeStep = if (questions.isEmpty()) 0 else stepIndex.coerceIn(0, questions.lastIndex)
+    val safeStep = if (questions.isEmpty()) 0 else draft.stepIndex.coerceIn(0, questions.lastIndex)
     val currentQuestion = questions.getOrNull(safeStep)
     val currentQid = currentQuestion?.id?.ifBlank { "q_$safeStep" }.orEmpty()
     val currentSelected = selectedByQuestion[currentQid].orEmpty()
@@ -1523,29 +1606,34 @@ fun StructuredQuestionTrayCard(
                             if (answered) append("✓ ")
                             append(q.header.trim().ifBlank { "${idx + 1}" })
                         }
-                        SkeinCompactSurface(
-                            onClick = { stepIndex = idx },
-                            shape = CircleShape,
-                            color = if (isCurrent) {
-                                lerp(SkeinTheme.chipBg, tokens.statusPlan, 0.22f)
-                            } else {
-                                SkeinTheme.chipBg
-                            },
-                            contentColor = if (isCurrent) tokens.statusPlan else colors.textMuted,
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button) { draft.stepIndex = idx },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 30.dp)
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                                contentAlignment = Alignment.Center,
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isCurrent) {
+                                    lerp(SkeinTheme.chipBg, tokens.statusPlan, 0.22f)
+                                } else {
+                                    SkeinTheme.chipBg
+                                },
+                                contentColor = if (isCurrent) tokens.statusPlan else colors.textMuted,
                             ) {
-                                Text(
-                                    text = pillLabel,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = pillLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1833,7 +1921,7 @@ fun StructuredQuestionTrayCard(
 
                 if (safeStep > 0) {
                     SkeinCompactSurface(
-                        onClick = { stepIndex = (safeStep - 1).coerceAtLeast(0) },
+                        onClick = { draft.stepIndex = (safeStep - 1).coerceAtLeast(0) },
                         enabled = !isSyncing,
                         shape = CircleShape,
                         color = SkeinTheme.chipBg,
@@ -1861,7 +1949,7 @@ fun StructuredQuestionTrayCard(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         if (hasNext) {
-                            stepIndex = (safeStep + 1).coerceAtMost(questions.lastIndex)
+                            draft.stepIndex = (safeStep + 1).coerceAtMost(questions.lastIndex)
                         } else {
                             onSubmit(buildQuestionAnswers(questions, selectedByQuestion, otherByQuestion))
                         }
@@ -1970,14 +2058,15 @@ internal fun ApprovalInlineDetailsWell(
         verticalArrangement = Arrangement.spacedBy(Space2),
     ) {
         if (approval.command.isNotBlank()) {
-            SelectionContainer {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 120.dp)
-                        .verticalScroll(rememberScrollState())
-                        .horizontalScroll(rememberScrollState()),
-                ) {
+            val cmdVScroll = rememberScrollState()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 120.dp)
+                    .verticalScroll(cmdVScroll, enabled = cmdVScroll.maxValue > 0)
+                    .horizontalScroll(rememberScrollState()),
+            ) {
+                SelectionContainer {
                     Text(
                         text = approval.command,
                         color = colors.text,
@@ -2039,17 +2128,18 @@ internal fun ApprovalInlineDetailsWell(
                         .background(tokens.hairlineBorder),
                 )
             }
-            SelectionContainer {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 200.dp)
-                        .clip(RoundedCornerShape(RadiusSM))
-                        .background(colors.background.copy(alpha = if (colors.isDark) 0.45f else 0.72f))
-                        .verticalScroll(rememberScrollState())
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                ) {
+            val patchVScroll = rememberScrollState()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 200.dp)
+                    .clip(RoundedCornerShape(RadiusSM))
+                    .background(colors.background.copy(alpha = if (colors.isDark) 0.45f else 0.72f))
+                    .verticalScroll(patchVScroll, enabled = patchVScroll.maxValue > 0)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                SelectionContainer {
                     Column {
                         approval.patch.lines().forEach { line ->
                             val lineColor = when {

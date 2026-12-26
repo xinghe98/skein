@@ -462,11 +462,10 @@ func (p *Pool) hydrateSessionTimelineLeader(ctx context.Context, trimmedHostID, 
 				p.proj.sortSessionTimelineBySeq(trimmedSID)
 				anyInsertedOlder = false
 			}
-			p.proj.sessionBackfilled[trimmedSID] = true
-			delete(p.proj.sessionMissingHistory, trimmedSID)
 			if !page.HasMore && page.CurrentSeq > p.proj.sessionBackfillCursor[trimmedSID] {
 				p.proj.sessionBackfillCursor[trimmedSID] = page.CurrentSeq
 			}
+			p.proj.markSessionBackfilled(trimmedSID)
 			if archivedHistoryOnly {
 				tl := p.proj.ensureTimeline(trimmedSID)
 				p.proj.clearTimelineStreamingForSession(trimmedSID, tl)

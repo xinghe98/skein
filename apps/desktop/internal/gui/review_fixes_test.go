@@ -618,7 +618,7 @@ func TestMinWindow920x580ZeroHorizontalClippingAcrossShell(t *testing.T) {
 		t.Fatalf("expected inline active preview inside folded summary bar at 920x580; texts=%v", tt.Texts())
 	}
 
-	colleagueCardBtn := requireAccess(t, tt, ui.RoleButton, "Deep Architecture Reviewer Examining Ex…")
+	colleagueCardBtn := requireAccess(t, tt, ui.RoleButton, "Deep Architecture Reviewer Examining…")
 	assertRectInside(t, "long colleague card inside center at 920x580", colleagueCardBtn.Bounds, centerRect)
 	if tt.HasText("🤖") {
 		t.Fatalf("expected zero robot emoji in colleague card at 920x580; texts=%v", tt.Texts())

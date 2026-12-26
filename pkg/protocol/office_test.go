@@ -561,3 +561,174 @@ func TestUTF8CaseFoldingByteLengthSafetyInOfficeHelpers(t *testing.T) {
 		t.Fatalf("unexpected unclosed HTMLTableToMarkdown result: ok=%v md=%q", ok, mdUnclosed)
 	}
 }
+
+func TestIsPreviewableOrVectorImageExt(t *testing.T) {
+	if protocol.IsPreviewableImageExt("logo.svg") {
+		t.Fatal("IsPreviewableImageExt must remain false for .svg")
+	}
+	if !protocol.IsPreviewableOrVectorImageExt("logo.svg") {
+		t.Fatal("IsPreviewableOrVectorImageExt must return true for .svg")
+	}
+	if !protocol.IsPreviewableOrVectorImageExt("chart.png") {
+		t.Fatal("IsPreviewableOrVectorImageExt must return true for .png")
+	}
+	if protocol.IsPreviewableOrVectorImageExt("report.pdf") {
+		t.Fatal("IsPreviewableOrVectorImageExt must return false for .pdf")
+	}
+}
+
+func TestExtractMarkdownTables_BackslashPipesAndPipelessBodyRows(t *testing.T) {
+	md := strings.Join([]string{
+		"| Col A | Col B |",
+		"| --- | --- |",
+		`| foo\\| bar |`,
+		`| a \| b | c \\\| d |`,
+		`| end | trail\\|`,
+		`only first col`,
+		"## Next Section",
+		"",
+		"| X | Y |",
+		"| --- | --- |",
+		"| 1 | 2 |",
+		"still row",
+		"- list stops table",
+		"",
+		"| P | Q |",
+		"| --- | --- |",
+		"row1",
+		"> quote stops table",
+		"",
+		"| M | N |",
+		"| --- | --- |",
+		"row2",
+		"---",
+	}, "\n")
+
+	tables := protocol.ExtractMarkdownTables(md)
+	if len(tables) != 4 {
+		t.Fatalf("expected 4 tables, got %d: %+v", len(tables), tables)
+	}
+
+	t0 := tables[0]
+	if len(t0.Rows) != 4 {
+		t.Fatalf("table 0 expected 4 rows, got %d: %+v", len(t0.Rows), t0.Rows)
+	}
+	if t0.Rows[0][0] != `foo\` || t0.Rows[0][1] != "bar" {
+		t.Fatalf("even backslashes before pipe should split & unescape: got %+v", t0.Rows[0])
+	}
+	if t0.Rows[1][0] != "a | b" || t0.Rows[1][1] != `c \| d` {
+		t.Fatalf("odd backslashes before pipe should keep literal pipe: got %+v", t0.Rows[1])
+	}
+	if t0.Rows[2][0] != "end" || t0.Rows[2][1] != `trail\` {
+		t.Fatalf("trailing even backslashes before closing pipe should unescape: got %+v", t0.Rows[2])
+	}
+	if t0.Rows[3][0] != "only first col" || t0.Rows[3][1] != "" {
+		t.Fatalf("pipe-less body row should continue table: got %+v", t0.Rows[3])
+	}
+
+	if len(tables[1].Rows) != 2 || tables[1].Rows[1][0] != "still row" {
+		t.Fatalf("table 1 mismatch (list terminator): %+v", tables[1].Rows)
+	}
+	if len(tables[2].Rows) != 1 || tables[2].Rows[0][0] != "row1" {
+		t.Fatalf("table 2 mismatch (blockquote terminator): %+v", tables[2].Rows)
+	}
+	if len(tables[3].Rows) != 1 || tables[3].Rows[0][0] != "row2" {
+		t.Fatalf("table 3 mismatch (HR terminator): %+v", tables[3].Rows)
+	}
+}
+
+func TestExtractMarkdownOutline_SetextHeadingsAndGuards(t *testing.T) {
+	md := strings.Join([]string{
+		"Main Title",
+		"==========",
+		"",
+		"Sub Section",
+		"---",
+		"",
+		"---",
+		"",
+		"- list item",
+		"---",
+		"",
+		"> quoted line",
+		"---",
+		"",
+		"| A | B |",
+		"| --- | --- |",
+		"| 1 | 2 |",
+		"---",
+		"",
+		"```",
+		"Code Heading",
+		"===",
+		"```",
+		"",
+		"    Indented Code",
+		"    ===",
+		"",
+		"## ATX After Setext",
+	}, "\n")
+
+	outline := protocol.ExtractMarkdownOutline(md)
+	want := []protocol.OutlineHeading{
+		{Level: 1, Title: "Main Title", Slug: "main-title", Line: 1},
+		{Level: 2, Title: "Sub Section", Slug: "sub-section", Line: 4},
+		{Level: 2, Title: "ATX After Setext", Slug: "atx-after-setext", Line: 28},
+	}
+	if len(outline) != len(want) {
+		t.Fatalf("ExtractMarkdownOutline len = %d, want %d: %+v", len(outline), len(want), outline)
+	}
+	for i, w := range want {
+		if outline[i] != w {
+			t.Errorf("outline[%d] = %+v, want %+v", i, outline[i], w)
+		}
+	}
+}
+
+func TestStripMarkdownToPlainText_InlineEmphasisCodeSpansHTMLAndGenerics(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "bold italic stars and underscores",
+			in:   "***bold italic*** and ___under bold italic___ and **bold *inner*** and *outer **inner***",
+			want: "bold italic and under bold italic and bold inner and outer inner",
+		},
+		{
+			name: "utf8 rune word boundary with CJK punctuation and identifiers",
+			in:   "这是 _重点_，以及（__重要__），保留 snake_case、café_bar_baz 与 中文_变量_名。",
+			want: "这是 重点，以及（重要），保留 snake_case、café_bar_baz 与 中文_变量_名。",
+		},
+		{
+			name: "multi-backtick exact count and symmetric outer spaces",
+			in:   "Use `` `foo` `` and `a``b` and ``foo ```bar``` baz`` and `   `.",
+			want: "Use `foo` and a``b and foo ```bar``` baz and    .",
+		},
+		{
+			name: "html entities and inline formatting tags",
+			in:   `<b>Bold</b>, <i>Italic</i>, <span class="hl">A &amp; B</span>, H<sub>2</sub>O, x<sup>2</sup>, <mark>hi</mark>, <code>*lit* &lt;T&gt;</code>, line1<br/>line2`,
+			want: "Bold, Italic, A & B, H2O, x2, hi, *lit* <T>, line1\nline2",
+		},
+		{
+			name: "html entities inside code span remain literal and escaped html tags survive",
+			in:   "`&amp;` and &lt;b&gt;literal&lt;/b&gt;",
+			want: "&amp; and <b>literal</b>",
+		},
+		{
+			name: "programming generics preserved alongside real html tags",
+			in:   "Use List<String>, Vec<S>, Option<I>, Box<U>, Result<A, B>, and <s>old</s> items",
+			want: "Use List<String>, Vec<S>, Option<I>, Box<U>, Result<A, B>, and old items",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := protocol.StripMarkdownToPlainText(tc.in)
+			if got != tc.want {
+				t.Fatalf("StripMarkdownToPlainText(%q)\n got: %q\nwant: %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}

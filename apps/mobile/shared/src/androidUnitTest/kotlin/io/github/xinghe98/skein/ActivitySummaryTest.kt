@@ -1169,9 +1169,9 @@ class ActivitySummaryTest {
             cardSrc.contains("ActivitySummaryFallback.inlineActiveActivityPreview(summary)"),
         )
         assertTrue(
-            "ActivitySummaryCard.kt must use compact folded bar height (34.dp) and RadiusXL (12.dp) shape",
+            "ActivitySummaryCard.kt must use accessible folded bar touch target (>= 44.dp) and RadiusXL (12.dp) shape",
             (cardSrc.contains("RoundedCornerShape(RadiusXL)") || cardSrc.contains("RoundedCornerShape(12.dp)")) &&
-                cardSrc.contains("defaultMinSize(minHeight = 34.dp)") &&
+                (cardSrc.contains("defaultMinSize(minHeight = 44.dp)") || cardSrc.contains("defaultMinSize(minHeight = 48.dp)")) &&
                 cardSrc.contains("ActivitySummaryCompactBadge"),
         )
     }

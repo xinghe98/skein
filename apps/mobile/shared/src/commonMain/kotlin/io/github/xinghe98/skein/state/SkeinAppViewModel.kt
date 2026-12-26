@@ -34,6 +34,7 @@ import io.github.xinghe98.skein.platform.createPlatformLiveClient
 import io.github.xinghe98.skein.platform.currentEpochMillis
 import io.github.xinghe98.skein.platform.currentIsoTimestamp
 import io.github.xinghe98.skein.platform.currentTimezoneOffsetMinutes
+import io.github.xinghe98.skein.platform.isImageContextAttachment
 import io.github.xinghe98.skein.platform.preCacheOptimisticImageAttachments
 import io.github.xinghe98.skein.platform.randomUuidString
 import io.github.xinghe98.skein.protocol.ATTENTION_CHATTY_WINDOW_MS
@@ -146,6 +147,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -5286,13 +5288,15 @@ class SkeinAppViewModel(
             isSubmitting = true,
             submissionId = submissionId,
         )
-        if (attachments.isNotEmpty()) {
-            preCacheOptimisticImageAttachments(
-                hostId = draftSnapshot.hostId,
-                projectId = draftSnapshot.projectId,
-                worktreeId = draftSnapshot.worktreeId,
-                attachments = attachments,
-            )
+        if (attachments.any { isImageContextAttachment(it) && it.content.isNotBlank() }) {
+            vmScope.launch(Dispatchers.Default) {
+                preCacheOptimisticImageAttachments(
+                    hostId = draftSnapshot.hostId,
+                    projectId = draftSnapshot.projectId,
+                    worktreeId = draftSnapshot.worktreeId,
+                    attachments = attachments,
+                )
+            }
         }
         val draftKey = draftProjectStorageKey(draftSnapshot.projectId)
         cancelAllToastJobs()
@@ -5346,17 +5350,19 @@ class SkeinAppViewModel(
             val created = createRes.getOrThrow()
             val resolvedHostId = created.hostId.ifBlank { draftSnapshot.hostId }
             val resolvedProjectId = created.projectId.ifBlank { draftSnapshot.projectId }
-            if (attachments.isNotEmpty() &&
+            if (attachments.any { isImageContextAttachment(it) && it.content.isNotBlank() } &&
                 (resolvedHostId != draftSnapshot.hostId ||
                     resolvedProjectId != draftSnapshot.projectId ||
                     created.worktreeId != draftSnapshot.worktreeId)
             ) {
-                preCacheOptimisticImageAttachments(
-                    hostId = resolvedHostId,
-                    projectId = resolvedProjectId,
-                    worktreeId = created.worktreeId,
-                    attachments = attachments,
-                )
+                vmScope.launch(Dispatchers.Default) {
+                    preCacheOptimisticImageAttachments(
+                        hostId = resolvedHostId,
+                        projectId = resolvedProjectId,
+                        worktreeId = created.worktreeId,
+                        attachments = attachments,
+                    )
+                }
             }
             val turnRes = client.startTurnWithAttachments(
                 hostId = resolvedHostId,
@@ -6873,13 +6879,15 @@ class SkeinAppViewModel(
         if (hostId.isBlank()) return
         discardSessionDraft(sessionId)
         clearSessionTimelineError(sessionId)
-        if (attachments.isNotEmpty()) {
-            preCacheOptimisticImageAttachments(
-                hostId = hostId,
-                projectId = session.projectId,
-                worktreeId = session.worktreeId,
-                attachments = attachments,
-            )
+        if (attachments.any { isImageContextAttachment(it) && it.content.isNotBlank() }) {
+            vmScope.launch(Dispatchers.Default) {
+                preCacheOptimisticImageAttachments(
+                    hostId = hostId,
+                    projectId = session.projectId,
+                    worktreeId = session.worktreeId,
+                    attachments = attachments,
+                )
+            }
         }
         val wasArchived = isSessionArchivedInState(state, session)
         if (wasArchived) {
@@ -6933,13 +6941,15 @@ class SkeinAppViewModel(
         if (hostId.isBlank()) return
         discardSessionDraft(sessionId)
         clearSessionTimelineError(sessionId)
-        if (attachments.isNotEmpty()) {
-            preCacheOptimisticImageAttachments(
-                hostId = hostId,
-                projectId = session.projectId,
-                worktreeId = session.worktreeId,
-                attachments = attachments,
-            )
+        if (attachments.any { isImageContextAttachment(it) && it.content.isNotBlank() }) {
+            vmScope.launch(Dispatchers.Default) {
+                preCacheOptimisticImageAttachments(
+                    hostId = hostId,
+                    projectId = session.projectId,
+                    worktreeId = session.worktreeId,
+                    attachments = attachments,
+                )
+            }
         }
         val wasArchived = isSessionArchivedInState(state, session)
         if (wasArchived) {

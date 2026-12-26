@@ -253,3 +253,31 @@ func TestUserBubbleInlineMentionSpansAndSearchLayering(t *testing.T) {
 		t.Fatalf("expected clicking session pill to switch to sess-1, got %+v", cur)
 	}
 }
+
+func TestBuildUserBubbleMentionSpansUnicodeCaseFoldSearchHighlight(t *testing.T) {
+	spec := buildSkeinDark()
+	// Turkish dotted capital 'İ' (U+0130, 2 UTF-8 bytes) lowercases in Go to
+	// "i\u0307" (3 UTF-8 bytes), changing byte length under strings.ToLower.
+	content := "Check İstanbul config for @main.go and TokenMatch"
+	rawAtts := []protocol.ContextAttachment{
+		{Kind: protocol.ContextAttachmentFile, Path: "cmd/skeind/main.go"},
+	}
+	spans, ok := buildUserBubbleMentionSpans(spec, content, rawAtts, nil, "tokenmatch")
+	if !ok || len(spans) == 0 {
+		t.Fatalf("expected styled spans with Unicode case-fold fallback; ok=%v spans=%+v", ok, spans)
+	}
+	var rebuilt string
+	foundSearch := false
+	for _, sp := range spans {
+		rebuilt += sp.Text
+		if sp.Text == "TokenMatch" {
+			foundSearch = true
+		}
+	}
+	if rebuilt != content {
+		t.Fatalf("rebuilt text mismatch: got %q, want %q", rebuilt, content)
+	}
+	if !foundSearch {
+		t.Fatalf("expected search highlight preserved for 'TokenMatch' after 'İ'; spans=%+v", spans)
+	}
+}

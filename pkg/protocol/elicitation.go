@@ -8,6 +8,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -16,7 +17,7 @@ const (
 )
 
 var (
-	elicitationOtherSuffixes = []string{"__other", "_custom", "_other"}
+	elicitationOtherSuffixes = []string{"_other", "__other", "_custom"}
 	errUnsupportedForm       = errors.New("unsupported elicitation form schema")
 )
 
@@ -50,26 +51,27 @@ type elicitationChoice struct {
 }
 
 type parsedElicitationField struct {
-	Key            string
-	OtherKey       string
-	HasOtherConst  bool
-	Prop           elicitationProperty
-	Choices        []elicitationChoice
-	WriteIn        bool
-	Question       QuestionPrompt
+	Key             string
+	OtherKey        string
+	HasOtherConst   bool
+	OtherConstValue string
+	Prop            elicitationProperty
+	Choices         []elicitationChoice
+	WriteIn         bool
+	Question        QuestionPrompt
 }
 
 // ParsedElicitationForm holds the structured questions converted from an ACP/MCP
 // JSON Schema elicitation form and maps submitted QuestionAnswers back to typed
 // schema content values.
 type ParsedElicitationForm struct {
-	Message        string
-	Questions      []QuestionPrompt
-	fields         []parsedElicitationField
-	overflowKeys   []string
-	otherKeyByBase map[string]string
-	otherConstSet  map[string]bool
-	allProps       map[string]elicitationProperty
+	Message          string
+	Questions        []QuestionPrompt
+	fields           []parsedElicitationField
+	overflowKeys     []string
+	otherKeyByBase   map[string]string
+	otherConstByBase map[string]string
+	allProps         map[string]elicitationProperty
 }
 
 // ParseElicitationForm converts an ACP/MCP `requestedSchema` JSON object into
@@ -106,24 +108,28 @@ func ParseElicitationForm(message string, schemaRaw json.RawMessage, allowWriteI
 	}
 
 	otherKeyByBase := make(map[string]string)
-	otherConstSet := make(map[string]bool)
+	otherConstByBase := make(map[string]string)
 	consumedOther := make(map[string]bool)
+
+	findCompanionOtherKey := func(base string) (string, bool) {
+		for _, suffix := range elicitationOtherSuffixes {
+			cand := base + suffix
+			if isPlainOptionalString(cand) {
+				return cand, true
+			}
+		}
+		return "", false
+	}
 
 	for _, key := range orderedKeys {
 		p := props[key]
-		oneOf := propertyOneOf(p)
-		hasOtherConst := false
-		for _, entry := range oneOf {
-			if entry.Const == elicitationOtherConst {
-				hasOtherConst = true
-				break
+		if otherVal, hasOther := findOtherConstValue(p); hasOther {
+			if cand, ok := findCompanionOtherKey(key); ok {
+				otherKeyByBase[key] = cand
+				otherConstByBase[key] = otherVal
+				consumedOther[cand] = true
+				continue
 			}
-		}
-		if hasOtherConst && isPlainOptionalString(key+"_other") {
-			otherKeyByBase[key] = key + "_other"
-			otherConstSet[key] = true
-			consumedOther[key+"_other"] = true
-			continue
 		}
 		if requiredSet[key] || (p.Type != "string" && p.Type != "array") {
 			continue
@@ -131,13 +137,9 @@ func ParseElicitationForm(message string, schemaRaw json.RawMessage, allowWriteI
 		if len(p.Enum) == 0 && len(p.OneOf) == 0 && p.Type != "array" {
 			continue
 		}
-		for _, suffix := range elicitationOtherSuffixes {
-			cand := key + suffix
-			if isPlainOptionalString(cand) {
-				otherKeyByBase[key] = cand
-				consumedOther[cand] = true
-				break
-			}
+		if cand, ok := findCompanionOtherKey(key); ok {
+			otherKeyByBase[key] = cand
+			consumedOther[cand] = true
 		}
 	}
 
@@ -165,7 +167,7 @@ func ParseElicitationForm(message string, schemaRaw json.RawMessage, allowWriteI
 	for idx, key := range shownKeys {
 		p := props[key]
 		otherKey := otherKeyByBase[key]
-		hasOtherConst := otherConstSet[key]
+		otherConstVal, hasOtherConst := otherConstByBase[key]
 
 		choices, cErr := extractElicitationChoices(p, otherKey != "", hasOtherConst)
 		if cErr != nil {
@@ -206,6 +208,7 @@ func ParseElicitationForm(message string, schemaRaw json.RawMessage, allowWriteI
 			})
 		}
 
+		isSecret := strings.EqualFold(strings.TrimSpace(p.Format), "password")
 		q := QuestionPrompt{
 			ID:          qID,
 			Header:      strings.TrimSpace(p.Title),
@@ -215,34 +218,39 @@ func ParseElicitationForm(message string, schemaRaw json.RawMessage, allowWriteI
 			AllowOther:  len(choices) == 0 || otherKey != "" || writeIn,
 			Skippable:   !requiredSet[key],
 			Placeholder: strings.TrimSpace(p.Description),
+			IsSecret:    isSecret,
 		}
 		if len(choices) == 0 {
-			if def, ok := p.Default.(string); ok {
-				q.InitialValue = def
+			if defaultStr != "" {
+				q.InitialValue = defaultStr
+			}
+			if !isSecret && !isNumericType(p.Type) &&
+				(strings.Contains(defaultStr, "\n") || utf8.RuneCountInString(defaultStr) > 80 || isMultilineElicitationFormat(p.Format)) {
 				q.Multiline = true
 			}
 		}
 
 		fields = append(fields, parsedElicitationField{
-			Key:           key,
-			OtherKey:      otherKey,
-			HasOtherConst: hasOtherConst,
-			Prop:          p,
-			Choices:       choices,
-			WriteIn:       writeIn,
-			Question:      q,
+			Key:             key,
+			OtherKey:        otherKey,
+			HasOtherConst:   hasOtherConst,
+			OtherConstValue: otherConstVal,
+			Prop:            p,
+			Choices:         choices,
+			WriteIn:         writeIn,
+			Question:        q,
 		})
 		questions = append(questions, q)
 	}
 
 	return &ParsedElicitationForm{
-		Message:        msg,
-		Questions:      questions,
-		fields:         fields,
-		overflowKeys:   overflowKeys,
-		otherKeyByBase: otherKeyByBase,
-		otherConstSet:  otherConstSet,
-		allProps:       props,
+		Message:          msg,
+		Questions:        questions,
+		fields:           fields,
+		overflowKeys:     overflowKeys,
+		otherKeyByBase:   otherKeyByBase,
+		otherConstByBase: otherConstByBase,
+		allProps:         props,
 	}, nil
 }
 
@@ -269,7 +277,10 @@ func (f *ParsedElicitationForm) BuildContent(answers []QuestionAnswer) (map[stri
 		trimmedOther := strings.TrimSpace(ans.Other)
 		hasChoice := len(ans.OptionIDs) > 0
 		if !hasChoice && trimmedOther == "" {
-			if len(field.Choices) == 0 && !field.Question.Skippable {
+			if !field.Question.Skippable {
+				if len(field.Choices) > 0 {
+					return nil, fmt.Errorf("missing required answer for %s", field.Question.ID)
+				}
 				// Allow empty string only when non-numeric and minLength == 0.
 				if isNumericType(field.Prop.Type) || (field.Prop.MinLength != nil && *field.Prop.MinLength > 0) {
 					return nil, fmt.Errorf("missing required answer for %s", field.Question.ID)
@@ -280,7 +291,11 @@ func (f *ParsedElicitationForm) BuildContent(answers []QuestionAnswer) (map[stri
 		}
 
 		if len(field.Choices) == 0 {
-			content[field.Key] = parseTypedScalar(field.Prop.Type, ans.Other)
+			val, err := parseTypedScalar(field.Prop.Type, ans.Other)
+			if err != nil {
+				return nil, fmt.Errorf("invalid answer for %s: %w", field.Question.ID, err)
+			}
+			content[field.Key] = val
 			continue
 		}
 
@@ -297,19 +312,57 @@ func (f *ParsedElicitationForm) BuildContent(answers []QuestionAnswer) (map[stri
 				selectedVals = append(selectedVals, val)
 			}
 		}
-		if field.HasOtherConst && trimmedOther != "" {
-			selectedVals = append(selectedVals, elicitationOtherConst)
-		} else if field.WriteIn && trimmedOther != "" && field.OtherKey == "" {
-			selectedVals = append(selectedVals, trimmedOther)
+
+		otherConst := field.OtherConstValue
+		if otherConst == "" {
+			otherConst = elicitationOtherConst
 		}
 
 		if field.Question.MultiSelect {
-			content[field.Key] = selectedVals
-		} else if len(selectedVals) > 0 {
-			if field.Prop.Type == "boolean" {
-				content[field.Key] = selectedVals[0] == "true"
-			} else {
-				content[field.Key] = selectedVals[0]
+			if field.HasOtherConst && trimmedOther != "" {
+				if !sliceContainsString(selectedVals, otherConst) {
+					selectedVals = append(selectedVals, otherConst)
+				}
+			} else if field.WriteIn && trimmedOther != "" && field.OtherKey == "" {
+				if !sliceContainsString(selectedVals, trimmedOther) {
+					selectedVals = append(selectedVals, trimmedOther)
+				}
+			}
+			if len(selectedVals) == 0 && (field.OtherKey == "" || trimmedOther == "") {
+				if !field.Question.Skippable {
+					return nil, fmt.Errorf("missing required answer for %s", field.Question.ID)
+				}
+				continue
+			}
+			if len(selectedVals) > 0 {
+				content[field.Key] = selectedVals
+			}
+		} else {
+			if trimmedOther != "" {
+				switch {
+				case field.OtherKey != "" && field.HasOtherConst:
+					content[field.Key] = otherConst
+				case field.OtherKey != "":
+					if len(selectedVals) > 0 {
+						content[field.Key] = selectedVals[0]
+					}
+				case field.WriteIn || field.Question.AllowOther:
+					content[field.Key] = trimmedOther
+				case len(selectedVals) > 0:
+					if field.Prop.Type == "boolean" {
+						content[field.Key] = selectedVals[0] == "true"
+					} else {
+						content[field.Key] = selectedVals[0]
+					}
+				}
+			} else if len(selectedVals) > 0 {
+				if field.Prop.Type == "boolean" {
+					content[field.Key] = selectedVals[0] == "true"
+				} else {
+					content[field.Key] = selectedVals[0]
+				}
+			} else if !field.Question.Skippable {
+				return nil, fmt.Errorf("missing required answer for %s", field.Question.ID)
 			}
 		}
 		if field.OtherKey != "" && trimmedOther != "" {
@@ -321,11 +374,11 @@ func (f *ParsedElicitationForm) BuildContent(answers []QuestionAnswer) (map[stri
 	for _, key := range f.overflowKeys {
 		if otherKey := f.otherKeyByBase[key]; otherKey != "" {
 			content[otherKey] = overflowMsg
-			if f.otherConstSet[key] {
+			if otherConstVal, ok := f.otherConstByBase[key]; ok {
 				if f.allProps[key].Type == "array" {
-					content[key] = []string{elicitationOtherConst}
+					content[key] = []string{otherConstVal}
 				} else {
-					content[key] = elicitationOtherConst
+					content[key] = otherConstVal
 				}
 			}
 		} else if p := f.allProps[key]; p.Type == "string" && len(p.Enum) == 0 && len(p.OneOf) == 0 {
@@ -385,6 +438,48 @@ func propertyOneOf(p elicitationProperty) []elicitationOneOfEntry {
 	return p.OneOf
 }
 
+func propertyEnum(p elicitationProperty) []string {
+	if p.Type == "boolean" {
+		return nil
+	}
+	if p.Type == "array" && p.Items != nil {
+		return p.Items.Enum
+	}
+	return p.Enum
+}
+
+func findOtherConstValue(p elicitationProperty) (string, bool) {
+	for _, entry := range propertyOneOf(p) {
+		if strings.EqualFold(strings.TrimSpace(entry.Const), elicitationOtherConst) {
+			return entry.Const, true
+		}
+	}
+	for _, v := range propertyEnum(p) {
+		if strings.EqualFold(strings.TrimSpace(v), elicitationOtherConst) {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+func isMultilineElicitationFormat(format string) bool {
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "multiline", "textarea", "markdown":
+		return true
+	default:
+		return false
+	}
+}
+
+func sliceContainsString(xs []string, target string) bool {
+	for _, x := range xs {
+		if x == target {
+			return true
+		}
+	}
+	return false
+}
+
 func extractElicitationChoices(p elicitationProperty, hasOtherField, stripOtherConst bool) ([]elicitationChoice, error) {
 	if p.Type == "boolean" {
 		return []elicitationChoice{
@@ -396,7 +491,7 @@ func extractElicitationChoices(p elicitationProperty, hasOtherField, stripOtherC
 	if len(oneOf) > 0 {
 		out := make([]elicitationChoice, 0, len(oneOf))
 		for _, entry := range oneOf {
-			if stripOtherConst && entry.Const == elicitationOtherConst {
+			if stripOtherConst && strings.EqualFold(strings.TrimSpace(entry.Const), elicitationOtherConst) {
 				continue
 			}
 			label := strings.TrimSpace(entry.Title)
@@ -427,7 +522,13 @@ func extractElicitationChoices(p elicitationProperty, hasOtherField, stripOtherC
 	if len(enumVals) > 0 {
 		out := make([]elicitationChoice, 0, len(enumVals))
 		for _, v := range enumVals {
+			if stripOtherConst && strings.EqualFold(strings.TrimSpace(v), elicitationOtherConst) {
+				continue
+			}
 			out = append(out, elicitationChoice{Value: v, Label: v})
+		}
+		if len(out) == 0 && !hasOtherField {
+			return nil, errUnsupportedForm
 		}
 		return out, nil
 	}
@@ -438,23 +539,28 @@ func isNumericType(typ string) bool {
 	return typ == "number" || typ == "integer"
 }
 
-func parseTypedScalar(typ, raw string) any {
+func parseTypedScalar(typ, raw string) (any, error) {
 	if !isNumericType(typ) {
-		return raw
+		return raw, nil
 	}
 	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, fmt.Errorf("invalid %s value %q", typ, raw)
+	}
 	if typ == "integer" {
 		if n, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
-			return n
+			return n, nil
 		}
+		if f, err := strconv.ParseFloat(trimmed, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) &&
+			math.Trunc(f) == f && f >= -9223372036854775808.0 && f < 9223372036854775808.0 {
+			return int64(f), nil
+		}
+		return nil, fmt.Errorf("invalid integer value %q", raw)
 	}
 	if f, err := strconv.ParseFloat(trimmed, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
-		if typ == "integer" && math.Trunc(f) == f {
-			return int64(f)
-		}
-		return f
+		return f, nil
 	}
-	return raw
+	return nil, fmt.Errorf("invalid number value %q", raw)
 }
 
 func formatDefaultScalar(v any) string {
@@ -466,6 +572,20 @@ func formatDefaultScalar(v any) string {
 			return "true"
 		}
 		return "false"
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return ""
+		}
+		if math.Trunc(x) == x && x >= -9223372036854775808.0 && x < 9223372036854775808.0 {
+			return strconv.FormatInt(int64(x), 10)
+		}
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(x)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case json.Number:
+		return x.String()
 	default:
 		return ""
 	}

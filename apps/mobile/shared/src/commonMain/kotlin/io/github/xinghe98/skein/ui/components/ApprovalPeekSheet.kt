@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -37,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,6 +47,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -61,6 +64,7 @@ import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.formatElapsedCompact
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
+import io.github.xinghe98.skein.ui.screens.review.WorkspaceArtifactPreviewModal
 import io.github.xinghe98.skein.ui.theme.RadiusLG
 import io.github.xinghe98.skein.ui.theme.RadiusMD
 import io.github.xinghe98.skein.ui.theme.RadiusSM
@@ -163,12 +167,20 @@ fun CrossSessionApprovalPeekChip(
  * deny, answer, or defer pending approvals from any session without losing their place in
  * the active thread. Auto-closes when the non-deferred queue empties.
  */
+private data class PeekArtifactPreviewTarget(
+    val hostId: String,
+    val projectId: String,
+    val worktreeId: String,
+    val filePath: String,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ApprovalPeekSheet(
     uiState: SkeinUiState,
     actions: SkeinUiActions,
     onDismiss: () -> Unit,
+    questionDrafts: MutableMap<String, QuestionDraftState>? = null,
 ) {
     val queue = uiState.peekApprovalQueue
     if (queue.isEmpty()) {
@@ -180,6 +192,7 @@ fun ApprovalPeekSheet(
     val tokens = SkeinTheme.tokens
     val localeTag = LocalSkeinLocale.current
     val haptics = LocalHapticFeedback.current
+    val uriHandler = LocalUriHandler.current
     val safeIndex = uiState.peekIndex.coerceIn(0, queue.lastIndex)
     val current = queue[safeIndex]
     val session = remember(uiState.sessions, current.sessionId) {
@@ -189,11 +202,65 @@ fun ApprovalPeekSheet(
     val projectRoot = remember(uiState.projects, session?.projectId) {
         session?.projectId?.let { pid -> uiState.projects.firstOrNull { it.id == pid }?.rootPath }.orEmpty()
     }
-    val workspaceRoot = uiState.worktreeForSession(current.sessionId)?.path.orEmpty().ifBlank { projectRoot }
+    val reqWorktree = uiState.worktreeForSession(current.sessionId)
+    val workspaceRoot = reqWorktree?.path.orEmpty().ifBlank { projectRoot }
     val boundary = actions.classifyApprovalBoundary(current, workspaceRoot)
     val isSyncing = uiState.isHostSyncingForSession(current.sessionId)
     val syncingHost = uiState.syncingHosts.firstOrNull()
     val syncProgress: Float? = syncingHost?.syncProgressFraction
+
+    val reqHostId = uiState.resolveHostId(session?.hostId.orEmpty())
+    val reqProjectId = session?.projectId.orEmpty()
+    val reqWorktreeId = session?.worktreeId.orEmpty()
+    val reqDiffFiles = uiState.diffForSession(current.sessionId)?.files.orEmpty()
+    val reqWorktreeFiles = uiState.worktreeFiles[reqWorktreeId].orEmpty()
+    val reqTimeline = uiState.timelines[current.sessionId]
+    val reqWorkspaceArtifacts = uiState.artifactsForWorkspace(reqHostId, reqProjectId, reqWorktreeId)
+    var activePreview by remember { mutableStateOf<PeekArtifactPreviewTarget?>(null) }
+
+    val reqLinkContext = remember(reqWorktree?.path, projectRoot, reqDiffFiles, reqWorktreeFiles) {
+        MarkdownLinkContext(
+            worktreeRootPath = reqWorktree?.path.orEmpty(),
+            projectRootPath = projectRoot,
+            diffFiles = reqDiffFiles,
+            worktreeFiles = reqWorktreeFiles,
+        )
+    }
+    val reqRecentArtifacts = remember(reqTimeline, reqDiffFiles, reqWorktreeFiles, reqWorkspaceArtifacts) {
+        collectRecentPreviewArtifactPaths(
+            timeline = reqTimeline,
+            diffFiles = reqDiffFiles,
+            worktreeFiles = reqWorktreeFiles,
+            workspaceArtifactPaths = reqWorkspaceArtifacts?.artifacts?.map { it.path }.orEmpty(),
+        )
+    }
+    val reqLoadImage: (suspend (String) -> ByteArray?)? = remember(reqHostId, reqProjectId, reqWorktreeId, actions) {
+        if (reqHostId.isBlank()) {
+            null
+        } else {
+            { imgPath ->
+                actions.onReadWorkspaceFileBytes(reqHostId, reqProjectId, reqWorktreeId, imgPath)
+            }
+        }
+    }
+    val reqOnLinkClick: (MarkdownLinkTarget) -> Unit = remember(reqHostId, reqProjectId, reqWorktreeId, uriHandler, actions) {
+        { target ->
+            when (target) {
+                is MarkdownLinkTarget.WebUrl -> runCatching { uriHandler.openUri(target.url) }
+                is MarkdownLinkTarget.DeepLink -> actions.onHandleDeepLink(target.url)
+                is MarkdownLinkTarget.FileLink -> {
+                    if (reqHostId.isNotBlank() && isPreviewableArtifactExtension(target.file.fileName)) {
+                        activePreview = PeekArtifactPreviewTarget(
+                            hostId = reqHostId,
+                            projectId = reqProjectId,
+                            worktreeId = reqWorktreeId,
+                            filePath = target.file.attachPath.ifBlank { target.file.displayPath },
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     var nowMs by remember(current.approvalId) { mutableLongStateOf(currentEpochMillis()) }
     LaunchedEffect(current.approvalId) {
@@ -338,7 +405,7 @@ fun ApprovalPeekSheet(
                 ) {
                     Box(
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 40.dp)
+                            .defaultMinSize(minHeight = 44.dp)
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -370,6 +437,24 @@ fun ApprovalPeekSheet(
                         onSubmit = { answers -> actions.onRespondQuestion(current, answers, false) },
                         onCancel = { actions.onRespondQuestion(current, emptyList(), true) },
                         modifier = Modifier.fillMaxWidth(),
+                        linkContext = reqLinkContext,
+                        onLinkClick = reqOnLinkClick,
+                        onLoadWorkspaceImage = reqLoadImage,
+                        imageCacheScopeKey = "$reqHostId|$reqProjectId|$reqWorktreeId",
+                        recentArtifactPaths = reqRecentArtifacts,
+                        onPreviewArtifactPath = if (reqHostId.isNotBlank()) {
+                            { path ->
+                                activePreview = PeekArtifactPreviewTarget(
+                                    hostId = reqHostId,
+                                    projectId = reqProjectId,
+                                    worktreeId = reqWorktreeId,
+                                    filePath = path,
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        questionDrafts = questionDrafts,
                     )
                 } else {
                     val targetLabel = current.command.ifBlank { current.filePath }.ifBlank { current.kind }
@@ -422,88 +507,114 @@ fun ApprovalPeekSheet(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(Space2),
-                    ) {
-                        Button(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                actions.onRespondApproval(current, ProtocolConstants.DECISION_APPROVE_ONCE)
-                            },
-                            enabled = !isSyncing,
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp),
-                            shape = RoundedCornerShape(RadiusMD),
-                            contentPadding = PaddingValues(horizontal = Space2, vertical = Space2),
-                            colors = skeinPrimaryButtonColors(
-                                containerColor = tokens.primaryBtnBg,
-                                contentColor = tokens.primaryBtnText,
-                            ),
-                        ) {
-                            Text(
-                                text = skeinString(SkeinStr.approvals_approve_once),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-
-                        SkeinCompactSurface(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                actions.onRespondApproval(current, ProtocolConstants.DECISION_APPROVE_SESSION)
-                            },
-                            enabled = !isSyncing,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(RadiusMD),
-                            color = tokens.secondaryBtnBg,
-                            contentColor = if (isSyncing) colors.textMuted else colors.text,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .padding(horizontal = Space2, vertical = Space2),
-                                contentAlignment = Alignment.Center,
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val stackNarrow = maxWidth < 380.dp
+                        val approveOnceBtn: @Composable (Modifier) -> Unit = { btnMod ->
+                            Button(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    actions.onRespondApproval(current, ProtocolConstants.DECISION_APPROVE_ONCE)
+                                },
+                                enabled = !isSyncing,
+                                modifier = btnMod.defaultMinSize(minHeight = 48.dp),
+                                shape = RoundedCornerShape(RadiusMD),
+                                contentPadding = PaddingValues(horizontal = Space2, vertical = Space2),
+                                colors = skeinPrimaryButtonColors(
+                                    containerColor = tokens.primaryBtnBg,
+                                    contentColor = tokens.primaryBtnText,
+                                ),
                             ) {
                                 Text(
-                                    text = skeinString(SkeinStr.approvals_approve_session),
+                                    text = skeinString(SkeinStr.approvals_approve_once),
                                     style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
-
-                        SkeinCompactSurface(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                actions.onRespondApproval(current, ProtocolConstants.DECISION_DENY)
-                            },
-                            enabled = !isSyncing,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(RadiusMD),
-                            color = lerp(colors.surfaceInset, tokens.statusFailed, 0.14f),
-                            contentColor = if (isSyncing) colors.textMuted else tokens.statusFailed,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .padding(horizontal = Space2, vertical = Space2),
-                                contentAlignment = Alignment.Center,
+                        val approveSessionBtn: @Composable (Modifier) -> Unit = { btnMod ->
+                            SkeinCompactSurface(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    actions.onRespondApproval(current, ProtocolConstants.DECISION_APPROVE_SESSION)
+                                },
+                                enabled = !isSyncing,
+                                modifier = btnMod,
+                                shape = RoundedCornerShape(RadiusMD),
+                                color = tokens.secondaryBtnBg,
+                                contentColor = if (isSyncing) colors.textMuted else colors.text,
                             ) {
-                                Text(
-                                    text = skeinString(SkeinStr.approvals_deny),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .padding(horizontal = Space2, vertical = Space2),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = skeinString(SkeinStr.approvals_approve_session),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                        val denyBtn: @Composable (Modifier) -> Unit = { btnMod ->
+                            SkeinCompactSurface(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    actions.onRespondApproval(current, ProtocolConstants.DECISION_DENY)
+                                },
+                                enabled = !isSyncing,
+                                modifier = btnMod,
+                                shape = RoundedCornerShape(RadiusMD),
+                                color = lerp(colors.surfaceInset, tokens.statusFailed, 0.14f),
+                                contentColor = if (isSyncing) colors.textMuted else tokens.statusFailed,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .padding(horizontal = Space2, vertical = Space2),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = skeinString(SkeinStr.approvals_deny),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                        if (stackNarrow) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(Space2),
+                            ) {
+                                approveOnceBtn(Modifier.fillMaxWidth())
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(Space2),
+                                ) {
+                                    approveSessionBtn(Modifier.weight(1f))
+                                    denyBtn(Modifier.weight(1f))
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(Space2),
+                            ) {
+                                approveOnceBtn(Modifier.weight(1f))
+                                approveSessionBtn(Modifier.weight(1f))
+                                denyBtn(Modifier.weight(1f))
                             }
                         }
                     }
@@ -559,5 +670,34 @@ fun ApprovalPeekSheet(
                 }
             }
         }
+    }
+
+    val previewTarget = activePreview
+    if (previewTarget != null) {
+        WorkspaceArtifactPreviewModal(
+            hostId = previewTarget.hostId,
+            projectId = previewTarget.projectId,
+            worktreeId = previewTarget.worktreeId,
+            filePath = previewTarget.filePath,
+            uiState = uiState,
+            actions = actions,
+            onDismiss = {
+                activePreview = null
+                actions.onClearTablePreview()
+            },
+            onLinkClick = { target ->
+                when (target) {
+                    is MarkdownLinkTarget.WebUrl -> runCatching { uriHandler.openUri(target.url) }
+                    is MarkdownLinkTarget.DeepLink -> actions.onHandleDeepLink(target.url)
+                    is MarkdownLinkTarget.FileLink -> {
+                        if (isPreviewableArtifactExtension(target.file.fileName)) {
+                            activePreview = previewTarget.copy(
+                                filePath = target.file.attachPath.ifBlank { target.file.displayPath },
+                            )
+                        }
+                    }
+                }
+            },
+        )
     }
 }

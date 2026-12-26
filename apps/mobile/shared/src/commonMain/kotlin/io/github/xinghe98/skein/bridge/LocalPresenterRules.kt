@@ -9,6 +9,7 @@ import io.github.xinghe98.skein.protocol.LiveActivityRowDto
 import io.github.xinghe98.skein.protocol.LiveActivitySnapshotDto
 import io.github.xinghe98.skein.protocol.MergeValidationResultDto
 import io.github.xinghe98.skein.protocol.PeerMessage
+import io.github.xinghe98.skein.protocol.PeerTurnTriggerDto
 import io.github.xinghe98.skein.protocol.PlanStep
 import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
@@ -140,7 +141,7 @@ object LocalPresenterRules {
         if (!isDegenerateToolFillerText(trimmed)) {
             return false
         }
-        return turnHasToolOrWorkLog || turnHasNonFillerAssistant || turnHasSteer || isTurnRunning
+        return turnHasToolOrWorkLog || turnHasNonFillerAssistant || isTurnRunning
     }
 
     fun buildInterleavedTimeline(
@@ -242,27 +243,9 @@ object LocalPresenterRules {
         diff: DiffUpdatedPayload? = null,
         isSessionRunning: Boolean = false,
     ): List<TimelineRenderItemDto> {
-        val rawOrderedMessages = if (timeline.messages.size > 1 && timeline.messages.all { it.seq > 0L }) {
-            timeline.messages.withIndex()
-                .sortedWith(compareBy<IndexedValue<TimelineMessage>> { it.value.seq }.thenBy { it.index })
-                .map { it.value }
-        } else {
-            timeline.messages
-        }
-        val orderedThoughts = if (timeline.thoughts.size > 1 && timeline.thoughts.all { it.seq > 0L }) {
-            timeline.thoughts.withIndex()
-                .sortedWith(compareBy<IndexedValue<ThoughtBlock>> { it.value.seq }.thenBy { it.index })
-                .map { it.value }
-        } else {
-            timeline.thoughts
-        }
-        val orderedTools = if (timeline.toolCalls.size > 1 && timeline.toolCalls.all { it.seq > 0L }) {
-            timeline.toolCalls.withIndex()
-                .sortedWith(compareBy<IndexedValue<ToolCallState>> { it.value.seq }.thenBy { it.index })
-                .map { it.value }
-        } else {
-            timeline.toolCalls
-        }
+        val rawOrderedMessages = sortPositiveSeqSlots(timeline.messages) { it.seq }
+        val orderedThoughts = sortPositiveSeqSlots(timeline.thoughts) { it.seq }
+        val orderedTools = sortPositiveSeqSlots(timeline.toolCalls) { it.seq }
 
         val thoughtsByTurn = LinkedHashMap<String, LocalTurnSeqBucket<ThoughtBlock>>()
         val unkeyedThoughts = mutableListOf<ThoughtBlock>()
@@ -343,10 +326,13 @@ object LocalPresenterRules {
             return tid.isNotEmpty() && timeline.turns[tid]?.completed == true
         }
 
-        // Filter out degenerate filler assistant messages (e.g. standalone "." or "\n"
-        // emitted before tool calls by kimi/deepseek/grok gateways) before lookahead
-        // scanning so their thoughts and tools fold into unified activity cards rather
-        // than fragmenting into repeated "." cards with export chips.
+        // Pre-index real peer messages by ID so peer-triggered user prompts can match/dedup.
+        val knownPeerIds = HashSet<String>(timeline.peerMessages.size)
+        for (pm in timeline.peerMessages) {
+            val pid = pm.id.trim()
+            if (pid.isNotEmpty()) knownPeerIds.add(pid)
+        }
+
         val orderedMessages = if (rawOrderedMessages.isEmpty()) {
             rawOrderedMessages
         } else {
@@ -368,9 +354,6 @@ object LocalPresenterRules {
             }
         }
 
-        // Pre-scan per-message lookahead inside each turnId so completed assistant
-        // segments never swallow thoughts/tools/worklogs occurring after a steer
-        // barrier or belonging to a later assistant segment.
         val nextSteerSeqAfter = LongArray(orderedMessages.size)
         val hasLaterAssistantInTurn = BooleanArray(orderedMessages.size)
         val seenSteerSeqByTurn = HashMap<String, Long>()
@@ -394,8 +377,17 @@ object LocalPresenterRules {
         }
 
         data class IndexedEntry(val item: TimelineRenderItemDto, val seq: Long, val epochMs: Long)
+        data class PendingPeerWake(val turnId: String, val keySeed: String, val harness: String, val trigger: PeerTurnTriggerDto)
 
         val entries = mutableListOf<IndexedEntry>()
+        val syntheticPeerEntries = mutableListOf<IndexedEntry>()
+        val wokePeerIds = HashSet<String>()
+        val steeredPeerIds = HashSet<String>()
+        val triggerSeqByPeerId = HashMap<String, Long>()
+        val triggerTsByPeerId = HashMap<String, Long>()
+        val peerTriggerByTurn = HashMap<String, PeerTurnTriggerDto>()
+        var pendingPeerWake: PendingPeerWake? = null
+
         val synthCountByTurn = HashMap<String, Int>()
         val assistantTurnSeen = HashSet<String>()
         var lastAssistantIdx = -1
@@ -406,15 +398,6 @@ object LocalPresenterRules {
         var lastUserSeq = 0L
         var lastUserTsMs = 0L
         var pendingUserTurnId = ""
-
-        fun hasActiveRemainingAfter(rawTurnId: String, cutoffSeq: Long): Boolean {
-            val tid = rawTurnId.trim()
-            if (tid.isEmpty()) return false
-            if (thoughtsByTurn[tid]?.hasRemainingAfter(cutoffSeq) { !it.completed } == true) return true
-            if (toolsByTurn[tid]?.hasRemainingAfter(cutoffSeq) { isToolCallActive(it.status) } == true) return true
-            if (workLogsByTurn[tid]?.hasRemainingAfter(cutoffSeq) { isToolCallActive(it.status) } == true) return true
-            return false
-        }
 
         fun emitSyntheticAssistantForTurn(
             rawTurnId: String,
@@ -466,6 +449,9 @@ object LocalPresenterRules {
             } else {
                 "asst-pending-${timeline.sessionId}-$tid-seg-$segIdx"
             }
+            if (pendingPeerWake?.turnId?.trim() == tid) {
+                pendingPeerWake = null
+            }
 
             lastAssistantIdx = entries.size
             entries += IndexedEntry(
@@ -482,6 +468,7 @@ object LocalPresenterRules {
                     regularWorkLogs = regularWorkLogs,
                     isStreaming = streaming,
                     isSyntheticPlaceholder = true,
+                    peerTrigger = peerTriggerByTurn[tid],
                 ),
                 seq = seq,
                 epochMs = ts,
@@ -493,6 +480,7 @@ object LocalPresenterRules {
             when (msg.role) {
                 ProtocolConstants.ROLE_USER -> {
                     val tid = msg.turnId.trim()
+                    val peerTrigger = parsePeerTurnTriggerDto(msg.content, msg.steered)
                     if (msg.steered) {
                         if (tid.isNotEmpty() && msg.seq > 0L) {
                             emitSyntheticAssistantForTurn(tid, maxSeq = msg.seq, takeAll = false, settledByBarrier = true)
@@ -517,19 +505,59 @@ object LocalPresenterRules {
                         lastUserSeq = msg.seq
                         lastUserTsMs = ts
                     }
-                    val key = if (msg.id.isNotBlank()) "user-${msg.id}" else "user-$idx-${msg.seq}"
-                    lastUserIdx = entries.size
-                    entries += IndexedEntry(
-                        item = TimelineRenderItemDto(
-                            key = key,
-                            kind = ProtocolConstants.TIMELINE_KIND_USER,
-                            turnId = msg.turnId,
-                            harness = msg.harness.ifBlank { sessionHarness },
-                            message = msg,
-                        ),
-                        seq = msg.seq,
-                        epochMs = ts,
-                    )
+
+                    if (peerTrigger != null) {
+                        val pmId = peerTrigger.messageId.trim()
+                        if (!msg.steered && tid.isNotEmpty() && tid !in peerTriggerByTurn) {
+                            peerTriggerByTurn[tid] = peerTrigger
+                        }
+                        if (pmId.isNotEmpty()) {
+                            if (msg.steered) steeredPeerIds.add(pmId) else wokePeerIds.add(pmId)
+                            if (msg.seq > 0L) triggerSeqByPeerId[pmId] = msg.seq
+                            if (ts > 0L) triggerTsByPeerId[pmId] = ts
+                        }
+                        if (!msg.steered) {
+                            val keySeed = tid.ifBlank { msg.id.ifBlank { "peer-wake-$idx" } }
+                            pendingPeerWake = PendingPeerWake(
+                                turnId = tid,
+                                keySeed = keySeed,
+                                harness = msg.harness.ifBlank { sessionHarness },
+                                trigger = peerTrigger,
+                            )
+                        }
+                        if (pmId.isEmpty() || pmId !in knownPeerIds) {
+                            val synthPm = synthesizePeerMessageFromTriggerDto(timeline.sessionId, msg, peerTrigger)
+                            val synthKey = "peer-${synthPm.id.ifBlank { "trig-$idx-${msg.seq}" }}"
+                            syntheticPeerEntries += IndexedEntry(
+                                item = TimelineRenderItemDto(
+                                    key = synthKey,
+                                    kind = ProtocolConstants.TIMELINE_KIND_PEER,
+                                    peerMessage = synthPm,
+                                    peerTrigger = peerTrigger,
+                                    peerDirection = resolvePeerDirectionWire(timeline.sessionId, synthPm),
+                                    peerWokeTurn = !msg.steered,
+                                    peerSteeredTurn = msg.steered,
+                                ),
+                                seq = msg.seq,
+                                epochMs = ts,
+                            )
+                        }
+                    } else {
+                        pendingPeerWake = null
+                        val key = if (msg.id.isNotBlank()) "user-${msg.id}" else "user-$idx-${msg.seq}"
+                        lastUserIdx = entries.size
+                        entries += IndexedEntry(
+                            item = TimelineRenderItemDto(
+                                key = key,
+                                kind = ProtocolConstants.TIMELINE_KIND_USER,
+                                turnId = msg.turnId,
+                                harness = msg.harness.ifBlank { sessionHarness },
+                                message = msg,
+                            ),
+                            seq = msg.seq,
+                            epochMs = ts,
+                        )
+                    }
                 }
 
                 ProtocolConstants.ROLE_SYSTEM -> {
@@ -575,8 +603,7 @@ object LocalPresenterRules {
                         val shouldSplit = effEndSeq > 0L && (
                             nextSteerSeqAfter[idx] > 0L ||
                                 hasLaterAssistantInTurn[idx] ||
-                                (hasProse && ((isSessionRunning && !isTurnCompleted(tid)) ||
-                                    hasActiveRemainingAfter(tid, effEndSeq)))
+                                hasProse
                             )
                         if (shouldSplit) {
                             cutoffSeq = effEndSeq
@@ -604,6 +631,9 @@ object LocalPresenterRules {
                     }
                     if (tid.isNotEmpty() && pendingUserTurnId.trim() == tid) {
                         pendingUserTurnId = ""
+                    }
+                    if (pendingPeerWake?.turnId?.trim() == tid) {
+                        pendingPeerWake = null
                     }
 
                     val (activeTools, completedTools) = splitToolCalls(turnTools)
@@ -635,6 +665,7 @@ object LocalPresenterRules {
                             pinnedSubagents = wlPinned,
                             regularWorkLogs = wlReg,
                             isStreaming = streaming,
+                            peerTrigger = peerTriggerByTurn[tid],
                         ),
                         seq = effectiveSeq,
                         epochMs = effectiveTsMs,
@@ -670,6 +701,7 @@ object LocalPresenterRules {
             val bindToLastUserTurn = trimmedLastUserTurnId.isNotEmpty() && trimmedLastUserTurnId !in assistantTurnSeen
             val boundTurnId = if (bindToLastUserTurn) lastUserTurnId else ""
             val boundHarness = if (bindToLastUserTurn) lastUserHarness.ifBlank { sessionHarness } else sessionHarness
+            val boundTrigger = if (bindToLastUserTurn) peerTriggerByTurn[trimmedLastUserTurnId] else null
             val liveSessionFallback = isSessionRunning &&
                 ((bindToLastUserTurn && !isTurnCompleted(trimmedLastUserTurnId)) || trimmedLastUserTurnId.isEmpty())
             val streaming = unkeyedThoughts.any { !it.completed } || activeTools.isNotEmpty() || liveSessionFallback
@@ -681,6 +713,9 @@ object LocalPresenterRules {
                 unkeyedThoughts.firstOrNull()?.timestamp?.let(IsoTimeParser::parseEpochMillis) ?: 0L,
                 unkeyedTools.firstOrNull()?.timestamp?.let(IsoTimeParser::parseEpochMillis) ?: 0L,
             )
+            if (bindToLastUserTurn || trimmedLastUserTurnId.isEmpty()) {
+                pendingPeerWake = null
+            }
             lastAssistantIdx = entries.size
             entries += IndexedEntry(
                 item = TimelineRenderItemDto(
@@ -694,6 +729,7 @@ object LocalPresenterRules {
                     completedToolCalls = completedTools,
                     isStreaming = streaming,
                     isSyntheticPlaceholder = true,
+                    peerTrigger = boundTrigger,
                 ),
                 seq = seq,
                 epochMs = ts,
@@ -705,6 +741,7 @@ object LocalPresenterRules {
             val (wlPinned, wlReg, hasActiveWorkLog) = splitWorkLogs(unkeyedWorkLogs)
             if (lastAssistantIdx < 0 || lastUserIdx > lastAssistantIdx) {
                 val turnKey = lastUserTurnId.trim().ifEmpty { "wl-${unkeyedWorkLogs.size}" }
+                pendingPeerWake = null
                 lastAssistantIdx = entries.size
                 entries += IndexedEntry(
                     item = TimelineRenderItemDto(
@@ -716,6 +753,7 @@ object LocalPresenterRules {
                         regularWorkLogs = wlReg,
                         isStreaming = (isSessionRunning && !isTurnCompleted(lastUserTurnId)) || hasActiveWorkLog,
                         isSyntheticPlaceholder = true,
+                        peerTrigger = peerTriggerByTurn[lastUserTurnId.trim()],
                     ),
                     seq = lastUserSeq,
                     epochMs = lastUserTsMs,
@@ -733,8 +771,8 @@ object LocalPresenterRules {
             }
         }
 
-        // Attach diff summary counters to the latest assistant turn block
-        if (diff != null && (diff.files.isNotEmpty() || diff.totalAdditions > 0 || diff.totalDeletions > 0)) {
+        // Attach diff summary counters to the latest assistant turn block (only when diff.files is non-empty).
+        if (diff != null && diff.files.isNotEmpty()) {
             val latestAssistantIdx = entries.indexOfLast { it.item.kind == ProtocolConstants.TIMELINE_KIND_ASSISTANT_TURN }
             if (latestAssistantIdx >= 0) {
                 val (addSum, delSum) = summarizeDiffTotals(diff)
@@ -750,14 +788,24 @@ object LocalPresenterRules {
             }
         }
 
-        // Attach per-turn token throughput and total token metrics to the final
-        // assistant render item of each turn so multi-segment turns do not duplicate badges.
+        // Attach per-turn token throughput, total token metrics, and non-normal StopReason
+        // to the final assistant render item of each turn (aggregating fallback text & thoughts across segments).
         val lastAssistantByTurn = HashMap<String, Int>()
+        val turnAssistantTexts = HashMap<String, MutableList<String>>()
+        val turnAssistantThoughts = HashMap<String, MutableList<ThoughtBlock>>()
         entries.forEachIndexed { idx, entry ->
-            if (entry.item.kind == ProtocolConstants.TIMELINE_KIND_ASSISTANT_TURN) {
-                val tid = entry.item.turnId.trim()
+            val item = entry.item
+            if (item.kind == ProtocolConstants.TIMELINE_KIND_ASSISTANT_TURN) {
+                val tid = item.turnId.trim()
                 if (tid.isNotEmpty()) {
                     lastAssistantByTurn[tid] = idx
+                    val msgContent = item.message?.content.orEmpty()
+                    if (msgContent.isNotEmpty()) {
+                        turnAssistantTexts.getOrPut(tid) { ArrayList() }.add(msgContent)
+                    }
+                    if (item.thoughts.isNotEmpty()) {
+                        turnAssistantThoughts.getOrPut(tid) { ArrayList() }.addAll(item.thoughts)
+                    }
                 }
             }
         }
@@ -768,15 +816,41 @@ object LocalPresenterRules {
             val tid = item.turnId.trim()
             if (tid.isNotEmpty() && lastAssistantByTurn[tid] != idx) return@forEach
             val summary = if (tid.isNotEmpty()) timeline.turns[tid] else null
+            var fallbackMsg = item.message
+            var fallbackThoughts = item.thoughts
+            if (tid.isNotEmpty()) {
+                val texts = turnAssistantTexts[tid]
+                if (!texts.isNullOrEmpty() && (texts.size > 1 || fallbackMsg == null)) {
+                    fallbackMsg = TimelineMessage(content = texts.joinToString("\n"))
+                }
+                val allTh = turnAssistantThoughts[tid]
+                if (allTh != null && allTh.size > fallbackThoughts.size) {
+                    fallbackThoughts = allTh
+                }
+            }
             val metrics = TurnMetricsFallback.computeTurnMetrics(
                 harness = item.harness,
                 summary = summary,
-                message = item.message,
-                thoughts = item.thoughts,
+                message = fallbackMsg,
+                thoughts = fallbackThoughts,
                 isStreaming = item.isStreaming,
             )
-            if (metrics != null) {
-                entries[idx] = entry.copy(item = item.copy(turnMetrics = metrics))
+            val rawStopReason = summary?.stopReason?.trim()?.takeIf { it.isNotEmpty() }
+                ?: item.message?.stopReason?.trim().orEmpty()
+            val normalizedStopReason = normalizeNonNormalStopReason(rawStopReason)
+            if (metrics != null || normalizedStopReason.isNotEmpty()) {
+                val updatedMsg = if (normalizedStopReason.isNotEmpty() && item.message != null && item.message.stopReason.isEmpty()) {
+                    item.message.copy(stopReason = normalizedStopReason)
+                } else {
+                    item.message
+                }
+                entries[idx] = entry.copy(
+                    item = item.copy(
+                        turnMetrics = metrics ?: item.turnMetrics,
+                        stopReason = normalizedStopReason.ifEmpty { item.stopReason },
+                        message = updatedMsg,
+                    ),
+                )
             }
         }
 
@@ -785,19 +859,88 @@ object LocalPresenterRules {
         val orderedPeers = orderPeers(timeline.peerMessages).filterNot { pm ->
             isSubsumedEphemeralSpawnPeerMessage(timeline.sessionId, pm, ephemeralSubagentChildIds)
         }
+        val peersById = HashMap<String, PeerMessage>(orderedPeers.size + syntheticPeerEntries.size)
+        for (pm in orderedPeers) {
+            val id = pm.id.trim()
+            if (id.isNotEmpty() && id !in peersById) peersById[id] = pm
+        }
+        for (se in syntheticPeerEntries) {
+            val pm = se.item.peerMessage ?: continue
+            val id = pm.id.trim()
+            if (id.isNotEmpty() && id !in peersById) peersById[id] = pm
+        }
+
+        val realPeerEntries = orderedPeers.mapIndexed { idx, pm ->
+            val rawPeerId = pm.id.trim()
+            val peerKeyId = rawPeerId.ifEmpty { "${timeline.sessionId}-${pm.deliveredSeq}-$idx" }
+            val isWoke = rawPeerId.isNotEmpty() && rawPeerId in wokePeerIds
+            val isSteered = rawPeerId.isNotEmpty() && rawPeerId in steeredPeerIds
+            val (replySender, replyPreview) = resolvePeerReplySummary(pm, peersById)
+            val trigSeq = if (rawPeerId.isNotEmpty()) triggerSeqByPeerId[rawPeerId] ?: 0L else 0L
+            val trigTs = if (rawPeerId.isNotEmpty()) triggerTsByPeerId[rawPeerId] ?: 0L else 0L
+            val entrySeq = when {
+                (isWoke || isSteered) && trigSeq > 0L -> trigSeq
+                pm.deliveredSeq > 0L -> pm.deliveredSeq
+                else -> trigSeq
+            }
+            val pmTs = IsoTimeParser.parseEpochMillis(pm.createdAt) ?: 0L
+            val entryTs = when {
+                (isWoke || isSteered) && trigTs > 0L -> trigTs
+                pmTs > 0L -> pmTs
+                else -> trigTs
+            }
+            IndexedEntry(
+                item = TimelineRenderItemDto(
+                    key = "peer-$peerKeyId",
+                    kind = ProtocolConstants.TIMELINE_KIND_PEER,
+                    peerMessage = pm,
+                    peerDirection = resolvePeerDirectionWire(timeline.sessionId, pm),
+                    peerWokeTurn = isWoke,
+                    peerSteeredTurn = isSteered,
+                    peerReplySender = replySender,
+                    peerReplyPreview = replyPreview,
+                ),
+                seq = entrySeq,
+                epochMs = entryTs,
+            )
+        }
+        val resolvedSyntheticPeers = syntheticPeerEntries.map { entry ->
+            val pm = entry.item.peerMessage ?: return@map entry
+            val (replySender, replyPreview) = resolvePeerReplySummary(pm, peersById)
+            if (replySender.isEmpty() && replyPreview.isEmpty()) {
+                entry
+            } else {
+                entry.copy(item = entry.item.copy(peerReplySender = replySender, peerReplyPreview = replyPreview))
+            }
+        }
+        val sortedRealPeers = sortTimestampAndSeqSlots(realPeerEntries, { it.epochMs }, { it.seq })
+        val sortedSynthPeers = sortTimestampAndSeqSlots(resolvedSyntheticPeers, { it.epochMs }, { it.seq })
+        val allPeerEntries = ArrayList<IndexedEntry>(sortedRealPeers.size + sortedSynthPeers.size)
+        var rpi = 0
+        var spi = 0
+        while (rpi < sortedRealPeers.size && spi < sortedSynthPeers.size) {
+            if (peerBeforeNormal(sortedSynthPeers[spi].seq, sortedSynthPeers[spi].epochMs, sortedRealPeers[rpi].seq, sortedRealPeers[rpi].epochMs)) {
+                allPeerEntries.add(sortedSynthPeers[spi++])
+            } else {
+                allPeerEntries.add(sortedRealPeers[rpi++])
+            }
+        }
+        while (rpi < sortedRealPeers.size) allPeerEntries.add(sortedRealPeers[rpi++])
+        while (spi < sortedSynthPeers.size) allPeerEntries.add(sortedSynthPeers[spi++])
+
         val merged = mutableListOf<TimelineRenderItemDto>()
         var ei = 0
         var pi = 0
-        while (ei < entries.size && pi < orderedPeers.size) {
-            val peer = orderedPeers[pi]
-            val pTs = IsoTimeParser.parseEpochMillis(peer.createdAt) ?: 0L
+        while (ei < entries.size && pi < allPeerEntries.size) {
+            val peerEntry = allPeerEntries[pi]
             val entry = entries[ei]
-            if (peerBeforeNormal(peer.deliveredSeq, pTs, entry.seq, entry.epochMs)) {
-                merged += TimelineRenderItemDto(
-                    key = "peer-${peer.id.ifBlank { pi.toString() }}",
-                    kind = ProtocolConstants.TIMELINE_KIND_PEER,
-                    peerMessage = peer,
-                )
+            val peerFirst = peerBeforeNormal(peerEntry.seq, peerEntry.epochMs, entry.seq, entry.epochMs) ||
+                ((peerEntry.item.peerWokeTurn || peerEntry.item.peerSteeredTurn) &&
+                    entry.item.kind == ProtocolConstants.TIMELINE_KIND_ASSISTANT_TURN &&
+                    (peerEntry.epochMs == 0L || entry.epochMs == 0L || peerEntry.epochMs == entry.epochMs) &&
+                    (peerEntry.seq == 0L || entry.seq == 0L || peerEntry.seq == entry.seq))
+            if (peerFirst) {
+                merged += peerEntry.item
                 pi++
             } else {
                 merged += entry.item
@@ -808,13 +951,8 @@ object LocalPresenterRules {
             merged += entries[ei].item
             ei++
         }
-        while (pi < orderedPeers.size) {
-            val peer = orderedPeers[pi]
-            merged += TimelineRenderItemDto(
-                key = "peer-${peer.id.ifBlank { pi.toString() }}",
-                kind = ProtocolConstants.TIMELINE_KIND_PEER,
-                peerMessage = peer,
-            )
+        while (pi < allPeerEntries.size) {
+            merged += allPeerEntries[pi].item
             pi++
         }
 
@@ -826,11 +964,21 @@ object LocalPresenterRules {
                 optimistic = opt,
             )
         }
-        // When a confirmed user or steered turn is at tail and the session is running with no
-        // actively streaming assistant chunk for that turn yet, project an immediate streaming
-        // thinking placeholder matching Layer 1 Go presenter.go.
+        // When a confirmed user, steered, or peer-woken turn is at tail (walking past ambient/broadcast
+        // peer messages) and the session is running with no streaming assistant chunk yet, project an
+        // immediate streaming thinking placeholder matching Layer 1 Go presenter.go.
         if (isSessionRunning && timeline.lastError == null && timeline.optimistic.isEmpty() && merged.isNotEmpty()) {
-            val last = merged.last()
+            var last = merged.last()
+            if (last.kind == ProtocolConstants.TIMELINE_KIND_PEER && !last.peerWokeTurn && !last.peerSteeredTurn) {
+                for (i in merged.lastIndex - 1 downTo 0) {
+                    val cand = merged[i]
+                    if (cand.kind == ProtocolConstants.TIMELINE_KIND_PEER && !cand.peerWokeTurn && !cand.peerSteeredTurn) {
+                        continue
+                    }
+                    last = cand
+                    break
+                }
+            }
             val lastMsg = last.message
             if (last.kind == ProtocolConstants.TIMELINE_KIND_USER && lastMsg != null && !lastMsg.steered) {
                 val turnId = lastMsg.turnId.trim()
@@ -887,11 +1035,56 @@ object LocalPresenterRules {
                         )
                     }
                 }
+            } else if (last.kind == ProtocolConstants.TIMELINE_KIND_PEER &&
+                last.peerSteeredTurn &&
+                lastActiveTurnId.isNotEmpty() &&
+                !isTurnCompleted(lastActiveTurnId) &&
+                !hasStreamingAssistantDtoForTurn(merged, lastActiveTurnId)
+            ) {
+                val pendingKey = "asst-pending-${timeline.sessionId}-$lastActiveTurnId-peersteer-${last.key}"
+                if (merged.none { it.key == pendingKey }) {
+                    val resolvedHarness = harnessByTurn[lastActiveTurnId].orEmpty().ifBlank { sessionHarness }
+                    val turnMetrics = timeline.turns[lastActiveTurnId]?.let { summary ->
+                        TurnMetricsFallback.computeTurnMetrics(
+                            harness = resolvedHarness,
+                            summary = summary,
+                            message = null,
+                            thoughts = emptyList(),
+                            isStreaming = true,
+                        )
+                    }
+                    clearLiveTurnMetricsDtoForTurn(merged, lastActiveTurnId)
+                    merged += TimelineRenderItemDto(
+                        key = pendingKey,
+                        kind = ProtocolConstants.TIMELINE_KIND_ASSISTANT_TURN,
+                        turnId = lastActiveTurnId,
+                        harness = resolvedHarness,
+                        isStreaming = true,
+                        isSyntheticPlaceholder = true,
+                        turnMetrics = turnMetrics,
+                    )
+                }
+            } else {
+                val wake = pendingPeerWake
+                if (wake != null && (wake.turnId.isEmpty() || !isTurnCompleted(wake.turnId))) {
+                    val pendingKey = "asst-pending-${timeline.sessionId}-${wake.keySeed}"
+                    if (merged.none { it.key == pendingKey }) {
+                        merged += TimelineRenderItemDto(
+                            key = pendingKey,
+                            kind = ProtocolConstants.TIMELINE_KIND_ASSISTANT_TURN,
+                            turnId = wake.turnId,
+                            harness = wake.harness,
+                            isStreaming = true,
+                            isSyntheticPlaceholder = true,
+                            peerTrigger = wake.trigger,
+                        )
+                    }
+                }
             }
         }
         timeline.lastError?.let { err ->
             merged += TimelineRenderItemDto(
-                key = "session-error-${err.error.errorCode.ifBlank { "err" }}",
+                key = "session-error-${timeline.sessionId.ifBlank { err.error.errorCode.ifBlank { "err" } }}",
                 kind = ProtocolConstants.TIMELINE_KIND_SESSION_ERROR,
                 sessionError = err,
             )
@@ -968,7 +1161,7 @@ object LocalPresenterRules {
                 unreadApprovals += subRollup.approvalCount
             }
             val tl = snap.timelines[sess.id]
-            val hasError = sess.status == ProtocolConstants.SESSION_ERROR || tl?.lastError != null
+            val hasError = sess.status == ProtocolConstants.SESSION_ERROR
             val needsApproval = sess.status == ProtocolConstants.SESSION_WAITING_APPROVAL ||
                 unreadApprovals > 0 ||
                 subRollup.waitingApproval
@@ -1139,19 +1332,35 @@ object LocalPresenterRules {
         query: String,
         limit: Int = DEFAULT_RANKED_FILES_LIMIT,
     ): List<RankedFileCandidateDto> {
-        val modifiedSet = modified.map { it.replace('\\', '/') }.toSet()
-        val queryLower = query.trim().lowercase()
-        val candidates = mutableListOf<RankedFileCandidateDto>()
-        val seen = HashSet<String>()
-        for (raw in files) {
-            val norm = raw.trim().replace('\\', '/')
-            if (norm.isEmpty() || !seen.add(norm)) continue
+        val effLimit = if (limit > 0) limit else DEFAULT_RANKED_FILES_LIMIT
+        val modExact = HashSet<String>(modified.size * 2)
+        val seenNorm = HashSet<String>(files.size + modified.size)
+        val allPaths = ArrayList<String>(files.size + modified.size)
+
+        fun addPath(raw: String, isMod: Boolean) {
+            val p = raw.trim()
+            if (p.isEmpty()) return
+            val norm = p.replace('\\', '/').removePrefix("./")
+            if (isMod) {
+                modExact.add(p)
+                modExact.add(norm)
+            }
+            if (seenNorm.add(norm)) {
+                allPaths.add(norm)
+            }
+        }
+        for (p in modified) addPath(p, true)
+        for (p in files) addPath(p, false)
+
+        val queryLower = query.trim().replace('\\', '/').removePrefix("./").lowercase()
+        val candidates = ArrayList<RankedFileCandidateDto>(allPaths.size)
+        for (norm in allPaths) {
             val score = scoreFileMatch(norm, queryLower) ?: continue
-            val isMod = norm in modifiedSet
+            val isMod = norm in modExact
             candidates += RankedFileCandidateDto(
                 path = norm,
                 modified = isMod,
-                score = if (isMod) score + 50 else score,
+                score = score,
             )
         }
         candidates.sortWith(
@@ -1159,7 +1368,6 @@ object LocalPresenterRules {
                 .thenByDescending { it.score }
                 .thenBy { it.path },
         )
-        val effLimit = if (limit > 0) limit else DEFAULT_RANKED_FILES_LIMIT
         return candidates.take(effLimit)
     }
 
@@ -1434,9 +1642,252 @@ object LocalPresenterRules {
         var hasActive = false
         for (wl in entries) {
             if (isToolCallActive(wl.status)) hasActive = true
-            if (wl.kind.trim().equals("subagent", ignoreCase = true)) pinned += wl else regular += wl
+            if (wl.kind.trim().equals("subagent", ignoreCase = true) || wl.subagent != null) pinned += wl else regular += wl
         }
         return Triple(pinned, regular, hasActive)
+    }
+
+    internal fun normalizeNonNormalStopReason(raw: String): String =
+        when (raw.trim().lowercase()) {
+            "", "end_turn", "stop", "completed", "done", "normal", "ok", "success" -> ""
+            "cancelled", "canceled", "aborted", "interrupted", "user_cancelled" -> "cancelled"
+            "max_tokens", "length", "max_output_tokens", "token_limit" -> "max_tokens"
+            "error", "failed", "failure", "refusal", "content_filter" -> "error"
+            else -> ""
+        }
+
+    private fun <T> sortPositiveSeqSlots(items: List<T>, seqOf: (T) -> Long): List<T> {
+        if (items.size <= 1) return items
+        val out = items.toMutableList()
+        val pos = ArrayList<Int>(items.size)
+        val sequenced = ArrayList<T>(items.size)
+        var allSeq = true
+        for (i in out.indices) {
+            if (seqOf(out[i]) > 0L) {
+                pos.add(i)
+                sequenced.add(out[i])
+            } else {
+                allSeq = false
+            }
+        }
+        if (sequenced.size <= 1) return out
+        if (allSeq) {
+            return out.withIndex()
+                .sortedWith(compareBy<IndexedValue<T>> { seqOf(it.value) }.thenBy { it.index })
+                .map { it.value }
+        }
+        val sortedSeq = sequenced.withIndex()
+            .sortedWith(compareBy<IndexedValue<T>> { seqOf(it.value) }.thenBy { it.index })
+            .map { it.value }
+        for (k in pos.indices) {
+            out[pos[k]] = sortedSeq[k]
+        }
+        return out
+    }
+
+    private fun <T> sortTimestampAndSeqSlots(
+        items: List<T>,
+        tsOf: (T) -> Long,
+        seqOf: (T) -> Long,
+    ): List<T> {
+        if (items.size <= 1) return items
+        val out = items.toMutableList()
+        var allTs = true
+        var allSeq = true
+        for (it in out) {
+            if (tsOf(it) <= 0L) allTs = false
+            if (seqOf(it) <= 0L) allSeq = false
+        }
+        val tsComparator = Comparator<IndexedValue<T>> { a, b ->
+            val ta = tsOf(a.value)
+            val tb = tsOf(b.value)
+            if (ta != tb) return@Comparator ta.compareTo(tb)
+            val sa = seqOf(a.value).let { if (it > 0L) it else Long.MAX_VALUE }
+            val sb = seqOf(b.value).let { if (it > 0L) it else Long.MAX_VALUE }
+            if (sa != sb) return@Comparator sa.compareTo(sb)
+            a.index.compareTo(b.index)
+        }
+        if (allTs) {
+            return out.withIndex().sortedWith(tsComparator).map { it.value }
+        }
+        if (allSeq) {
+            return out.withIndex()
+                .sortedWith(compareBy<IndexedValue<T>> { seqOf(it.value) }.thenBy { it.index })
+                .map { it.value }
+        }
+        val tsPos = ArrayList<Int>()
+        val withTs = ArrayList<T>()
+        val seqPos = ArrayList<Int>()
+        val withSeqOnly = ArrayList<T>()
+        for (i in out.indices) {
+            if (tsOf(out[i]) > 0L) {
+                tsPos.add(i)
+                withTs.add(out[i])
+            } else if (seqOf(out[i]) > 0L) {
+                seqPos.add(i)
+                withSeqOnly.add(out[i])
+            }
+        }
+        if (withTs.size > 1) {
+            val sortedTs = withTs.withIndex().sortedWith(tsComparator).map { it.value }
+            for (k in tsPos.indices) out[tsPos[k]] = sortedTs[k]
+        }
+        if (withSeqOnly.size > 1) {
+            val sortedSeq = withSeqOnly.withIndex()
+                .sortedWith(compareBy<IndexedValue<T>> { seqOf(it.value) }.thenBy { it.index })
+                .map { it.value }
+            for (k in seqPos.indices) out[seqPos[k]] = sortedSeq[k]
+        }
+        return out
+    }
+
+    private fun parsePeerTurnTriggerDto(content: String, steered: Boolean): PeerTurnTriggerDto? {
+        val trimmed = content.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("[skein peer overlap]")) {
+            val rest = trimmed.removePrefix("[skein peer overlap]")
+            if (rest.isEmpty() || rest[0].isWhitespace()) {
+                return PeerTurnTriggerDto(
+                    kind = ProtocolConstants.PEER_MSG_ALERT,
+                    body = rest.trim(),
+                    steered = steered,
+                    overlapNotice = true,
+                )
+            }
+        }
+        if (!trimmed.startsWith("<skein_peer_message")) return null
+        val closeTagIdx = trimmed.indexOf('>')
+        if (closeTagIdx < 0) return null
+        val selfClosing = closeTagIdx > 0 && trimmed[closeTagIdx - 1] == '/'
+        val attrStr = trimmed.substring("<skein_peer_message".length, if (selfClosing) closeTagIdx - 1 else closeTagIdx)
+        val attrs = HashMap<String, String>()
+        var p = 0
+        while (p < attrStr.length) {
+            while (p < attrStr.length && attrStr[p].isWhitespace()) p++
+            val kStart = p
+            while (p < attrStr.length && attrStr[p] != '=' && !attrStr[p].isWhitespace()) p++
+            val key = attrStr.substring(kStart, p).trim().lowercase()
+            while (p < attrStr.length && attrStr[p].isWhitespace()) p++
+            if (p >= attrStr.length || attrStr[p] != '=') break
+            p++
+            while (p < attrStr.length && attrStr[p].isWhitespace()) p++
+            if (p >= attrStr.length || (attrStr[p] != '"' && attrStr[p] != '\'')) break
+            val q = attrStr[p++]
+            val vStart = p
+            while (p < attrStr.length && attrStr[p] != q) p++
+            if (p >= attrStr.length) break
+            val rawVal = attrStr.substring(vStart, p)
+            p++
+            if (key.isNotEmpty()) {
+                attrs[key] = rawVal
+                    .replace("&quot;", "\"")
+                    .replace("&apos;", "'")
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&amp;", "&")
+            }
+        }
+        var inner = if (selfClosing) {
+            if (closeTagIdx + 1 != trimmed.length) return null
+            ""
+        } else {
+            val closeTag = "</skein_peer_message>"
+            if (!trimmed.endsWith(closeTag)) return null
+            trimmed.substring(closeTagIdx + 1, trimmed.length - closeTag.length)
+        }
+        val artifacts = ArrayList<String>()
+        var strippedReply = false
+        var strippedArtifacts = false
+        while (!strippedReply || !strippedArtifacts) {
+            var changed = false
+            if (!strippedReply) {
+                val cut = cutTrailingXmlTag(inner, "reply_hint")
+                if (cut != null) {
+                    inner = cut.second
+                    strippedReply = true
+                    changed = true
+                }
+            }
+            if (!strippedArtifacts) {
+                val cut = cutTrailingXmlTag(inner, "artifacts")
+                if (cut != null) {
+                    inner = cut.second
+                    cut.first.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.forEach { artifacts.add(it) }
+                    strippedArtifacts = true
+                    changed = true
+                }
+            }
+            if (!changed) break
+        }
+        val kind = attrs["kind"].orEmpty().trim().ifEmpty { ProtocolConstants.PEER_MSG_INFO }
+        return PeerTurnTriggerDto(
+            messageId = attrs["id"].orEmpty().trim(),
+            fromSessionId = attrs["from_session_id"].orEmpty().ifBlank { attrs["from"].orEmpty() }.trim(),
+            fromTitle = attrs["from_title"].orEmpty().trim(),
+            fromHarness = attrs["from_harness"].orEmpty().trim(),
+            fromBranch = attrs["from_branch"].orEmpty().trim(),
+            kind = kind,
+            replyToId = attrs["reply_to"].orEmpty().ifBlank { attrs["reply_to_id"].orEmpty() }.trim(),
+            body = inner.trim(),
+            artifacts = artifacts,
+            hopDepth = attrs["hop"].orEmpty().ifBlank { attrs["hop_depth"].orEmpty() }.toIntOrNull() ?: 0,
+            steered = steered,
+        )
+    }
+
+    private fun cutTrailingXmlTag(raw: String, tagName: String): Pair<String, String>? {
+        val trimmedEnd = raw.trimEnd()
+        val closeTag = "</$tagName>"
+        if (!trimmedEnd.endsWith(closeTag)) return null
+        val openTag = "<$tagName>"
+        val openIdx = trimmedEnd.lastIndexOf(openTag)
+        if (openIdx < 0) return null
+        val inner = trimmedEnd.substring(openIdx + openTag.length, trimmedEnd.length - closeTag.length)
+        val rest = trimmedEnd.substring(0, openIdx).trimEnd()
+        return inner to rest
+    }
+
+    private fun synthesizePeerMessageFromTriggerDto(
+        sessionId: String,
+        msg: TimelineMessage,
+        trigger: PeerTurnTriggerDto,
+    ): PeerMessage = PeerMessage(
+        id = trigger.messageId.ifBlank { msg.id.ifBlank { "trig-${msg.seq}" } },
+        fromSessionId = trigger.fromSessionId,
+        fromTitle = trigger.fromTitle,
+        fromHarness = trigger.fromHarness,
+        fromBranch = trigger.fromBranch,
+        toSessionId = sessionId,
+        kind = trigger.kind.ifBlank { ProtocolConstants.PEER_MSG_INFO },
+        replyToId = trigger.replyToId,
+        body = trigger.body,
+        artifacts = trigger.artifacts,
+        hopDepth = trigger.hopDepth,
+        deliveredSeq = msg.seq,
+        createdAt = msg.timestamp,
+    )
+
+    private fun resolvePeerDirectionWire(currentSessionId: String, pm: PeerMessage): String {
+        val cur = currentSessionId.trim()
+        val from = pm.fromSessionId.trim()
+        val to = pm.toSessionId.trim()
+        return when {
+            cur.isNotEmpty() && from == cur -> if (to.isEmpty()) "broadcast_out" else "outgoing"
+            to.isEmpty() -> "broadcast_in"
+            else -> "incoming"
+        }
+    }
+
+    private fun resolvePeerReplySummary(
+        pm: PeerMessage,
+        peersById: Map<String, PeerMessage>,
+    ): Pair<String, String> {
+        val replyId = pm.replyToId.trim()
+        if (replyId.isEmpty()) return "" to ""
+        val parent = peersById[replyId] ?: return "" to ""
+        val sender = parent.fromTitle.trim().ifEmpty { parent.fromSessionId.trim() }
+        val preview = parent.body.trim().replace(Regex("\\s+"), " ").take(72)
+        return sender to preview
     }
 
     private fun summarizeDiffTotals(diff: DiffUpdatedPayload): Pair<Int, Int> {
@@ -1475,26 +1926,12 @@ object LocalPresenterRules {
         )
     }
 
-    private fun orderPeers(peers: List<PeerMessage>): List<PeerMessage> {
-        if (peers.size <= 1) return peers
-        return peers.withIndex()
-            .sortedWith(
-                Comparator<IndexedValue<PeerMessage>> { a, b ->
-                    val aTs = IsoTimeParser.parseEpochMillis(a.value.createdAt) ?: 0L
-                    val bTs = IsoTimeParser.parseEpochMillis(b.value.createdAt) ?: 0L
-                    if (aTs > 0L && bTs > 0L && aTs != bTs) {
-                        return@Comparator aTs.compareTo(bTs)
-                    }
-                    val aSeq = a.value.deliveredSeq
-                    val bSeq = b.value.deliveredSeq
-                    if (aSeq > 0L && bSeq > 0L && aSeq != bSeq) {
-                        return@Comparator aSeq.compareTo(bSeq)
-                    }
-                    a.index.compareTo(b.index)
-                },
-            )
-            .map { it.value }
-    }
+    private fun orderPeers(peers: List<PeerMessage>): List<PeerMessage> =
+        sortTimestampAndSeqSlots(
+            peers,
+            tsOf = { IsoTimeParser.parseEpochMillis(it.createdAt) ?: 0L },
+            seqOf = { it.deliveredSeq },
+        )
 
     private fun peerBeforeNormal(pSeq: Long, pMs: Long, nSeq: Long, nMs: Long): Boolean {
         if (pMs > 0L && nMs > 0L && pMs != nMs) return pMs < nMs

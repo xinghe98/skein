@@ -118,7 +118,7 @@ func NewBridge(listener EventListener) *Bridge {
 		OnPhaseChange:  b.handlePoolPhase,
 		OnTokenIssued:  b.handleTokenIssued,
 	})
-	b.unsubPool = b.pool.Subscribe(b.coalescer.OnPoolUpdated)
+	b.unsubPool = b.pool.SubscribeWithSource(b.coalescer.OnPoolUpdatedForSource)
 	return b
 }
 
@@ -447,6 +447,7 @@ func (b *Bridge) RemoveHost(hostID string) error {
 	delete(b.lastPhaseByHost, hostID)
 	delete(b.syncingHosts, hostID)
 	b.mu.Unlock()
+	b.coalescer.ClearHost(hostID)
 	return b.pool.RemoveHost(hostID)
 }
 
@@ -1787,7 +1788,7 @@ func (b *Bridge) handlePoolEvent(hostID string, env protocol.EventEnvelope) {
 	// Suppress per-event snapshot flushes during bulk syncing_seq replay; the
 	// transition to PhaseLive triggers a single immediate snapshot flush.
 	if !isSyncing {
-		b.coalescer.OnEvent(env.Type)
+		b.coalescer.OnEventForHost(hostID, env.Type)
 	}
 	if listener == nil || !b.eventStreamEnabled.Load() {
 		return
@@ -1829,9 +1830,9 @@ func (b *Bridge) handlePoolPhase(st client.HostState) {
 	// actually transitions (e.g. syncing_seq -> live), NOT on every intermediate
 	// syncing_seq progress tick (SyncProgressListener delivers progress cheaply).
 	if !hadPrev || st.Phase != prevPhase {
-		b.coalescer.OnPhaseChange()
+		b.coalescer.OnPhaseChangeForHost(st.Host.ID)
 	} else if st.Phase == client.PhaseSyncingSeq {
-		b.coalescer.SuppressNextPoolUpdate()
+		b.coalescer.SuppressNextPoolUpdateForHost(st.Host.ID)
 	}
 
 	if listener == nil && phaseListener == nil && syncListener == nil {

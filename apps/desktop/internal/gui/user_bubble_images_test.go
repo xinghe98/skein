@@ -452,3 +452,99 @@ func TestUserBubbleRoleAttachmentChipAndNoFilePreviewOpen(t *testing.T) {
 		t.Errorf("store writes: %v", sw)
 	}
 }
+
+func TestUserBubbleInlineBase64ClickPreviewCacheAndExpansionPersistence(t *testing.T) {
+	pngBytes := makeTestPNGSized(t, 120, 80, color.RGBA{R: 70, G: 140, B: 220, A: 255})
+	dataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+
+	// 1. P1-6: cachedAttachmentSHA256 returns stable hash across repeated streaming reads.
+	h1 := cachedAttachmentSHA256(dataURI)
+	h2 := cachedAttachmentSHA256(dataURI)
+	if h1 == ([32]byte{}) || h1 != h2 {
+		t.Fatalf("expected deterministic non-zero cachedAttachmentSHA256, got h1=%x h2=%x", h1, h2)
+	}
+
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active thread")
+	}
+	th.PendingApproval = nil
+
+	// 2. P2-8: Clicking inline base64 user bubble image (Path == "") opens in-app preview!
+	inlineAtt := protocol.ContextAttachment{
+		Kind:    "image",
+		Path:    "",
+		Content: dataURI,
+	}
+	th.Messages = []*timelineMessage{
+		{
+			ID:             1301,
+			MsgKey:         "u-inline-click",
+			Role:           protocol.RoleUser,
+			RawAttachments: []protocol.ContextAttachment{inlineAtt},
+			Content:        "Inspect pasted screenshot",
+			Done:           true,
+		},
+	}
+	app.planSteps = nil
+	app.notifyAll()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+	imgBtn, ok := tt.AccessByRole(ui.RoleButton, "image")
+	if !ok {
+		t.Fatalf("expected clickable RoleButton 'image' for inline base64 paste; access=%+v", tt.AccessAll())
+	}
+	tt.ClickAt(ui.Point{X: imgBtn.Bounds.X + imgBtn.Bounds.W/2, Y: imgBtn.Bounds.Y + imgBtn.Bounds.H/2})
+	if !app.previewOpen || app.previewImage == nil {
+		t.Fatalf("clicking inline base64 user image must open in-app preview; open=%v img=%v", app.previewOpen, app.previewImage != nil)
+	}
+	app.previewOpen = false
+	app.previewImage = nil
+	app.notifyOverlay()
+
+	// 3. P2-1: Expanding >8 user bubble image strip persists across unmount/remount!
+	manyAtts := make([]protocol.ContextAttachment, 10)
+	for i := range manyAtts {
+		manyAtts[i] = protocol.ContextAttachment{
+			Kind:    "image",
+			Path:    "",
+			Content: dataURI,
+		}
+	}
+	msgMany := &timelineMessage{
+		ID:             1302,
+		MsgKey:         "u-many-imgs",
+		Role:           protocol.RoleUser,
+		RawAttachments: manyAtts,
+		Content:        "Ten screenshots",
+		Done:           true,
+	}
+	th.Messages = []*timelineMessage{msgMany}
+	app.notifyTimelineList()
+	app.notifyTimeline()
+	tt.Frame()
+
+	moreBtn, ok := tt.AccessByRole(ui.RoleButton, "+2")
+	if !ok {
+		t.Fatalf("expected '+2' overflow button for 10 images; access=%+v", tt.AccessAll())
+	}
+	tt.ClickAt(ui.Point{X: moreBtn.Bounds.X + moreBtn.Bounds.W/2, Y: moreBtn.Bounds.Y + moreBtn.Bounds.H/2})
+	if !app.isUserAttachExpanded(1302) {
+		t.Fatal("expected userAttachExpanded[1302] == true")
+	}
+	// Simulate virtual list unmount & remount.
+	th.Messages = nil
+	app.notifyTimelineList()
+	app.notifyTimeline()
+	tt.Frame()
+	th.Messages = []*timelineMessage{msgMany}
+	app.notifyTimelineList()
+	app.notifyTimeline()
+	tt.Frame()
+	if _, stillHasMore := tt.AccessByRole(ui.RoleButton, "+2"); stillHasMore {
+		t.Fatalf("expected >8 user image strip to stay expanded after unmount/remount")
+	}
+}

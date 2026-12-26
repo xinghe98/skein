@@ -580,7 +580,7 @@ func mergeWorkLogPayload(existing, incoming protocol.WorkLogPayload) protocol.Wo
 	if strings.TrimSpace(incoming.TurnID) != "" {
 		out.TurnID = incoming.TurnID
 	}
-	if out.Seq == 0 && incoming.Seq > 0 {
+	if incoming.Seq > 0 && (out.Seq == 0 || incoming.Seq < out.Seq) {
 		out.Seq = incoming.Seq
 	}
 	if strings.TrimSpace(incoming.Kind) != "" {
@@ -758,53 +758,77 @@ func findCollabFollowUpTarget(items []ActivityItem, followUpIdx int, recipient s
 	}
 	turnID := strings.TrimSpace(items[followUpIdx].TurnID)
 
-	matchByConvID := func(idx int) bool {
+	matchByID := func(idx int) bool {
 		cand := items[idx]
-		return cand.Category == ActivityCategorySubagent &&
-			cand.Collab != nil &&
-			cand.Collab.Kind == CollabKindAssignment &&
-			cand.Collab.ConversationID != "" &&
-			strings.EqualFold(strings.TrimSpace(cand.Collab.ConversationID), recipient)
+		if cand.Category != ActivityCategorySubagent || cand.Collab == nil || cand.Collab.Kind != CollabKindAssignment {
+			return false
+		}
+		if cid := strings.TrimSpace(cand.Collab.ConversationID); cid != "" && strings.EqualFold(cid, recipient) {
+			return true
+		}
+		if childID := strings.TrimSpace(cand.Collab.ChildSessionID); childID != "" && strings.EqualFold(childID, recipient) {
+			return true
+		}
+		return false
 	}
-	matchByName := func(idx int) bool {
+	matchByNameOrRole := func(idx int) bool {
 		cand := items[idx]
-		return cand.Category == ActivityCategorySubagent &&
-			cand.Collab != nil &&
-			cand.Collab.Kind == CollabKindAssignment &&
-			cand.Collab.DisplayName != "" &&
-			strings.EqualFold(strings.TrimSpace(cand.Collab.DisplayName), recipient)
+		if cand.Category != ActivityCategorySubagent || cand.Collab == nil || cand.Collab.Kind != CollabKindAssignment {
+			return false
+		}
+		if dn := strings.TrimSpace(cand.Collab.DisplayName); dn != "" && strings.EqualFold(dn, recipient) {
+			return true
+		}
+		if role := strings.TrimSpace(cand.Collab.Role); role != "" && strings.EqualFold(role, recipient) {
+			return true
+		}
+		return false
 	}
 
-	// 1. Prefer same TurnID (ConversationID first, then DisplayName; nearest preceding first, then any in turn).
+	// 1. Prefer same TurnID (ConversationID/ChildSessionID first, then DisplayName/Role; nearest preceding first, then any in turn).
 	for j := followUpIdx - 1; j >= 0; j-- {
-		if strings.TrimSpace(items[j].TurnID) == turnID && matchByConvID(j) {
+		if strings.TrimSpace(items[j].TurnID) == turnID && matchByID(j) {
 			return j
 		}
 	}
 	for j := followUpIdx + 1; j < len(items); j++ {
-		if strings.TrimSpace(items[j].TurnID) == turnID && matchByConvID(j) {
+		if strings.TrimSpace(items[j].TurnID) == turnID && matchByID(j) {
 			return j
 		}
 	}
 	for j := followUpIdx - 1; j >= 0; j-- {
-		if strings.TrimSpace(items[j].TurnID) == turnID && matchByName(j) {
+		if strings.TrimSpace(items[j].TurnID) == turnID && matchByNameOrRole(j) {
 			return j
 		}
 	}
 	for j := followUpIdx + 1; j < len(items); j++ {
-		if strings.TrimSpace(items[j].TurnID) == turnID && matchByName(j) {
+		if strings.TrimSpace(items[j].TurnID) == turnID && matchByNameOrRole(j) {
 			return j
 		}
 	}
 
-	// 2. Fallback: any earlier assignment across turns (most recent first).
+	// 2. Fallback: any assignment across turns (preceding first, then later WorkLog-only items whose Seq <= followUp.Seq).
+	fuSeq := items[followUpIdx].Seq
+	isPriorOrUnsequenced := func(j int) bool {
+		return fuSeq == 0 || items[j].Seq == 0 || items[j].Seq <= fuSeq
+	}
 	for j := followUpIdx - 1; j >= 0; j-- {
-		if matchByConvID(j) {
+		if matchByID(j) {
+			return j
+		}
+	}
+	for j := len(items) - 1; j > followUpIdx; j-- {
+		if isPriorOrUnsequenced(j) && matchByID(j) {
 			return j
 		}
 	}
 	for j := followUpIdx - 1; j >= 0; j-- {
-		if matchByName(j) {
+		if matchByNameOrRole(j) {
+			return j
+		}
+	}
+	for j := len(items) - 1; j > followUpIdx; j-- {
+		if isPriorOrUnsequenced(j) && matchByNameOrRole(j) {
 			return j
 		}
 	}
@@ -1981,17 +2005,7 @@ func trimBriefSectionsToMaxRunes(sections []CollabBriefSection, maxTotalRunes in
 }
 
 func truncateCollabRunes(s string, maxRunes int) string {
-	if maxRunes <= 0 || s == "" {
-		return ""
-	}
-	if utf8.RuneCountInString(s) <= maxRunes {
-		return s
-	}
-	runes := []rune(s)
-	if maxRunes == 1 {
-		return string(runes[:1])
-	}
-	return strings.TrimRight(string(runes[:maxRunes-1]), " \t\r\n") + "…"
+	return truncateMarkdownSafeRunes(s, maxRunes)
 }
 
 func firstNonZeroTime(a, b time.Time) time.Time {

@@ -933,3 +933,117 @@ func TestTimelineListItemsStructuralStabilityAndFocusSignal(t *testing.T) {
 		t.Errorf("store writes: %v", sw)
 	}
 }
+
+func TestSplitMarkdownIntoSafeBlocksHardenedAndSearchStreamingStability(t *testing.T) {
+	// 1. P2-2: Reference link definitions & footnotes stay intact (no broken cross-chunk refs).
+	refDoc := strings.Repeat("Refer to [design spec][spec-link] for architecture notes.\n\n", 140) +
+		"[spec-link]: https://example.com/spec\n"
+	if got := splitMarkdownIntoSafeBlocks(refDoc, largeMarkdownChunkTargetBytes); len(got) != 1 {
+		t.Fatalf("document with reference link defs <=64KB must not split: got %d chunks", len(got))
+	}
+
+	fnDoc := strings.Repeat("This claim has a footnote[^1] explaining latency.\n\n", 140) +
+		"[^1]: Measured over 1000 frames.\n"
+	if got := splitMarkdownIntoSafeBlocks(fnDoc, largeMarkdownChunkTargetBytes); len(got) != 1 {
+		t.Fatalf("document with footnote defs <=64KB must not split: got %d chunks", len(got))
+	}
+
+	// 2. Display math ($$ and \[...\]), <details>, and blockquoted code fences never split internally.
+	mathDoc := "$$\n" + strings.Repeat("x_i = a_i + b_i\n\n", 260) + "$$\n"
+	if got := splitMarkdownIntoSafeBlocks(mathDoc, largeMarkdownChunkTargetBytes); len(got) != 1 {
+		t.Fatalf("display math $$ block must never split internally: got %d chunks", len(got))
+	}
+	bracketMathDoc := "\\[\n" + strings.Repeat("y_i = c_i + d_i\n\n", 260) + "\\]\n"
+	if got := splitMarkdownIntoSafeBlocks(bracketMathDoc, largeMarkdownChunkTargetBytes); len(got) != 1 {
+		t.Fatalf("display math \\[...\\] block must never split internally: got %d chunks", len(got))
+	}
+	detailsDoc := "<details>\n<summary>Logs</summary>\n\n" + strings.Repeat("trace line\n\n", 260) + "</details>\n"
+	if got := splitMarkdownIntoSafeBlocks(detailsDoc, largeMarkdownChunkTargetBytes); len(got) != 1 {
+		t.Fatalf("<details> block must never split internally: got %d chunks", len(got))
+	}
+	quotedFenceDoc := "> ```go\n" + strings.Repeat("> func f() {}\n>\n", 260) + "> ```\n"
+	if got := splitMarkdownIntoSafeBlocks(quotedFenceDoc, largeMarkdownChunkTargetBytes); len(got) != 1 {
+		t.Fatalf("blockquoted code fence must never split internally: got %d chunks", len(got))
+	}
+
+	// 3. P2-5: computeMarkdownMetaBase detects blockquotes and <details> as hasRichBlocks.
+	if computeMarkdownMetaBase("Plain paragraph with *emphasis* and `code`.").hasRichBlocks {
+		t.Fatal("plain paragraph should not set hasRichBlocks")
+	}
+	if !computeMarkdownMetaBase("> [!NOTE]\n> Important notice").hasRichBlocks {
+		t.Fatal("blockquote / alert must set hasRichBlocks=true")
+	}
+	if !computeMarkdownMetaBase("<details><summary>More</summary>body</details>").hasRichBlocks {
+		t.Fatal("<details> HTML block must set hasRichBlocks=true")
+	}
+
+	// 4. P3: extractFencedCodeBlocks detects indented & blockquoted fences.
+	fencedSample := "  ```go\n  x := 1\n  ```\n\n> ```python\n> y = 2\n> ```\n"
+	blocks := extractFencedCodeBlocks(fencedSample)
+	if len(blocks) != 2 || !strings.Contains(blocks[0], "x := 1") || !strings.Contains(blocks[1], "y = 2") {
+		t.Fatalf("expected 2 extracted blocks (indented go + blockquoted python), got %+v", blocks)
+	}
+
+	// 5. P2-2: Visual mode collapses chunks 1..N (no empty placeholder rows).
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active thread")
+	}
+	largeDoc := buildLargePerfMarkdownDoc()
+	th.PendingApproval = nil
+	th.Messages = []*timelineMessage{
+		{ID: 801, MsgKey: "m-large", Role: protocol.RoleAssistant, Harness: protocol.HarnessOMP, Content: largeDoc, Done: true},
+	}
+	normalRows := app.buildTimelineRowItems()
+	if len(normalRows) <= 2 {
+		t.Fatalf("expected multi-chunk rows normally, got %d", len(normalRows))
+	}
+	app.vimEnabled = true
+	app.setFocusedMsgIdx(0)
+	app.timelineStartVisual(false)
+	visualRows := app.buildTimelineRowItems()
+	for _, r := range visualRows {
+		if r.chunkIdx > 0 {
+			t.Fatalf("expected Visual mode to collapse chunks 1..N, got row with chunkIdx=%d (%+v)", r.chunkIdx, r)
+		}
+	}
+	app.timelineCancelVisual()
+
+	// 6. P2-2: Streaming while timeline search is open must NOT tear down & recreate assistant body!
+	streamMsg := &timelineMessage{
+		ID:      802,
+		MsgKey:  "m-stream-search",
+		Role:    protocol.RoleAssistant,
+		Harness: protocol.HarnessCodex,
+		Content: "Initial streaming paragraph mentioning targetKeyword once.",
+		Done:    false,
+	}
+	th.Messages = []*timelineMessage{streamMsg}
+	th.Status = protocol.SessionRunning
+	app.timelineSearchOpen = true
+	ensureString(&app.timelineSearchQuery).Set("targetKeyword")
+	app.planSteps = nil
+	app.notifyAll()
+
+	tt := ui.NewTester(app.View, 1380, 860)
+	// Warm up search snippet pill & stream.
+	tt.Frame()
+	mvBefore := app.activeMarkdownViews[802]
+
+	for i := 0; i < 6; i++ {
+		madeBefore := tt.Stats().Made
+		streamMsg.Content += fmt.Sprintf(" delta_%d", i)
+		app.notifyTimeline()
+		tt.Frame()
+		// Updating stream text with search open must keep the exact same markdown.Stream instance!
+		if app.activeMarkdownViews[802] != mvBefore {
+			t.Fatalf("streaming delta %d with search open tore down and recreated markdown.Stream", i)
+		}
+		// Only the leaf search snippet pill (not the full markdown body) may update.
+		if deltaMade := tt.Stats().Made - madeBefore; deltaMade > 12 {
+			t.Fatalf("streaming delta %d with search open rebuilt too many nodes (deltaMade=%d)", i, deltaMade)
+		}
+	}
+}

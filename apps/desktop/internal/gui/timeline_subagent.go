@@ -2,6 +2,7 @@ package gui
 
 import (
 	"fmt"
+	"hash/fnv"
 	"math"
 	"strings"
 	"time"
@@ -826,7 +827,7 @@ func drawColleagueLedgerStitch(p *ui.Painter, r ui.Rect, col s.Color) {
 // Compact Editorial Markdown Options for Collaboration Ledger Prose
 // -----------------------------------------------------------------------------
 
-func (app *App) collabMarkdownOpts(spec ThemeSpec, muted bool) *markdown.Options {
+func (app *App) collabMarkdownOpts(spec ThemeSpec, muted bool, withRichBlocks bool) *markdown.Options {
 	if app.mdOpts.Theme == nil || app.mdPreviewOpts.Theme == nil {
 		app.configureMarkdownOptions()
 	}
@@ -862,16 +863,7 @@ func (app *App) collabMarkdownOpts(spec ThemeSpec, muted bool) *markdown.Options
 		{Size: 1.00, Weight: s.Semibold, Color: headingColor, Top: 0.44, Bottom: 0.18, Rule: false},
 		{Size: 1.00, Weight: s.Semibold, Color: t.TextMuted, Top: 0.44, Bottom: 0.18, Rule: false},
 	}
-	return &markdown.Options{
-		Theme:     theme,
-		OnLink:    app.mdPreviewOpts.OnLink,
-		CodeLink:  app.mdPreviewOpts.CodeLink,
-		LinkMenu:  app.mdPreviewOpts.LinkMenu,
-		Preview:   app.mdPreviewOpts.Preview,
-		CodeBlock: app.mdPreviewOpts.CodeBlock,
-		LoadImage: app.mdPreviewOpts.LoadImage,
-		Block:     app.mdPreviewOpts.Block,
-	}
+	return app.cloneMarkdownOptsForContainer(theme, withRichBlocks, 560)
 }
 
 func (app *App) renderCollabProse(spec ThemeSpec, text string, muted bool) {
@@ -880,11 +872,8 @@ func (app *App) renderCollabProse(spec ThemeSpec, text string, muted bool) {
 		return
 	}
 	meta := app.cachedMarkdownMeta(clean, false)
-	opts := app.collabMarkdownOpts(spec, muted)
-	if !meta.hasRichBlocks {
-		opts.Block = nil
-	}
-	markdown.View(clean, opts)
+	opts := app.collabMarkdownOpts(spec, muted, meta.hasRichBlocks)
+	markdown.View(preprocessMarkdownForDisplay(clean), opts)
 	if len(meta.galleryImages) > 0 {
 		key := fmt.Sprintf("collab-img-%x", hashMarkdownTextKey(clean).hash)
 		app.renderInlineImageGalleryRefs(key, meta.galleryImages)
@@ -1143,13 +1132,63 @@ func (app *App) renderFoldedSubagentSection(msg *timelineMessage, foldKey string
 }
 
 func colleagueLedgerDataSignature(sa client.ActivityItem) string {
+	h := fnv.New64a()
+	writeStr := func(v string) {
+		_, _ = h.Write([]byte(v))
+		_, _ = h.Write([]byte{0})
+	}
+	writeStr(sa.ID)
+	writeStr(sa.Name)
+	writeStr(sa.Title)
+	writeStr(sa.Status)
+	writeStr(sa.InputText)
+	writeStr(sa.Output)
+	writeStr(sa.Summary)
+	writeStr(fmt.Sprintf("%d|%d", sa.DurationMs, sa.UpdatedAt.UnixNano()))
+	for _, loc := range sa.Locations {
+		writeStr(fmt.Sprintf("%s:%d-%d", loc.Path, loc.StartLine, loc.EndLine))
+	}
+	for _, fp := range sa.FilePaths {
+		writeStr(fp)
+	}
 	c := sa.Collab
 	if c == nil {
-		return fmt.Sprintf("raw:%d:%d:%s:%d", len(sa.InputText), len(sa.Output), sa.Status, sa.DurationMs)
+		return fmt.Sprintf("raw:%016x", h.Sum64())
 	}
-	metSig := ""
+	writeStr(c.DisplayName)
+	writeStr(c.Phase)
+	writeStr(string(c.Harness))
+	writeStr(c.Role)
+	writeStr(c.ModelDisplay)
+	writeStr(c.ModelRaw)
+	writeStr(c.Effort)
+	writeStr(c.ChildSessionID)
+	writeStr(c.ConversationID)
+	writeStr(c.Summary)
+	writeStr(c.Brief)
+	writeStr(c.Handoff)
+	writeStr(fmt.Sprintf("%t|%d", c.BriefTruncated, c.BriefOriginalBytes))
+	for _, bs := range c.BriefSections {
+		writeStr(bs.Kind)
+		writeStr(bs.Heading)
+		writeStr(bs.Body)
+	}
+	for _, st := range c.SubTasks {
+		writeStr(st.Name)
+		writeStr(st.Agent)
+		writeStr(st.Task)
+	}
+	for _, fu := range c.FollowUps {
+		writeStr(fu.ItemID)
+		writeStr(fu.Text)
+		writeStr(fmt.Sprintf("%d", fu.At.UnixNano()))
+	}
+	for _, upd := range c.Updates {
+		writeStr(upd.Text)
+		writeStr(fmt.Sprintf("%d", upd.At.UnixNano()))
+	}
 	if m := c.Metrics; m != nil {
-		metSig = fmt.Sprintf(
+		writeStr(fmt.Sprintf(
 			"%.6f|%s|%.1f|%s|%d|%d|%d|%d|%d|%d|%d|%d",
 			m.CostUSD,
 			m.CostSource,
@@ -1163,28 +1202,9 @@ func colleagueLedgerDataSignature(sa client.ActivityItem) string {
 			m.CacheWriteTokens,
 			m.DurationMs,
 			m.TTFTMs,
-		)
+		))
 	}
-	return fmt.Sprintf(
-		"c:%s|%s|%s|%s|%s|%s|%s|%d|%d|%d|%d|%d|%d|%s|%d|%d|%s",
-		c.DisplayName,
-		c.Phase,
-		c.Harness,
-		c.Role,
-		c.ModelDisplay,
-		c.Effort,
-		c.ChildSessionID,
-		len(c.Brief),
-		len(c.BriefSections),
-		len(c.SubTasks),
-		len(c.FollowUps),
-		len(c.Updates),
-		len(c.Handoff),
-		c.ConversationID,
-		len(sa.Output),
-		sa.DurationMs,
-		metSig,
-	)
+	return fmt.Sprintf("c:%016x", h.Sum64())
 }
 
 // -----------------------------------------------------------------------------
@@ -1528,28 +1548,7 @@ func (app *App) renderColleagueCard(
 	avatarKey := fmt.Sprintf("colleague-avatar-%d-%s", msg.ID, itemID)
 
 	if wide {
-		card := ui.Row().Key(cardKey).
-			Role(ui.RoleButton).
-			Expanded(expandedFn).
-			Label(displayNameFn).
-			Focusable().
-			KeepFocus().
-			TabStop(false).
-			Style(
-				s.Width(s.Fill),
-				s.MinWidth(0),
-				s.Padding(Space2, SpaceSnug),
-				s.Gap(SpaceSnug),
-				s.Align(s.Center),
-				s.Radius(NestedRadius(RadiusCard, Space1)),
-				s.Overflow(s.Clip),
-				s.Cursor(s.CursorPointer),
-				transitionInteractiveColors().attr(),
-				cardStyleAttr,
-			).
-			OnClick(onCardClick)
-
-		card.Children(func() {
+		renderWideContents := func(expandable bool) {
 			app.renderColleagueAvatarBox(avatarKey, msg, itemID, fallbackIdx)
 
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(SpaceHair)).Children(func() {
@@ -1642,37 +1641,54 @@ func (app *App) renderColleagueCard(
 							s.TextColor(s.Palette.TextMuted),
 						)
 				})
-				ui.Show(hasDetailsFn, func() {
+				if expandable {
 					app.renderDisclosureChevron(expandedFn)
-				})
+				}
+			})
+		}
+
+		ui.DynamicOn(func() bool {
+			app.timelineRev.Get()
+			return hasDetailsFn()
+		}, func(expandable bool) {
+			baseStyle := []s.Attr{
+				s.Width(s.Fill),
+				s.MinWidth(0),
+				s.Padding(Space2, SpaceSnug),
+				s.Gap(SpaceSnug),
+				s.Align(s.Center),
+				s.Radius(NestedRadius(RadiusCard, Space1)),
+				s.Overflow(s.Clip),
+				cardStyleAttr,
+			}
+			if !expandable {
+				ui.Row().Key(cardKey).
+					Role(ui.RoleGroup).
+					Label(displayNameFn).
+					Style(baseStyle...).
+					Children(func() {
+						renderWideContents(false)
+					})
+				return
+			}
+			card := ui.Row().Key(cardKey).
+				Role(ui.RoleButton).
+				Expanded(expandedFn).
+				Label(displayNameFn).
+				Focusable().
+				KeepFocus().
+				TabStop(false).
+				Style(append(baseStyle, s.Cursor(s.CursorPointer), transitionInteractiveColors().attr())...).
+				OnClick(onCardClick)
+			card.Children(func() {
+				renderWideContents(true)
 			})
 		})
 		return
 	}
 
 	// Compact 2-column Colleague Card
-	card := ui.Column().Key(cardKey).
-		Role(ui.RoleButton).
-		Expanded(expandedFn).
-		Label(displayNameFn).
-		Focusable().
-		KeepFocus().
-		TabStop(false).
-		Style(
-			s.Grow(1),
-			s.Basis(0),
-			s.MinWidth(0),
-			s.Padding(Space2, SpaceSnug),
-			s.Gap(SpaceTight),
-			s.Radius(NestedRadius(RadiusCard, Space1)),
-			s.Overflow(s.Clip),
-			s.Cursor(s.CursorPointer),
-			transitionInteractiveColors().attr(),
-			cardStyleAttr,
-		).
-		OnClick(onCardClick)
-
-	card.Children(func() {
+	renderCompactContents := func(expandable bool) {
 		// Row 1: Avatar+Ring + DisplayName + Phase
 		ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(Space2), s.Align(s.Center)).Children(func() {
 			app.renderColleagueAvatarBox(avatarKey, msg, itemID, fallbackIdx)
@@ -1699,18 +1715,18 @@ func (app *App) renderColleagueCard(
 				)
 		})
 
-		// Row 2: 1-2 line natural summary (cleanly clipped at 2 lines).
+		// Row 2: 1-2 line natural summary clamped cleanly at 2 lines.
 		ui.Show(func() bool { return summaryFn() != "" }, func() {
-			ui.Box().Style(s.Width(s.Fill), s.MinWidth(0), s.MaxHeight(36), s.Overflow(s.Clip)).Children(func() {
-				ui.Text(summaryFn).
-					Style(
-						s.Font(platformChatFont()),
-						s.FontSize(chatDetailFontSize),
-						s.LineHeight(1.42),
-						s.MinWidth(0),
-						s.TextColor(s.Palette.TextMuted),
-					)
-			})
+			ui.Text(summaryFn).
+				Style(
+					s.Width(s.Fill),
+					s.Font(platformChatFont()),
+					s.FontSize(chatDetailFontSize),
+					s.LineHeight(1.42),
+					s.MaxLines(2),
+					s.MinWidth(0),
+					s.TextColor(s.Palette.TextMuted),
+				)
 		})
 
 		ui.Spacer()
@@ -1762,9 +1778,47 @@ func (app *App) renderColleagueCard(
 						s.TextColor(s.Palette.TextMuted),
 					)
 			})
-			ui.Show(hasDetailsFn, func() {
+			if expandable {
 				app.renderDisclosureChevron(expandedFn)
-			})
+			}
+		})
+	}
+
+	ui.DynamicOn(func() bool {
+		app.timelineRev.Get()
+		return hasDetailsFn()
+	}, func(expandable bool) {
+		baseStyle := []s.Attr{
+			s.Grow(1),
+			s.Basis(0),
+			s.MinWidth(0),
+			s.Padding(Space2, SpaceSnug),
+			s.Gap(SpaceTight),
+			s.Radius(NestedRadius(RadiusCard, Space1)),
+			s.Overflow(s.Clip),
+			cardStyleAttr,
+		}
+		if !expandable {
+			ui.Column().Key(cardKey).
+				Role(ui.RoleGroup).
+				Label(displayNameFn).
+				Style(baseStyle...).
+				Children(func() {
+					renderCompactContents(false)
+				})
+			return
+		}
+		card := ui.Column().Key(cardKey).
+			Role(ui.RoleButton).
+			Expanded(expandedFn).
+			Label(displayNameFn).
+			Focusable().
+			KeepFocus().
+			TabStop(false).
+			Style(append(baseStyle, s.Cursor(s.CursorPointer), transitionInteractiveColors().attr())...).
+			OnClick(onCardClick)
+		card.Children(func() {
+			renderCompactContents(true)
 		})
 	})
 }
@@ -1844,9 +1898,11 @@ func (app *App) renderColleagueLedgerDrawer(
 					ui.Row().Key(fmt.Sprintf("collab-ledger-hdr-%d-%s", msg.ID, sa.ID)).
 						Style(
 							s.Width(s.Fill),
+							s.MinWidth(0),
 							s.Padding(Space2, Space3),
 							s.Gap(Space2),
 							s.Align(s.Center),
+							s.Wrap(true),
 							s.Background(headerTint),
 							s.BorderWidth(0, 0, 1, 0),
 							s.BorderColor(spec.Tokens.HairlineBorder),
@@ -2234,8 +2290,9 @@ func (app *App) renderColleagueTelemetryStrip(
 								s.Padding(1, SpaceTight),
 								s.Radius(RadiusSM),
 								s.TextColor(s.Palette.TextMuted),
-								s.Background(spec.Tokens.CardBg),
-								s.BorderWidth(0),
+								s.Background(spec.Tokens.TrayBg),
+								s.BorderWidth(1),
+								s.BorderColor(spec.Tokens.HairlineBorder),
 							)
 					}
 				})
@@ -2655,13 +2712,18 @@ func (app *App) renderColleagueAssignmentBody(
 		})
 	}
 
-	// Referenced file pills (matching PeerCard artifact pill craft).
+	// Referenced file pills (matching PeerCard artifact pill craft, clickable via handleMarkdownLink).
 	if files := formatActivityFileEntries(sa); len(files) > 0 {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(Space1), s.Wrap(true)).Children(func() {
 			for fi, f := range files {
 				fileLabel := f.label
 				fileTip := f.tooltip
-				ui.Row().Key(fmt.Sprintf("collab-file-%d-%s-%d", msgID, sa.ID, fi)).
+				btn := ui.ButtonBase().Key(fmt.Sprintf("collab-file-%d-%s-%d", msgID, sa.ID, fi)).
+					Role(ui.RoleButton).
+					Label(fileLabel).
+					Tooltip(fileTip).
+					KeepFocus().
+					TabStop(false).
 					Style(
 						s.Align(s.Center),
 						s.Gap(Space1),
@@ -2671,23 +2733,28 @@ func (app *App) renderColleagueAssignmentBody(
 						s.Radius(RadiusSM),
 						s.Background(spec.Tokens.CardBg),
 						s.BorderWidth(0),
-					).
-					Children(func() {
-						ui.Box().AccessHidden(true).
-							Style(s.Width(8), s.Height(10), s.NoShrink(true)).
-							Draw(func(p *ui.Painter, r ui.Rect) {
-								drawPeerFileGlyph(p, r, s.Palette.TextMuted)
-							})
-						ui.Text(fileLabel).
-							Style(
-								s.FontSize(chatBadgeFontSize),
-								s.SingleLine(true),
-								s.MinWidth(0),
-								s.TextColor(s.Palette.TextMuted),
-							).
-							TruncateMiddle().
-							Tooltip(fileTip)
-					})
+						s.Cursor(s.CursorPointer),
+						transitionInteractiveColors().attr(),
+						s.Hover(s.Background(s.Palette.SurfaceHover)),
+					)
+				btn.Children(func() {
+					ui.Box().AccessHidden(true).
+						Style(s.Width(8), s.Height(10), s.NoShrink(true)).
+						Draw(func(p *ui.Painter, r ui.Rect) {
+							drawPeerFileGlyph(p, r, s.Palette.TextMuted)
+						})
+					ui.Text(fileLabel).
+						Style(
+							s.FontSize(chatBadgeFontSize),
+							s.SingleLine(true),
+							s.MinWidth(0),
+							s.TextColor(s.Palette.TextMuted),
+						).
+						TruncateMiddle()
+				})
+				btn.OnClick(func() {
+					app.handleMarkdownLink(fileLabel)
+				})
 			}
 		})
 	}
@@ -2907,7 +2974,7 @@ func (app *App) renderCollabRawFooter(
 								ui.Text(strings.Join(meta, " · ")).
 									Selectable().
 									Style(
-										s.Font("monospace"),
+										s.Font(platformCodeFont()),
 										s.FontSize(chatBadgeFontSize),
 										s.MinWidth(0),
 										s.Grow(1),
@@ -2987,7 +3054,7 @@ func (app *App) renderCollabRawFooter(
 									Children(func() {
 										ui.Text(inputText).
 											Selectable().
-											Style(s.Font("monospace"), s.FontSize(chatDetailFontSize), s.TextColor(s.Palette.Text))
+											Style(s.Font(platformCodeFont()), s.FontSize(chatDetailFontSize), s.TextColor(s.Palette.Text))
 									})
 							})
 						}
@@ -3014,7 +3081,7 @@ func (app *App) renderCollabRawFooter(
 									Children(func() {
 										ui.Text(preview).
 											Selectable().
-											Style(s.Font("monospace"), s.FontSize(chatDetailFontSize), s.TextColor(s.Palette.Text))
+											Style(s.Font(platformCodeFont()), s.FontSize(chatDetailFontSize), s.TextColor(s.Palette.Text))
 									})
 							})
 						}
@@ -3082,7 +3149,7 @@ func (app *App) renderUnlinkedFollowUpDrawer(msg *timelineMessage, foldKey strin
 	m := app.msgs()
 	col := item.Collab
 	if col == nil {
-		app.renderActivityDetailDrawer(spec, msg.ID, idx, item)
+		app.renderActivityDetailDrawer(spec, msg.ID, fmt.Sprintf("%d:%s", idx, item.ID), item)
 		return
 	}
 	leadCol := spec.UI.Accent

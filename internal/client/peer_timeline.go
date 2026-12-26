@@ -132,15 +132,33 @@ func ParsePeerTurnPrompt(content string, steered bool) (*PeerTurnTrigger, bool) 
 		inner = trimmed[innerStart:closeStart]
 	}
 
-	// Strip optional <reply_hint>...</reply_hint> and extract optional <artifacts>...</artifacts>.
+	// Strip optional trailing <reply_hint>...</reply_hint> and extract optional
+	// trailing <artifacts>...</artifacts> in either trailing order without touching
+	// literal XML tags discussed inside the message body.
 	body := inner
-	if _, rest, found := cutLastTagBlock(body, "reply_hint"); found {
-		body = rest
-	}
 	var artifacts []string
-	if rawArtifacts, rest, found := cutLastTagBlock(body, "artifacts"); found {
-		body = rest
-		artifacts = parsePeerArtifactsList(rawArtifacts)
+	strippedReplyHint := false
+	strippedArtifacts := false
+	for !strippedReplyHint || !strippedArtifacts {
+		changed := false
+		if !strippedReplyHint {
+			if _, rest, found := cutLastTagBlock(body, "reply_hint"); found {
+				body = rest
+				strippedReplyHint = true
+				changed = true
+			}
+		}
+		if !strippedArtifacts {
+			if rawArtifacts, rest, found := cutLastTagBlock(body, "artifacts"); found {
+				body = rest
+				artifacts = parsePeerArtifactsList(rawArtifacts)
+				strippedArtifacts = true
+				changed = true
+			}
+		}
+		if !changed {
+			break
+		}
 	}
 	body = strings.TrimSpace(body)
 
@@ -820,34 +838,30 @@ func unescapeXMLAttr(s string) string {
 }
 
 func cutLastTagBlock(s, tag string) (inner, rest string, found bool) {
+	trimmedRight := strings.TrimRight(s, " \t\r\n")
 	closeTag := "</" + tag + ">"
-	closeIdx := strings.LastIndex(s, closeTag)
-	if closeIdx < 0 {
+	if !strings.HasSuffix(trimmedRight, closeTag) {
 		return "", s, false
 	}
+	closeIdx := len(trimmedRight) - len(closeTag)
 	openTag := "<" + tag + ">"
-	openIdx := strings.LastIndex(s[:closeIdx], openTag)
+	openIdx := strings.LastIndex(trimmedRight[:closeIdx], openTag)
 	if openIdx < 0 {
 		return "", s, false
 	}
 
-	inner = s[openIdx+len(openTag) : closeIdx]
-	before := s[:openIdx]
-	after := s[closeIdx+len(closeTag):]
+	inner = trimmedRight[openIdx+len(openTag) : closeIdx]
+	before := trimmedRight[:openIdx]
 
-	// Remove a single surrounding line break when the tag occupied its own line.
+	// Remove a single preceding line break when the trailing tag occupied its own line.
 	switch {
-	case strings.HasSuffix(before, "\r\n") && (after == "" || strings.HasPrefix(after, "\n") || strings.HasPrefix(after, "\r\n")):
+	case strings.HasSuffix(before, "\r\n"):
 		before = before[:len(before)-2]
-	case strings.HasSuffix(before, "\n") && (after == "" || strings.HasPrefix(after, "\n") || strings.HasPrefix(after, "\r\n")):
+	case strings.HasSuffix(before, "\n"):
 		before = before[:len(before)-1]
-	case before == "" && strings.HasPrefix(after, "\r\n"):
-		after = after[2:]
-	case before == "" && strings.HasPrefix(after, "\n"):
-		after = after[1:]
 	}
 
-	return inner, before + after, true
+	return inner, before, true
 }
 
 func parsePeerArtifactsList(raw string) []string {

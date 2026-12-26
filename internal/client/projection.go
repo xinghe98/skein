@@ -79,6 +79,7 @@ type TimelineMessage struct {
 	Annotations []protocol.InlineAnnotation  `json:"annotations,omitempty"`
 	Steered     bool                         `json:"steered,omitempty"`
 	Streaming   bool                         `json:"streaming,omitempty"`
+	StopReason  string                       `json:"stop_reason,omitempty"`
 	ClientMsgID string                       `json:"client_msg_id,omitempty"`
 	Timestamp   time.Time                    `json:"timestamp"`
 	UpdatedAt   time.Time                    `json:"updated_at,omitempty"`
@@ -88,6 +89,7 @@ type TimelineMessage struct {
 type ThoughtBlock struct {
 	ThoughtID  string    `json:"thought_id"`
 	Seq        uint64    `json:"seq"`
+	LastSeq    uint64    `json:"last_seq,omitempty"`
 	TurnID     string    `json:"turn_id,omitempty"`
 	Content    string    `json:"content"`
 	DurationMs int64     `json:"duration_ms,omitempty"`
@@ -99,6 +101,7 @@ type ThoughtBlock struct {
 type ToolCallState struct {
 	ToolCallID       string                  `json:"tool_call_id"`
 	Seq              uint64                  `json:"seq"`
+	LastSeq          uint64                  `json:"last_seq,omitempty"`
 	TurnID           string                  `json:"turn_id,omitempty"`
 	Name             string                  `json:"name"`
 	Kind             string                  `json:"kind"`
@@ -327,47 +330,145 @@ type cachedActivityEntry struct {
 	summary *ActivitySummary
 }
 
+type sequencedDeltaChunk struct {
+	seq  uint64
+	text string
+}
+
 type deltaBufEntry struct {
-	b   strings.Builder
-	idx int
+	b          strings.Builder
+	idx        int
+	firstSeq   uint64
+	maxSeq     uint64
+	outOfOrder bool
+	chunks     []sequencedDeltaChunk
+}
+
+func (e *deltaBufEntry) appendSeq(seq uint64, delta string) {
+	if delta == "" {
+		return
+	}
+	if !e.outOfOrder && (seq == 0 || e.maxSeq == 0 || seq >= e.maxSeq) {
+		e.b.WriteString(delta)
+		if seq > 0 {
+			if e.firstSeq == 0 {
+				e.firstSeq = seq
+			}
+			if seq > e.maxSeq {
+				e.maxSeq = seq
+			}
+		}
+		return
+	}
+	if !e.outOfOrder {
+		if existing := e.b.String(); existing != "" {
+			e.chunks = []sequencedDeltaChunk{{seq: e.firstSeq, text: existing}}
+		}
+		e.outOfOrder = true
+	}
+	e.chunks = append(e.chunks, sequencedDeltaChunk{seq: seq, text: delta})
+	if seq > 0 {
+		if e.firstSeq == 0 || seq < e.firstSeq {
+			e.firstSeq = seq
+		}
+		if seq > e.maxSeq {
+			e.maxSeq = seq
+		}
+	}
+}
+
+func (e *deltaBufEntry) renderString() string {
+	if !e.outOfOrder {
+		return e.b.String()
+	}
+	sort.SliceStable(e.chunks, func(i, j int) bool {
+		return e.chunks[i].seq < e.chunks[j].seq
+	})
+	e.b.Reset()
+	for _, ch := range e.chunks {
+		e.b.WriteString(ch.text)
+	}
+	return e.b.String()
+}
+
+func (e *deltaBufEntry) renderBoundedToolOutput(maxRunes int) string {
+	if !e.outOfOrder {
+		return appendBoundedToolOutput("", e.b.String(), maxRunes)
+	}
+	sort.SliceStable(e.chunks, func(i, j int) bool {
+		return e.chunks[i].seq < e.chunks[j].seq
+	})
+	out := ""
+	for _, ch := range e.chunks {
+		out = appendBoundedToolOutput(out, ch.text, maxRunes)
+	}
+	return out
 }
 
 type sessionDeltaBuffers struct {
 	msg     map[string]*deltaBufEntry
 	thought map[string]*deltaBufEntry
+	toolOut map[string]*deltaBufEntry
+}
+
+type seqRange struct {
+	lo uint64
+	hi uint64
+}
+
+type resolvedApprovalRecord struct {
+	seq      uint64
+	decision string
+}
+
+type queueEntryState struct {
+	seq     uint64
+	removed bool
 }
 
 type projectionStore struct {
-	projects                    map[string]protocol.Project
-	projectHosts                map[string]string
-	worktrees                   map[string][]protocol.WorktreeInfo
-	branches                    map[string][]protocol.BranchRef
-	worktreeFiles               map[string][]string
-	sessions                    map[string]protocol.Session
-	sessionCommands             map[string][]protocol.SlashCommand
-	timelines                   map[string]*SessionTimeline
-	diffs                       map[string]protocol.DiffUpdatedPayload
-	plans                       map[string][]protocol.PlanStep
-	approvals                   map[string][]protocol.ApprovalRequest
-	approvalHosts               map[string]string
-	optimistic                  map[string]*optimisticRecord
-	peerOverlaps                map[string][]protocol.FileOverlap
-	peerPresences               map[string]protocol.PeerPresence
-	peerPolicies                map[string]protocol.PeerPolicy
-	peerPolicyExplicit          map[string]bool
-	sessionLastProjectedSeq     map[string]uint64
-	sessionLatestStatus         map[string]protocol.SessionStatus
-	sessionStatusSeq            map[string]uint64
-	sessionLastTurnHarnessSeq   map[string]uint64
-	sessionSyntheticPlaceholder map[string]bool
-	sessionAppliedSeqs          map[string]map[uint64]uint64
-	sessionAppliedFloor         map[string]uint64
-	sessionFirstSeq             map[string]seqFingerprint
-	sessionBackfilled           map[string]bool
-	sessionBackfillCursor       map[string]uint64
-	sessionSawCreate            map[string]bool
-	sessionMissingHistory       map[string]bool
-	turnStreamTrack             map[string]*turnStreamTracker
+	projects                         map[string]protocol.Project
+	projectHosts                     map[string]string
+	worktrees                        map[string][]protocol.WorktreeInfo
+	branches                         map[string][]protocol.BranchRef
+	worktreeFiles                    map[string][]string
+	sessions                         map[string]protocol.Session
+	sessionCommands                  map[string][]protocol.SlashCommand
+	timelines                        map[string]*SessionTimeline
+	diffs                            map[string]protocol.DiffUpdatedPayload
+	plans                            map[string][]protocol.PlanStep
+	approvals                        map[string][]protocol.ApprovalRequest
+	approvalHosts                    map[string]string
+	optimistic                       map[string]*optimisticRecord
+	peerOverlaps                     map[string][]protocol.FileOverlap
+	peerPresences                    map[string]protocol.PeerPresence
+	peerPolicies                     map[string]protocol.PeerPolicy
+	peerPolicyExplicit               map[string]bool
+	sessionLastProjectedSeq          map[string]uint64
+	sessionLatestStatus              map[string]protocol.SessionStatus
+	sessionStatusSeq                 map[string]uint64
+	sessionLastTurnHarnessSeq        map[string]uint64
+	sessionSyntheticPlaceholder      map[string]bool
+	sessionAppliedSeqs               map[string]map[uint64]uint64
+	sessionAppliedFloor              map[string]uint64
+	sessionLiveStartSeq              map[string]uint64
+	sessionLiveAppliedRange          map[string]seqRange
+	sessionFirstSeq                  map[string]seqFingerprint
+	sessionBackfilled                map[string]bool
+	sessionBackfillCursor            map[string]uint64
+	sessionSawCreate                 map[string]bool
+	sessionMissingHistory            map[string]bool
+	sessionResolvedApprovals         map[string]map[string]resolvedApprovalRecord
+	sessionApprovalsClearedSeq       map[string]uint64
+	sessionAuthoritativeApprovalsSeq map[string]uint64
+	sessionLastErrorSeq              map[string]uint64
+	sessionErrorClearedSeq           map[string]uint64
+	sessionPlanSeq                   map[string]uint64
+	sessionDiffSeq                   map[string]uint64
+	sessionQueueState                map[string]map[string]queueEntryState
+	workLogProgress                  map[string]map[string][]CollabUpdate
+	workLogMaxSeq                    map[string]map[string]uint64
+	turnStreamTrack                  map[string]*turnStreamTracker
 
 	// Per-session revision counters & lazy ActivitySummary cache.
 	// Lock ordering invariant: Pool.mu -> activityCacheMu (never reverse).
@@ -402,41 +503,53 @@ type turnStreamTracker struct {
 
 func newProjectionStore() *projectionStore {
 	return &projectionStore{
-		projects:                    make(map[string]protocol.Project),
-		projectHosts:                make(map[string]string),
-		worktrees:                   make(map[string][]protocol.WorktreeInfo),
-		branches:                    make(map[string][]protocol.BranchRef),
-		worktreeFiles:               make(map[string][]string),
-		sessions:                    make(map[string]protocol.Session),
-		sessionCommands:             make(map[string][]protocol.SlashCommand),
-		timelines:                   make(map[string]*SessionTimeline),
-		diffs:                       make(map[string]protocol.DiffUpdatedPayload),
-		plans:                       make(map[string][]protocol.PlanStep),
-		approvals:                   make(map[string][]protocol.ApprovalRequest),
-		approvalHosts:               make(map[string]string),
-		optimistic:                  make(map[string]*optimisticRecord),
-		peerOverlaps:                make(map[string][]protocol.FileOverlap),
-		peerPresences:               make(map[string]protocol.PeerPresence),
-		peerPolicies:                make(map[string]protocol.PeerPolicy),
-		peerPolicyExplicit:          make(map[string]bool),
-		sessionLastProjectedSeq:     make(map[string]uint64),
-		sessionLatestStatus:         make(map[string]protocol.SessionStatus),
-		sessionStatusSeq:            make(map[string]uint64),
-		sessionLastTurnHarnessSeq:   make(map[string]uint64),
-		sessionSyntheticPlaceholder: make(map[string]bool),
-		sessionAppliedSeqs:          make(map[string]map[uint64]uint64),
-		sessionAppliedFloor:         make(map[string]uint64),
-		sessionFirstSeq:             make(map[string]seqFingerprint),
-		sessionBackfilled:           make(map[string]bool),
-		sessionBackfillCursor:       make(map[string]uint64),
-		sessionSawCreate:            make(map[string]bool),
-		sessionMissingHistory:       make(map[string]bool),
-		turnStreamTrack:             make(map[string]*turnStreamTracker),
-		sessionRev:                  make(map[string]uint64),
-		activityRev:                 make(map[string]uint64),
-		activityCache:               make(map[string]cachedActivityEntry),
-		deltaBufs:                   make(map[string]*sessionDeltaBuffers),
-		dirtyDeltaSessions:          make(map[string]struct{}),
+		projects:                         make(map[string]protocol.Project),
+		projectHosts:                     make(map[string]string),
+		worktrees:                        make(map[string][]protocol.WorktreeInfo),
+		branches:                         make(map[string][]protocol.BranchRef),
+		worktreeFiles:                    make(map[string][]string),
+		sessions:                         make(map[string]protocol.Session),
+		sessionCommands:                  make(map[string][]protocol.SlashCommand),
+		timelines:                        make(map[string]*SessionTimeline),
+		diffs:                            make(map[string]protocol.DiffUpdatedPayload),
+		plans:                            make(map[string][]protocol.PlanStep),
+		approvals:                        make(map[string][]protocol.ApprovalRequest),
+		approvalHosts:                    make(map[string]string),
+		optimistic:                       make(map[string]*optimisticRecord),
+		peerOverlaps:                     make(map[string][]protocol.FileOverlap),
+		peerPresences:                    make(map[string]protocol.PeerPresence),
+		peerPolicies:                     make(map[string]protocol.PeerPolicy),
+		peerPolicyExplicit:               make(map[string]bool),
+		sessionLastProjectedSeq:          make(map[string]uint64),
+		sessionLatestStatus:              make(map[string]protocol.SessionStatus),
+		sessionStatusSeq:                 make(map[string]uint64),
+		sessionLastTurnHarnessSeq:        make(map[string]uint64),
+		sessionSyntheticPlaceholder:      make(map[string]bool),
+		sessionAppliedSeqs:               make(map[string]map[uint64]uint64),
+		sessionAppliedFloor:              make(map[string]uint64),
+		sessionLiveStartSeq:              make(map[string]uint64),
+		sessionLiveAppliedRange:          make(map[string]seqRange),
+		sessionFirstSeq:                  make(map[string]seqFingerprint),
+		sessionBackfilled:                make(map[string]bool),
+		sessionBackfillCursor:            make(map[string]uint64),
+		sessionSawCreate:                 make(map[string]bool),
+		sessionMissingHistory:            make(map[string]bool),
+		sessionResolvedApprovals:         make(map[string]map[string]resolvedApprovalRecord),
+		sessionApprovalsClearedSeq:       make(map[string]uint64),
+		sessionAuthoritativeApprovalsSeq: make(map[string]uint64),
+		sessionLastErrorSeq:              make(map[string]uint64),
+		sessionErrorClearedSeq:           make(map[string]uint64),
+		sessionPlanSeq:                   make(map[string]uint64),
+		sessionDiffSeq:                   make(map[string]uint64),
+		sessionQueueState:                make(map[string]map[string]queueEntryState),
+		workLogProgress:                  make(map[string]map[string][]CollabUpdate),
+		workLogMaxSeq:                    make(map[string]map[string]uint64),
+		turnStreamTrack:                  make(map[string]*turnStreamTracker),
+		sessionRev:                       make(map[string]uint64),
+		activityRev:                      make(map[string]uint64),
+		activityCache:                    make(map[string]cachedActivityEntry),
+		deltaBufs:                        make(map[string]*sessionDeltaBuffers),
+		dirtyDeltaSessions:               make(map[string]struct{}),
 	}
 }
 
@@ -523,6 +636,9 @@ func (ps *projectionStore) cachedActivitySummary(sid string, tl *SessionTimeline
 
 	sum := SummarizeActivity(tl.ToolCalls, tl.WorkLog)
 	enrichActivitySummaryForTimeline(sum.Items, tl, sessHarness, sessModel, sessEffort)
+	if progressByKey := ps.workLogProgress[sid]; len(progressByKey) > 0 {
+		applyWorkLogProgressUpdates(sum.Items, progressByKey)
+	}
 	if curRev > 0 {
 		ps.activityCacheMu.Lock()
 		if existing, ok := ps.activityCache[sid]; !ok ||
@@ -605,7 +721,7 @@ func (ps *projectionStore) ensureDeltaBufs(sid string) *sessionDeltaBuffers {
 	return bufs
 }
 
-func (ps *projectionStore) appendMessageDelta(sid string, tl *SessionTimeline, idx int, delta string) {
+func (ps *projectionStore) appendMessageDelta(sid string, tl *SessionTimeline, idx int, seq uint64, delta string) {
 	if delta == "" {
 		return
 	}
@@ -616,7 +732,13 @@ func (ps *projectionStore) appendMessageDelta(sid string, tl *SessionTimeline, i
 	}
 	entry := bufs.msg[msgID]
 	if entry == nil {
-		entry = &deltaBufEntry{idx: idx}
+		existingSeq := tl.Messages[idx].Seq
+		existingMaxSeq := max(tl.Messages[idx].Seq, tl.Messages[idx].LastSeq)
+		entry = &deltaBufEntry{
+			idx:      idx,
+			firstSeq: existingSeq,
+			maxSeq:   existingMaxSeq,
+		}
 		if existing := tl.Messages[idx].Content; existing != "" {
 			entry.b.Grow(len(existing) + len(delta))
 			entry.b.WriteString(existing)
@@ -625,15 +747,15 @@ func (ps *projectionStore) appendMessageDelta(sid string, tl *SessionTimeline, i
 	} else {
 		entry.idx = idx
 	}
-	entry.b.WriteString(delta)
+	entry.appendSeq(seq, delta)
 	if ps.batchDepth == 0 {
-		tl.Messages[idx].Content = entry.b.String()
+		tl.Messages[idx].Content = entry.renderString()
 	} else {
 		ps.dirtyDeltaSessions[sid] = struct{}{}
 	}
 }
 
-func (ps *projectionStore) appendThoughtDelta(sid string, tl *SessionTimeline, idx int, delta string) {
+func (ps *projectionStore) appendThoughtDelta(sid string, tl *SessionTimeline, idx int, seq uint64, delta string) {
 	if delta == "" {
 		return
 	}
@@ -644,7 +766,13 @@ func (ps *projectionStore) appendThoughtDelta(sid string, tl *SessionTimeline, i
 	}
 	entry := bufs.thought[thID]
 	if entry == nil {
-		entry = &deltaBufEntry{idx: idx}
+		existingSeq := tl.Thoughts[idx].Seq
+		existingMaxSeq := max(tl.Thoughts[idx].Seq, tl.Thoughts[idx].LastSeq)
+		entry = &deltaBufEntry{
+			idx:      idx,
+			firstSeq: existingSeq,
+			maxSeq:   existingMaxSeq,
+		}
 		if existing := tl.Thoughts[idx].Content; existing != "" {
 			entry.b.Grow(len(existing) + len(delta))
 			entry.b.WriteString(existing)
@@ -653,9 +781,78 @@ func (ps *projectionStore) appendThoughtDelta(sid string, tl *SessionTimeline, i
 	} else {
 		entry.idx = idx
 	}
-	entry.b.WriteString(delta)
+	entry.appendSeq(seq, delta)
 	if ps.batchDepth == 0 {
-		tl.Thoughts[idx].Content = entry.b.String()
+		tl.Thoughts[idx].Content = entry.renderString()
+	} else {
+		ps.dirtyDeltaSessions[sid] = struct{}{}
+	}
+}
+
+func toolOutputBufKey(turnID, toolCallID string) string {
+	return strings.TrimSpace(turnID) + "\x00" + strings.TrimSpace(toolCallID)
+}
+
+func (ps *projectionStore) preserveToolOutputSeqBeforeLowering(sid string, idx int, turnID, toolCallID string, origSeq, origMaxSeq uint64, output string) {
+	if output == "" {
+		return
+	}
+	key := toolOutputBufKey(turnID, toolCallID)
+	if bufs := ps.deltaBufs[sid]; bufs != nil && bufs.toolOut != nil {
+		if existing := bufs.toolOut[key]; existing != nil {
+			existing.idx = idx
+			return
+		}
+	}
+	bufs := ps.ensureDeltaBufs(sid)
+	if bufs.toolOut == nil {
+		bufs.toolOut = make(map[string]*deltaBufEntry, 2)
+	}
+	entry := &deltaBufEntry{
+		idx:      idx,
+		firstSeq: origSeq,
+		maxSeq:   origMaxSeq,
+	}
+	entry.b.WriteString(output)
+	bufs.toolOut[key] = entry
+}
+
+func (ps *projectionStore) appendToolOutputDelta(sid string, tl *SessionTimeline, idx int, seq uint64, delta string) {
+	if delta == "" {
+		return
+	}
+	tc := &tl.ToolCalls[idx]
+	tcMaxSeq := max(tc.Seq, tc.LastSeq)
+	key := toolOutputBufKey(tc.TurnID, tc.ToolCallID)
+	var existingEntry *deltaBufEntry
+	if bufs := ps.deltaBufs[sid]; bufs != nil && bufs.toolOut != nil {
+		existingEntry = bufs.toolOut[key]
+	}
+	if existingEntry == nil && (seq == 0 || tcMaxSeq == 0 || seq >= tcMaxSeq) {
+		tc.Output = appendBoundedToolOutput(tc.Output, delta, maxProjectedToolOutputRunes)
+		return
+	}
+	bufs := ps.ensureDeltaBufs(sid)
+	if bufs.toolOut == nil {
+		bufs.toolOut = make(map[string]*deltaBufEntry, 2)
+	}
+	entry := existingEntry
+	if entry == nil {
+		entry = &deltaBufEntry{
+			idx:      idx,
+			firstSeq: tc.Seq,
+			maxSeq:   tcMaxSeq,
+		}
+		if tc.Output != "" {
+			entry.b.WriteString(tc.Output)
+		}
+		bufs.toolOut[key] = entry
+	} else {
+		entry.idx = idx
+	}
+	entry.appendSeq(seq, delta)
+	if ps.batchDepth == 0 {
+		tc.Output = entry.renderBoundedToolOutput(maxProjectedToolOutputRunes)
 	} else {
 		ps.dirtyDeltaSessions[sid] = struct{}{}
 	}
@@ -664,7 +861,7 @@ func (ps *projectionStore) appendThoughtDelta(sid string, tl *SessionTimeline, i
 func (ps *projectionStore) dropMessageDeltaBuf(sid, msgID string) {
 	if bufs := ps.deltaBufs[sid]; bufs != nil && bufs.msg != nil {
 		delete(bufs.msg, msgID)
-		if len(bufs.msg) == 0 && len(bufs.thought) == 0 {
+		if len(bufs.msg) == 0 && len(bufs.thought) == 0 && len(bufs.toolOut) == 0 {
 			delete(ps.deltaBufs, sid)
 		}
 	}
@@ -677,9 +874,9 @@ func (ps *projectionStore) finalizeMessageDeltaBuf(sid string, tl *SessionTimeli
 	}
 	msgID := tl.Messages[idx].ID
 	if entry := bufs.msg[msgID]; entry != nil {
-		tl.Messages[idx].Content = entry.b.String()
+		tl.Messages[idx].Content = entry.renderString()
 		delete(bufs.msg, msgID)
-		if len(bufs.msg) == 0 && len(bufs.thought) == 0 {
+		if len(bufs.msg) == 0 && len(bufs.thought) == 0 && len(bufs.toolOut) == 0 {
 			delete(ps.deltaBufs, sid)
 		}
 	}
@@ -692,9 +889,11 @@ func (ps *projectionStore) finalizeThoughtDeltaBuf(sid string, tl *SessionTimeli
 	}
 	thID := tl.Thoughts[idx].ThoughtID
 	if entry := bufs.thought[thID]; entry != nil {
-		tl.Thoughts[idx].Content = entry.b.String()
-		delete(bufs.thought, thID)
-		if len(bufs.msg) == 0 && len(bufs.thought) == 0 {
+		tl.Thoughts[idx].Content = entry.renderString()
+		if !entry.outOfOrder || ps.sessionBackfilled[sid] {
+			delete(bufs.thought, thID)
+		}
+		if len(bufs.msg) == 0 && len(bufs.thought) == 0 && len(bufs.toolOut) == 0 {
 			delete(ps.deltaBufs, sid)
 		}
 	}
@@ -724,8 +923,8 @@ func (ps *projectionStore) flushSessionDeltaBufs(sid string) {
 			}
 		}
 		if idx >= 0 {
-			tl.Messages[idx].Content = entry.b.String()
-			if !tl.Messages[idx].Streaming {
+			tl.Messages[idx].Content = entry.renderString()
+			if !tl.Messages[idx].Streaming && (!entry.outOfOrder || ps.sessionBackfilled[sid]) {
 				delete(bufs.msg, msgID)
 			}
 		} else {
@@ -746,15 +945,37 @@ func (ps *projectionStore) flushSessionDeltaBufs(sid string) {
 			}
 		}
 		if idx >= 0 {
-			tl.Thoughts[idx].Content = entry.b.String()
-			if tl.Thoughts[idx].Completed {
+			tl.Thoughts[idx].Content = entry.renderString()
+			if tl.Thoughts[idx].Completed && (!entry.outOfOrder || ps.sessionBackfilled[sid]) {
 				delete(bufs.thought, thID)
 			}
 		} else {
 			delete(bufs.thought, thID)
 		}
 	}
-	if len(bufs.msg) == 0 && len(bufs.thought) == 0 {
+	for key, entry := range bufs.toolOut {
+		idx := -1
+		if entry.idx >= 0 && entry.idx < len(tl.ToolCalls) && toolOutputBufKey(tl.ToolCalls[entry.idx].TurnID, tl.ToolCalls[entry.idx].ToolCallID) == key {
+			idx = entry.idx
+		} else {
+			for i := len(tl.ToolCalls) - 1; i >= 0; i-- {
+				if toolOutputBufKey(tl.ToolCalls[i].TurnID, tl.ToolCalls[i].ToolCallID) == key {
+					idx = i
+					entry.idx = i
+					break
+				}
+			}
+		}
+		if idx >= 0 {
+			tl.ToolCalls[idx].Output = entry.renderBoundedToolOutput(maxProjectedToolOutputRunes)
+			if !IsToolCallActive(tl.ToolCalls[idx].Status) && (!entry.outOfOrder || ps.sessionBackfilled[sid]) {
+				delete(bufs.toolOut, key)
+			}
+		} else {
+			delete(bufs.toolOut, key)
+		}
+	}
+	if len(bufs.msg) == 0 && len(bufs.thought) == 0 && len(bufs.toolOut) == 0 {
 		delete(ps.deltaBufs, sid)
 	}
 }
@@ -945,6 +1166,9 @@ func (ps *projectionStore) isDuplicateSessionEventFP(sid string, seq, fp uint64)
 	if floor := ps.sessionAppliedFloor[sid]; floor > 0 && seq <= floor {
 		return true
 	}
+	if lr, ok := ps.sessionLiveAppliedRange[sid]; ok && seq >= lr.lo && seq <= lr.hi {
+		return true
+	}
 	return false
 }
 
@@ -953,10 +1177,14 @@ func (ps *projectionStore) checkAndRecordSessionSeq(sessionID string, ev protoco
 	if sid == "" || ev.Seq == 0 {
 		return false
 	}
-	return ps.checkAndRecordSessionSeqFP(sid, ev.Seq, eventEnvelopeFingerprint(ev))
+	return ps.checkAndRecordSessionSeqFPWithContext(sid, ev.Seq, eventEnvelopeFingerprint(ev), false, ev.Type == protocol.EventSessionCreated)
 }
 
 func (ps *projectionStore) checkAndRecordSessionSeqFP(sid string, seq, fp uint64) bool {
+	return ps.checkAndRecordSessionSeqFPWithContext(sid, seq, fp, false, false)
+}
+
+func (ps *projectionStore) checkAndRecordSessionSeqFPWithContext(sid string, seq, fp uint64, isBackfill, isCreate bool) bool {
 	if sid == "" || seq == 0 {
 		return false
 	}
@@ -978,6 +1206,8 @@ func (ps *projectionStore) checkAndRecordSessionSeqFP(sid string, seq, fp uint64
 		}
 		resetDetected = true
 	} else if floor := ps.sessionAppliedFloor[sid]; floor > 0 && seq <= floor {
+		return true
+	} else if lr, ok := ps.sessionLiveAppliedRange[sid]; ok && seq >= lr.lo && seq <= lr.hi {
 		return true
 	}
 
@@ -1002,6 +1232,8 @@ func (ps *projectionStore) checkAndRecordSessionSeqFP(sid string, seq, fp uint64
 		if ps.sessionAppliedFloor[sid] > recomputedMax {
 			recomputedMax = ps.sessionAppliedFloor[sid]
 		}
+		delete(ps.sessionLiveStartSeq, sid)
+		delete(ps.sessionLiveAppliedRange, sid)
 		if hasFirst && first.seq >= seq {
 			delete(ps.sessionFirstSeq, sid)
 		}
@@ -1010,6 +1242,16 @@ func (ps *projectionStore) checkAndRecordSessionSeqFP(sid string, seq, fp uint64
 		delete(ps.sessionStatusSeq, sid)
 		delete(ps.sessionLastTurnHarnessSeq, sid)
 		delete(ps.sessionSyntheticPlaceholder, sid)
+		delete(ps.sessionResolvedApprovals, sid)
+		delete(ps.sessionApprovalsClearedSeq, sid)
+		delete(ps.sessionAuthoritativeApprovalsSeq, sid)
+		delete(ps.sessionLastErrorSeq, sid)
+		delete(ps.sessionErrorClearedSeq, sid)
+		delete(ps.sessionPlanSeq, sid)
+		delete(ps.sessionDiffSeq, sid)
+		delete(ps.sessionQueueState, sid)
+		delete(ps.workLogProgress, sid)
+		delete(ps.workLogMaxSeq, sid)
 		if sess, ok := ps.sessions[sid]; ok && sess.LastSeq >= seq {
 			sess.LastSeq = recomputedMax
 			ps.sessions[sid] = sess
@@ -1017,6 +1259,20 @@ func (ps *projectionStore) checkAndRecordSessionSeqFP(sid string, seq, fp uint64
 		}
 		ps.sessionBackfilled[sid] = false
 		delete(ps.sessionBackfillCursor, sid)
+	}
+
+	// Track the earliest live event boundary for sessions that start receiving live
+	// events before historical backfill completes, so compacting live applied seqs
+	// never raises sessionAppliedFloor across an unbackfilled historical gap.
+	if !isBackfill && !isCreate && !ps.sessionBackfilled[sid] && seq > 1 &&
+		(!ps.sessionSawCreate[sid] || ps.sessionMissingHistory[sid]) {
+		if curLive := ps.sessionLiveStartSeq[sid]; curLive == 0 {
+			ps.sessionLiveStartSeq[sid] = seq
+		} else if seq < curLive {
+			if _, hasRange := ps.sessionLiveAppliedRange[sid]; !hasRange {
+				ps.sessionLiveStartSeq[sid] = seq
+			}
+		}
 	}
 
 	applied[seq] = fp
@@ -1032,6 +1288,54 @@ func (ps *projectionStore) checkAndRecordSessionSeqFP(sid string, seq, fp uint64
 	return false
 }
 
+func (ps *projectionStore) markSessionBackfilled(sid string) {
+	sid = strings.TrimSpace(sid)
+	if sid == "" {
+		return
+	}
+	ps.sessionBackfilled[sid] = true
+	delete(ps.sessionMissingHistory, sid)
+	delete(ps.sessionLiveStartSeq, sid)
+	if lr, ok := ps.sessionLiveAppliedRange[sid]; ok {
+		if lr.hi > ps.sessionAppliedFloor[sid] {
+			ps.sessionAppliedFloor[sid] = lr.hi
+		}
+		delete(ps.sessionLiveAppliedRange, sid)
+		if applied := ps.sessionAppliedSeqs[sid]; applied != nil {
+			floor := ps.sessionAppliedFloor[sid]
+			for s := range applied {
+				if s <= floor {
+					delete(applied, s)
+				}
+			}
+		}
+	}
+	ps.flushSessionDeltaBufs(sid)
+}
+
+func (ps *projectionStore) resetSessionSyncState(sid string) {
+	sid = strings.TrimSpace(sid)
+	if sid == "" {
+		return
+	}
+	delete(ps.sessionStatusSeq, sid)
+	delete(ps.sessionLatestStatus, sid)
+	delete(ps.sessionLastTurnHarnessSeq, sid)
+	delete(ps.sessionSyntheticPlaceholder, sid)
+	delete(ps.sessionBackfillCursor, sid)
+	delete(ps.sessionBackfilled, sid)
+	delete(ps.sessionLiveStartSeq, sid)
+	delete(ps.sessionLiveAppliedRange, sid)
+	delete(ps.sessionResolvedApprovals, sid)
+	delete(ps.sessionApprovalsClearedSeq, sid)
+	delete(ps.sessionAuthoritativeApprovalsSeq, sid)
+	delete(ps.sessionLastErrorSeq, sid)
+	delete(ps.sessionErrorClearedSeq, sid)
+	delete(ps.sessionPlanSeq, sid)
+	delete(ps.sessionDiffSeq, sid)
+	delete(ps.sessionQueueState, sid)
+}
+
 func (ps *projectionStore) compactSessionAppliedSeqs(sid string, applied map[uint64]uint64) {
 	if len(applied) <= maxSessionAppliedSeqWindow {
 		return
@@ -1042,20 +1346,84 @@ func (ps *projectionStore) compactSessionAppliedSeqs(sid string, applied map[uin
 	}
 	slices.Sort(seqs)
 	// Evict the oldest half of tracked entries while raising sessionAppliedFloor
-	// so steady-state memory stays O(1) per session regardless of total event count.
+	// (or sessionLiveAppliedRange for unbackfilled live suffix) so steady-state
+	// memory stays O(1) per session without ever skipping unbackfilled history.
 	trimCount := len(seqs) - (maxSessionAppliedSeqWindow / 2)
 	if trimCount <= 0 {
 		return
 	}
-	newFloor := ps.sessionAppliedFloor[sid]
-	for _, seq := range seqs[:trimCount] {
-		delete(applied, seq)
-		if seq > newFloor {
-			newFloor = seq
+
+	liveStart := ps.sessionLiveStartSeq[sid]
+	if ps.sessionBackfilled[sid] || liveStart == 0 {
+		newFloor := ps.sessionAppliedFloor[sid]
+		for _, seq := range seqs[:trimCount] {
+			delete(applied, seq)
+			if seq > newFloor {
+				newFloor = seq
+			}
 		}
+		if newFloor > 0 {
+			ps.sessionAppliedFloor[sid] = newFloor
+		}
+		return
 	}
-	if newFloor > 0 {
-		ps.sessionAppliedFloor[sid] = newFloor
+
+	splitIdx := sort.Search(len(seqs), func(i int) bool { return seqs[i] >= liveStart })
+	preLive := seqs[:splitIdx]
+	live := seqs[splitIdx:]
+
+	// First compact the live suffix into sessionLiveAppliedRange[sid] (keeping recent live seqs).
+	keepLive := maxSessionAppliedSeqWindow / 4
+	evictLive := 0
+	if len(live) > keepLive {
+		evictLive = min(trimCount, len(live)-keepLive)
+	}
+	if evictLive > 0 {
+		lr := ps.sessionLiveAppliedRange[sid]
+		for _, seq := range live[:evictLive] {
+			delete(applied, seq)
+			if lr.lo == 0 || seq < lr.lo {
+				lr.lo = seq
+			}
+			if seq > lr.hi {
+				lr.hi = seq
+			}
+		}
+		ps.sessionLiveAppliedRange[sid] = lr
+		trimCount -= evictLive
+	}
+
+	// Next compact already-replayed historical pre-live seqs (< liveStart) into sessionAppliedFloor.
+	if trimCount > 0 && len(preLive) > 0 {
+		evictPre := min(trimCount, len(preLive))
+		newFloor := ps.sessionAppliedFloor[sid]
+		for _, seq := range preLive[:evictPre] {
+			delete(applied, seq)
+			if seq > newFloor {
+				newFloor = seq
+			}
+		}
+		if newFloor > 0 {
+			ps.sessionAppliedFloor[sid] = newFloor
+		}
+		trimCount -= evictPre
+	}
+
+	// Fallback if preLive was empty and live still exceeded window.
+	if trimCount > 0 && evictLive < len(live) {
+		remLive := live[evictLive:]
+		evictMore := min(trimCount, len(remLive))
+		lr := ps.sessionLiveAppliedRange[sid]
+		for _, seq := range remLive[:evictMore] {
+			delete(applied, seq)
+			if lr.lo == 0 || seq < lr.lo {
+				lr.lo = seq
+			}
+			if seq > lr.hi {
+				lr.hi = seq
+			}
+		}
+		ps.sessionLiveAppliedRange[sid] = lr
 	}
 }
 
@@ -1080,11 +1448,23 @@ func (ps *projectionStore) evictSessionProjection(sessionID string) {
 	delete(ps.sessionSyntheticPlaceholder, targetID)
 	delete(ps.sessionAppliedSeqs, targetID)
 	delete(ps.sessionAppliedFloor, targetID)
+	delete(ps.sessionLiveStartSeq, targetID)
+	delete(ps.sessionLiveAppliedRange, targetID)
 	delete(ps.sessionFirstSeq, targetID)
 	delete(ps.sessionBackfilled, targetID)
 	delete(ps.sessionBackfillCursor, targetID)
 	delete(ps.sessionSawCreate, targetID)
 	delete(ps.sessionMissingHistory, targetID)
+	delete(ps.sessionResolvedApprovals, targetID)
+	delete(ps.sessionApprovalsClearedSeq, targetID)
+	delete(ps.sessionAuthoritativeApprovalsSeq, targetID)
+	delete(ps.sessionLastErrorSeq, targetID)
+	delete(ps.sessionErrorClearedSeq, targetID)
+	delete(ps.sessionPlanSeq, targetID)
+	delete(ps.sessionDiffSeq, targetID)
+	delete(ps.sessionQueueState, targetID)
+	delete(ps.workLogProgress, targetID)
+	delete(ps.workLogMaxSeq, targetID)
 	delete(ps.sessionRev, targetID)
 	delete(ps.activityRev, targetID)
 	delete(ps.deltaBufs, targetID)
@@ -1243,6 +1623,10 @@ func (ps *projectionStore) recordChildHarnessOnParent(child protocol.Session) {
 }
 
 func finalizeTimelineOpenTools(tl *SessionTimeline, matchTurnID string, excludeTurnID string, terminalStatus string) bool {
+	return finalizeTimelineOpenToolsBeforeSeq(tl, matchTurnID, excludeTurnID, terminalStatus, 0)
+}
+
+func finalizeTimelineOpenToolsBeforeSeq(tl *SessionTimeline, matchTurnID string, excludeTurnID string, terminalStatus string, maxSeq uint64) bool {
 	if tl == nil {
 		return false
 	}
@@ -1253,6 +1637,9 @@ func finalizeTimelineOpenTools(tl *SessionTimeline, matchTurnID string, excludeT
 	for i := range tl.ToolCalls {
 		tc := &tl.ToolCalls[i]
 		if !IsToolCallActive(tc.Status) {
+			continue
+		}
+		if maxSeq > 0 && tc.Seq > 0 && tc.Seq >= maxSeq {
 			continue
 		}
 		if matchTurnID != "" && tc.TurnID != matchTurnID {
@@ -1267,6 +1654,9 @@ func finalizeTimelineOpenTools(tl *SessionTimeline, matchTurnID string, excludeT
 	for i := range tl.WorkLog {
 		wl := &tl.WorkLog[i]
 		if !IsToolCallActive(wl.Status) {
+			continue
+		}
+		if maxSeq > 0 && wl.Seq > 0 && wl.Seq >= maxSeq {
 			continue
 		}
 		// Never prematurely close cross-harness spawned child subagent worklogs;
@@ -1515,6 +1905,7 @@ func (ps *projectionStore) sortSessionTimelineBySeq(sessionID string) {
 		ps.bumpActivityRev(sid)
 	}
 	if len(tl.WorkLog) > 1 {
+		toolSeqByTurnID := make(map[string]uint64, len(tl.ToolCalls))
 		toolSeqByID := make(map[string]uint64, len(tl.ToolCalls))
 		turnEarliestSeq := make(map[string]uint64)
 		recordTurnSeq := func(turnID string, seq uint64) {
@@ -1535,19 +1926,37 @@ func (ps *projectionStore) sortSessionTimelineBySeq(sessionID string) {
 		for i := range tl.ToolCalls {
 			tc := &tl.ToolCalls[i]
 			if id := strings.TrimSpace(tc.ToolCallID); id != "" && tc.Seq > 0 {
+				if tid := strings.TrimSpace(tc.TurnID); tid != "" {
+					k := tid + "\x00" + id
+					if prev, exists := toolSeqByTurnID[k]; !exists || tc.Seq < prev {
+						toolSeqByTurnID[k] = tc.Seq
+					}
+				}
 				if prev, exists := toolSeqByID[id]; !exists || tc.Seq < prev {
 					toolSeqByID[id] = tc.Seq
 				}
 			}
 			recordTurnSeq(tc.TurnID, tc.Seq)
 		}
+		for i := range tl.WorkLog {
+			recordTurnSeq(tl.WorkLog[i].TurnID, tl.WorkLog[i].Seq)
+		}
 		workLogOrderKey := func(w protocol.WorkLogPayload) uint64 {
+			if w.Seq > 0 {
+				return w.Seq
+			}
+			tid := strings.TrimSpace(w.TurnID)
 			if id := strings.TrimSpace(w.EntryID); id != "" {
+				if tid != "" {
+					if seq := toolSeqByTurnID[tid+"\x00"+id]; seq > 0 {
+						return seq
+					}
+				}
 				if seq := toolSeqByID[id]; seq > 0 {
 					return seq
 				}
 			}
-			if tid := strings.TrimSpace(w.TurnID); tid != "" {
+			if tid != "" {
 				if seq := turnEarliestSeq[tid]; seq > 0 {
 					return seq
 				}
@@ -1601,7 +2010,7 @@ func (ps *projectionStore) applySessionHistoryEventsCore(
 		if hadPrevSess && !prevWasPlaceholder && authoritativeSeq > 0 && ev.Seq > authoritativeSeq {
 			sawNewerThanAuthoritative = true
 		}
-		ps.applyEventWithFP(hostID, ev, fp, true)
+		ps.applyEventWithFPAndMode(hostID, ev, fp, true, true)
 		changed = true
 	}
 	ps.endEventBatch()
@@ -1668,21 +2077,26 @@ func (ps *projectionStore) applySessionHistoryEventsCore(
 
 // applyEvent projects one of the canonical protocol.EventType envelopes into ps.
 func (ps *projectionStore) applyEvent(hostID string, ev protocol.EventEnvelope) {
-	ps.applyEventWithFP(hostID, ev, 0, false)
+	ps.applyEventWithFPAndMode(hostID, ev, 0, false, false)
 }
 
 func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnvelope, precomputedFP uint64, preserveTimelineOnArchive bool) {
+	ps.applyEventWithFPAndMode(hostID, ev, precomputedFP, preserveTimelineOnArchive, false)
+}
+
+func (ps *projectionStore) applyEventWithFPAndMode(hostID string, ev protocol.EventEnvelope, precomputedFP uint64, preserveTimelineOnArchive bool, isBackfill bool) {
 	sid := strings.TrimSpace(ev.SessionID)
+	isCreate := ev.Type == protocol.EventSessionCreated
 	if sid != "" && ev.Seq > 0 {
 		fp := precomputedFP
 		if fp == 0 {
 			fp = eventEnvelopeFingerprint(ev)
 		}
-		if ps.checkAndRecordSessionSeqFP(sid, ev.Seq, fp) {
+		if ps.checkAndRecordSessionSeqFPWithContext(sid, ev.Seq, fp, isBackfill, isCreate) {
 			return
 		}
 	}
-	if ev.Type == protocol.EventSessionCreated && sid != "" {
+	if isCreate && sid != "" {
 		ps.sessionSawCreate[sid] = true
 		delete(ps.sessionMissingHistory, sid)
 	}
@@ -1696,11 +2110,11 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 				if fp == 0 {
 					fp = eventEnvelopeFingerprint(ev)
 				}
-				if ps.checkAndRecordSessionSeqFP(sess.ID, ev.Seq, fp) {
+				if ps.checkAndRecordSessionSeqFPWithContext(sess.ID, ev.Seq, fp, isBackfill, isCreate) {
 					return
 				}
 			}
-			if ev.Type == protocol.EventSessionCreated {
+			if isCreate {
 				ps.sessionSawCreate[sess.ID] = true
 				delete(ps.sessionMissingHistory, sess.ID)
 			}
@@ -1757,15 +2171,23 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 			tl := ps.ensureTimeline(sess.ID)
 			if ev.Type == protocol.EventSessionUpdated && !isHistoricalBackfill {
 				if updatedStatus == protocol.SessionStopped || updatedStatus == protocol.SessionIdle {
-					tl.LastError = nil
+					if ev.Seq == 0 || ev.Seq >= ps.sessionLastErrorSeq[sess.ID] {
+						tl.LastError = nil
+						if ev.Seq > ps.sessionErrorClearedSeq[sess.ID] {
+							ps.sessionErrorClearedSeq[sess.ID] = ev.Seq
+						}
+					}
 				}
 				if updatedStatus == protocol.SessionIdle {
 					if len(ps.approvals[sess.ID]) > 0 && sess.UnreadApprovals == 0 {
 						delete(ps.approvals, sess.ID)
 						delete(ps.approvalHosts, sess.ID)
 					}
+					if sess.UnreadApprovals == 0 && ev.Seq > ps.sessionApprovalsClearedSeq[sess.ID] {
+						ps.sessionApprovalsClearedSeq[sess.ID] = ev.Seq
+					}
 					ps.clearTimelineStreamingUpToSeq(sess.ID, tl, ev.Seq)
-					if finalizeTimelineOpenTools(tl, "", "", "done") {
+					if finalizeTimelineOpenToolsBeforeSeq(tl, "", "", "done", ev.Seq) {
 						ps.bumpActivityRev(sess.ID)
 						ps.bumpSessionRev(sess.ID)
 					}
@@ -1773,11 +2195,14 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 				if updatedStatus == protocol.SessionStopped {
 					delete(ps.approvals, sess.ID)
 					delete(ps.approvalHosts, sess.ID)
+					if ev.Seq > ps.sessionApprovalsClearedSeq[sess.ID] {
+						ps.sessionApprovalsClearedSeq[sess.ID] = ev.Seq
+					}
 					cur := ps.sessions[sess.ID]
 					cur.UnreadApprovals = 0
 					ps.sessions[sess.ID] = cur
 					ps.clearTimelineStreamingForSession(sess.ID, tl)
-					if finalizeTimelineOpenTools(tl, "", "", "failed") {
+					if finalizeTimelineOpenToolsBeforeSeq(tl, "", "", "failed", ev.Seq) {
 						ps.bumpActivityRev(sess.ID)
 						ps.bumpSessionRev(sess.ID)
 					}
@@ -1814,8 +2239,13 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 		}
 		if sid != "" {
 			tl := ps.ensureTimeline(sid)
-			tl.LastError = nil
-			if finalizeTimelineOpenTools(tl, "", turnID, "done") {
+			if ev.Seq == 0 || ev.Seq >= ps.sessionLastErrorSeq[sid] {
+				tl.LastError = nil
+				if ev.Seq > ps.sessionErrorClearedSeq[sid] {
+					ps.sessionErrorClearedSeq[sid] = ev.Seq
+				}
+			}
+			if finalizeTimelineOpenToolsBeforeSeq(tl, "", turnID, "done", ev.Seq) {
 				ps.bumpActivityRev(sid)
 			}
 			msgID := fmt.Sprintf("turn-%s-%d", turnID, ev.Seq)
@@ -1903,12 +2333,26 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 		if p.ClientMsgID != "" {
 			ps.removeOptimistic(targetSid, p.ClientMsgID)
 		}
-		if targetSid == "" || strings.TrimSpace(p.QueueID) == "" {
+		queueID := strings.TrimSpace(p.QueueID)
+		if targetSid == "" || queueID == "" {
+			return
+		}
+		qStateByID := ps.sessionQueueState[targetSid]
+		if qStateByID == nil {
+			qStateByID = make(map[string]queueEntryState)
+			ps.sessionQueueState[targetSid] = qStateByID
+		}
+		if prev, exists := qStateByID[queueID]; exists && ev.Seq > 0 && prev.seq > ev.Seq {
+			// Stale historical queue event superseded by a later transition (e.g. already dispatched).
+			ps.touchSession(targetSid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
 			return
 		}
 		tl := ps.ensureTimeline(targetSid)
 		switch p.Action {
 		case "queued":
+			if ev.Seq > 0 {
+				qStateByID[queueID] = queueEntryState{seq: ev.Seq, removed: false}
+			}
 			item := QueuedTurn{
 				QueueID:     p.QueueID,
 				SessionID:   targetSid,
@@ -1931,6 +2375,11 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 				tl.QueuedTurns = append(tl.QueuedTurns, item)
 			}
 		case "dequeued", "promoted", "dispatched":
+			if ev.Seq > 0 {
+				qStateByID[queueID] = queueEntryState{seq: ev.Seq, removed: true}
+			} else {
+				qStateByID[queueID] = queueEntryState{seq: 1, removed: true}
+			}
 			idx := slices.IndexFunc(tl.QueuedTurns, func(q QueuedTurn) bool {
 				return q.QueueID == p.QueueID
 			})
@@ -1953,6 +2402,9 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 			tl := ps.ensureTimeline(sid)
 			for i := len(tl.Messages) - 1; i >= 0; i-- {
 				if tl.Messages[i].Streaming && (turnID == "" || tl.Messages[i].TurnID == turnID) {
+					if turnID == "" && ev.Seq > 0 && tl.Messages[i].Seq > ev.Seq {
+						continue
+					}
 					ps.finalizeMessageDeltaBuf(sid, tl, i)
 					tl.Messages[i].Streaming = false
 					if !hasUserBarrierBetween(tl.Messages, i, ev.Seq) {
@@ -1962,20 +2414,42 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 			}
 			for i := len(tl.Thoughts) - 1; i >= 0; i-- {
 				if !tl.Thoughts[i].Completed && (turnID == "" || tl.Thoughts[i].TurnID == turnID) {
+					if turnID == "" && ev.Seq > 0 && tl.Thoughts[i].Seq > ev.Seq {
+						continue
+					}
 					ps.finalizeThoughtDeltaBuf(sid, tl, i)
 					tl.Thoughts[i].Completed = true
 				}
 			}
 			sr := strings.ToLower(strings.TrimSpace(p.StopReason))
+			nonNormalSR := normalizeNonNormalStopReason(p.StopReason)
+			if nonNormalSR != "" {
+				for i := len(tl.Messages) - 1; i >= 0; i-- {
+					if tl.Messages[i].Role != protocol.RoleAssistant {
+						continue
+					}
+					if turnID != "" && tl.Messages[i].TurnID != turnID {
+						continue
+					}
+					if turnID == "" && ev.Seq > 0 && tl.Messages[i].Seq > ev.Seq {
+						continue
+					}
+					tl.Messages[i].StopReason = nonNormalSR
+					break
+				}
+			}
 			toolTerminalStatus := "done"
-			if sr == "error" || sr == "cancelled" {
+			if sr == "error" || sr == "cancelled" || sr == "canceled" {
 				toolTerminalStatus = "failed"
 			}
 			if finalizeTimelineOpenTools(tl, turnID, "", toolTerminalStatus) {
 				ps.bumpActivityRev(sid)
 			}
-			if sr != "error" {
+			if sr != "error" && (ev.Seq == 0 || ev.Seq >= ps.sessionLastErrorSeq[sid]) {
 				tl.LastError = nil
+				if ev.Seq > ps.sessionErrorClearedSeq[sid] {
+					ps.sessionErrorClearedSeq[sid] = ev.Seq
+				}
 			}
 			var usageCopy *protocol.TokenUsage
 			if p.Usage != nil {
@@ -2022,9 +2496,35 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 			if sr == "error" {
 				nextStatus = protocol.SessionError
 			}
+			removedHistoricalApprovals := false
 			if !isHistorical {
 				delete(ps.approvals, sid)
 				delete(ps.approvalHosts, sid)
+				if ev.Seq > ps.sessionApprovalsClearedSeq[sid] {
+					ps.sessionApprovalsClearedSeq[sid] = ev.Seq
+				}
+			} else {
+				if ev.Seq > ps.sessionApprovalsClearedSeq[sid] {
+					ps.sessionApprovalsClearedSeq[sid] = ev.Seq
+				}
+				if turnID != "" && len(ps.approvals[sid]) > 0 {
+					kept := ps.approvals[sid][:0]
+					for _, a := range ps.approvals[sid] {
+						if strings.TrimSpace(a.TurnID) == turnID {
+							removedHistoricalApprovals = true
+							continue
+						}
+						kept = append(kept, a)
+					}
+					if removedHistoricalApprovals {
+						if len(kept) == 0 {
+							delete(ps.approvals, sid)
+							delete(ps.approvalHosts, sid)
+						} else {
+							ps.approvals[sid] = kept
+						}
+					}
+				}
 			}
 			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
 				turnHarness := p.Harness
@@ -2052,9 +2552,11 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 				if !isHistorical {
 					s.Status = nextStatus
 					s.UnreadApprovals = 0
-					if nextStatus != protocol.SessionError && sr != "cancelled" {
+					if nextStatus != protocol.SessionError && sr != "cancelled" && sr != "canceled" {
 						s.Unread = true
 					}
+				} else if removedHistoricalApprovals {
+					s.UnreadApprovals = len(ps.approvals[sid])
 				}
 			})
 			if !isHistorical {
@@ -2079,18 +2581,49 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 		idx, resolvedID, preBarrierIdx := findOrScopeTimelineMessageForEvent(tl.Messages, ev.TurnID, msgID, ev.Seq)
 		effectiveTurnID := ev.TurnID
 		if idx >= 0 {
-			ps.appendMessageDelta(sid, tl, idx, p.Delta)
-			tl.Messages[idx].Streaming = true
-			advanceMessageProgress(&tl.Messages[idx], ev.Seq, ev.Timestamp)
+			msg := &tl.Messages[idx]
+			msgMaxSeq := max(msg.Seq, msg.LastSeq)
 			if effectiveTurnID == "" {
-				effectiveTurnID = tl.Messages[idx].TurnID
+				effectiveTurnID = msg.TurnID
 			}
-			if tl.Messages[idx].Role == protocol.RoleAssistant && tl.Messages[idx].Harness == "" {
-				tid := tl.Messages[idx].TurnID
+			if !msg.Streaming && ev.Seq > 0 && msgMaxSeq > ev.Seq {
+				// Historical delta arriving for an already-completed message: preserve
+				// completed text and Streaming=false; only lower Seq while retaining LastSeq.
+				if msgMaxSeq > msg.LastSeq {
+					msg.LastSeq = msgMaxSeq
+				}
+				if msg.Seq == 0 || ev.Seq < msg.Seq {
+					msg.Seq = ev.Seq
+				}
+				if !ev.Timestamp.IsZero() && !msg.Timestamp.IsZero() && ev.Timestamp.Before(msg.Timestamp) {
+					if msg.UpdatedAt.IsZero() || msg.Timestamp.After(msg.UpdatedAt) {
+						msg.UpdatedAt = msg.Timestamp
+					}
+					msg.Timestamp = ev.Timestamp
+				}
+			} else {
+				ps.appendMessageDelta(sid, tl, idx, ev.Seq, p.Delta)
+				msg.Streaming = true
+				if ev.Seq > 0 && msg.Seq > 0 && ev.Seq < msg.Seq {
+					if msgMaxSeq > msg.LastSeq {
+						msg.LastSeq = msgMaxSeq
+					}
+					msg.Seq = ev.Seq
+				}
+				if !ev.Timestamp.IsZero() && !msg.Timestamp.IsZero() && ev.Timestamp.Before(msg.Timestamp) {
+					if msg.UpdatedAt.IsZero() || msg.Timestamp.After(msg.UpdatedAt) {
+						msg.UpdatedAt = msg.Timestamp
+					}
+					msg.Timestamp = ev.Timestamp
+				}
+				advanceMessageProgress(msg, ev.Seq, ev.Timestamp)
+			}
+			if msg.Role == protocol.RoleAssistant && msg.Harness == "" {
+				tid := msg.TurnID
 				if tid == "" {
 					tid = ev.TurnID
 				}
-				tl.Messages[idx].Harness = turnHarnessForTimeline(tl, tid)
+				msg.Harness = turnHarnessForTimeline(tl, tid)
 			}
 		} else {
 			if preBarrierIdx >= 0 && tl.Messages[preBarrierIdx].Streaming {
@@ -2101,15 +2634,22 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 			if role == protocol.RoleAssistant {
 				msgHarness = turnHarnessForTimeline(tl, ev.TurnID)
 			}
+			alreadyDoneTurn := ev.TurnID != "" && tl.Turns[ev.TurnID].Completed &&
+				(ev.Seq == 0 || tl.Turns[ev.TurnID].CompletedSeq == 0 || ev.Seq < tl.Turns[ev.TurnID].CompletedSeq)
+			var stopReason string
+			if alreadyDoneTurn && role == protocol.RoleAssistant {
+				stopReason = normalizeNonNormalStopReason(tl.Turns[ev.TurnID].StopReason)
+			}
 			tl.Messages = append(tl.Messages, TimelineMessage{
-				ID:        resolvedID,
-				Seq:       ev.Seq,
-				TurnID:    ev.TurnID,
-				Role:      role,
-				Harness:   msgHarness,
-				Content:   p.Delta,
-				Streaming: true,
-				Timestamp: ev.Timestamp,
+				ID:         resolvedID,
+				Seq:        ev.Seq,
+				TurnID:     ev.TurnID,
+				Role:       role,
+				Harness:    msgHarness,
+				Content:    p.Delta,
+				Streaming:  !alreadyDoneTurn,
+				StopReason: stopReason,
+				Timestamp:  ev.Timestamp,
 			})
 		}
 		if role == protocol.RoleAssistant {
@@ -2131,41 +2671,77 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 		if role == "" {
 			role = protocol.RoleAssistant
 		}
+		tl := ps.ensureTimeline(sid)
 		msgID := p.MessageID
 		if msgID == "" {
-			msgID = fmt.Sprintf("msg-%d", ev.Seq)
-		}
-		tl := ps.ensureTimeline(sid)
-		idx, resolvedID, preBarrierIdx := findOrScopeTimelineMessageForEvent(tl.Messages, ev.TurnID, msgID, ev.Seq)
-		if idx >= 0 {
-			if p.Content != "" {
-				ps.finalizeMessageDeltaBuf(sid, tl, idx)
-				finalContent := p.Content
-				// If a pre-steer message with the same base ID was split by a steer barrier
-				// and a legacy harness emitted combined (pre+post) text in EventMessageCompleted,
-				// preserve only the post-steer suffix on the post-steer segment.
-				if preBarrierIdx >= 0 && preBarrierIdx < idx {
-					preText := tl.Messages[preBarrierIdx].Content
-					curText := tl.Messages[idx].Content
-					if preText != "" && curText != "" &&
-						strings.HasPrefix(finalContent, preText) &&
-						strings.TrimPrefix(finalContent, preText) == curText {
-						finalContent = curText
+			if ev.TurnID != "" {
+				for i := len(tl.Messages) - 1; i >= 0; i-- {
+					m := &tl.Messages[i]
+					if m.TurnID == ev.TurnID && m.Role == role && m.Streaming && !hasUserBarrierBetween(tl.Messages, i, ev.Seq) {
+						msgID = m.ID
+						break
 					}
 				}
-				ps.dropMessageDeltaBuf(sid, tl.Messages[idx].ID)
-				tl.Messages[idx].Content = finalContent
+				if msgID == "" {
+					msgID = fmt.Sprintf("msg-%s", ev.TurnID)
+				}
 			} else {
-				ps.finalizeMessageDeltaBuf(sid, tl, idx)
+				msgID = fmt.Sprintf("msg-%d", ev.Seq)
 			}
-			tl.Messages[idx].Streaming = false
-			advanceMessageProgress(&tl.Messages[idx], ev.Seq, ev.Timestamp)
+		}
+		idx, resolvedID, preBarrierIdx := findOrScopeTimelineMessageForEvent(tl.Messages, ev.TurnID, msgID, ev.Seq)
+		if idx >= 0 {
+			msg := &tl.Messages[idx]
+			msgMaxSeq := max(msg.Seq, msg.LastSeq)
+			if !msg.Streaming && ev.Seq > 0 && msgMaxSeq > ev.Seq {
+				// Out-of-order older completion behind an already-completed message: keep newer text.
+				if msgMaxSeq > msg.LastSeq {
+					msg.LastSeq = msgMaxSeq
+				}
+				if msg.Seq == 0 || ev.Seq < msg.Seq {
+					msg.Seq = ev.Seq
+				}
+			} else {
+				if p.Content != "" {
+					ps.finalizeMessageDeltaBuf(sid, tl, idx)
+					finalContent := p.Content
+					// If pre-steer message(s) with the same base ID were split by steer barrier(s)
+					// and a legacy harness emitted combined (pre+post) text in EventMessageCompleted,
+					// preserve only the post-steer suffix on the post-steer segment.
+					if preBarrierIdx >= 0 && preBarrierIdx < idx {
+						finalContent = stripSteerCombinedPrefix(tl.Messages, idx, ev.TurnID, msgID, finalContent, tl.Messages[idx].Content)
+					}
+					ps.dropMessageDeltaBuf(sid, tl.Messages[idx].ID)
+					tl.Messages[idx].Content = finalContent
+				} else {
+					ps.finalizeMessageDeltaBuf(sid, tl, idx)
+				}
+				tl.Messages[idx].Streaming = false
+				if ev.Seq > 0 && msg.Seq > 0 && ev.Seq < msg.Seq {
+					if msgMaxSeq > msg.LastSeq {
+						msg.LastSeq = msgMaxSeq
+					}
+					msg.Seq = ev.Seq
+				}
+				advanceMessageProgress(&tl.Messages[idx], ev.Seq, ev.Timestamp)
+			}
 			if tl.Messages[idx].Role == protocol.RoleAssistant && tl.Messages[idx].Harness == "" {
 				tid := tl.Messages[idx].TurnID
 				if tid == "" {
 					tid = ev.TurnID
 				}
 				tl.Messages[idx].Harness = turnHarnessForTimeline(tl, tid)
+			}
+			if tl.Messages[idx].Role == protocol.RoleAssistant && tl.Messages[idx].StopReason == "" {
+				tid := tl.Messages[idx].TurnID
+				if tid == "" {
+					tid = ev.TurnID
+				}
+				if tid != "" {
+					if ts, ok := tl.Turns[tid]; ok && ts.Completed {
+						tl.Messages[idx].StopReason = normalizeNonNormalStopReason(ts.StopReason)
+					}
+				}
 			}
 		} else if preBarrierIdx >= 0 && tl.Messages[preBarrierIdx].Streaming {
 			// A pre-steer streaming message had its completion flush arrive right after the
@@ -2174,11 +2750,8 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 			ps.finalizeMessageDeltaBuf(sid, tl, preBarrierIdx)
 			tl.Messages[preBarrierIdx].Streaming = false
 			existingContent := tl.Messages[preBarrierIdx].Content
-			if p.Content != "" && p.Content != existingContent {
-				postContent := p.Content
-				if existingContent != "" && strings.HasPrefix(p.Content, existingContent) {
-					postContent = p.Content[len(existingContent):]
-				}
+			if p.Content != "" && strings.TrimSpace(p.Content) != strings.TrimSpace(existingContent) {
+				postContent := stripSteerCombinedPrefix(tl.Messages, len(tl.Messages), ev.TurnID, msgID, p.Content, "")
 				if strings.TrimSpace(postContent) != "" {
 					var msgHarness protocol.HarnessKind
 					if role == protocol.RoleAssistant {
@@ -2201,15 +2774,22 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 			if role == protocol.RoleAssistant {
 				msgHarness = turnHarnessForTimeline(tl, ev.TurnID)
 			}
+			var stopReason string
+			if role == protocol.RoleAssistant && ev.TurnID != "" {
+				if ts, ok := tl.Turns[ev.TurnID]; ok && ts.Completed {
+					stopReason = normalizeNonNormalStopReason(ts.StopReason)
+				}
+			}
 			tl.Messages = append(tl.Messages, TimelineMessage{
-				ID:        resolvedID,
-				Seq:       ev.Seq,
-				TurnID:    ev.TurnID,
-				Role:      role,
-				Harness:   msgHarness,
-				Content:   p.Content,
-				Streaming: false,
-				Timestamp: ev.Timestamp,
+				ID:         resolvedID,
+				Seq:        ev.Seq,
+				TurnID:     ev.TurnID,
+				Role:       role,
+				Harness:    msgHarness,
+				Content:    p.Content,
+				Streaming:  false,
+				StopReason: stopReason,
+				Timestamp:  ev.Timestamp,
 			})
 		}
 		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
@@ -2227,25 +2807,42 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 		idx, resolvedID := findOrScopeThoughtBlockForEvent(tl.Thoughts, tl.Messages, ev.TurnID, thID, ev.Seq, p.Delta != "")
 		effectiveTurnID := ev.TurnID
 		if idx >= 0 {
-			ps.appendThoughtDelta(sid, tl, idx, p.Delta)
+			tb := &tl.Thoughts[idx]
+			tbMaxSeq := max(tb.Seq, tb.LastSeq)
 			if effectiveTurnID == "" {
-				effectiveTurnID = tl.Thoughts[idx].TurnID
+				effectiveTurnID = tb.TurnID
 			}
-			if p.DurationMs > 0 {
-				tl.Thoughts[idx].DurationMs = p.DurationMs
+			ps.appendThoughtDelta(sid, tl, idx, ev.Seq, p.Delta)
+			if ev.Seq > 0 {
+				if tb.Seq > 0 && ev.Seq < tb.Seq {
+					if tbMaxSeq > tb.LastSeq {
+						tb.LastSeq = tbMaxSeq
+					}
+					tb.Seq = ev.Seq
+				} else if ev.Seq > tb.LastSeq && ev.Seq > tb.Seq {
+					tb.LastSeq = ev.Seq
+				}
+			}
+			if !ev.Timestamp.IsZero() && !tb.Timestamp.IsZero() && ev.Timestamp.Before(tb.Timestamp) {
+				tb.Timestamp = ev.Timestamp
+			}
+			if p.DurationMs > 0 && (tb.DurationMs == 0 || ev.Seq == 0 || ev.Seq >= tbMaxSeq) {
+				tb.DurationMs = p.DurationMs
 			}
 			if p.Completed {
 				ps.finalizeThoughtDeltaBuf(sid, tl, idx)
-				tl.Thoughts[idx].Completed = true
+				tb.Completed = true
 			}
 		} else {
+			alreadyDoneTurn := ev.TurnID != "" && tl.Turns[ev.TurnID].Completed &&
+				(ev.Seq == 0 || tl.Turns[ev.TurnID].CompletedSeq == 0 || ev.Seq < tl.Turns[ev.TurnID].CompletedSeq)
 			tl.Thoughts = append(tl.Thoughts, ThoughtBlock{
 				ThoughtID:  resolvedID,
 				Seq:        ev.Seq,
 				TurnID:     ev.TurnID,
 				Content:    p.Delta,
 				DurationMs: p.DurationMs,
-				Completed:  p.Completed,
+				Completed:  p.Completed || alreadyDoneTurn,
 				Timestamp:  ev.Timestamp,
 			})
 		}
@@ -2281,12 +2878,43 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 			}
 		}
 		if p.EntryID != "" {
-			idx := findWorkLogIndexReverse(tl.WorkLog, p.EntryID)
+			idx := findWorkLogIndexReverse(tl.WorkLog, p.EntryID, p.TurnID)
 			if idx >= 0 {
-				tl.WorkLog[idx] = mergeWorkLogPayload(tl.WorkLog[idx], p)
+				existing := tl.WorkLog[idx]
+				wlKey := workLogProgressKey(firstNonEmptyStr(existing.TurnID, p.TurnID), p.EntryID)
+				existingMaxSeq := existing.Seq
+				if m := ps.workLogMaxSeq[sid]; m != nil && m[wlKey] > existingMaxSeq {
+					existingMaxSeq = m[wlKey]
+				}
+				isOlder := ev.Seq > 0 && existingMaxSeq > ev.Seq
+				// Preserve distinct prior progress summaries across merges so Collab.Updates
+				// stays populated in live and replayed sessions.
+				ps.recordWorkLogProgressSummary(sid, wlKey, existing, p, ev.Timestamp, isOlder)
+				if isOlder {
+					tl.WorkLog[idx] = mergeWorkLogPayload(p, existing)
+				} else {
+					tl.WorkLog[idx] = mergeWorkLogPayload(existing, p)
+				}
+				if ev.Seq > 0 {
+					if ps.workLogMaxSeq[sid] == nil {
+						ps.workLogMaxSeq[sid] = make(map[string]uint64)
+					}
+					if ev.Seq > ps.workLogMaxSeq[sid][wlKey] {
+						ps.workLogMaxSeq[sid][wlKey] = ev.Seq
+					}
+				}
 				ps.bumpActivityRev(sid)
 				ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, recordSubagentHarness)
 				return
+			}
+			if ev.Seq > 0 {
+				wlKey := workLogProgressKey(p.TurnID, p.EntryID)
+				if ps.workLogMaxSeq[sid] == nil {
+					ps.workLogMaxSeq[sid] = make(map[string]uint64)
+				}
+				if ev.Seq > ps.workLogMaxSeq[sid][wlKey] {
+					ps.workLogMaxSeq[sid][wlKey] = ev.Seq
+				}
 			}
 		}
 		tl.WorkLog = append(tl.WorkLog, p)
@@ -2299,23 +2927,74 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 			return
 		}
 		tl := ps.ensureTimeline(sid)
+		boundedIn := boundProjectedToolInputFor(p.Name, p.Kind, p.Input)
 		tc := ToolCallState{
 			ToolCallID: p.ToolCallID,
 			Seq:        ev.Seq,
 			TurnID:     ev.TurnID,
 			Name:       p.Name,
 			Kind:       p.Kind,
-			Input:      boundProjectedToolInputFor(p.Name, p.Kind, p.Input),
+			Input:      boundedIn,
 			Locations:  slices.Clone(p.Locations),
 			Status:     p.Status,
 			Timestamp:  ev.Timestamp,
 		}
-		idx := findToolCallIndexReverse(tl.ToolCalls, p.ToolCallID)
+		idx := findToolCallIndexReverse(tl.ToolCalls, p.ToolCallID, ev.TurnID)
 		if idx >= 0 {
-			if tc.ApprovalDecision == "" {
-				tc.ApprovalDecision = tl.ToolCalls[idx].ApprovalDecision
+			existing := tl.ToolCalls[idx]
+			existingMaxSeq := max(existing.Seq, existing.LastSeq)
+			if ev.Seq > 0 && existingMaxSeq > ev.Seq {
+				// Out-of-order historical ToolCallStarted arriving after a newer ToolCallUpdated:
+				// merge missing metadata without clobbering newer terminal status/output/stats/approval.
+				if existing.Output != "" {
+					ps.preserveToolOutputSeqBeforeLowering(
+						sid,
+						idx,
+						firstNonEmptyStr(existing.TurnID, ev.TurnID),
+						existing.ToolCallID,
+						existing.Seq,
+						existingMaxSeq,
+						existing.Output,
+					)
+				}
+				merged := existing
+				if existingMaxSeq > merged.LastSeq {
+					merged.LastSeq = existingMaxSeq
+				}
+				if merged.Seq == 0 || ev.Seq < merged.Seq {
+					merged.Seq = ev.Seq
+				}
+				if strings.TrimSpace(merged.TurnID) == "" && strings.TrimSpace(ev.TurnID) != "" {
+					merged.TurnID = ev.TurnID
+				}
+				if strings.TrimSpace(merged.Name) == "" && strings.TrimSpace(p.Name) != "" {
+					merged.Name = p.Name
+				}
+				if strings.TrimSpace(merged.Kind) == "" && strings.TrimSpace(p.Kind) != "" {
+					merged.Kind = p.Kind
+				}
+				if len(bytes.TrimSpace(merged.Input)) == 0 && len(bytes.TrimSpace(boundedIn)) > 0 {
+					merged.Input = boundedIn
+				}
+				if len(merged.Locations) == 0 && len(p.Locations) > 0 {
+					merged.Locations = slices.Clone(p.Locations)
+				}
+				if strings.TrimSpace(merged.Status) == "" && strings.TrimSpace(p.Status) != "" {
+					merged.Status = p.Status
+				}
+				if !ev.Timestamp.IsZero() && (merged.Timestamp.IsZero() || ev.Timestamp.Before(merged.Timestamp)) {
+					if merged.UpdatedAt.IsZero() && !merged.Timestamp.IsZero() {
+						merged.UpdatedAt = merged.Timestamp
+					}
+					merged.Timestamp = ev.Timestamp
+				}
+				tl.ToolCalls[idx] = merged
+			} else {
+				if tc.ApprovalDecision == "" {
+					tc.ApprovalDecision = existing.ApprovalDecision
+				}
+				tl.ToolCalls[idx] = tc
 			}
-			tl.ToolCalls[idx] = tc
 		} else {
 			tl.ToolCalls = append(tl.ToolCalls, tc)
 		}
@@ -2334,23 +3013,57 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 			return
 		}
 		tl := ps.ensureTimeline(sid)
-		idx := findToolCallIndexReverse(tl.ToolCalls, p.ToolCallID)
+		idx := findToolCallIndexReverse(tl.ToolCalls, p.ToolCallID, ev.TurnID)
 		if idx >= 0 {
-			tl.ToolCalls[idx].Output = appendBoundedToolOutput(tl.ToolCalls[idx].Output, p.OutputDelta, maxProjectedToolOutputRunes)
-			if p.Status != "" {
-				tl.ToolCalls[idx].Status = p.Status
+			existingMaxSeq := max(tl.ToolCalls[idx].Seq, tl.ToolCalls[idx].LastSeq)
+			isOlder := ev.Seq > 0 && existingMaxSeq > ev.Seq
+			if p.OutputDelta != "" {
+				ps.appendToolOutputDelta(sid, tl, idx, ev.Seq, p.OutputDelta)
 			}
-			if len(p.Locations) > 0 {
-				tl.ToolCalls[idx].Locations = slices.Clone(p.Locations)
-			}
-			if p.Additions != 0 {
-				tl.ToolCalls[idx].Additions = p.Additions
-			}
-			if p.Deletions != 0 {
-				tl.ToolCalls[idx].Deletions = p.Deletions
-			}
-			if !ev.Timestamp.IsZero() {
-				tl.ToolCalls[idx].UpdatedAt = ev.Timestamp
+			if isOlder {
+				if existingMaxSeq > tl.ToolCalls[idx].LastSeq {
+					tl.ToolCalls[idx].LastSeq = existingMaxSeq
+				}
+				if tl.ToolCalls[idx].Seq == 0 || ev.Seq < tl.ToolCalls[idx].Seq {
+					tl.ToolCalls[idx].Seq = ev.Seq
+				}
+				if strings.TrimSpace(tl.ToolCalls[idx].TurnID) == "" && strings.TrimSpace(ev.TurnID) != "" {
+					tl.ToolCalls[idx].TurnID = ev.TurnID
+				}
+				if p.Status != "" && (strings.TrimSpace(tl.ToolCalls[idx].Status) == "" || (IsToolCallActive(tl.ToolCalls[idx].Status) && !IsToolCallActive(p.Status))) {
+					tl.ToolCalls[idx].Status = p.Status
+				}
+				if len(tl.ToolCalls[idx].Locations) == 0 && len(p.Locations) > 0 {
+					tl.ToolCalls[idx].Locations = slices.Clone(p.Locations)
+				}
+				if tl.ToolCalls[idx].Additions == 0 && p.Additions != 0 {
+					tl.ToolCalls[idx].Additions = p.Additions
+				}
+				if tl.ToolCalls[idx].Deletions == 0 && p.Deletions != 0 {
+					tl.ToolCalls[idx].Deletions = p.Deletions
+				}
+				if !ev.Timestamp.IsZero() && ev.Timestamp.After(tl.ToolCalls[idx].UpdatedAt) {
+					tl.ToolCalls[idx].UpdatedAt = ev.Timestamp
+				}
+			} else {
+				if ev.Seq > 0 && ev.Seq > tl.ToolCalls[idx].LastSeq && ev.Seq > tl.ToolCalls[idx].Seq {
+					tl.ToolCalls[idx].LastSeq = ev.Seq
+				}
+				if p.Status != "" {
+					tl.ToolCalls[idx].Status = p.Status
+				}
+				if len(p.Locations) > 0 {
+					tl.ToolCalls[idx].Locations = slices.Clone(p.Locations)
+				}
+				if p.Additions != 0 {
+					tl.ToolCalls[idx].Additions = p.Additions
+				}
+				if p.Deletions != 0 {
+					tl.ToolCalls[idx].Deletions = p.Deletions
+				}
+				if !ev.Timestamp.IsZero() {
+					tl.ToolCalls[idx].UpdatedAt = ev.Timestamp
+				}
 			}
 		} else {
 			tl.ToolCalls = append(tl.ToolCalls, ToolCallState{
@@ -2379,6 +3092,13 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 		if err := json.Unmarshal(ev.Payload, &p); err != nil {
 			return
 		}
+		if sid != "" && ev.Seq > 0 && ps.sessionDiffSeq[sid] > ev.Seq {
+			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
+			return
+		}
+		if sid != "" && ev.Seq > ps.sessionDiffSeq[sid] {
+			ps.sessionDiffSeq[sid] = ev.Seq
+		}
 		p.Files = cloneDiffFileStats(p.Files)
 		wtID := strings.TrimSpace(p.WorktreeID)
 		p.WorktreeID = wtID
@@ -2400,6 +3120,13 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 		var p protocol.PlanUpdatedPayload
 		if err := json.Unmarshal(ev.Payload, &p); err != nil || sid == "" {
 			return
+		}
+		if ev.Seq > 0 && ps.sessionPlanSeq[sid] > ev.Seq {
+			ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
+			return
+		}
+		if ev.Seq > ps.sessionPlanSeq[sid] {
+			ps.sessionPlanSeq[sid] = ev.Seq
 		}
 		ps.plans[sid] = cloneNonNilSlice(p.Steps)
 		ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
@@ -2424,6 +3151,49 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 		targetSid := req.SessionID
 		if targetSid == "" {
 			return
+		}
+		// Never resurrect an approval that was already resolved or superseded by a later
+		// turn completion / session settlement / authoritative approval.list snapshot.
+		if reqTurnID := strings.TrimSpace(req.TurnID); reqTurnID != "" {
+			if tl := ps.timelines[targetSid]; tl != nil && tl.Turns[reqTurnID].Completed {
+				ps.touchSession(targetSid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
+				return
+			}
+		}
+		if resolvedMap := ps.sessionResolvedApprovals[targetSid]; resolvedMap != nil {
+			if rec, resolved := resolvedMap[req.ApprovalID]; resolved && (ev.Seq == 0 || rec.seq >= ev.Seq) {
+				if rec.decision != "" {
+					if tl := ps.timelines[targetSid]; tl != nil {
+						if attachApprovalDecisionToToolCall(tl, &req, rec.decision) {
+							ps.bumpActivityRev(targetSid)
+						}
+					}
+				}
+				ps.touchSession(targetSid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
+				return
+			}
+		}
+		if ev.Seq > 0 {
+			if clrSeq := ps.sessionApprovalsClearedSeq[targetSid]; clrSeq > 0 && ev.Seq <= clrSeq {
+				ps.touchSession(targetSid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
+				return
+			}
+			if authSeq := ps.sessionAuthoritativeApprovalsSeq[targetSid]; authSeq > 0 && ev.Seq <= authSeq {
+				if !slices.ContainsFunc(ps.approvals[targetSid], func(a protocol.ApprovalRequest) bool {
+					return a.ApprovalID == req.ApprovalID
+				}) {
+					ps.touchSession(targetSid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
+					return
+				}
+			}
+			if ps.isHistoricalStatusEvent(targetSid, ev.Seq) {
+				if existing, ok := ps.sessions[targetSid]; ok &&
+					existing.Status != protocol.SessionWaitingApproval &&
+					existing.UnreadApprovals == 0 {
+					ps.touchSession(targetSid, hostID, ev.Seq, ev.Timestamp, ev.Type, nil)
+					return
+				}
+			}
 		}
 		list := ps.approvals[targetSid]
 		idx := slices.IndexFunc(list, func(a protocol.ApprovalRequest) bool {
@@ -2466,7 +3236,24 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 		}
 		ps.removeApprovalByID(targetSid, res.ApprovalID)
 		if targetSid != "" {
-			if decision := normalizeApprovalDecision(res.Decision); decision != "" {
+			decision := normalizeApprovalDecision(res.Decision)
+			if strings.TrimSpace(res.ApprovalID) != "" {
+				if ps.sessionResolvedApprovals[targetSid] == nil {
+					ps.sessionResolvedApprovals[targetSid] = make(map[string]resolvedApprovalRecord)
+				}
+				recSeq := ev.Seq
+				if recSeq == 0 {
+					recSeq = 1
+				}
+				prevRec := ps.sessionResolvedApprovals[targetSid][res.ApprovalID]
+				if recSeq >= prevRec.seq {
+					ps.sessionResolvedApprovals[targetSid][res.ApprovalID] = resolvedApprovalRecord{
+						seq:      recSeq,
+						decision: decision,
+					}
+				}
+			}
+			if decision != "" {
 				if tl := ps.timelines[targetSid]; tl != nil {
 					if attachApprovalDecisionToToolCall(tl, matchedReq, decision) {
 						ps.bumpActivityRev(targetSid)
@@ -2476,17 +3263,21 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 			isCancelledFallback := res.Decision == protocol.DecisionDeny &&
 				(res.Note == "cancelled" || res.Note == "context_cancelled" || res.Note == "context canceled" || res.Note == "daemon_shutdown")
 			isHistorical := ps.isHistoricalStatusEvent(targetSid, ev.Seq)
-			becameRunning := false
+			var nextStatus protocol.SessionStatus
 			ps.touchSession(targetSid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
 				remaining := len(ps.approvals[targetSid])
 				s.UnreadApprovals = remaining
-				if !isHistorical && remaining == 0 && s.Status == protocol.SessionWaitingApproval && !isCancelledFallback {
-					s.Status = protocol.SessionRunning
-					becameRunning = true
+				if !isHistorical && remaining == 0 && s.Status == protocol.SessionWaitingApproval {
+					if isCancelledFallback {
+						nextStatus = ps.nextStatusAfterClearingWaitingApproval(targetSid, res.Note)
+					} else {
+						nextStatus = ps.nextStatusAfterClearingWaitingApproval(targetSid, "")
+					}
+					s.Status = nextStatus
 				}
 			})
-			if becameRunning {
-				ps.recordAuthoritativeStatus(targetSid, ev.Seq, protocol.SessionRunning)
+			if nextStatus != "" {
+				ps.recordAuthoritativeStatus(targetSid, ev.Seq, nextStatus)
 			}
 		}
 
@@ -2500,8 +3291,25 @@ func (ps *projectionStore) applyEventWithFP(hostID string, ev protocol.EventEnve
 		}
 		tl := ps.ensureTimeline(sid)
 		cp := p
-		tl.LastError = &cp
 		isHistorical := ps.isHistoricalStatusEvent(sid, ev.Seq)
+		staleError := false
+		if ev.Seq > 0 {
+			if clrSeq := ps.sessionErrorClearedSeq[sid]; clrSeq > 0 && ev.Seq <= clrSeq {
+				staleError = true
+			} else if lastErrSeq := ps.sessionLastErrorSeq[sid]; lastErrSeq > 0 && ev.Seq < lastErrSeq {
+				staleError = true
+			} else if isHistorical {
+				if existing, ok := ps.sessions[sid]; ok && existing.Status != protocol.SessionError {
+					staleError = true
+				}
+			}
+		}
+		if !staleError {
+			tl.LastError = &cp
+			if ev.Seq > ps.sessionLastErrorSeq[sid] {
+				ps.sessionLastErrorSeq[sid] = ev.Seq
+			}
+		}
 		shouldSettleError := !p.Recoverable || protocol.IsQuotaExhaustedRPCError(&cp.Error)
 		if !isHistorical && shouldSettleError {
 			ps.clearTimelineStreamingForSession(sid, tl)
@@ -3052,28 +3860,35 @@ func attachApprovalDecisionToToolCall(tl *SessionTimeline, req *protocol.Approva
 	if tl == nil || decision == "" || len(tl.ToolCalls) == 0 {
 		return false
 	}
-	// 1. Exact ToolCallID match when carried by ApprovalRequest.
+	reqTurnID := ""
+	if req != nil {
+		reqTurnID = strings.TrimSpace(req.TurnID)
+	}
+	// 1. Exact ToolCallID match when carried by ApprovalRequest (turn-scoped).
 	if req != nil {
 		if tcID := strings.TrimSpace(req.ToolCallID); tcID != "" {
-			if idx := findToolCallIndexReverse(tl.ToolCalls, tcID); idx >= 0 {
+			if idx := findToolCallIndexReverse(tl.ToolCalls, tcID, reqTurnID); idx >= 0 {
 				tl.ToolCalls[idx].ApprovalDecision = decision
 				return true
 			}
 		}
 	}
 
-	// 2. Match by command or file path (preferring active tool calls, then latest matching).
+	// 2. Match by command or file path (preferring active tool calls in the same turn).
 	if req != nil {
-		reqTurnID := strings.TrimSpace(req.TurnID)
 		activeMatchIdx := -1
 		anyMatchIdx := -1
 		for i := len(tl.ToolCalls) - 1; i >= 0; i-- {
 			tc := tl.ToolCalls[i]
+			tcTurnID := strings.TrimSpace(tc.TurnID)
+			if reqTurnID != "" && tcTurnID != "" && tcTurnID != reqTurnID {
+				continue
+			}
 			if !toolCallMatchesApprovalRequest(tc, req) {
 				continue
 			}
 			if IsToolCallActive(tc.Status) {
-				if reqTurnID == "" || strings.TrimSpace(tc.TurnID) == reqTurnID {
+				if reqTurnID == "" || tcTurnID == reqTurnID {
 					tl.ToolCalls[i].ApprovalDecision = decision
 					return true
 				}
@@ -3095,11 +3910,7 @@ func attachApprovalDecisionToToolCall(tl *SessionTimeline, req *protocol.Approva
 		}
 	}
 
-	// 3. Fallback: most recent active tool call in the session (preferring matching turn & unset decision).
-	reqTurnID := ""
-	if req != nil {
-		reqTurnID = strings.TrimSpace(req.TurnID)
-	}
+	// 3. Fallback: most recent active tool call, strictly scoped to req.TurnID when non-empty.
 	fallbackTurnIdx := -1
 	fallbackUnsetIdx := -1
 	fallbackAnyActiveIdx := -1
@@ -3108,13 +3919,11 @@ func attachApprovalDecisionToToolCall(tl *SessionTimeline, req *protocol.Approva
 		if !IsToolCallActive(tc.Status) {
 			continue
 		}
-		if fallbackAnyActiveIdx < 0 {
-			fallbackAnyActiveIdx = i
-		}
-		if tc.ApprovalDecision == "" && fallbackUnsetIdx < 0 {
-			fallbackUnsetIdx = i
-		}
-		if reqTurnID != "" && strings.TrimSpace(tc.TurnID) == reqTurnID {
+		tcTurnID := strings.TrimSpace(tc.TurnID)
+		if reqTurnID != "" {
+			if tcTurnID != reqTurnID {
+				continue
+			}
 			if tc.ApprovalDecision == "" {
 				tl.ToolCalls[i].ApprovalDecision = decision
 				return true
@@ -3122,9 +3931,23 @@ func attachApprovalDecisionToToolCall(tl *SessionTimeline, req *protocol.Approva
 			if fallbackTurnIdx < 0 {
 				fallbackTurnIdx = i
 			}
+			continue
+		}
+		if fallbackAnyActiveIdx < 0 {
+			fallbackAnyActiveIdx = i
+		}
+		if tc.ApprovalDecision == "" && fallbackUnsetIdx < 0 {
+			fallbackUnsetIdx = i
 		}
 	}
-	for _, idx := range []int{fallbackTurnIdx, fallbackUnsetIdx, fallbackAnyActiveIdx} {
+	if reqTurnID != "" {
+		if fallbackTurnIdx >= 0 {
+			tl.ToolCalls[fallbackTurnIdx].ApprovalDecision = decision
+			return true
+		}
+		return false
+	}
+	for _, idx := range []int{fallbackUnsetIdx, fallbackAnyActiveIdx} {
 		if idx >= 0 {
 			tl.ToolCalls[idx].ApprovalDecision = decision
 			return true
@@ -3173,6 +3996,39 @@ func (ps *projectionStore) removeApprovalByID(sessionID, approvalID string) {
 	}
 }
 
+func (ps *projectionStore) nextStatusAfterClearingWaitingApproval(sessionID, cancelNote string) protocol.SessionStatus {
+	tl := ps.timelines[sessionID]
+	if cancelNote == "daemon_shutdown" {
+		return protocol.SessionStopped
+	}
+	if tl != nil && tl.LastError != nil {
+		return protocol.SessionError
+	}
+	if tl != nil {
+		latestTurn := resolveLatestTimelineTurn(tl)
+		if latestTurn.turnID != "" {
+			if ts, ok := tl.Turns[latestTurn.turnID]; ok && ts.Completed {
+				if strings.EqualFold(strings.TrimSpace(ts.StopReason), "error") {
+					return protocol.SessionError
+				}
+				return protocol.SessionIdle
+			}
+		}
+	}
+	if cancelNote != "" {
+		return protocol.SessionIdle
+	}
+	switch ps.sessionLatestStatus[sessionID] {
+	case protocol.SessionStopped:
+		return protocol.SessionStopped
+	case protocol.SessionError:
+		return protocol.SessionError
+	case protocol.SessionIdle:
+		return protocol.SessionIdle
+	}
+	return protocol.SessionRunning
+}
+
 func (ps *projectionStore) syncSessionApprovalState(sessionID string) {
 	s, ok := ps.sessions[sessionID]
 	if !ok {
@@ -3185,7 +4041,7 @@ func (ps *projectionStore) syncSessionApprovalState(sessionID string) {
 		s.Status = protocol.SessionWaitingApproval
 		statusChanged = true
 	} else if s.Status == protocol.SessionWaitingApproval {
-		s.Status = protocol.SessionRunning
+		s.Status = ps.nextStatusAfterClearingWaitingApproval(sessionID, "")
 		statusChanged = true
 	}
 	ps.sessions[sessionID] = s
@@ -3217,6 +4073,13 @@ func (ps *projectionStore) replaceApprovalsForSession(hostID, sessionID string, 
 		} else if sess, ok := ps.sessions[sessionID]; ok && sess.HostID != "" {
 			ps.approvalHosts[sessionID] = sess.HostID
 		}
+	}
+	watermark := ps.sessionLastProjectedSeq[sessionID]
+	if sess, ok := ps.sessions[sessionID]; ok && sess.LastSeq > watermark {
+		watermark = sess.LastSeq
+	}
+	if watermark > ps.sessionAuthoritativeApprovalsSeq[sessionID] {
+		ps.sessionAuthoritativeApprovalsSeq[sessionID] = watermark
 	}
 	ps.bumpSessionRev(sessionID)
 	ps.syncSessionApprovalState(sessionID)
@@ -3265,6 +4128,10 @@ func (ps *projectionStore) replaceApprovalsForHost(hostID string, list []protoco
 
 	for sid, sess := range ps.sessions {
 		if sess.HostID == hostID || ps.approvalHosts[sid] == hostID {
+			watermark := max(sess.LastSeq, ps.sessionLastProjectedSeq[sid])
+			if watermark > ps.sessionAuthoritativeApprovalsSeq[sid] {
+				ps.sessionAuthoritativeApprovalsSeq[sid] = watermark
+			}
 			ps.syncSessionApprovalState(sid)
 		}
 	}
@@ -3560,6 +4427,123 @@ func extractLightweightWorkingHints(tl *SessionTimeline) (turns map[string]TurnS
 	return nil, nil
 }
 
+func timelineHasSubagentCandidate(tl *SessionTimeline) bool {
+	if tl == nil {
+		return false
+	}
+	if tl.ActivitySummary != nil && tl.ActivitySummary.SubagentCount > 0 {
+		return true
+	}
+	for i := range tl.WorkLog {
+		wl := &tl.WorkLog[i]
+		if wl.Subagent != nil || strings.EqualFold(strings.TrimSpace(wl.Kind), "subagent") {
+			return true
+		}
+	}
+	for i := range tl.ToolCalls {
+		tc := &tl.ToolCalls[i]
+		if ClassifyActivityCategory(tc.Kind, tc.Name) == ActivityCategorySubagent {
+			return true
+		}
+	}
+	return false
+}
+
+func (ps *projectionStore) extractLightweightSubagentContext(
+	sid string,
+	tl *SessionTimeline,
+	baseTurns map[string]TurnSummary,
+) (subSummary *ActivitySummary, turns map[string]TurnSummary, latestAnchor *TimelineMessage) {
+	if !timelineHasSubagentCandidate(tl) {
+		return nil, baseTurns, nil
+	}
+	fullSum := ps.cachedActivitySummary(sid, tl)
+	if fullSum == nil || len(fullSum.Items) == 0 {
+		return nil, baseTurns, nil
+	}
+	var compactItems []ActivityItem
+	for _, it := range fullSum.Items {
+		if it.Category != ActivityCategorySubagent {
+			continue
+		}
+		ci := ActivityItem{
+			ID:       it.ID,
+			TurnID:   it.TurnID,
+			Seq:      it.Seq,
+			Category: it.Category,
+			Kind:     it.Kind,
+			Name:     it.Name,
+			Title:    it.Title,
+			Summary:  it.Summary,
+			Status:   it.Status,
+			Active:   it.Active,
+		}
+		if it.Collab != nil {
+			cc := &SubagentCollab{
+				Kind:           it.Collab.Kind,
+				ChildSessionID: it.Collab.ChildSessionID,
+				Role:           it.Collab.Role,
+				Harness:        it.Collab.Harness,
+				DisplayName:    it.Collab.DisplayName,
+				ModelDisplay:   it.Collab.ModelDisplay,
+				ModelRaw:       it.Collab.ModelRaw,
+				Effort:         it.Collab.Effort,
+				Ephemeral:      it.Collab.Ephemeral,
+				Phase:          it.Collab.Phase,
+				Summary:        it.Collab.Summary,
+			}
+			if n := len(it.Collab.Updates); n > 0 {
+				cc.Updates = []CollabUpdate{it.Collab.Updates[n-1]}
+			}
+			ci.Collab = cc
+		}
+		compactItems = append(compactItems, ci)
+	}
+	if len(compactItems) == 0 {
+		return nil, baseTurns, nil
+	}
+
+	turns = baseTurns
+	addTurnSummary := func(tid string) {
+		tid = strings.TrimSpace(tid)
+		if tid == "" || len(tl.Turns) == 0 {
+			return
+		}
+		ts, ok := tl.Turns[tid]
+		if !ok {
+			return
+		}
+		if turns == nil {
+			turns = make(map[string]TurnSummary, 2)
+		}
+		if _, exists := turns[tid]; !exists {
+			turns[tid] = TurnSummary{
+				TurnID:    ts.TurnID,
+				StartedAt: ts.StartedAt,
+				Completed: ts.Completed,
+			}
+		}
+	}
+	for _, ci := range compactItems {
+		addTurnSummary(ci.TurnID)
+	}
+	latestTurn := resolveLatestTimelineTurn(tl)
+	if latestTurn.turnID != "" {
+		addTurnSummary(latestTurn.turnID)
+		latestAnchor = &TimelineMessage{
+			TurnID:  latestTurn.turnID,
+			Seq:     latestTurn.minSeq,
+			LastSeq: latestTurn.maxSeq,
+		}
+	}
+
+	return &ActivitySummary{
+		SubagentCount: len(compactItems),
+		TotalCount:    len(compactItems),
+		Items:         compactItems,
+	}, turns, latestAnchor
+}
+
 func (ps *projectionStore) lightweightSnapshotForGrouping(hosts []HostState, mode SidebarGroupMode) StateSnapshot {
 	lightHosts := make([]HostState, len(hosts))
 	for i, hs := range hosts {
@@ -3598,36 +4582,45 @@ func (ps *projectionStore) lightweightSnapshotForGrouping(hosts []HostState, mod
 			}
 		}
 		for sid, sess := range ps.sessions {
-			if sess.Archived ||
-				sess.Status == protocol.SessionWaitingApproval ||
-				sess.Status == protocol.SessionError ||
-				sess.Status == protocol.SessionStopped {
+			if sess.Archived {
 				continue
 			}
 			tl := ps.timelines[sid]
-			needStreamSentinel := sess.Status != protocol.SessionRunning &&
-				ps.isSessionEffectivelyRunningLocked(sid, sess, tl)
-			if sess.Status != protocol.SessionRunning && !needStreamSentinel {
+			if tl == nil {
 				continue
 			}
+			canRun := sess.Status != protocol.SessionWaitingApproval &&
+				sess.Status != protocol.SessionError &&
+				sess.Status != protocol.SessionStopped
+			needStreamSentinel := canRun &&
+				sess.Status != protocol.SessionRunning &&
+				ps.isSessionEffectivelyRunningLocked(sid, sess, tl)
 			var turns map[string]TurnSummary
 			var toolCalls []ToolCallState
-			if tl != nil && (!ps.isSessionTimelineIncompleteLocked(sid) || sess.Status == protocol.SessionRunning) {
-				turns, toolCalls = extractLightweightWorkingHints(tl)
+			if canRun && (sess.Status == protocol.SessionRunning || needStreamSentinel) {
+				if !ps.isSessionTimelineIncompleteLocked(sid) || sess.Status == protocol.SessionRunning {
+					turns, toolCalls = extractLightweightWorkingHints(tl)
+				}
 			}
-			if !needStreamSentinel && len(turns) == 0 && len(toolCalls) == 0 {
+			subSummary, mergedTurns, latestAnchor := ps.extractLightweightSubagentContext(sid, tl, turns)
+			if !needStreamSentinel && len(mergedTurns) == 0 && len(toolCalls) == 0 && subSummary == nil {
 				continue
 			}
 			if timelines == nil {
 				timelines = make(map[string]*SessionTimeline)
 			}
 			lightTL := &SessionTimeline{
-				SessionID: sid,
-				Turns:     turns,
-				ToolCalls: toolCalls,
+				SessionID:          sid,
+				TimelineIncomplete: ps.isSessionTimelineIncompleteLocked(sid),
+				Turns:              mergedTurns,
+				ToolCalls:          toolCalls,
+				ActivitySummary:    subSummary,
+			}
+			if latestAnchor != nil {
+				lightTL.Messages = append(lightTL.Messages, *latestAnchor)
 			}
 			if needStreamSentinel {
-				lightTL.Messages = []TimelineMessage{{Streaming: true}}
+				lightTL.Messages = append(lightTL.Messages, TimelineMessage{Streaming: true})
 			}
 			timelines[sid] = lightTL
 		}
@@ -3677,8 +4670,12 @@ func (ps *projectionStore) lightweightSnapshotForLiveActivity(hosts []HostState)
 	if len(ps.peerPresences) > 0 {
 		peerPresences = make(map[string]protocol.PeerPresence, len(ps.peerPresences))
 		for sid, pres := range ps.peerPresences {
-			if strings.TrimSpace(pres.ActiveTool) != "" {
-				peerPresences[sid] = protocol.PeerPresence{ActiveTool: pres.ActiveTool}
+			if strings.TrimSpace(pres.ActiveTool) != "" || strings.TrimSpace(pres.CurrentIntent) != "" {
+				peerPresences[sid] = protocol.PeerPresence{
+					SessionID:     pres.SessionID,
+					ActiveTool:    pres.ActiveTool,
+					CurrentIntent: pres.CurrentIntent,
+				}
 			}
 		}
 	}
@@ -3697,7 +4694,14 @@ func (ps *projectionStore) lightweightSnapshotForLiveActivity(hosts []HostState)
 		for i := len(tl.ToolCalls) - 1; i >= 0; i-- {
 			tc := &tl.ToolCalls[i]
 			if IsToolCallActive(tc.Status) && (strings.TrimSpace(tc.Name) != "" || strings.TrimSpace(tc.Kind) != "") {
-				activeTool = &ToolCallState{Name: tc.Name, Kind: tc.Kind, Status: tc.Status}
+				activeTool = &ToolCallState{
+					ToolCallID: tc.ToolCallID,
+					Seq:        tc.Seq,
+					TurnID:     tc.TurnID,
+					Name:       tc.Name,
+					Kind:       tc.Kind,
+					Status:     tc.Status,
+				}
 				break
 			}
 		}
@@ -3706,20 +4710,48 @@ func (ps *projectionStore) lightweightSnapshotForLiveActivity(hosts []HostState)
 			for i := len(tl.WorkLog) - 1; i >= 0; i-- {
 				wl := &tl.WorkLog[i]
 				if IsToolCallActive(wl.Status) && (strings.TrimSpace(wl.Title) != "" || strings.TrimSpace(wl.Kind) != "") {
-					activeWL = &protocol.WorkLogPayload{Title: wl.Title, Kind: wl.Kind, Status: wl.Status}
+					var compactSub *protocol.SubagentRunMeta
+					if wl.Subagent != nil {
+						compactSub = &protocol.SubagentRunMeta{
+							ChildSessionID:  wl.Subagent.ChildSessionID,
+							Role:            wl.Subagent.Role,
+							Harness:         wl.Subagent.Harness,
+							Model:           wl.Subagent.Model,
+							ReasoningEffort: wl.Subagent.ReasoningEffort,
+							Ephemeral:       wl.Subagent.Ephemeral,
+						}
+					}
+					activeWL = &protocol.WorkLogPayload{
+						EntryID:  wl.EntryID,
+						TurnID:   wl.TurnID,
+						Seq:      wl.Seq,
+						Title:    wl.Title,
+						Kind:     wl.Kind,
+						Status:   wl.Status,
+						Subagent: compactSub,
+					}
 					break
 				}
 			}
 		}
-		if !needStreamSentinel && activeTool == nil && activeWL == nil {
+		subSummary, mergedTurns, latestAnchor := ps.extractLightweightSubagentContext(sid, tl, nil)
+		if !needStreamSentinel && activeTool == nil && activeWL == nil && subSummary == nil {
 			continue
 		}
 		if timelines == nil {
 			timelines = make(map[string]*SessionTimeline)
 		}
-		lightTL := &SessionTimeline{SessionID: sid}
+		lightTL := &SessionTimeline{
+			SessionID:          sid,
+			TimelineIncomplete: ps.isSessionTimelineIncompleteLocked(sid),
+			Turns:              mergedTurns,
+			ActivitySummary:    subSummary,
+		}
+		if latestAnchor != nil {
+			lightTL.Messages = append(lightTL.Messages, *latestAnchor)
+		}
 		if needStreamSentinel {
-			lightTL.Messages = []TimelineMessage{{Streaming: true}}
+			lightTL.Messages = append(lightTL.Messages, TimelineMessage{Streaming: true})
 		}
 		if activeTool != nil {
 			lightTL.ToolCalls = []ToolCallState{*activeTool}
@@ -3807,19 +4839,29 @@ func (ps *projectionStore) lightweightSnapshotForAttention(hosts []HostState) St
 				turns, toolCalls = extractLightweightWorkingHints(tl)
 			}
 		}
-		if !needStreamSentinel && !hasErr && len(turns) == 0 && len(toolCalls) == 0 {
+		var subSummary *ActivitySummary
+		var latestAnchor *TimelineMessage
+		if hasSess && !sess.Archived {
+			subSummary, turns, latestAnchor = ps.extractLightweightSubagentContext(sid, tl, turns)
+		}
+		if !needStreamSentinel && !hasErr && len(turns) == 0 && len(toolCalls) == 0 && subSummary == nil {
 			continue
 		}
 		if timelines == nil {
 			timelines = make(map[string]*SessionTimeline)
 		}
 		lightTL := &SessionTimeline{
-			SessionID: sid,
-			Turns:     turns,
-			ToolCalls: toolCalls,
+			SessionID:          sid,
+			TimelineIncomplete: ps.isSessionTimelineIncompleteLocked(sid),
+			Turns:              turns,
+			ToolCalls:          toolCalls,
+			ActivitySummary:    subSummary,
+		}
+		if latestAnchor != nil {
+			lightTL.Messages = append(lightTL.Messages, *latestAnchor)
 		}
 		if needStreamSentinel {
-			lightTL.Messages = []TimelineMessage{{Streaming: true}}
+			lightTL.Messages = append(lightTL.Messages, TimelineMessage{Streaming: true})
 		}
 		if hasErr {
 			lightTL.LastError = cloneSessionError(tl.LastError)
@@ -4028,26 +5070,222 @@ func mergeSessionUpdate(existing, incoming protocol.Session) protocol.Session {
 	return merged
 }
 
-func findToolCallIndexReverse(toolCalls []ToolCallState, toolCallID string) int {
+func normalizeNonNormalStopReason(raw string) string {
+	sr := strings.ToLower(strings.TrimSpace(raw))
+	switch sr {
+	case "", "end_turn", "stop", "completed", "normal":
+		return ""
+	case "canceled":
+		return "cancelled"
+	default:
+		return sr
+	}
+}
+
+func workLogProgressKey(turnID, entryID string) string {
+	return strings.TrimSpace(turnID) + "\x00" + strings.TrimSpace(entryID)
+}
+
+func (ps *projectionStore) recordWorkLogProgressSummary(
+	sid, wlKey string,
+	existing, incoming protocol.WorkLogPayload,
+	ts time.Time,
+	isOlder bool,
+) {
+	if sid == "" || wlKey == "" {
+		return
+	}
+	existingSum := strings.TrimSpace(existing.Summary)
+	incomingSum := strings.TrimSpace(incoming.Summary)
+	if existingSum == "" && incomingSum == "" {
+		return
+	}
+	appendUnique := func(text string, at time.Time, prepend bool) {
+		text = strings.TrimSpace(text)
+		if text == "" {
+			return
+		}
+		if ps.workLogProgress[sid] == nil {
+			ps.workLogProgress[sid] = make(map[string][]CollabUpdate)
+		}
+		list := ps.workLogProgress[sid][wlKey]
+		for _, u := range list {
+			if u.Text == text {
+				return
+			}
+		}
+		upd := CollabUpdate{Text: text, At: at}
+		if prepend {
+			list = append([]CollabUpdate{upd}, list...)
+		} else {
+			list = append(list, upd)
+		}
+		if len(list) > maxCollabUpdates*2 {
+			list = list[len(list)-maxCollabUpdates*2:]
+		}
+		ps.workLogProgress[sid][wlKey] = list
+	}
+
+	if isOlder {
+		if incomingSum != "" && incomingSum != existingSum &&
+			(IsActivityStatusActive(incoming.Status) || reProgressLine.MatchString(incomingSum)) {
+			appendUnique(incomingSum, ts, true)
+		}
+		return
+	}
+
+	if existingSum != "" && existingSum != incomingSum &&
+		(IsActivityStatusActive(existing.Status) || reProgressLine.MatchString(existingSum)) {
+		appendUnique(existingSum, time.Time{}, false)
+	}
+	if incomingSum != "" && incomingSum != existingSum &&
+		(IsActivityStatusActive(incoming.Status) || reProgressLine.MatchString(incomingSum)) {
+		appendUnique(incomingSum, ts, false)
+	}
+}
+
+func applyWorkLogProgressUpdates(items []ActivityItem, progressByKey map[string][]CollabUpdate) {
+	if len(items) == 0 || len(progressByKey) == 0 {
+		return
+	}
+	for i := range items {
+		c := items[i].Collab
+		if c == nil || c.Kind != CollabKindAssignment {
+			continue
+		}
+		hist := progressByKey[workLogProgressKey(items[i].TurnID, items[i].ID)]
+		if len(hist) == 0 {
+			hist = progressByKey[workLogProgressKey("", items[i].ID)]
+		}
+		if len(hist) == 0 {
+			continue
+		}
+		seen := make(map[string]bool, len(hist)+len(c.Updates))
+		merged := make([]CollabUpdate, 0, len(hist)+len(c.Updates))
+		add := func(u CollabUpdate) {
+			txt := strings.TrimSpace(u.Text)
+			if txt == "" || txt == c.Brief || txt == c.Handoff || seen[txt] {
+				return
+			}
+			seen[txt] = true
+			u.Text = txt
+			merged = append(merged, u)
+		}
+		for _, u := range hist {
+			add(u)
+		}
+		for _, u := range c.Updates {
+			add(u)
+		}
+		if len(merged) > maxCollabUpdates {
+			merged = merged[len(merged)-maxCollabUpdates:]
+		}
+		c.Updates = merged
+	}
+}
+
+func stripSteerCombinedPrefix(messages []TimelineMessage, targetIdx int, turnID, baseMsgID, finalContent, curText string) string {
+	if finalContent == "" || targetIdx <= 0 {
+		return finalContent
+	}
+	var priorSegs []string
+	var rawConcat strings.Builder
+	for j := 0; j < targetIdx && j < len(messages); j++ {
+		m := &messages[j]
+		if m.Role != protocol.RoleAssistant {
+			continue
+		}
+		if turnID != "" && m.TurnID != "" && m.TurnID != turnID {
+			continue
+		}
+		if !matchesScopedTimelineID(m.ID, turnID, baseMsgID) {
+			continue
+		}
+		if m.Content != "" {
+			priorSegs = append(priorSegs, m.Content)
+			rawConcat.WriteString(m.Content)
+		}
+	}
+	if len(priorSegs) == 0 {
+		return finalContent
+	}
+
+	// Fast path: exact concatenation prefix match.
+	if combined := rawConcat.String(); combined != "" && strings.HasPrefix(finalContent, combined) {
+		rem := strings.TrimPrefix(finalContent, combined)
+		if curText != "" && strings.TrimSpace(rem) == strings.TrimSpace(curText) {
+			return curText
+		}
+		if curText == "" && strings.TrimSpace(rem) != "" {
+			return strings.TrimLeft(rem, " \t\r\n")
+		}
+	}
+
+	// Whitespace-tolerant sequential match across 1 or more pre-steer segments.
+	cursor := finalContent
+	matchedAny := false
+	for _, seg := range priorSegs {
+		segTrim := strings.TrimSpace(seg)
+		if segTrim == "" {
+			continue
+		}
+		cursor = strings.TrimLeft(cursor, " \t\r\n")
+		if !strings.HasPrefix(cursor, segTrim) {
+			return finalContent
+		}
+		cursor = cursor[len(segTrim):]
+		matchedAny = true
+	}
+	if !matchedAny {
+		return finalContent
+	}
+	remTrim := strings.TrimSpace(cursor)
+	if curText != "" {
+		curTrim := strings.TrimSpace(curText)
+		if remTrim == curTrim {
+			return curText
+		}
+		if curTrim != "" && strings.HasPrefix(remTrim, curTrim) {
+			return strings.TrimLeft(cursor, " \t\r\n")
+		}
+	} else if remTrim != "" {
+		return strings.TrimLeft(cursor, " \t\r\n")
+	}
+	return finalContent
+}
+
+func findToolCallIndexReverse(toolCalls []ToolCallState, toolCallID, turnID string) int {
 	if toolCallID == "" {
 		return -1
 	}
+	wantTurn := strings.TrimSpace(turnID)
 	for i := len(toolCalls) - 1; i >= 0; i-- {
-		if toolCalls[i].ToolCallID == toolCallID {
-			return i
+		if toolCalls[i].ToolCallID != toolCallID {
+			continue
 		}
+		candTurn := strings.TrimSpace(toolCalls[i].TurnID)
+		if wantTurn != "" && candTurn != "" && candTurn != wantTurn {
+			continue
+		}
+		return i
 	}
 	return -1
 }
 
-func findWorkLogIndexReverse(workLog []protocol.WorkLogPayload, entryID string) int {
+func findWorkLogIndexReverse(workLog []protocol.WorkLogPayload, entryID, turnID string) int {
 	if entryID == "" {
 		return -1
 	}
+	wantTurn := strings.TrimSpace(turnID)
 	for i := len(workLog) - 1; i >= 0; i-- {
-		if workLog[i].EntryID == entryID {
-			return i
+		if workLog[i].EntryID != entryID {
+			continue
 		}
+		candTurn := strings.TrimSpace(workLog[i].TurnID)
+		if wantTurn != "" && candTurn != "" && candTurn != wantTurn {
+			continue
+		}
+		return i
 	}
 	return -1
 }
@@ -4072,6 +5310,9 @@ func stripTimelineSegmentSuffix(id string) string {
 }
 
 func matchesScopedTimelineID(existingID, turnID, rawID string) bool {
+	if existingID == rawID {
+		return true
+	}
 	base := stripTimelineSegmentSuffix(existingID)
 	if base == rawID {
 		return true
@@ -4269,6 +5510,10 @@ func findOrScopeThoughtBlockForEvent(
 				continue
 			}
 			if hasDelta && thoughts[i].Completed {
+				tbMaxSeq := max(thoughts[i].Seq, thoughts[i].LastSeq)
+				if evSeq > 0 && tbMaxSeq > 0 && evSeq < tbMaxSeq {
+					return i, thoughts[i].ThoughtID
+				}
 				hadCollision = true
 				continue
 			}
@@ -4300,6 +5545,10 @@ func findOrScopeThoughtBlockForEvent(
 				continue
 			}
 			if hasDelta && t.Completed {
+				tbMaxSeq := max(t.Seq, t.LastSeq)
+				if evSeq > 0 && tbMaxSeq > 0 && evSeq < tbMaxSeq {
+					return i, t.ThoughtID
+				}
 				hadCollision = true
 				continue
 			}

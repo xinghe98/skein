@@ -1,8 +1,11 @@
 package io.github.xinghe98.skein.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.OutputTransformation
@@ -13,8 +16,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -1065,6 +1070,7 @@ fun MentionAttachmentPill(
     accentColor: Color,
     bubbleBg: Color,
     monospace: Boolean = false,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val fill = lerp(bubbleBg, accentColor, 0.14f)
@@ -1075,36 +1081,52 @@ fun MentionAttachmentPill(
     }
     val weight = if (monospace) FontWeight.Medium else FontWeight.SemiBold
 
-    Surface(
-        modifier = modifier,
-        shape = CircleShape,
-        color = fill,
-        border = BorderStroke(0.75.dp, accentColor.copy(alpha = 0.32f)),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+    val pillContent: @Composable (Modifier) -> Unit = { surfaceModifier ->
+        Surface(
+            modifier = surfaceModifier,
+            shape = CircleShape,
+            color = fill,
+            border = BorderStroke(0.75.dp, accentColor.copy(alpha = 0.32f)),
         ) {
-            if (!glyph.isNullOrEmpty()) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (!glyph.isNullOrEmpty()) {
+                    Text(
+                        text = glyph,
+                        color = accentColor,
+                        style = textStyle,
+                        fontWeight = weight,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
                 Text(
-                    text = glyph,
+                    text = label,
                     color = accentColor,
                     style = textStyle,
                     fontWeight = weight,
                     maxLines = 1,
                     softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text(
-                text = label,
-                color = accentColor,
-                style = textStyle,
-                fontWeight = weight,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
+    }
+
+    if (onClick != null) {
+        Box(
+            modifier = modifier
+                .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            pillContent(Modifier)
+        }
+    } else {
+        pillContent(modifier)
     }
 }

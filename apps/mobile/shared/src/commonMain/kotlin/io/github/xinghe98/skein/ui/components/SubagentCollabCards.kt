@@ -55,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -616,7 +617,7 @@ internal fun SubagentCollabSection(
                     skeinString(SkeinStr.collab_section_count_other, subagents.size)
                 },
                 color = colors.textMuted,
-                style = SkeinChatTypography.meta,
+                style = SkeinTheme.chatStyle(SkeinChatTypography.meta),
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
@@ -711,12 +712,15 @@ private fun CollabCardRowWithDrawer(
     // Remember last active selection so collapse exit transitions stay smooth without flashing empty.
     var lastNotchIndex by remember(rowSpec.items.size) { mutableStateOf(0) }
     var lastSelectedItem by remember(rowSpec.items) { mutableStateOf<ActivityItem?>(null) }
-    if (selectedIndexInRow >= 0 && selectedItem != null) {
-        lastNotchIndex = selectedIndexInRow
-        lastSelectedItem = selectedItem
+    SideEffect {
+        if (selectedIndexInRow >= 0 && selectedItem != null) {
+            lastNotchIndex = selectedIndexInRow
+            lastSelectedItem = selectedItem
+        }
     }
+    val effectiveNotchIndex = if (selectedIndexInRow >= 0) selectedIndexInRow else lastNotchIndex
     val animatedNotchIndex by animateFloatAsState(
-        targetValue = lastNotchIndex.toFloat(),
+        targetValue = effectiveNotchIndex.toFloat(),
         animationSpec = SkeinMotion.fastSpatialFloatSpring(reducedMotion),
         label = "collab-notch-position",
     )
@@ -998,7 +1002,7 @@ private fun ColleagueCompactCard(
                 Text(
                     text = phaseLabel,
                     color = phaseColor,
-                    style = SkeinChatTypography.meta,
+                    style = SkeinTheme.chatStyle(SkeinChatTypography.meta),
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     softWrap = false,
@@ -1010,7 +1014,7 @@ private fun ColleagueCompactCard(
             Text(
                 text = displayName,
                 color = colors.text,
-                style = SkeinChatTypography.activityRowTitle,
+                style = SkeinTheme.chatStyle(SkeinChatTypography.activityRowTitle),
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -1021,7 +1025,7 @@ private fun ColleagueCompactCard(
                 Text(
                     text = summary,
                     color = colors.textMuted,
-                    style = SkeinChatTypography.activitySubtitle,
+                    style = SkeinTheme.chatStyle(SkeinChatTypography.activitySubtitle),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1047,7 +1051,7 @@ private fun ColleagueCompactCard(
                 Text(
                     text = footerMeta,
                     color = colors.textMuted,
-                    style = SkeinChatTypography.meta,
+                    style = SkeinTheme.chatStyle(SkeinChatTypography.meta),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -1186,7 +1190,7 @@ private fun ColleagueWideCard(
                 Text(
                     text = displayName,
                     color = colors.text,
-                    style = SkeinChatTypography.activityRowTitle,
+                    style = SkeinTheme.chatStyle(SkeinChatTypography.activityRowTitle),
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1195,7 +1199,7 @@ private fun ColleagueWideCard(
                     Text(
                         text = summary,
                         color = colors.textMuted,
-                        style = SkeinChatTypography.activitySubtitle,
+                        style = SkeinTheme.chatStyle(SkeinChatTypography.activitySubtitle),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1227,7 +1231,7 @@ private fun ColleagueWideCard(
                             Text(
                                 text = metaLine,
                                 color = colors.textMuted,
-                                style = SkeinChatTypography.meta,
+                                style = SkeinTheme.chatStyle(SkeinChatTypography.meta),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1247,7 +1251,7 @@ private fun ColleagueWideCard(
                     Text(
                         text = phaseLabel,
                         color = phaseColor,
-                        style = SkeinChatTypography.meta,
+                        style = SkeinTheme.chatStyle(SkeinChatTypography.meta),
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         softWrap = false,
@@ -1871,7 +1875,7 @@ internal fun ColleagueLedgerDrawer(
                 Text(
                     text = displayName,
                     color = colors.text,
-                    style = SkeinChatTypography.activitySummaryTitle,
+                    style = SkeinTheme.chatStyle(SkeinChatTypography.activitySummaryTitle),
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -1895,7 +1899,7 @@ internal fun ColleagueLedgerDrawer(
                                 }
                             }
                         },
-                        style = SkeinChatTypography.meta,
+                        style = SkeinTheme.chatStyle(SkeinChatTypography.meta),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1918,12 +1922,13 @@ internal fun ColleagueLedgerDrawer(
                 )
             }
 
-            // 2. Two-Voice Chronological Ledger Body (bounded deterministic scroll)
+            // 2. Two-Voice Chronological Ledger Body (bounded deterministic scroll; only intercepts drags when overflowing)
+            val ledgerScroll = rememberScrollState()
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 380.dp)
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(ledgerScroll, enabled = ledgerScroll.maxValue > 0)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 // Entry A: Lead Assignment

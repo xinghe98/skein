@@ -140,13 +140,21 @@ object WorkspaceImageBitmapCache {
     internal const val MAX_TOTAL_BYTES: Long = 48L * 1024L * 1024L
     private const val BYTES_PER_PIXEL: Long = 4L
 
+    private class BitmapByteRef(
+        val bitmap: ImageBitmap,
+        val byteSize: Long,
+        var refCount: Int,
+    )
+
     private class CachedBitmap(
         val bitmap: ImageBitmap?,
         val byteSize: Long,
+        val byteRef: BitmapByteRef? = null,
     )
 
     private val lock = PlatformLock()
     private val entries = LinkedHashMap<String, CachedBitmap>()
+    private val bitmapRefs = ArrayList<BitmapByteRef>()
     private var totalBytes: Long = 0L
 
     internal fun estimateDimensionsBytes(width: Int, height: Int): Long {
@@ -164,20 +172,60 @@ object WorkspaceImageBitmapCache {
         path: String,
     ): String = "$hostId|$projectId|$worktreeId|$path"
 
-    fun get(key: String): ImageBitmap? = lock.withLock { entries[key]?.bitmap }
+    fun get(key: String): ImageBitmap? = lock.withLock {
+        val v = entries.remove(key) ?: return@withLock null
+        entries[key] = v
+        v.bitmap
+    }
 
     fun contains(key: String): Boolean = lock.withLock { entries.containsKey(key) }
 
+    fun putDecoded(key: String, bitmap: ImageBitmap): ImageBitmap {
+        if (key.isBlank()) return bitmap
+        val estimatedBytes = estimateBitmapBytes(bitmap)
+        return lock.withLock {
+            insertLocked(key = key, bitmap = bitmap, byteSize = estimatedBytes)
+        } ?: bitmap
+    }
+
     fun putAndDecode(key: String, bytes: ByteArray): ImageBitmap? {
         if (key.isBlank()) return null
-        val cached = lock.withLock { entries[key] }
+        val cached = lock.withLock {
+            val v = entries.remove(key)
+            if (v != null) {
+                entries[key] = v
+            }
+            v
+        }
         if (cached != null) return cached.bitmap
 
         val decoded = if (bytes.isEmpty()) null else decodePngToImageBitmap(bytes)
-        val estimatedBytes = estimateBitmapBytes(decoded)
+        if (decoded == null) {
+            return null
+        }
+        return putDecoded(key = key, bitmap = decoded)
+    }
 
-        return lock.withLock {
-            insertLocked(key = key, bitmap = decoded, byteSize = estimatedBytes)
+    private fun findBitmapRefLocked(bitmap: ImageBitmap): BitmapByteRef? {
+        for (i in 0 until bitmapRefs.size) {
+            val ref = bitmapRefs[i]
+            if (ref.bitmap === bitmap) {
+                return ref
+            }
+        }
+        return null
+    }
+
+    private fun releaseEntryBytesLocked(removed: CachedBitmap) {
+        val ref = removed.byteRef
+        if (ref != null) {
+            ref.refCount -= 1
+            if (ref.refCount <= 0) {
+                bitmapRefs.remove(ref)
+                totalBytes = (totalBytes - ref.byteSize).coerceAtLeast(0L)
+            }
+        } else {
+            totalBytes = (totalBytes - removed.byteSize).coerceAtLeast(0L)
         }
     }
 
@@ -186,26 +234,44 @@ object WorkspaceImageBitmapCache {
         bitmap: ImageBitmap?,
         byteSize: Long,
     ): ImageBitmap? {
-        val existing = entries[key]
+        val existing = entries.remove(key)
         if (existing != null) {
+            entries[key] = existing
             return existing.bitmap
         }
         val clampedBytes = byteSize.coerceAtLeast(0L)
-        if (clampedBytes > MAX_TOTAL_BYTES) {
+        val existingRef = if (bitmap != null) findBitmapRefLocked(bitmap) else null
+        val addedBytes = if (existingRef != null) 0L else clampedBytes
+        if (addedBytes > MAX_TOTAL_BYTES) {
             return bitmap
         }
         while (
             entries.isNotEmpty() &&
-            (entries.size >= MAX_ENTRIES || (clampedBytes > 0L && totalBytes + clampedBytes > MAX_TOTAL_BYTES))
+            (entries.size >= MAX_ENTRIES || (addedBytes > 0L && totalBytes + addedBytes > MAX_TOTAL_BYTES))
         ) {
             val oldestKey = entries.keys.firstOrNull() ?: break
             val removed = entries.remove(oldestKey)
             if (removed != null) {
-                totalBytes = (totalBytes - removed.byteSize).coerceAtLeast(0L)
+                releaseEntryBytesLocked(removed)
             }
         }
-        entries[key] = CachedBitmap(bitmap = bitmap, byteSize = clampedBytes)
-        totalBytes += clampedBytes
+        val ref = when {
+            existingRef != null -> {
+                existingRef.refCount += 1
+                existingRef
+            }
+            bitmap != null -> {
+                val created = BitmapByteRef(bitmap = bitmap, byteSize = clampedBytes, refCount = 1)
+                bitmapRefs.add(created)
+                totalBytes += clampedBytes
+                created
+            }
+            else -> {
+                totalBytes += clampedBytes
+                null
+            }
+        }
+        entries[key] = CachedBitmap(bitmap = bitmap, byteSize = clampedBytes, byteRef = ref)
         return bitmap
     }
 
@@ -225,6 +291,7 @@ object WorkspaceImageBitmapCache {
     fun clear() {
         lock.withLock {
             entries.clear()
+            bitmapRefs.clear()
             totalBytes = 0L
         }
     }
@@ -236,7 +303,7 @@ object WorkspaceImageBitmapCache {
                 val oldestKey = entries.keys.firstOrNull() ?: break
                 val removed = entries.remove(oldestKey)
                 if (removed != null) {
-                    totalBytes = (totalBytes - removed.byteSize).coerceAtLeast(0L)
+                    releaseEntryBytesLocked(removed)
                 }
             }
         }
@@ -374,6 +441,29 @@ private fun hasKnownImageMagicBytes(bytes: ByteArray): Boolean {
     return false
 }
 
+internal fun fnv1a64Hex(input: String): String {
+    var hash = -3750763034362895579L // 0xcbf29ce484222325
+    val prime = 1099511628211L       // 0x100000001b3
+    for (i in 0 until input.length) {
+        val code = input[i].code
+        hash = hash xor (code and 0xFF).toLong()
+        hash *= prime
+        if (code > 0xFF) {
+            hash = hash xor ((code ushr 8) and 0xFF).toLong()
+            hash *= prime
+        }
+    }
+    val hexChars = "0123456789abcdef"
+    return buildString(16) {
+        for (shift in 60 downTo 0 step 4) {
+            append(hexChars[((hash ushr shift) and 0xFL).toInt()])
+        }
+    }
+}
+
+internal fun inlineContentImageCacheKey(prefix: String, content: String): String =
+    "$prefix|inline-${fnv1a64Hex(content)}-${content.length}"
+
 internal fun optimisticImageCacheKey(path: String): String =
     "optimistic|${path.trim()}"
 
@@ -381,12 +471,16 @@ internal fun optimisticImageCacheKey(path: String): String =
  * Pre-populates [WorkspaceImageBitmapCache] with decoded inline image bytes right when sending a
  * turn so optimistic user bubbles render thumbnails immediately even after the Go bridge strips
  * raw base64 payloads from mobile snapshots.
+ *
+ * Each image attachment is decoded at most ONCE and aliased across workspace + optimistic keys
+ * without multiplying byte accounting.
  */
 internal fun preCacheOptimisticImageAttachments(
     hostId: String,
     projectId: String,
     worktreeId: String,
     attachments: List<ContextAttachment>,
+    decoder: (ByteArray) -> ImageBitmap? = ::decodePngToImageBitmap,
 ): Int {
     if (attachments.isEmpty()) return 0
     var cachedCount = 0
@@ -395,33 +489,25 @@ internal fun preCacheOptimisticImageAttachments(
         val bytes = decodeInlineAttachmentImageBytes(att.content) ?: return@forEach
         val rawPath = att.path.trim()
         val normalizedPath = rawPath.replace('\\', '/').removePrefix("./").trim()
+        val aliasKeys = LinkedHashSet<String>()
         if (rawPath.isNotEmpty()) {
-            WorkspaceImageBitmapCache.putAndDecode(
-                key = WorkspaceImageBitmapCache.cacheKey(hostId, projectId, worktreeId, rawPath),
-                bytes = bytes,
-            )
+            aliasKeys += WorkspaceImageBitmapCache.cacheKey(hostId, projectId, worktreeId, rawPath)
             if (normalizedPath.isNotEmpty() && normalizedPath != rawPath) {
-                WorkspaceImageBitmapCache.putAndDecode(
-                    key = WorkspaceImageBitmapCache.cacheKey(hostId, projectId, worktreeId, normalizedPath),
-                    bytes = bytes,
-                )
+                aliasKeys += WorkspaceImageBitmapCache.cacheKey(hostId, projectId, worktreeId, normalizedPath)
             }
-            WorkspaceImageBitmapCache.putAndDecode(
-                key = optimisticImageCacheKey(rawPath),
-                bytes = bytes,
-            )
+            aliasKeys += optimisticImageCacheKey(rawPath)
             if (normalizedPath.isNotEmpty() && normalizedPath != rawPath) {
-                WorkspaceImageBitmapCache.putAndDecode(
-                    key = optimisticImageCacheKey(normalizedPath),
-                    bytes = bytes,
-                )
+                aliasKeys += optimisticImageCacheKey(normalizedPath)
             }
-            cachedCount += 1
         } else {
-            val inlineKey = "optimistic|inline-${att.content.hashCode()}-${att.content.length}"
-            WorkspaceImageBitmapCache.putAndDecode(key = inlineKey, bytes = bytes)
-            cachedCount += 1
+            aliasKeys += inlineContentImageCacheKey("optimistic", att.content)
         }
+        val existingBitmap = aliasKeys.firstNotNullOfOrNull { WorkspaceImageBitmapCache.get(it) }
+        val bitmap = existingBitmap ?: decoder(bytes) ?: return@forEach
+        aliasKeys.forEach { aliasKey ->
+            WorkspaceImageBitmapCache.putDecoded(key = aliasKey, bitmap = bitmap)
+        }
+        cachedCount += 1
     }
     return cachedCount
 }

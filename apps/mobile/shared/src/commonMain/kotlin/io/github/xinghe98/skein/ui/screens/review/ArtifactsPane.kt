@@ -4,9 +4,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -76,8 +78,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
@@ -88,6 +90,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.xinghe98.skein.i18n.SkeinStr
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import io.github.xinghe98.skein.i18n.UiMessageSpec
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.WorkspaceImageBitmapCache
@@ -689,7 +693,9 @@ fun WorkspaceArtifactPreviewModal(
                 imageLoading = true
                 val bytes = actions.onReadWorkspaceFileBytes(hostId, projectId, worktreeId, filePath)
                 imageBitmap = if (bytes != null && bytes.isNotEmpty()) {
-                    WorkspaceImageBitmapCache.putAndDecode(cacheKey, bytes)
+                    withContext(Dispatchers.Default) {
+                        WorkspaceImageBitmapCache.putAndDecode(cacheKey, bytes)
+                    }
                 } else {
                     null
                 }
@@ -854,7 +860,7 @@ fun WorkspaceArtifactPreviewModal(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.ZoomOut,
-                                    contentDescription = "Zoom out",
+                                    contentDescription = skeinString(SkeinStr.image_zoom_out),
                                     tint = colors.text,
                                     modifier = Modifier.size(18.dp),
                                 )
@@ -868,27 +874,47 @@ fun WorkspaceArtifactPreviewModal(
                                 modifier = Modifier
                                     .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable(role = Role.Button) { imageZoom = (imageZoom + 0.5f).coerceAtMost(3f) },
+                                    .clickable(role = Role.Button) { imageZoom = (imageZoom + 0.5f).coerceAtMost(4f) },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.ZoomIn,
-                                    contentDescription = "Zoom in",
+                                    contentDescription = skeinString(SkeinStr.image_zoom_in),
                                     tint = colors.text,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
                         }
                         HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
-                        Box(
+                        BoxWithConstraints(
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxWidth(),
+                                .fillMaxWidth()
+                                .pointerInput(filePath) {
+                                    detectTransformGestures { _, _, gestureZoom, _ ->
+                                        if (gestureZoom != 1f) {
+                                            imageZoom = (imageZoom * gestureZoom).coerceIn(0.75f, 4f)
+                                        }
+                                    }
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                             when {
                                 imageLoading -> CircularProgressIndicator(color = colors.activeControlTint)
                                 imageBitmap != null -> {
+                                    val bmp = imageBitmap!!
+                                    val availW = (maxWidth - 32.dp).coerceAtLeast(120.dp)
+                                    val availH = (maxHeight - 32.dp).coerceAtLeast(120.dp)
+                                    val bmpAspect = if (bmp.width > 0 && bmp.height > 0) {
+                                        bmp.width.toFloat() / bmp.height.toFloat()
+                                    } else {
+                                        1f
+                                    }
+                                    val availAspect = availW.value / availH.value
+                                    val baseW = if (bmpAspect >= availAspect) availW else availH * bmpAspect
+                                    val baseH = if (bmpAspect >= availAspect) availW / bmpAspect else availH
+                                    val targetW = (baseW * imageZoom).coerceAtLeast(64.dp)
+                                    val targetH = (baseH * imageZoom).coerceAtLeast(64.dp)
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
@@ -898,12 +924,10 @@ fun WorkspaceArtifactPreviewModal(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Image(
-                                            bitmap = imageBitmap!!,
+                                            bitmap = bmp,
                                             contentDescription = fileName,
                                             contentScale = ContentScale.Fit,
-                                            modifier = Modifier
-                                                .graphicsLayer(scaleX = imageZoom, scaleY = imageZoom)
-                                                .fillMaxWidth(),
+                                            modifier = Modifier.size(width = targetW, height = targetH),
                                         )
                                     }
                                 }

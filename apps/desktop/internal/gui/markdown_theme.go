@@ -2,11 +2,14 @@ package gui
 
 import (
 	"strings"
+	"sync"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/syntax"
+	"github.com/xinghe98/skein/pkg/protocol"
 )
 
 func markdownHairline(spec ThemeSpec) s.Color {
@@ -537,9 +540,39 @@ func splitFenceLangPath(tok string) (string, bool) {
 	return rest, true
 }
 
+var markdownCodeCopySVGs = sync.OnceValues(func() (copyIcon, checkIcon *ui.SVG) {
+	copyIcon, _ = ui.ParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M10.5 3.6V3.2A1.7 1.7 0 0 0 8.8 1.5H4.2A1.7 1.7 0 0 0 2.5 3.2v4.6a1.7 1.7 0 0 0 1.7 1.7h.4"/></svg>`))
+	checkIcon, _ = ui.ParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"/></svg>`))
+	return copyIcon, checkIcon
+})
+
+func (app *App) isMarkdownCodeBlockCopyDisabled(b *markdown.CodeBlockView) bool {
+	if b == nil {
+		return true
+	}
+	if !b.Open() {
+		return false
+	}
+	if strings.TrimSpace(b.Code()) == "" {
+		return true
+	}
+	if app != nil {
+		if app.timelineRev != nil {
+			app.timelineRev.Get()
+		}
+		if th := app.activeThread(); th != nil && len(th.Messages) > 0 {
+			last := th.Messages[len(th.Messages)-1]
+			if last != nil && !last.Done && last.Role == protocol.RoleAssistant {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // renderUnifiedCodeBlock renders Skein's recessed code well: a quiet
-// SidebarBg container with a hairline-separated mono fence-title + copy
-// header row directly above the syntax-highlighted code body.
+// SidebarBg container with a hairline-separated mono fence-title + localized
+// copy header row directly above the syntax-highlighted code body.
 func (app *App) renderUnifiedCodeBlock(b *markdown.CodeBlockView) ui.Element {
 	if b == nil {
 		return ui.Element{}
@@ -548,15 +581,30 @@ func (app *App) renderUnifiedCodeBlock(b *markdown.CodeBlockView) ui.Element {
 		return markdown.DefaultCodeBlock(b)
 	}
 
-	title := parseCodeBlockFenceTitle(b.Language, b.Info)
-	groupLabel := "Code"
-	if title != "" {
-		groupLabel = "Code, " + title
+	titleFn := func() string {
+		b.Open()
+		return parseCodeBlockFenceTitle(b.Language, b.Info)
 	}
+	groupLabelFn := func() string {
+		if t := titleFn(); t != "" {
+			return "Code, " + t
+		}
+		return "Code"
+	}
+
+	copied := ui.NewSignal(false)
+	c := ui.Current()
+	var cancelCopyTimer func()
+	ui.OnCleanup(func() {
+		if cancelCopyTimer != nil {
+			cancelCopyTimer()
+			cancelCopyTimer = nil
+		}
+	})
 
 	box := ui.Column().
 		Role(ui.RoleGroup).
-		Label(groupLabel).
+		Label(groupLabelFn).
 		Style(
 			s.Width(s.Fill),
 			s.Radius(RadiusLG),
@@ -590,8 +638,8 @@ func (app *App) renderUnifiedCodeBlock(b *markdown.CodeBlockView) ui.Element {
 				}),
 			).
 			Children(func() {
-				if title != "" {
-					ui.Text(title).
+				ui.Show(func() bool { return titleFn() != "" }, func() {
+					ui.Text(titleFn).
 						Style(
 							s.Font(platformCodeFont()),
 							s.FontSize(chatDetailFontSize),
@@ -602,10 +650,72 @@ func (app *App) renderUnifiedCodeBlock(b *markdown.CodeBlockView) ui.Element {
 						).
 						TruncateMiddle().
 						Unselectable()
-				}
+				})
 				ui.Spacer()
 				ui.Box().Style(s.NoShrink(true)).Children(func() {
-					b.CopyButton()
+					disabledFn := func() bool {
+						return app.isMarkdownCodeBlockCopyDisabled(b)
+					}
+					copyIcon, checkIcon := markdownCodeCopySVGs()
+					btn := ui.ButtonBase().
+						Role(ui.RoleButton).
+						Label(func() string {
+							if app.themeRev != nil {
+								app.themeRev.Get()
+							}
+							return app.msgs().MarkdownCodeCopyLabel()
+						}).
+						Disabled(disabledFn).
+						KeepFocus().
+						TabStop(false).
+						Style(
+							s.Padding(2, SpaceTight),
+							s.Radius(RadiusSM),
+							s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(s.Palette.SurfaceHover)),
+							s.Disabled(s.Opacity(0.5)),
+						)
+					btn.Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(Space1)).Children(func() {
+							ui.Show(copied.Get, func() {
+								if checkIcon != nil {
+									ui.Icon(checkIcon).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+								}
+							}, func() {
+								if copyIcon != nil {
+									ui.Icon(copyIcon).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+								}
+							})
+							ui.Text(func() string {
+								if app.themeRev != nil {
+									app.themeRev.Get()
+								}
+								if copied.Get() {
+									return app.msgs().MarkdownCodeCopied()
+								}
+								return app.msgs().MarkdownCodeCopy()
+							}).Style(
+								s.Font(platformChatFont()),
+								s.FontSize(chatDetailFontSize),
+								s.SingleLine(true),
+								s.TextColor(s.Palette.TextMuted),
+							).Unselectable()
+						})
+					})
+					btn.OnClick(func() {
+						code := b.Code()
+						app.writeClipboardText(code)
+						copied.Set(true)
+						if cancelCopyTimer != nil {
+							cancelCopyTimer()
+							cancelCopyTimer = nil
+						}
+						if c != nil {
+							cancelCopyTimer = c.After(2*time.Second, func() {
+								copied.Set(false)
+							})
+						}
+					})
 				})
 			})
 		b.Body()

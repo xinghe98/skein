@@ -535,7 +535,7 @@ func (ps *projectionStore) recordTurnStarted(tl *SessionTimeline, sessionID, tur
 	}
 	summary := tl.Turns[turnID]
 	summary.TurnID = turnID
-	if !ts.IsZero() && summary.StartedAt.IsZero() {
+	if !ts.IsZero() && (summary.StartedAt.IsZero() || ts.Before(summary.StartedAt)) {
 		summary.StartedAt = ts
 	}
 	tl.Turns[turnID] = summary
@@ -580,7 +580,7 @@ func (ps *projectionStore) recordTurnDelta(tl *SessionTimeline, sessionID, turnI
 	}
 	summary := tl.Turns[turnID]
 	summary.TurnID = turnID
-	if summary.FirstTokenAt.IsZero() && !ts.IsZero() {
+	if !ts.IsZero() && (summary.FirstTokenAt.IsZero() || ts.Before(summary.FirstTokenAt)) {
 		summary.FirstTokenAt = ts
 	}
 
@@ -610,8 +610,26 @@ func (ps *projectionStore) recordTurnDelta(tl *SessionTimeline, sessionID, turnI
 	summary.EstimatedOutputTokens = TokenUnitsToCount(summary.StreamedTokenUnits)
 
 	if tr != nil && !ts.IsZero() {
-		tr.samples = append(tr.samples, turnStreamSample{ts: ts, units: units})
-		cutoff := ts.Add(-turnLiveWindowDuration)
+		sample := turnStreamSample{ts: ts, units: units}
+		if n := len(tr.samples); n == 0 || !ts.Before(tr.samples[n-1].ts) {
+			tr.samples = append(tr.samples, sample)
+		} else {
+			// Insert earlier backfill/out-of-order delta in sorted timestamp order.
+			lo, hi := 0, n
+			for lo < hi {
+				mid := lo + (hi-lo)/2
+				if tr.samples[mid].ts.After(ts) {
+					hi = mid
+				} else {
+					lo = mid + 1
+				}
+			}
+			tr.samples = append(tr.samples, turnStreamSample{})
+			copy(tr.samples[lo+1:], tr.samples[lo:])
+			tr.samples[lo] = sample
+		}
+		latestTS := tr.samples[len(tr.samples)-1].ts
+		cutoff := latestTS.Add(-turnLiveWindowDuration)
 		trimIdx := 0
 		for trimIdx < len(tr.samples)-1 && tr.samples[trimIdx].ts.Before(cutoff) {
 			trimIdx++
@@ -634,9 +652,11 @@ func (ps *projectionStore) recordTurnDelta(tl *SessionTimeline, sessionID, turnI
 					candidateTPS := roundTPS((float64(windowUnits) / 100.0) / span.Seconds())
 					if candidateTPS > 0 && (summary.LiveTokensPerSec <= 0 ||
 						tr.lastRateSampleAt.IsZero() ||
-						!ts.Before(tr.lastRateSampleAt.Add(turnLiveSampleCadence))) {
+						!latestTS.Before(tr.lastRateSampleAt.Add(turnLiveSampleCadence))) {
 						summary.LiveTokensPerSec = candidateTPS
-						tr.lastRateSampleAt = ts
+						if latestTS.After(tr.lastRateSampleAt) {
+							tr.lastRateSampleAt = latestTS
+						}
 					}
 				}
 			}

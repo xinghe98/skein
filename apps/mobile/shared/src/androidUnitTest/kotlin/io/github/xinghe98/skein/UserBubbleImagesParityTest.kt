@@ -1,5 +1,9 @@
 package io.github.xinghe98.skein
 
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageBitmapConfig
+import androidx.compose.ui.graphics.colorspace.ColorSpace
+import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import io.github.xinghe98.skein.platform.WorkspaceImageBitmapCache
 import io.github.xinghe98.skein.platform.decodeInlineAttachmentImageBytes
 import io.github.xinghe98.skein.platform.isImageContextAttachment
@@ -137,6 +141,24 @@ class UserBubbleImagesParityTest {
         assertNull(decodeInlineAttachmentImageBytes("SGVsbG8gd29ybGQ="))
     }
 
+    private fun fakeBitmap(w: Int = 16, h: Int = 16): ImageBitmap = object : ImageBitmap {
+        override val width: Int = w
+        override val height: Int = h
+        override val config: ImageBitmapConfig = ImageBitmapConfig.Argb8888
+        override val colorSpace: ColorSpace = ColorSpaces.Srgb
+        override val hasAlpha: Boolean = true
+        override fun readPixels(
+            buffer: IntArray,
+            startX: Int,
+            startY: Int,
+            width: Int,
+            height: Int,
+            bufferOffset: Int,
+            stride: Int,
+        ) = Unit
+        override fun prepareToDraw() = Unit
+    }
+
     @Test
     fun `preCacheOptimisticImageAttachments populates both workspace and optimistic keys in WorkspaceImageBitmapCache`() {
         val attachments = listOf(
@@ -162,13 +184,24 @@ class UserBubbleImagesParityTest {
             ),
         )
 
+        var decodeCount = 0
         val cachedCount = preCacheOptimisticImageAttachments(
             hostId = "host-1",
             projectId = "proj-1",
             worktreeId = "wt-main",
             attachments = attachments,
+            decoder = {
+                decodeCount++
+                fakeBitmap(32, 32)
+            },
         )
         assertEquals(2, cachedCount)
+        assertEquals("Each image attachment must be decoded ONCE and aliased", 2, decodeCount)
+        assertEquals(
+            "Shared alias keys for the same ImageBitmap must not double-count totalBytes",
+            2L * 32L * 32L * 4L,
+            WorkspaceImageBitmapCache.totalBytesForTest(),
+        )
 
         // Verify both workspace-scoped key and optimistic fallback key are populated
         val wsKey1 = WorkspaceImageBitmapCache.cacheKey("host-1", "proj-1", "wt-main", ".skein/inbox/shot-1.png")

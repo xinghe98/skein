@@ -372,11 +372,13 @@ fun SkeinBackButton(
     tint: Color = SkeinTheme.colors.text,
     size: Dp = 30.dp,
     iconSize: Dp = 18.dp,
+    minTouchTarget: Dp = 44.dp,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val touchSize = if (minTouchTarget > size) minTouchTarget else size
     Box(
         modifier = modifier
-            .size(size)
+            .defaultMinSize(minWidth = touchSize, minHeight = touchSize)
             .clip(CircleShape)
             .skeinPressScale(interactionSource, pressedScale = 0.88f)
             .clickable(
@@ -456,6 +458,7 @@ fun SkeinTonalCircleButton(
     contentColor: Color = SkeinTheme.colors.text,
     badgeCount: Int = 0,
     badgeColor: Color = SkeinTheme.tokens.statusApproval,
+    minTouchTarget: Dp = 44.dp,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val reducedMotion = rememberReducedMotion()
@@ -469,20 +472,13 @@ fun SkeinTonalCircleButton(
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
         label = "tonal-circle-fg",
     )
+    val touchSize = if (minTouchTarget > size) minTouchTarget else size
 
     val button: @Composable () -> Unit = {
         Box(
             modifier = modifier
-                .size(size)
-                .then(
-                    if (enabled) {
-                        Modifier.skeinPressScale(interactionSource, pressedScale = 0.92f)
-                    } else {
-                        Modifier
-                    },
-                )
+                .defaultMinSize(minWidth = touchSize, minHeight = touchSize)
                 .clip(CircleShape)
-                .background(resolvedContainer)
                 .clickable(
                     enabled = enabled,
                     interactionSource = interactionSource,
@@ -492,13 +488,28 @@ fun SkeinTonalCircleButton(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            CompositionLocalProvider(LocalContentColor provides resolvedContent) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = contentDescription,
-                    tint = resolvedContent,
-                    modifier = Modifier.size(iconSize),
-                )
+            Box(
+                modifier = Modifier
+                    .size(size)
+                    .then(
+                        if (enabled) {
+                            Modifier.skeinPressScale(interactionSource, pressedScale = 0.92f)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .clip(CircleShape)
+                    .background(resolvedContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                CompositionLocalProvider(LocalContentColor provides resolvedContent) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = contentDescription,
+                        tint = resolvedContent,
+                        modifier = Modifier.size(iconSize),
+                    )
+                }
             }
         }
     }

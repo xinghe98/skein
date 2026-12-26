@@ -268,6 +268,7 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, threadID string, m
 		}
 	}, func(cur, _ metaFadeKey) {
 		if !cur.isLatest {
+			fadeLabelSig.Set("")
 			return
 		}
 		if app.metaFade == nil {
@@ -320,7 +321,7 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, threadID string, m
 	}
 
 	metaRow := ui.Row().Key(fmt.Sprintf("asst-meta-%d", msgID)).
-		Style(s.Height(assistantMetaRowH), s.Align(s.Center), s.Gap(Space1))
+		Style(s.Width(s.Fill), s.MinWidth(0), s.MinHeight(assistantMetaRowH), s.Align(s.Center), s.Gap(Space1), s.Wrap(true))
 
 	coupledAbove := false
 	landingBeadCol := s.Transparent
@@ -484,7 +485,9 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, threadID string, m
 					labelCol = s.Palette.Text
 				}
 				if !k.canToggle {
-					ui.Text(labelTextFn).Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.FontFeatures("tnum"), s.SingleLine(true), s.TextColor(labelCol))
+					ui.Text(labelTextFn).
+						Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.FontFeatures("tnum"), s.SingleLine(true), s.MinWidth(0), s.TextColor(labelCol)).
+						TruncateMiddle()
 					return
 				}
 
@@ -535,7 +538,9 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, threadID string, m
 					app.notifyTimeline()
 				})
 				btn.Children(func() {
-					ui.Text(labelTextFn).Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.FontFeatures("tnum"), s.SingleLine(true), s.TextColor(labelCol))
+					ui.Text(labelTextFn).
+						Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.FontFeatures("tnum"), s.SingleLine(true), s.MinWidth(0), s.TextColor(labelCol)).
+						TruncateMiddle()
 					app.renderDisclosureChevron(func() bool {
 						app.timelineRev.Get()
 						_, curMsg := resolve()
@@ -667,7 +672,7 @@ func (app *App) renderExpandedThoughtBody(spec ThemeSpec, threadID string, msgID
 					if curMsg == nil {
 						return ""
 					}
-					return curMsg.ThoughtText
+					return preprocessMarkdownForDisplay(curMsg.ThoughtText)
 				},
 				func() bool {
 					app.timelineRev.Get()

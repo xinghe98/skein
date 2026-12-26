@@ -42,6 +42,8 @@ import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.WorkspaceImageBitmapCache
 import io.github.xinghe98.skein.platform.decodeInlineAttachmentImageBytes
+import io.github.xinghe98.skein.platform.decodePngToImageBitmap
+import io.github.xinghe98.skein.platform.inlineContentImageCacheKey
 import io.github.xinghe98.skein.platform.optimisticImageCacheKey
 import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
@@ -165,7 +167,7 @@ private fun UserBubbleImageTile(
         if (rawPath.isNotBlank()) {
             optimisticImageCacheKey(rawPath)
         } else if (attachment.content.isNotBlank()) {
-            "optimistic|inline-${attachment.content.hashCode()}-${attachment.content.length}"
+            inlineContentImageCacheKey("optimistic", attachment.content)
         } else {
             ""
         }
@@ -179,7 +181,7 @@ private fun UserBubbleImageTile(
     }
     val inlineKey = remember(attachment.content) {
         if (attachment.content.isNotBlank()) {
-            "inline|${attachment.content.hashCode()}|${attachment.content.length}"
+            inlineContentImageCacheKey("inline", attachment.content)
         } else {
             ""
         }
@@ -226,10 +228,16 @@ private fun UserBubbleImageTile(
             val inlineDecoded = try {
                 withContext(Dispatchers.Default) {
                     val bytes = decodeInlineAttachmentImageBytes(attachment.content) ?: return@withContext null
+                    val decoded = decodePngToImageBitmap(bytes) ?: return@withContext null
                     val primaryKey = wsKey.ifEmpty { optKey.ifEmpty { inlineKey } }
-                    val decoded = WorkspaceImageBitmapCache.putAndDecode(primaryKey, bytes)
+                    if (primaryKey.isNotEmpty()) {
+                        WorkspaceImageBitmapCache.putDecoded(primaryKey, decoded)
+                    }
                     if (optKey.isNotEmpty() && optKey != primaryKey) {
-                        WorkspaceImageBitmapCache.putAndDecode(optKey, bytes)
+                        WorkspaceImageBitmapCache.putDecoded(optKey, decoded)
+                    }
+                    if (inlineKey.isNotEmpty() && inlineKey != primaryKey && inlineKey != optKey) {
+                        WorkspaceImageBitmapCache.putDecoded(inlineKey, decoded)
                     }
                     decoded
                 }
@@ -277,17 +285,21 @@ private fun UserBubbleImageTile(
 
     when {
         loadState == UserBubbleImageLoadState.READY && loadedBmp != null -> {
-            val aspectRatio = remember(loadedBmp) {
+            val rawRatio = remember(loadedBmp) {
                 if (loadedBmp.width > 0 && loadedBmp.height > 0) {
-                    (loadedBmp.width.toFloat() / loadedBmp.height.toFloat()).coerceIn(0.65f, 2.2f)
+                    loadedBmp.width.toFloat() / loadedBmp.height.toFloat()
                 } else {
                     4f / 3f
                 }
             }
+            val isExtremeAspect = isSingle && (rawRatio < 0.45f || rawRatio > 2.2f)
+            val aspectRatio = remember(rawRatio) {
+                rawRatio.coerceIn(0.45f, 2.2f)
+            }
             val sizeMod = if (isSingle) {
                 Modifier
                     .widthIn(min = 96.dp, max = 236.dp)
-                    .heightIn(min = 76.dp, max = 196.dp)
+                    .heightIn(min = 76.dp, max = 260.dp)
                     .aspectRatio(aspectRatio, matchHeightConstraintsFirst = false)
             } else {
                 Modifier
@@ -306,7 +318,7 @@ private fun UserBubbleImageTile(
                 Image(
                     bitmap = loadedBmp,
                     contentDescription = resolvedTitle,
-                    contentScale = ContentScale.Crop,
+                    contentScale = if (isExtremeAspect) ContentScale.Fit else ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
             }

@@ -577,3 +577,163 @@ func TestPeekAutoSummonQuietWindowDefersWhileTypingAndOpensAfterSilence(t *testi
 		t.Fatalf("expected auto-summoned Peek to render npm publish; texts=%v", tt.Texts())
 	}
 }
+
+func TestPeek1HzTickPreservesQuestionInputAndScrollAndInlineApprovalDetails(t *testing.T) {
+	curNow := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+	})
+	defer app.Close()
+	app.SetNowFuncForTest(func() time.Time { return curNow })
+
+	// 1. P0-3: Open Peek on a structured question approval, focus its TextInput,
+	//    and advance the 1Hz age ticker — the waiting clock updates in-place with
+	//    zero panel/input teardown and zero focus loss.
+	qReq := protocol.ApprovalRequest{
+		ApprovalID: "appr-peek-tick-q",
+		SessionID:  "sess-bg-q",
+		Kind:       protocol.ApprovalQuestion,
+		Boundary:   protocol.BoundaryQuestion,
+		Title:      "Confirm deployment target",
+		CreatedAt:  curNow.Add(-10 * time.Second),
+		Questions: []protocol.QuestionPrompt{
+			{
+				ID:          "env",
+				Header:      "Target",
+				Question:    "Enter target environment name",
+				Placeholder: "staging or prod",
+			},
+		},
+	}
+	// Clear smoke thread pending approvals and attach our structured question to a background thread.
+	for _, th := range app.flatThreads {
+		th.PendingApproval = nil
+	}
+	bgThread := &threadItem{
+		ID:              "sess-bg-q",
+		ProjectID:       app.projects[0].ID,
+		ProjectName:     app.projects[0].Name,
+		HostID:          app.projects[0].HostID,
+		Title:           "Background Deploy",
+		Harness:         protocol.HarnessCodex,
+		Status:          protocol.SessionWaitingApproval,
+		UpdatedAt:       curNow.Add(-10 * time.Second),
+		PendingApproval: &qReq,
+	}
+	app.sidebarOpen = false
+	app.projects[0].Threads = append(app.projects[0].Threads, bgThread)
+	app.rebuildFlatThreads()
+	app.OpenPeekOverlay("appr-peek-tick-q")
+
+	tt := ui.NewTester(app.View, 1180, 760)
+	if !tt.HasText("Waiting 10s") {
+		t.Fatalf("expected initial waiting elapsed badge 'Waiting 10s'; texts=%v", tt.Texts())
+	}
+
+	inputAcc, ok := tt.AccessByRole(ui.RoleTextField, "Enter target environment name")
+	if !ok {
+		// Fall back to matching by placeholder if accessible name differs.
+		for _, a := range tt.AccessAll() {
+			if a.Role == ui.RoleTextField && a.Placeholder == "staging or prod" {
+				inputAcc = a
+				ok = true
+				break
+			}
+		}
+	}
+	if !ok {
+		t.Fatalf("expected Peek question text field; access=%+v", tt.AccessAll())
+	}
+	tt.ClickAt(ui.Point{X: inputAcc.Bounds.X + inputAcc.Bounds.W/2, Y: inputAcc.Bounds.Y + inputAcc.Bounds.H/2})
+	tt.Type("stag")
+
+	// Advance clock by 25s and trigger 1Hz tick — must NOT rebuild Peek panel or drop focus!
+	madeBeforeTick := tt.Stats().Made
+	curNow = curNow.Add(25 * time.Second)
+	app.NotifySidebarAgeTickForTest()
+	tt.Frame()
+	if gotMade := tt.Stats().Made; gotMade != madeBeforeTick {
+		t.Fatalf("1Hz sidebarAgeTickRev must NOT tear down or recreate Peek overlay nodes: made before=%d after=%d", madeBeforeTick, gotMade)
+	}
+	if !tt.HasText("Waiting 35s") {
+		t.Fatalf("expected leaf elapsed timer updated to 'Waiting 35s'; texts=%v", tt.Texts())
+	}
+	// Typing immediately continues into the same focused input without re-clicking.
+	tt.Type("ing")
+	if got := app.questionDrafts["appr-peek-tick-q"].otherSig.Peek(); got != "staging" {
+		t.Fatalf("expected uninterrupted typing across 1Hz tick -> %q, got %q", "staging", got)
+	}
+
+	// 2. P1-2: Long multi-line risk approval in Peek keeps Approve/Deny buttons
+	//    strictly inside viewport height (never pushed offscreen!).
+	longCmd := strings.Repeat("go test -v ./internal/very/long/package/path/line\n", 36)
+	longMsg := strings.Repeat("Detailed security review notice line explaining scope and impact.\n", 28)
+	bgThread.PendingApproval = &protocol.ApprovalRequest{
+		ApprovalID: "appr-peek-long",
+		SessionID:  bgThread.ID,
+		Kind:       protocol.ApprovalCommand,
+		Boundary:   protocol.BoundaryCommand,
+		Command:    longCmd,
+		Message:    longMsg,
+		Cwd:        "/ws/skein",
+		FilePaths:  []string{"apps/desktop/internal/gui/peek_overlay.go"},
+		CreatedAt:  curNow.Add(-5 * time.Second),
+		Options: []protocol.ApprovalDecision{
+			protocol.DecisionApproveOnce,
+			protocol.DecisionDeny,
+		},
+	}
+	app.ClosePeekOverlay()
+	app.OpenPeekOverlay("appr-peek-long")
+	ttCompact := ui.NewTester(app.View, 920, 580)
+	for _, btnName := range []string{"Approve [y]", "Deny [d]"} {
+		acc, ok := ttCompact.AccessByRole(ui.RoleButton, btnName)
+		if !ok {
+			t.Fatalf("missing Peek action button %q on 920x580; texts=%v", btnName, ttCompact.Texts())
+		}
+		if acc.Bounds.Y < 0 || acc.Bounds.Y+acc.Bounds.H > 580 {
+			t.Fatalf("Peek action button %q clipped vertically on 920x580: bounds=%+v", btnName, acc.Bounds)
+		}
+	}
+
+	// 3. P1-9: Active thread's inline risk approval banner supports Details toggle drawer.
+	bgThread.PendingApproval = nil
+	app.ClosePeekOverlay()
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active thread")
+	}
+	th.PendingApproval = &protocol.ApprovalRequest{
+		ApprovalID: "appr-inline-details",
+		SessionID:  th.ID,
+		Kind:       protocol.ApprovalCommand,
+		Boundary:   protocol.BoundaryCommand,
+		Command:    "git push --force-with-lease origin feat/test",
+		Cwd:        "/ws/skein-worktree",
+		FilePaths:  []string{"internal/client/pool.go"},
+		Patch:      "@@ -1,2 +1,2 @@\n-old\n+new",
+	}
+	app.notifyAll()
+	ttInline := ui.NewTester(app.View, 1280, 820)
+	if ttInline.HasText("/ws/skein-worktree") {
+		t.Fatal("expected inline approval details drawer collapsed by default")
+	}
+	if err := ttInline.Click("Details"); err != nil {
+		t.Fatalf("click inline approval Details toggle: %v", err)
+	}
+	for _, want := range []string{"/ws/skein-worktree", "internal/client/pool.go", "@@ -1,2 +1,2 @@", "Hide details"} {
+		if !ttInline.HasText(want) {
+			t.Fatalf("expanded inline approval details missing %q; texts=%v", want, ttInline.Texts())
+		}
+	}
+	if !app.peekDetailsExpanded["appr-inline-details"] {
+		t.Fatal("expected inline approval details expansion persisted in peekDetailsExpanded")
+	}
+	if err := ttInline.Click("Hide details"); err != nil {
+		t.Fatalf("collapse inline approval Details toggle: %v", err)
+	}
+	if ttInline.HasText("/ws/skein-worktree") {
+		t.Fatal("expected inline approval details collapsed after clicking Hide details")
+	}
+}

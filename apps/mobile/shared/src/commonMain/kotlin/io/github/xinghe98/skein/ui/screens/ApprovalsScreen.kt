@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -501,7 +502,7 @@ private fun ApprovalQueueRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 36.dp)
+                    .defaultMinSize(minHeight = 44.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(onClick = onOpenThread)
                     .padding(horizontal = 2.dp, vertical = 4.dp),
@@ -532,13 +533,13 @@ private fun ApprovalQueueRow(
                     color = colors.surfaceInset,
                     border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                 ) {
-                    SelectionContainer {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                        ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        SelectionContainer {
                             Text(
                                 text = approval.command,
                                 color = colors.text,
@@ -600,69 +601,98 @@ private fun ApprovalQueueRow(
                     color = colors.surfaceInset,
                     border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                 ) {
-                    SelectionContainer {
-                        Column(
-                            modifier = Modifier
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                        ) {
-                            approval.patch.lines().forEach { line ->
-                                val lineColor = when {
-                                    line.startsWith("+") && !line.startsWith("+++") -> colors.badgeAddition
-                                    line.startsWith("-") && !line.startsWith("---") -> colors.badgeDeletion
-                                    line.startsWith("@@") -> colors.statusInfo
-                                    else -> colors.text
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        SelectionContainer {
+                            Column {
+                                approval.patch.lines().forEach { line ->
+                                    val lineColor = when {
+                                        line.startsWith("+") && !line.startsWith("+++") -> colors.badgeAddition
+                                        line.startsWith("-") && !line.startsWith("---") -> colors.badgeDeletion
+                                        line.startsWith("@@") -> colors.statusInfo
+                                        else -> colors.text
+                                    }
+                                    Text(
+                                        text = line.ifEmpty { " " },
+                                        color = lineColor,
+                                        style = SkeinTypographyTokens.monoSmall,
+                                    )
                                 }
-                                Text(
-                                    text = line.ifEmpty { " " },
-                                    color = lineColor,
-                                    style = SkeinTypographyTokens.monoSmall,
-                                )
                             }
                         }
                     }
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(Space2),
-            ) {
-                ApprovalTonalPillButton(
-                    label = skeinString(SkeinStr.approvals_approve_once),
-                    enabled = !lockedForSync,
-                    containerColor = tokens.primaryBtnBg,
-                    contentColor = tokens.primaryBtnText,
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onRespond(ProtocolConstants.DECISION_APPROVE_ONCE)
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-
-                ApprovalTonalPillButton(
-                    label = skeinString(SkeinStr.approvals_approve_session),
-                    enabled = !lockedForSync,
-                    containerColor = tokens.secondaryBtnBg,
-                    contentColor = colors.text,
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onRespond(ProtocolConstants.DECISION_APPROVE_SESSION)
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-
-                ApprovalTonalPillButton(
-                    label = skeinString(SkeinStr.approvals_deny),
-                    enabled = !lockedForSync,
-                    containerColor = lerp(colors.surfaceInset, colors.badgeDeletion, 0.14f),
-                    contentColor = colors.badgeDeletion,
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onRespond(ProtocolConstants.DECISION_DENY)
-                    },
-                    modifier = Modifier.weight(1f),
-                )
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val stackNarrow = maxWidth < 380.dp
+                val approveOnceBtn: @Composable (Modifier) -> Unit = { btnMod ->
+                    ApprovalTonalPillButton(
+                        label = skeinString(SkeinStr.approvals_approve_once),
+                        enabled = !lockedForSync,
+                        containerColor = tokens.primaryBtnBg,
+                        contentColor = tokens.primaryBtnText,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onRespond(ProtocolConstants.DECISION_APPROVE_ONCE)
+                        },
+                        modifier = btnMod,
+                    )
+                }
+                val approveSessionBtn: @Composable (Modifier) -> Unit = { btnMod ->
+                    ApprovalTonalPillButton(
+                        label = skeinString(SkeinStr.approvals_approve_session),
+                        enabled = !lockedForSync,
+                        containerColor = tokens.secondaryBtnBg,
+                        contentColor = colors.text,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onRespond(ProtocolConstants.DECISION_APPROVE_SESSION)
+                        },
+                        modifier = btnMod,
+                    )
+                }
+                val denyBtn: @Composable (Modifier) -> Unit = { btnMod ->
+                    ApprovalTonalPillButton(
+                        label = skeinString(SkeinStr.approvals_deny),
+                        enabled = !lockedForSync,
+                        containerColor = lerp(colors.surfaceInset, colors.badgeDeletion, 0.14f),
+                        contentColor = colors.badgeDeletion,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onRespond(ProtocolConstants.DECISION_DENY)
+                        },
+                        modifier = btnMod,
+                    )
+                }
+                if (stackNarrow) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(Space2),
+                    ) {
+                        approveOnceBtn(Modifier.fillMaxWidth())
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(Space2),
+                        ) {
+                            approveSessionBtn(Modifier.weight(1f))
+                            denyBtn(Modifier.weight(1f))
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Space2),
+                    ) {
+                        approveOnceBtn(Modifier.weight(1f))
+                        approveSessionBtn(Modifier.weight(1f))
+                        denyBtn(Modifier.weight(1f))
+                    }
+                }
             }
         }
     }
@@ -687,7 +717,8 @@ private fun ApprovalTonalPillButton(
     ) {
         Box(
             modifier = Modifier
-                .heightIn(min = 34.dp)
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
         ) {

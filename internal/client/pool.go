@@ -25,7 +25,7 @@ import (
 
 const (
 	defaultClientName         = "skein-client"
-	defaultClientVersion      = "0.1.28"
+	defaultClientVersion      = "0.1.29"
 	defaultWSSDialTimeout     = 4 * time.Second
 	defaultResumePingTimeout  = 2 * time.Second
 	defaultWSSCandidateStagger = 150 * time.Millisecond
@@ -187,6 +187,17 @@ type wireSteerTurnParams struct {
 	ClientMsgID string `json:"client_msg_id,omitempty"`
 }
 
+// PoolUpdateSource classifies what triggered a Pool subscriber notification so
+// downstream coalescers (e.g. mobile Bridge) can scope suppression per host and
+// source without swallowing unrelated hosts or local RPC updates.
+type PoolUpdateSource uint8
+
+const (
+	PoolUpdateGeneral PoolUpdateSource = iota
+	PoolUpdatePhase
+	PoolUpdateEvent
+)
+
 // Pool manages concurrent local, SSH, pinned WSS, and E2EE Relay connections across
 // multiple skeind hosts, maintaining a unified reactive StateSnapshot.
 type Pool struct {
@@ -205,7 +216,7 @@ type Pool struct {
 
 	subMu       sync.RWMutex
 	nextSubID   atomic.Uint64
-	subscribers map[uint64]func()
+	subscribers map[uint64]func(string, PoolUpdateSource)
 
 	bgCtx      context.Context
 	bgCancel   context.CancelFunc
@@ -261,7 +272,7 @@ func NewPool(opts PoolOptions) *Pool {
 		hosts:             make(map[string]*hostEntry),
 		proj:              newProjectionStore(),
 		hydratingSessions: make(map[string]*hydrateSessionFlight),
-		subscribers:       make(map[uint64]func()),
+		subscribers:       make(map[uint64]func(string, PoolUpdateSource)),
 		bgCtx:       bgCtx,
 		bgCancel:    bgCancel,
 	}
@@ -270,6 +281,18 @@ func NewPool(opts PoolOptions) *Pool {
 // Subscribe registers fn to be invoked (outside internal locks) whenever projected
 // host, session, timeline, diff, plan, or approval state changes.
 func (p *Pool) Subscribe(fn func()) (unsubscribe func()) {
+	if fn == nil {
+		return func() {}
+	}
+	return p.SubscribeWithSource(func(string, PoolUpdateSource) {
+		fn()
+	})
+}
+
+// SubscribeWithSource registers fn to receive projection update notifications tagged
+// with the originating hostID (when scoped to a host phase or event batch) and update
+// source classification.
+func (p *Pool) SubscribeWithSource(fn func(hostID string, source PoolUpdateSource)) (unsubscribe func()) {
 	if fn == nil {
 		return func() {}
 	}
@@ -289,19 +312,23 @@ func (p *Pool) Subscribe(fn func()) (unsubscribe func()) {
 }
 
 func (p *Pool) notifySubscribers() {
+	p.notifySubscribersWithSource("", PoolUpdateGeneral)
+}
+
+func (p *Pool) notifySubscribersWithSource(hostID string, source PoolUpdateSource) {
 	p.subMu.RLock()
 	if len(p.subscribers) == 0 {
 		p.subMu.RUnlock()
 		return
 	}
-	fns := make([]func(), 0, len(p.subscribers))
+	fns := make([]func(string, PoolUpdateSource), 0, len(p.subscribers))
 	for _, fn := range p.subscribers {
 		fns = append(fns, fn)
 	}
 	p.subMu.RUnlock()
 
 	for _, fn := range fns {
-		fn()
+		fn(hostID, source)
 	}
 }
 
@@ -309,7 +336,7 @@ func (p *Pool) emitPhaseAndSubscribers(st HostState) {
 	if p.opts.OnPhaseChange != nil {
 		p.opts.OnPhaseChange(cloneHostState(st))
 	}
-	p.notifySubscribers()
+	p.notifySubscribersWithSource(st.Host.ID, PoolUpdatePhase)
 }
 
 // Snapshot returns a race-free, deep-copied StateSnapshot across all hosts & sessions.
@@ -1335,24 +1362,10 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 				if sess.LastSeq > hsResp.CurrentSeq {
 					sess.LastSeq = 0
 					p.proj.sessions[sid] = sess
+					p.proj.resetSessionSyncState(sid)
 					p.proj.bumpSessionRev(sid)
-					delete(p.proj.sessionStatusSeq, sid)
-					delete(p.proj.sessionLatestStatus, sid)
-					delete(p.proj.sessionLastTurnHarnessSeq, sid)
-					delete(p.proj.sessionSyntheticPlaceholder, sid)
-					delete(p.proj.sessionBackfillCursor, sid)
-					delete(p.proj.sessionBackfilled, sid)
-				} else if p.proj.sessionStatusSeq[sid] > hsResp.CurrentSeq {
-					delete(p.proj.sessionStatusSeq, sid)
-					delete(p.proj.sessionLatestStatus, sid)
-					delete(p.proj.sessionLastTurnHarnessSeq, sid)
-					delete(p.proj.sessionSyntheticPlaceholder, sid)
-					delete(p.proj.sessionBackfillCursor, sid)
-					delete(p.proj.sessionBackfilled, sid)
-					p.proj.bumpSessionRev(sid)
-				} else if p.proj.sessionBackfillCursor[sid] > hsResp.CurrentSeq {
-					delete(p.proj.sessionBackfillCursor, sid)
-					delete(p.proj.sessionBackfilled, sid)
+				} else if p.proj.sessionStatusSeq[sid] > hsResp.CurrentSeq || p.proj.sessionBackfillCursor[sid] > hsResp.CurrentSeq {
+					p.proj.resetSessionSyncState(sid)
 					p.proj.bumpSessionRev(sid)
 				}
 			}
@@ -2883,7 +2896,7 @@ func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, p
 				go p.backfillGap(hostID, conn)
 			}
 		} else if len(delivered) > 0 {
-			p.notifySubscribers()
+			p.notifySubscribersWithSource(hostID, PoolUpdateEvent)
 		}
 
 	case protocol.NotifyPTYExit:
@@ -5633,6 +5646,9 @@ func (p *Pool) UpdatePlan(ctx context.Context, hostID string, params protocol.Up
 		p.mu.Lock()
 		_, hadSess := p.proj.sessions[sid]
 		p.proj.plans[sid] = steps
+		if curSeq := p.proj.sessionLastProjectedSeq[sid]; curSeq > p.proj.sessionPlanSeq[sid] {
+			p.proj.sessionPlanSeq[sid] = curSeq
+		}
 		p.proj.bumpSessionRev(sid)
 		p.mu.Unlock()
 		p.notifySubscribers()

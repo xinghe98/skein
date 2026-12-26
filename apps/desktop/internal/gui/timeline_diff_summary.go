@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -66,13 +67,16 @@ func (app *App) renderTimelineDiffSummaryChip(th *threadItem, msg *timelineMessa
 		btnAttrs = append(btnAttrs, style.Margin(0, 0, 0, -SpaceTight))
 	}
 
-	btn := ui.ButtonBase().Key("chip-files-changed").
+	btn := ui.ButtonBase().Key(fmt.Sprintf("chip-files-changed-%d", msg.ID)).
 		Role(ui.RoleButton).
 		Group().
 		Label(func() string {
 			app.timelineRev.Get()
 			app.themeRev.Get()
 			fc, add, del := diffStats()
+			if fc == 0 {
+				return formatDiffSummaryZeroFilesA11yLabel(app.msgs().TimelineDiffNoFilesChanged(add, del), add, del)
+			}
 			return formatDiffSummaryA11yLabel(app.msgs().TimelineFilesChangedCount(fc), add, del)
 		}).
 		KeepFocus().
@@ -80,12 +84,29 @@ func (app *App) renderTimelineDiffSummaryChip(th *threadItem, msg *timelineMessa
 		Style(btnAttrs...)
 
 	btn.Children(func() {
-		ui.Text(func() string {
+		ui.Show(func() bool {
 			app.timelineRev.Get()
-			app.themeRev.Get()
 			fc, _, _ := diffStats()
-			return app.msgs().TimelineFilesChangedCount(fc)
-		}).Style(style.FontSize(12), style.FontFeatures("tnum"), style.SingleLine(true), mutedToInk)
+			return fc > 0
+		}, func() {
+			ui.Text(func() string {
+				app.timelineRev.Get()
+				app.themeRev.Get()
+				fc, _, _ := diffStats()
+				return app.msgs().TimelineFilesChangedCount(fc)
+			}).Style(style.FontSize(12), style.FontFeatures("tnum"), style.SingleLine(true), mutedToInk)
+		})
+		ui.Show(func() bool {
+			app.timelineRev.Get()
+			fc, add, del := diffStats()
+			return fc == 0 && add == 0 && del == 0
+		}, func() {
+			ui.Text(func() string {
+				app.timelineRev.Get()
+				app.themeRev.Get()
+				return strings.TrimSpace(strings.TrimSuffix(app.msgs().TimelineDiffNoFilesChanged(0, 0), "→"))
+			}).Style(style.FontSize(12), style.FontFeatures("tnum"), style.SingleLine(true), mutedToInk)
+		})
 
 		// Either side is omitted when it is zero ("+64" alone, no "-0").
 		ui.Show(func() bool {
@@ -139,6 +160,20 @@ func (app *App) renderTimelineDiffSummaryChip(th *threadItem, msg *timelineMessa
 		app.notifyShell()
 		app.notifyDiff()
 	})
+}
+
+// formatDiffSummaryZeroFilesA11yLabel starts from the localized
+// TimelineDiffNoFilesChanged(add, del) template and omits any zero side
+// ("+0" or "-0") when the other side is non-zero so screen readers match the
+// visible diff counts.
+func formatDiffSummaryZeroFilesA11yLabel(tpl string, additions, deletions int) string {
+	s := tpl
+	if additions == 0 && deletions > 0 {
+		s = strings.Replace(s, "+0 ", "", 1)
+	} else if deletions == 0 && additions > 0 {
+		s = strings.Replace(s, " -0", "", 1)
+	}
+	return strings.TrimSpace(s)
 }
 
 // formatDiffSummaryA11yLabel builds the accessible label for the diff summary

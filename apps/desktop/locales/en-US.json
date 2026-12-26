@@ -3522,5 +3522,31 @@
   "trayShowWindow": "Show skein",
   "trayHideWindow": "Hide to Tray",
   "trayOpenSettings": "Settings…",
-  "trayQuit": "Quit skein"
+  "trayQuit": "Quit skein",
+  "toolAccessSubagent": "Subagent",
+  "timelineStopReasonCancelled": "Stopped",
+  "timelineStopReasonMaxTokens": "Output limit reached",
+  "timelineStopReasonError": "Interrupted by error",
+  "timelineDiffNoFilesChanged": "+{additions} -{deletions} →",
+  "@timelineDiffNoFilesChanged": {
+    "placeholders": {
+      "additions": { "type": "int" },
+      "deletions": { "type": "int" }
+    }
+  },
+  "markdownLinkBlockedOutsideWorkspace": "Blocked opening file outside workspace: {path}",
+  "@markdownLinkBlockedOutsideWorkspace": {
+    "placeholders": {
+      "path": { "type": "String" }
+    }
+  },
+  "markdownLinkBlockedExecutable": "Blocked launching executable file: {path}",
+  "@markdownLinkBlockedExecutable": {
+    "placeholders": {
+      "path": { "type": "String" }
+    }
+  },
+  "markdownCodeCopy": "Copy",
+  "markdownCodeCopied": "Copied",
+  "markdownCodeCopyLabel": "Copy code"
 }

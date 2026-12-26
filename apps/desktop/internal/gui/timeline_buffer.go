@@ -450,6 +450,37 @@ type timelineCodeBlockRef struct {
 	codeIdx int
 }
 
+func stripBlockquotePrefixes(line string) (rest string, quoteDepth int) {
+	s := line
+	for {
+		trimmed := strings.TrimLeft(s, " \t")
+		if !strings.HasPrefix(trimmed, ">") {
+			break
+		}
+		quoteDepth++
+		s = trimmed[1:]
+		if strings.HasPrefix(s, " ") {
+			s = s[1:]
+		}
+	}
+	return s, quoteDepth
+}
+
+func stripNBlockquotePrefixes(line string, depth int) string {
+	s := line
+	for i := 0; i < depth; i++ {
+		trimmed := strings.TrimLeft(s, " \t")
+		if !strings.HasPrefix(trimmed, ">") {
+			break
+		}
+		s = trimmed[1:]
+		if strings.HasPrefix(s, " ") {
+			s = s[1:]
+		}
+	}
+	return s
+}
+
 func extractFencedCodeBlocks(md string) []string {
 	if md == "" {
 		return nil
@@ -460,13 +491,16 @@ func extractFencedCodeBlocks(md string) []string {
 	inFence := false
 	fenceChar := byte(0)
 	fenceLen := 0
+	fenceQuoteDepth := 0
+	fenceIndent := 0
 	var buf []string
 
 	for _, line := range lines {
-		trimmedLeft := strings.TrimLeft(line, " \t")
-		leadingSpaces := len(line) - len(trimmedLeft)
 		if !inFence {
-			if leadingSpaces <= 3 && len(trimmedLeft) >= 3 && (trimmedLeft[0] == '`' || trimmedLeft[0] == '~') {
+			unquoted, qDepth := stripBlockquotePrefixes(line)
+			trimmedLeft := strings.TrimLeft(unquoted, " \t")
+			indent := len(unquoted) - len(trimmedLeft)
+			if len(trimmedLeft) >= 3 && (trimmedLeft[0] == '`' || trimmedLeft[0] == '~') {
 				ch := trimmedLeft[0]
 				n := 0
 				for n < len(trimmedLeft) && trimmedLeft[n] == ch {
@@ -479,11 +513,18 @@ func extractFencedCodeBlocks(md string) []string {
 				inFence = true
 				fenceChar = ch
 				fenceLen = n
+				fenceQuoteDepth = qDepth
+				fenceIndent = indent
 				buf = buf[:0]
 				continue
 			}
 		} else {
-			if leadingSpaces <= 3 && len(trimmedLeft) >= fenceLen && trimmedLeft[0] == fenceChar {
+			unquoted := line
+			if fenceQuoteDepth > 0 {
+				unquoted = stripNBlockquotePrefixes(line, fenceQuoteDepth)
+			}
+			trimmedLeft := strings.TrimLeft(unquoted, " \t")
+			if len(trimmedLeft) >= fenceLen && trimmedLeft[0] == fenceChar {
 				n := 0
 				for n < len(trimmedLeft) && trimmedLeft[n] == fenceChar {
 					n++
@@ -493,11 +534,22 @@ func extractFencedCodeBlocks(md string) []string {
 					inFence = false
 					fenceChar = 0
 					fenceLen = 0
+					fenceQuoteDepth = 0
+					fenceIndent = 0
 					buf = buf[:0]
 					continue
 				}
 			}
-			buf = append(buf, line)
+			// Strip matching blockquote prefix and list indentation when present.
+			codeLine := unquoted
+			if fenceIndent > 0 && len(codeLine) > 0 {
+				strip := 0
+				for strip < fenceIndent && strip < len(codeLine) && (codeLine[strip] == ' ' || codeLine[strip] == '\t') {
+					strip++
+				}
+				codeLine = codeLine[strip:]
+			}
+			buf = append(buf, codeLine)
 		}
 	}
 	if inFence && len(buf) > 0 {

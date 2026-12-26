@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -194,6 +195,8 @@ internal fun buildTurnMetricsDetailRows(
 fun TurnMetricsFooter(
     metrics: TurnMetrics,
     modifier: Modifier = Modifier,
+    expanded: Boolean? = null,
+    onExpandedChange: ((Boolean) -> Unit)? = null,
 ) {
     if (!metrics.hasDisplayData) return
 
@@ -253,16 +256,25 @@ fun TurnMetricsFooter(
     }
 
     val hasDetails = detailRows.isNotEmpty() || metrics.isEstimated
-    var expanded by remember { mutableStateOf(false) }
+    var localExpanded by remember { mutableStateOf(false) }
+    val isExpanded = expanded ?: localExpanded
+    val toggleExpanded: () -> Unit = {
+        val next = !isExpanded
+        if (expanded == null) localExpanded = next
+        onExpandedChange?.invoke(next)
+    }
     val interactionSource = remember { MutableInteractionSource() }
     val chevronDeg by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
+        targetValue = if (isExpanded) 180f else 0f,
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
         label = "turn-metrics-chevron",
     )
     val summaryDescription = remember(metrics, localeTag) {
         TurnMetricsFallback.formatTurnMetricsCompactLine(metrics, localeTag)
     }
+    val expandedStateDesc = skeinString(
+        if (isExpanded) SkeinStr.timeline_activity_collapse_cd else SkeinStr.timeline_activity_expand_cd,
+    )
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -270,18 +282,21 @@ fun TurnMetricsFooter(
     ) {
         Box(
             modifier = Modifier
-                .defaultMinSize(minHeight = 32.dp)
+                .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
                 .clip(RoundedCornerShape(6.dp))
                 .clickable(
                     enabled = hasDetails,
                     interactionSource = interactionSource,
                     indication = ripple(color = colors.text.copy(alpha = 0.10f)),
                     role = Role.Button,
-                    onClick = { expanded = !expanded },
+                    onClick = toggleExpanded,
                 )
                 .semantics {
                     if (summaryDescription.isNotEmpty()) {
                         contentDescription = summaryDescription
+                    }
+                    if (hasDetails) {
+                        stateDescription = expandedStateDesc
                     }
                 },
             contentAlignment = Alignment.CenterStart,
@@ -351,7 +366,7 @@ fun TurnMetricsFooter(
         }
 
         AnimatedVisibility(
-            visible = expanded && hasDetails,
+            visible = isExpanded && hasDetails,
             enter = SkeinMotion.expandEnter(reducedMotion),
             exit = SkeinMotion.collapseExit(reducedMotion),
         ) {
@@ -366,6 +381,7 @@ fun TurnMetricsFooter(
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
+                    val metaStyle = SkeinTheme.chatStyle(SkeinChatTypography.meta)
                     detailRows.forEachIndexed { index, row ->
                         if (index > 0) {
                             HorizontalDivider(
@@ -386,7 +402,7 @@ fun TurnMetricsFooter(
                                 Text(
                                     text = row.label,
                                     color = colors.text,
-                                    style = SkeinChatTypography.meta,
+                                    style = metaStyle,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,

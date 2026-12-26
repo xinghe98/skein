@@ -6,8 +6,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"unicode"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -980,10 +982,246 @@ func resolveInlineCodeFileLinkCore(
 	}
 }
 
+const (
+	localFileBlockedNone             = ""
+	localFileBlockedOutsideWorkspace = "outside_workspace"
+)
+
+var blockedSystemOpenExecutableExts = map[string]bool{
+	".exe": true, ".bat": true, ".cmd": true, ".com": true, ".msi": true,
+	".ps1": true, ".psm1": true, ".vbs": true, ".vbe": true,
+	".js": true, ".jse": true, ".wsf": true, ".wsh": true,
+	".scr": true, ".pif": true, ".lnk": true, ".hta": true,
+	".cpl": true, ".reg": true, ".sh": true, ".command": true,
+	".app": true, ".dmg": true, ".pkg": true,
+}
+
+func isBlockedSystemOpenExecutable(filePath string) bool {
+	cleaned := strings.ReplaceAll(strings.TrimSpace(filePath), `\`, "/")
+	if cleaned == "" {
+		return false
+	}
+	ext := strings.ToLower(path.Ext(path.Base(cleaned)))
+	return blockedSystemOpenExecutableExts[ext]
+}
+
+func isDesktopPreviewableDocExt(filePath string) bool {
+	if protocol.IsPreviewableDocExt(filePath) {
+		return true
+	}
+	cleaned := strings.ReplaceAll(strings.TrimSpace(filePath), `\`, "/")
+	return strings.EqualFold(path.Ext(path.Base(cleaned)), ".mdx")
+}
+
+// skeinHeadingSlug matches protocol.ExtractMarkdownOutline's slug generation
+// (collapsing spaces and adjacent hyphens, CJK-friendly, "section" fallback).
+func skeinHeadingSlug(title string) string {
+	var b strings.Builder
+	prevHyphen := false
+	for _, r := range strings.ToLower(strings.TrimSpace(title)) {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			b.WriteRune(r)
+			prevHyphen = false
+		case r == '-' || r == '_':
+			if r == '-' {
+				b.WriteRune('-')
+				prevHyphen = true
+			} else {
+				b.WriteRune('_')
+				prevHyphen = false
+			}
+		case unicode.IsSpace(r):
+			if b.Len() > 0 && !prevHyphen {
+				b.WriteRune('-')
+				prevHyphen = true
+			}
+		}
+	}
+	slug := strings.Trim(b.String(), "-")
+	if slug == "" {
+		return "section"
+	}
+	return slug
+}
+
+func collapseSlugHyphens(slug string) string {
+	var b strings.Builder
+	b.Grow(len(slug))
+	prevHyphen := false
+	for i := 0; i < len(slug); i++ {
+		if slug[i] == '-' {
+			if !prevHyphen {
+				b.WriteByte('-')
+				prevHyphen = true
+			}
+			continue
+		}
+		b.WriteByte(slug[i])
+		prevHyphen = false
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+// matchMarkdownAnchorBlock resolves #heading anchors against BOTH MyGo's
+// markdown.Slug (e.g. "build--test") and Skein's collapsed-hyphen Outline slugs
+// with duplicate "-1", "-2" suffixes (e.g. "build-test", "summary-1"), as well
+// as percent-encoded CJK anchors and Setext headings.
+func matchMarkdownAnchorBlock(d *parser.Document, name string) int {
+	if d == nil {
+		return -1
+	}
+	want := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(name, "#")))
+	if want == "" {
+		return -1
+	}
+	wantDecoded := strings.ToLower(strings.TrimSpace(safePercentDecode(want)))
+	wantCollapsed := collapseSlugHyphens(wantDecoded)
+
+	skeinCounts := make(map[string]int, 8)
+	mygoCounts := make(map[string]int, 8)
+	fallbackIdx := -1
+
+	for i := 1; i < d.Len(); i++ {
+		b := d.Block(i)
+		if b == nil || b.Kind != parser.Heading {
+			continue
+		}
+		inlines := d.Inlines(i)
+		plain := strings.TrimSpace(plainTextWithoutInlineFormattingHTML(inlines))
+		if plain == "" {
+			plain = strings.TrimSpace(parser.PlainText(inlines))
+		}
+		if plain == "" {
+			continue
+		}
+
+		skeinBase := skeinHeadingSlug(plain)
+		skeinSlug := skeinBase
+		if n := skeinCounts[skeinBase]; n > 0 {
+			skeinSlug = fmt.Sprintf("%s-%d", skeinBase, n)
+		}
+		skeinCounts[skeinBase]++
+
+		mygoBase := markdown.Slug(plain)
+		mygoSlug := mygoBase
+		if n := mygoCounts[mygoBase]; n > 0 {
+			mygoSlug = fmt.Sprintf("%s-%d", mygoBase, n)
+		}
+		mygoCounts[mygoBase]++
+
+		if skeinSlug == want || skeinSlug == wantDecoded || mygoSlug == want || mygoSlug == wantDecoded {
+			return i
+		}
+		if fallbackIdx < 0 && wantCollapsed != "" && (skeinSlug == wantCollapsed || collapseSlugHyphens(mygoSlug) == wantCollapsed) {
+			fallbackIdx = i
+		}
+	}
+	return fallbackIdx
+}
+
+func evalSymlinksNearestLocal(target string) string {
+	clean := filepath.Clean(target)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(resolved)
+	}
+	var tail []string
+	cur := clean
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if resolvedParent, err := filepath.EvalSymlinks(cur); err == nil {
+			out := resolvedParent
+			for i := len(tail) - 1; i >= 0; i-- {
+				out = filepath.Join(out, tail[i])
+			}
+			return filepath.Clean(out)
+		}
+	}
+}
+
+func relPathWithinRoot(root, target string) bool {
+	cleanRoot := filepath.Clean(root)
+	cleanTarget := filepath.Clean(target)
+	if runtime.GOOS == "windows" {
+		cleanRoot = strings.ToLower(cleanRoot)
+		cleanTarget = strings.ToLower(cleanTarget)
+	}
+	rel, err := filepath.Rel(cleanRoot, cleanTarget)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func isPathContainedInRoot(root, candidate string) bool {
+	root = strings.TrimSpace(root)
+	candidate = strings.TrimSpace(candidate)
+	if root == "" || candidate == "" {
+		return false
+	}
+	rootNative := filepath.Clean(filepath.FromSlash(root))
+	candNative := filepath.Clean(candidate)
+	if !relPathWithinRoot(rootNative, candNative) {
+		return false
+	}
+	evalRoot := evalSymlinksNearestLocal(rootNative)
+	evalCand := evalSymlinksNearestLocal(candNative)
+	return relPathWithinRoot(evalRoot, evalCand)
+}
+
+func (app *App) isAllowedAgentArtifactPath(candidate string) bool {
+	if strings.TrimSpace(candidate) == "" {
+		return false
+	}
+	slash := filepath.ToSlash(filepath.Clean(candidate))
+	if !protocol.IsAgentArtifactSubpath(slash) {
+		return false
+	}
+	var homes []string
+	if h, err := os.UserHomeDir(); err == nil && strings.TrimSpace(h) != "" {
+		homes = append(homes, h)
+	}
+	if app != nil && strings.TrimSpace(app.homeDir) != "" {
+		homes = append(homes, app.homeDir)
+	}
+	for _, h := range homes {
+		for _, sub := range []string{
+			filepath.Join(h, ".gemini", "antigravity-cli", "brain"),
+			filepath.Join(h, ".gemini", "antigravity", "brain"),
+		} {
+			if isPathContainedInRoot(sub, candidate) {
+				evalRoot := evalSymlinksNearestLocal(sub)
+				evalCand := evalSymlinksNearestLocal(candidate)
+				rel, err := filepath.Rel(evalRoot, evalCand)
+				if err != nil {
+					continue
+				}
+				relSlash := strings.ToLower(filepath.ToSlash(rel))
+				restricted := false
+				for _, seg := range strings.Split(relSlash, "/") {
+					if seg == ".system_generated" || seg == ".git" {
+						restricted = true
+						break
+					}
+				}
+				if !restricted {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // configureMarkdownOptions wires Skein Markdown theme tokens, unified code
 // block framing, link styling, click handling, inline-code file linking,
-// context menus, and clean hover previews for both primary chat responses
-// (app.mdOpts) and expanded reasoning blocks (app.thoughtMdOpts).
+// context menus, anchor matching, raw HTML block rendering, and clean hover
+// previews for primary chat responses, expanded reasoning, tables, and preview.
 func (app *App) configureMarkdownOptions() {
 	if app == nil {
 		return
@@ -1006,6 +1244,7 @@ func (app *App) configureMarkdownOptions() {
 
 	app.syncMarkdownThemes()
 
+	mdExt := parser.Default | parser.ExtDollarMath
 	onLink := func(dest string) { app.handleMarkdownLink(dest) }
 	codeLink := func(code string) (string, bool) { return app.resolveMarkdownCodeLink(code) }
 	linkMenu := func(m *ui.Menu, dest string) { app.buildMarkdownLinkMenu(m, dest) }
@@ -1013,7 +1252,31 @@ func (app *App) configureMarkdownOptions() {
 	codeBlock := func(b *markdown.CodeBlockView) { app.renderUnifiedCodeBlock(b) }
 	loadImg := func(rawURL string) (ui.ImageSource, error) { return app.loadMarkdownImageAsyncSafe(rawURL) }
 	customBlock := func(d *parser.Document, i int) bool { return app.renderMarkdownCustomBlock(d, i) }
+	anchorBlock := func(d *parser.Document, name string) int { return matchMarkdownAnchorBlock(d, name) }
+	htmlBlock := func(rawHTML string) { app.renderMarkdownHTMLBlock(rawHTML, "") }
 
+	previewContainerW := func() float32 {
+		if app.rightPanelWidthSig != nil {
+			if w := app.rightPanelWidthSig.Get(); w > 0 {
+				return max(float32(180), w-48)
+			}
+		}
+		if app.rightPanelWidth > 0 {
+			return max(float32(180), app.rightPanelWidth-48)
+		}
+		return 340
+	}
+	previewBlock := func(d *parser.Document, i int) bool {
+		return app.renderMarkdownCustomBlockWithLayout(d, i, 0, 0, previewContainerW, previewMarkdownBaseDir(app.previewPath))
+	}
+	previewHTMLBlock := func(rawHTML string) {
+		app.renderMarkdownHTMLBlock(rawHTML, previewMarkdownBaseDir(app.previewPath))
+	}
+	previewLoadImg := func(rawURL string) (ui.ImageSource, error) {
+		return app.loadMarkdownImageAsyncSafeWithBaseDir(rawURL, previewMarkdownBaseDir(app.previewPath))
+	}
+
+	app.mdOpts.Extensions = mdExt
 	app.mdOpts.OnLink = onLink
 	app.mdOpts.CodeLink = codeLink
 	app.mdOpts.LinkMenu = linkMenu
@@ -1021,9 +1284,12 @@ func (app *App) configureMarkdownOptions() {
 	app.mdOpts.CodeBlock = codeBlock
 	app.mdOpts.LoadImage = loadImg
 	app.mdOpts.Block = customBlock
+	app.mdOpts.AnchorBlock = anchorBlock
+	app.mdOpts.HTML = htmlBlock
 
 	// mdPlainOpts mirrors mdOpts for table-free messages/chunks so MyGo skips
 	// per-block Dynamic+Show+Signal custom block hook overhead.
+	app.mdPlainOpts.Extensions = mdExt
 	app.mdPlainOpts.Reveal = app.mdOpts.Reveal
 	app.mdPlainOpts.Theme = app.mdOpts.Theme
 	app.mdPlainOpts.OnLink = onLink
@@ -1033,30 +1299,43 @@ func (app *App) configureMarkdownOptions() {
 	app.mdPlainOpts.CodeBlock = codeBlock
 	app.mdPlainOpts.LoadImage = loadImg
 	app.mdPlainOpts.Block = nil
+	app.mdPlainOpts.AnchorBlock = anchorBlock
+	app.mdPlainOpts.HTML = htmlBlock
 
+	app.thoughtMdOpts.Extensions = mdExt
 	app.thoughtMdOpts.OnLink = onLink
 	app.thoughtMdOpts.CodeLink = codeLink
 	app.thoughtMdOpts.LinkMenu = linkMenu
 	app.thoughtMdOpts.Preview = preview
 	app.thoughtMdOpts.CodeBlock = codeBlock
 	app.thoughtMdOpts.LoadImage = loadImg
+	app.thoughtMdOpts.AnchorBlock = anchorBlock
+	app.thoughtMdOpts.HTML = htmlBlock
 
+	app.mdTableInnerOpts.Extensions = mdExt
 	app.mdTableInnerOpts.Theme = app.mdOpts.Theme
 	app.mdTableInnerOpts.OnLink = onLink
 	app.mdTableInnerOpts.CodeLink = codeLink
 	app.mdTableInnerOpts.LinkMenu = linkMenu
 	app.mdTableInnerOpts.Preview = preview
 	app.mdTableInnerOpts.LoadImage = loadImg
+	app.mdTableInnerOpts.AnchorBlock = anchorBlock
+	app.mdTableInnerOpts.HTML = htmlBlock
 	app.mdTableInnerOpts.ShareSelection = true
 
+	app.mdPreviewOpts.Extensions = mdExt
 	app.mdPreviewOpts.Theme = app.mdOpts.Theme
 	app.mdPreviewOpts.OnLink = onLink
 	app.mdPreviewOpts.CodeLink = codeLink
 	app.mdPreviewOpts.LinkMenu = linkMenu
 	app.mdPreviewOpts.Preview = preview
 	app.mdPreviewOpts.CodeBlock = codeBlock
-	app.mdPreviewOpts.LoadImage = loadImg
-	app.mdPreviewOpts.Block = customBlock
+	app.mdPreviewOpts.LoadImage = previewLoadImg
+	app.mdPreviewOpts.Block = previewBlock
+	app.mdPreviewOpts.AnchorBlock = anchorBlock
+	app.mdPreviewOpts.HTML = previewHTMLBlock
+
+	app.captureMarkdownImageScopeSnapshot()
 }
 
 func (app *App) ensureMarkdownLinkIndex() *markdownLinkIndex {
@@ -1218,8 +1497,9 @@ func (app *App) openDiffFileFromMarkdownLink(idx int) {
 	app.notifyShell()
 }
 
-func (app *App) canOpenLocalFile(parsed ParsedMarkdownFileLink) (string, bool) {
+func (app *App) resolveLocalMarkdownFile(parsed ParsedMarkdownFileLink) (localPath string, allowed bool, blockedReason string) {
 	wtRoot, projRoot, _, _ := app.markdownLinkContext()
+	_, _, _, scopeRoot, _ := app.resolveWorkspaceScope()
 
 	var candidate string
 	switch {
@@ -1232,38 +1512,100 @@ func (app *App) canOpenLocalFile(parsed ParsedMarkdownFileLink) (string, bool) {
 			candidate = filepath.Join(filepath.FromSlash(wtRoot), relNative)
 		case projRoot != "":
 			candidate = filepath.Join(filepath.FromSlash(projRoot), relNative)
+		case scopeRoot != "":
+			candidate = filepath.Join(filepath.FromSlash(scopeRoot), relNative)
 		default:
 			candidate = relNative
 		}
 	default:
-		candidate = filepath.FromSlash(parsed.DecodedPath)
+		relNative := filepath.FromSlash(parsed.DecodedPath)
+		switch {
+		case wtRoot != "":
+			candidate = filepath.Join(filepath.FromSlash(wtRoot), relNative)
+		case projRoot != "":
+			candidate = filepath.Join(filepath.FromSlash(projRoot), relNative)
+		case scopeRoot != "":
+			candidate = filepath.Join(filepath.FromSlash(scopeRoot), relNative)
+		default:
+			candidate = relNative
+		}
 	}
 	if strings.TrimSpace(candidate) == "" {
-		return "", false
+		return "", false, localFileBlockedNone
 	}
 
 	// Explicit host state wins: remote SSH/WSS/Relay hosts cannot launch a local editor on remote paths.
+	localHost := false
 	if hs, ok := app.activeHostState(); ok {
 		if !isLocalHostState(hs) {
-			return "", false
+			return "", false, localFileBlockedNone
 		}
-		return candidate, true
+		localHost = true
+	} else {
+		th := app.activeThread()
+		if th == nil || th.HostID == "" || th.HostID == "host-local" || strings.EqualFold(th.HostCapsule, "local") {
+			localHost = true
+		} else if _, err := os.Stat(candidate); err == nil {
+			localHost = true
+		} else if app.editorLauncher != nil && filepath.IsAbs(candidate) {
+			localHost = true
+		}
+	}
+	if !localHost {
+		return "", false, localFileBlockedNone
 	}
 
-	th := app.activeThread()
-	if th == nil || th.HostID == "" || th.HostID == "host-local" || strings.EqualFold(th.HostCapsule, "local") {
-		return candidate, true
+	// Enforce workspace / allowed agent-artifact containment before allowing any
+	// local OS launch, reveal, or editor open.
+	roots := make([]string, 0, 3)
+	for _, r := range []string{wtRoot, projRoot, scopeRoot} {
+		r = strings.TrimSpace(r)
+		if r != "" {
+			roots = append(roots, r)
+		}
 	}
+	contained := false
+	for _, r := range roots {
+		if isPathContainedInRoot(r, candidate) {
+			contained = true
+			break
+		}
+	}
+	if !contained && app.isAllowedAgentArtifactPath(candidate) {
+		contained = true
+	}
+	if !contained && len(roots) == 0 && !isSlashAbsPath(parsed.DecodedPath) && !filepath.IsAbs(candidate) && !hasDotDotSegment(parsed.DecodedPath) {
+		contained = true
+	}
+	if !contained {
+		return "", false, localFileBlockedOutsideWorkspace
+	}
+	return candidate, true, localFileBlockedNone
+}
 
-	// Offline/smoke thread without hostMap entry: allow opening when the resolved path exists locally
-	// or an explicit test editor launcher is wired with a native absolute path.
-	if _, err := os.Stat(candidate); err == nil {
-		return candidate, true
+func (app *App) canOpenLocalFile(parsed ParsedMarkdownFileLink) (string, bool) {
+	localPath, ok, _ := app.resolveLocalMarkdownFile(parsed)
+	return localPath, ok
+}
+
+func (app *App) openMarkdownLocalFileWithSystemApp(parsed ParsedMarkdownFileLink, localPath string) {
+	if isBlockedSystemOpenExecutable(localPath) || isBlockedSystemOpenExecutable(parsed.DecodedPath) || isBlockedSystemOpenExecutable(parsed.RelativePath) {
+		app.showToastError(app.msgs().MarkdownLinkBlockedExecutable(parsed.DisplayPath))
+		return
 	}
-	if app.editorLauncher != nil && filepath.IsAbs(candidate) {
-		return candidate, true
+	resolved, allowed, blockedReason := app.resolveLocalMarkdownFile(parsed)
+	if !allowed {
+		if blockedReason == localFileBlockedOutsideWorkspace {
+			app.showToastError(app.msgs().MarkdownLinkBlockedOutsideWorkspace(parsed.DisplayPath))
+		}
+		return
 	}
-	return "", false
+	if localPath == "" {
+		localPath = resolved
+	}
+	if err := app.openPathWithSystemApp(localPath); err != nil {
+		app.showToastError(app.msgs().MarkdownLinkSystemOpenFailed(parsed.DisplayPath, err.Error()))
+	}
 }
 
 func (app *App) openMarkdownFileInEditor(parsed ParsedMarkdownFileLink, targetPath string) {
@@ -1283,7 +1625,11 @@ func (app *App) copyMarkdownLinkTarget(target string) {
 
 func (app *App) handleMarkdownLink(dest string) {
 	dest = strings.TrimSpace(dest)
-	if dest == "" || strings.HasPrefix(dest, "#") {
+	if dest == "" {
+		return
+	}
+	if strings.HasPrefix(dest, "#") {
+		app.scrollActiveMarkdownAnchor(0, dest)
 		return
 	}
 	if strings.HasPrefix(strings.ToLower(dest), "skein://") {
@@ -1315,18 +1661,31 @@ func (app *App) handleMarkdownLink(dest string) {
 	if targetRel == "" {
 		targetRel = parsed.DecodedPath
 	}
+
+	localPath, canOpen, blockedReason := app.resolveLocalMarkdownFile(parsed)
+	if blockedReason == localFileBlockedOutsideWorkspace {
+		if parsed.MatchedDiffIdx >= 0 && parsed.MatchedDiffIdx < len(app.diffFiles) {
+			app.openDiffFileFromMarkdownLink(parsed.MatchedDiffIdx)
+			return
+		}
+		app.showToastError(app.msgs().MarkdownLinkBlockedOutsideWorkspace(parsed.DisplayPath))
+		return
+	}
+
 	isPreviewableOffice := protocol.IsPreviewableTableExt(targetRel) ||
-		protocol.IsPreviewableImageExt(targetRel) ||
+		protocol.IsPreviewableOrVectorImageExt(targetRel) ||
 		(protocol.IsPreviewableDocExt(targetRel) && protocol.IsSystemOpenPreferredExt(targetRel))
 	if isPreviewableOffice {
 		app.openArtifactPreview(targetRel, protocol.ClassifyArtifactCategory(targetRel))
 		return
 	}
 	if protocol.IsSystemOpenPreferredExt(targetRel) {
-		if localPath, canOpen := app.canOpenLocalFile(parsed); canOpen {
-			if err := app.openPathWithSystemApp(localPath); err != nil {
-				app.showToastError(app.msgs().MarkdownLinkSystemOpenFailed(parsed.DisplayPath, err.Error()))
-			}
+		if isBlockedSystemOpenExecutable(targetRel) || isBlockedSystemOpenExecutable(localPath) {
+			app.showToastError(app.msgs().MarkdownLinkBlockedExecutable(parsed.DisplayPath))
+			return
+		}
+		if canOpen {
+			app.openMarkdownLocalFileWithSystemApp(parsed, localPath)
 			return
 		}
 		if app.pool != nil {
@@ -1338,7 +1697,11 @@ func (app *App) handleMarkdownLink(dest string) {
 		app.openDiffFileFromMarkdownLink(parsed.MatchedDiffIdx)
 		return
 	}
-	if localPath, canOpen := app.canOpenLocalFile(parsed); canOpen {
+	if isBlockedSystemOpenExecutable(targetRel) && !hasRecognizedFileExtension(parsed.FileName) {
+		app.showToastError(app.msgs().MarkdownLinkBlockedExecutable(parsed.DisplayPath))
+		return
+	}
+	if canOpen {
 		app.openMarkdownFileInEditor(parsed, localPath)
 		return
 	}
@@ -1360,9 +1723,13 @@ func (app *App) buildMarkdownLinkMenu(menu *ui.Menu, dest string) {
 		if targetRel == "" {
 			targetRel = parsed.DecodedPath
 		}
-		canPreview := protocol.IsPreviewableTableExt(targetRel) ||
-			protocol.IsPreviewableDocExt(targetRel) ||
-			protocol.IsPreviewableImageExt(targetRel)
+		localPath, canOpen, blockedReason := app.resolveLocalMarkdownFile(parsed)
+		isBlockedOutside := blockedReason == localFileBlockedOutsideWorkspace
+		isExec := isBlockedSystemOpenExecutable(targetRel) || isBlockedSystemOpenExecutable(localPath)
+
+		canPreview := !isBlockedOutside && (protocol.IsPreviewableTableExt(targetRel) ||
+			isDesktopPreviewableDocExt(targetRel) ||
+			protocol.IsPreviewableOrVectorImageExt(targetRel))
 		if canPreview {
 			cat := protocol.ClassifyArtifactCategory(targetRel)
 			menu.Item(m.MarkdownLinkPreviewInSkein()).OnClick(func() {
@@ -1375,13 +1742,12 @@ func (app *App) buildMarkdownLinkMenu(menu *ui.Menu, dest string) {
 				app.openDiffFileFromMarkdownLink(diffIdx)
 			})
 		}
-		localPath, canOpen := app.canOpenLocalFile(parsed)
 		if canOpen {
-			menu.Item(m.MarkdownLinkOpenSystemApp()).OnClick(func() {
-				if err := app.openPathWithSystemApp(localPath); err != nil {
-					app.showToastError(app.msgs().MarkdownLinkSystemOpenFailed(parsed.DisplayPath, err.Error()))
-				}
-			})
+			if !isExec {
+				menu.Item(m.MarkdownLinkOpenSystemApp()).OnClick(func() {
+					app.openMarkdownLocalFileWithSystemApp(parsed, localPath)
+				})
+			}
 			menu.Item(m.MarkdownLinkRevealInFolder()).OnClick(func() {
 				if err := app.revealPathInFileManager(localPath); err != nil {
 					app.showToastError(app.msgs().MarkdownLinkSystemOpenFailed(parsed.DisplayPath, err.Error()))
@@ -1390,12 +1756,12 @@ func (app *App) buildMarkdownLinkMenu(menu *ui.Menu, dest string) {
 			menu.Item(m.MarkdownLinkOpenEditor(app.EditorDisplayName())).OnClick(func() {
 				app.openMarkdownFileInEditor(parsed, localPath)
 			})
-		} else if app.pool != nil {
+		} else if app.pool != nil && !isBlockedOutside && !isExec {
 			menu.Item(m.MarkdownLinkOpenSystemApp()).OnClick(func() {
 				app.openWorkspaceFileWithSystemApp(targetRel)
 			})
 		}
-		if canOpen || app.pool != nil {
+		if (canOpen || app.pool != nil) && !isBlockedOutside {
 			menu.Item(m.MarkdownLinkSaveCopy()).OnClick(func() {
 				app.saveWorkspaceFileCopy(targetRel)
 			})

@@ -890,6 +890,22 @@ object SkeinTheme {
     val chatFontFamily: FontFamily
         @Composable get() = LocalSkeinChatFontFamily.current
 
+    /**
+     * Applies the bundled Geist sans typeface ([chatFontFamily]) to any non-monospace
+     * [SkeinChatTypography] style while leaving monospace styles untouched.
+     */
+    @Composable
+    fun chatStyle(base: TextStyle): TextStyle {
+        val family = chatFontFamily
+        return remember(base, family) {
+            if (base.fontFamily == FontFamily.Monospace || base.fontFamily == family) {
+                base
+            } else {
+                base.copy(fontFamily = family)
+            }
+        }
+    }
+
     /** Elevated card surface inside segmented groups (borderless tonal depth). */
     val cardBg: Color
         @Composable get() {

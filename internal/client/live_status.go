@@ -258,21 +258,63 @@ func ResolveTimelineLiveStatusFromSnapshot(
 		ActiveToolFallback: activeToolFallback,
 	}
 	if tl != nil && !tl.TimelineIncomplete {
-		sum := SummarizeActivity(tl.ToolCalls, tl.WorkLog)
-		if sum.ActiveCount > 0 {
+		latestTurn := resolveLatestTimelineTurn(tl)
+		isInCurrentTurn := func(turnID string, seq uint64) bool {
+			tid := strings.TrimSpace(turnID)
+			if tid != "" {
+				if ts, ok := tl.Turns[tid]; ok && ts.Completed {
+					return false
+				}
+				if latestTurn.turnID != "" && tid != latestTurn.turnID {
+					return false
+				}
+				return true
+			}
+			if seq > 0 {
+				if latestTurn.minSeq > 0 && seq < latestTurn.minSeq {
+					return false
+				}
+				if latestTurn.turnID != "" &&
+					tl.Turns[latestTurn.turnID].Completed &&
+					latestTurn.maxSeq > 0 &&
+					seq <= latestTurn.maxSeq {
+					return false
+				}
+			}
+			return true
+		}
+
+		var sum ActivitySummary
+		switch {
+		case tl.ActivitySummary != nil && (len(tl.ActivitySummary.Items) > 0 || (len(tl.ToolCalls) == 0 && len(tl.WorkLog) == 0)):
+			sum = *tl.ActivitySummary
+		case len(tl.ToolCalls) > 0 || len(tl.WorkLog) > 0:
+			sum = SummarizeActivity(tl.ToolCalls, tl.WorkLog)
+		}
+		if sum.ActiveCount > 0 || len(sum.Items) > 0 {
 			var dominant ActivityItem
 			found := false
 			var latestSubagent ActivityItem
 			hasSubagent := false
+			activeCount := 0
 			for i := len(sum.Items) - 1; i >= 0; i-- {
 				it := sum.Items[i]
 				if !it.Active {
 					continue
 				}
+				if it.Collab != nil && it.Collab.Kind == CollabKindFollowUp && it.Collab.LinkedItemID != "" {
+					continue
+				}
+				if !isInCurrentTurn(it.TurnID, it.Seq) {
+					continue
+				}
+				activeCount++
 				if it.Category != ActivityCategorySubagent {
-					dominant = it
-					found = true
-					break
+					if !found {
+						dominant = it
+						found = true
+					}
+					continue
 				}
 				if !hasSubagent {
 					latestSubagent = it
@@ -289,24 +331,33 @@ func ResolveTimelineLiveStatusFromSnapshot(
 				in.ActiveActivityKind = dominant.Kind
 				in.ActiveActivityName = dominant.Name
 				in.ActiveActivityTitle = dominant.Title
-				in.ActiveActivityCount = sum.ActiveCount
+				in.ActiveActivityCount = activeCount
 			}
 		}
 		for i := len(tl.Thoughts) - 1; i >= 0; i-- {
 			tb := tl.Thoughts[i]
-			if !tb.Completed {
-				in.HasActiveThought = true
-				if tb.Seq > in.LatestThoughtSeq {
-					in.LatestThoughtSeq = tb.Seq
-				}
+			if tb.Completed {
+				continue
+			}
+			tbSeq := max(tb.Seq, tb.LastSeq)
+			if !isInCurrentTurn(tb.TurnID, tbSeq) {
+				continue
+			}
+			in.HasActiveThought = true
+			if tbSeq > in.LatestThoughtSeq {
+				in.LatestThoughtSeq = tbSeq
 			}
 		}
 		for i := len(tl.Messages) - 1; i >= 0; i-- {
 			msg := tl.Messages[i]
 			if msg.Role == protocol.RoleAssistant && msg.Streaming && strings.TrimSpace(msg.Content) != "" {
+				msgSeq := max(msg.Seq, msg.LastSeq)
+				if !isInCurrentTurn(msg.TurnID, msgSeq) {
+					continue
+				}
 				in.HasStreamingContent = true
-				if msg.Seq > in.LatestMessageSeq {
-					in.LatestMessageSeq = msg.Seq
+				if msgSeq > in.LatestMessageSeq {
+					in.LatestMessageSeq = msgSeq
 				}
 				break
 			}

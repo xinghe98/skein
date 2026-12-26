@@ -4,10 +4,17 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
 const snapshotCoalesceWindow = 50 * time.Millisecond
+
+const (
+	coalescerBatchNone uint8 = iota
+	coalescerBatchCoalesced
+	coalescerBatchImmediate
+)
 
 // SnapshotListener receives dual-speed StateSnapshot invalidation signals pushed
 // from Go to native mobile runtimes (Kotlin / Swift).
@@ -29,15 +36,15 @@ func (b *Bridge) SetSnapshotListener(listener SnapshotListener) {
 }
 
 type snapshotCoalescer struct {
-	mu                     sync.Mutex
-	listener               SnapshotListener
-	coalescedBatch         bool
-	immediateBatch         bool
-	suppressNextPoolUpdate bool
-	pendingCoalesced       bool
-	pendingImmediate       bool
-	revision               int64
-	closed                 bool
+	mu                  sync.Mutex
+	listener            SnapshotListener
+	eventBatchHosts     map[string]uint8
+	phaseImmediateHosts map[string]int
+	suppressPhaseHosts  map[string]int
+	pendingCoalesced    bool
+	pendingImmediate    bool
+	revision            int64
+	closed              bool
 
 	window    time.Duration
 	wakeCh    chan struct{}
@@ -50,9 +57,12 @@ func newSnapshotCoalescer(window time.Duration) *snapshotCoalescer {
 		window = snapshotCoalesceWindow
 	}
 	c := &snapshotCoalescer{
-		window: window,
-		wakeCh: make(chan struct{}, 1),
-		doneCh: make(chan struct{}),
+		eventBatchHosts:     make(map[string]uint8),
+		phaseImmediateHosts: make(map[string]int),
+		suppressPhaseHosts:  make(map[string]int),
+		window:              window,
+		wakeCh:              make(chan struct{}, 1),
+		doneCh:              make(chan struct{}),
 	}
 	go c.run()
 	return c
@@ -65,14 +75,19 @@ func (c *snapshotCoalescer) SetListener(listener SnapshotListener) {
 }
 
 func (c *snapshotCoalescer) OnEvent(typ protocol.EventType) {
+	c.OnEventForHost("", typ)
+}
+
+func (c *snapshotCoalescer) OnEventForHost(hostID string, typ protocol.EventType) {
 	if isCoalescedEventType(typ) {
 		c.mu.Lock()
 		if c.closed {
 			c.mu.Unlock()
 			return
 		}
-		c.coalescedBatch = true
-		c.suppressNextPoolUpdate = false
+		if c.eventBatchHosts[hostID] != coalescerBatchImmediate {
+			c.eventBatchHosts[hostID] = coalescerBatchCoalesced
+		}
 		c.pendingCoalesced = true
 		c.mu.Unlock()
 		c.wake()
@@ -84,66 +99,125 @@ func (c *snapshotCoalescer) OnEvent(typ protocol.EventType) {
 		c.mu.Unlock()
 		return
 	}
-	c.coalescedBatch = false
-	c.immediateBatch = true
-	c.suppressNextPoolUpdate = false
+	c.eventBatchHosts[hostID] = coalescerBatchImmediate
 	c.pendingImmediate = true
 	c.mu.Unlock()
 	c.wake()
 }
 
 func (c *snapshotCoalescer) OnPhaseChange() {
+	c.OnPhaseChangeForHost("")
+}
+
+func (c *snapshotCoalescer) OnPhaseChangeForHost(hostID string) {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
 		return
 	}
-	c.coalescedBatch = false
-	c.immediateBatch = true
-	c.suppressNextPoolUpdate = false
+	delete(c.suppressPhaseHosts, hostID)
+	c.phaseImmediateHosts[hostID]++
 	c.pendingImmediate = true
 	c.mu.Unlock()
 	c.wake()
 }
 
-// SuppressNextPoolUpdate marks the immediately following OnPoolUpdated notification
-// from the same emitPhaseAndSubscribers batch as non-flushing (used for repeated
-// syncing_seq progress ticks whose counts already flow over SyncProgressListener).
+// SuppressNextPoolUpdate marks the immediately following phase-scoped pool update
+// notification as non-flushing (used for repeated syncing_seq progress ticks whose
+// counts already flow over SyncProgressListener).
 func (c *snapshotCoalescer) SuppressNextPoolUpdate() {
+	c.SuppressNextPoolUpdateForHost("")
+}
+
+// SuppressNextPoolUpdateForHost scopes suppression strictly to the next
+// PoolUpdatePhase notification from hostID so concurrent updates from other hosts
+// or local RPC mutations are never swallowed.
+func (c *snapshotCoalescer) SuppressNextPoolUpdateForHost(hostID string) {
 	c.mu.Lock()
 	if !c.closed {
-		c.suppressNextPoolUpdate = true
+		c.suppressPhaseHosts[hostID]++
 	}
 	c.mu.Unlock()
 }
 
-// OnPoolUpdated handles Pool.Subscribe() callbacks. When immediately preceded by
-// OnEvent or OnPhaseChange for the same projection batch, it preserves that batch's
-// coalesced vs immediate classification instead of duplicating or prematurely
-// escalating streaming deltas. Non-OnEvent updates (e.g. harnesses.updated, RPC
-// hydration, optimistic turn insertion) flush immediately.
+// ClearHost removes any host-scoped coalescer markers when a host is removed.
+func (c *snapshotCoalescer) ClearHost(hostID string) {
+	c.mu.Lock()
+	delete(c.eventBatchHosts, hostID)
+	delete(c.phaseImmediateHosts, hostID)
+	delete(c.suppressPhaseHosts, hostID)
+	c.mu.Unlock()
+}
+
+// OnPoolUpdated handles legacy untagged Pool.Subscribe() callbacks.
 func (c *snapshotCoalescer) OnPoolUpdated() {
+	c.OnPoolUpdatedForSource("", client.PoolUpdateGeneral)
+}
+
+// OnPoolUpdatedForSource handles Pool.SubscribeWithSource() callbacks. Phase-change
+// suppression and event-batch deduplication are strictly scoped to matching
+// (hostID, source) pairs so Host A's syncing_seq progress tick can never swallow
+// Host B's phase/event notifications or any local RPC snapshot update.
+func (c *snapshotCoalescer) OnPoolUpdatedForSource(hostID string, source client.PoolUpdateSource) {
 	defer recoverSilent("snapshotCoalescer.OnPoolUpdated")
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
 		return
 	}
-	if c.suppressNextPoolUpdate {
-		c.suppressNextPoolUpdate = false
-		c.mu.Unlock()
-		return
-	}
-	if c.immediateBatch {
-		c.immediateBatch = false
-		c.coalescedBatch = false
-		c.mu.Unlock()
-		return
-	}
-	if c.coalescedBatch {
-		c.coalescedBatch = false
-		c.mu.Unlock()
-		return
+	switch source {
+	case client.PoolUpdatePhase:
+		if n := c.suppressPhaseHosts[hostID]; n > 0 {
+			if n == 1 {
+				delete(c.suppressPhaseHosts, hostID)
+			} else {
+				c.suppressPhaseHosts[hostID] = n - 1
+			}
+			c.mu.Unlock()
+			return
+		}
+		if n := c.phaseImmediateHosts[hostID]; n > 0 {
+			if n == 1 {
+				delete(c.phaseImmediateHosts, hostID)
+			} else {
+				c.phaseImmediateHosts[hostID] = n - 1
+			}
+			c.mu.Unlock()
+			return
+		}
+	case client.PoolUpdateEvent:
+		if c.eventBatchHosts[hostID] != coalescerBatchNone {
+			delete(c.eventBatchHosts, hostID)
+			c.mu.Unlock()
+			return
+		}
+	default:
+		// Legacy untagged OnPoolUpdated() callers pass hostID="" and PoolUpdateGeneral.
+		if hostID == "" {
+			if n := c.suppressPhaseHosts[""]; n > 0 {
+				if n == 1 {
+					delete(c.suppressPhaseHosts, "")
+				} else {
+					c.suppressPhaseHosts[""] = n - 1
+				}
+				c.mu.Unlock()
+				return
+			}
+			if n := c.phaseImmediateHosts[""]; n > 0 {
+				if n == 1 {
+					delete(c.phaseImmediateHosts, "")
+				} else {
+					c.phaseImmediateHosts[""] = n - 1
+				}
+				c.mu.Unlock()
+				return
+			}
+			if c.eventBatchHosts[""] != coalescerBatchNone {
+				delete(c.eventBatchHosts, "")
+				c.mu.Unlock()
+				return
+			}
+		}
 	}
 	c.pendingImmediate = true
 	c.mu.Unlock()

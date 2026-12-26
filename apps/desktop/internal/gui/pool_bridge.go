@@ -4380,6 +4380,19 @@ func applyAggregatedThought(tm *timelineMessage, agg *aggregatedThought) {
 	}
 }
 
+func normalizeDesktopStopReason(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "cancelled", "canceled", "user_cancelled", "aborted":
+		return "cancelled"
+	case "max_tokens", "length", "max_output_tokens":
+		return "max_tokens"
+	case "error", "failed":
+		return "error"
+	default:
+		return ""
+	}
+}
+
 func pendingTurnMsgKey(sessionID, turnID string) string {
 	return fmt.Sprintf("turn-pending-%s-%s", sessionID, turnID)
 }
@@ -5130,6 +5143,7 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 			ThoughtOpen:    thoughtOpen,
 			Content:        m.Content,
 			Done:           !m.Streaming,
+			StopReason:     normalizeDesktopStopReason(m.StopReason),
 			Steered:        m.Steered,
 		}
 		if m.Role == protocol.RoleUser && !m.Steered {
@@ -5394,6 +5408,9 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 					sCopy := s
 					summaryPtr = &sCopy
 				}
+			}
+			if tm.StopReason == "" && summaryPtr != nil {
+				tm.StopReason = normalizeDesktopStopReason(summaryPtr.StopReason)
 			}
 			var msgPtr *client.TimelineMessage
 			if tm.Content != "" {

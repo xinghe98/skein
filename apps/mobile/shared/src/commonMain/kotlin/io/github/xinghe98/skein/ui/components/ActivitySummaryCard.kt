@@ -14,7 +14,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -279,6 +282,7 @@ internal fun resolveActivityAccessLabelKey(accessKind: String): String =
     when (accessKind.trim().lowercase()) {
         ProtocolConstants.ACTIVITY_ACCESS_WRITE -> SkeinStr.tool_access_write
         ProtocolConstants.ACTIVITY_ACCESS_EXECUTE -> SkeinStr.tool_access_execute
+        ProtocolConstants.ACTIVITY_ACCESS_SUBAGENT -> SkeinStr.tool_access_subagent
         else -> SkeinStr.tool_access_read
     }
 
@@ -449,7 +453,7 @@ fun ActivitySummaryCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 34.dp)
+                        .defaultMinSize(minHeight = 44.dp)
                         .skeinPressScale(headerInteraction, pressedScale = 0.99f)
                         .clickable(
                             interactionSource = headerInteraction,
@@ -457,7 +461,7 @@ fun ActivitySummaryCard(
                             role = Role.Button,
                             onClick = onToggleExpanded,
                         )
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -532,7 +536,7 @@ fun ActivitySummaryCard(
                     }
                     Text(
                         text = headerAnnotatedText,
-                        style = SkeinChatTypography.activitySubtitle.copy(
+                        style = SkeinTheme.chatStyle(SkeinChatTypography.activitySubtitle).copy(
                             fontWeight = FontWeight.Medium,
                             fontFeatureSettings = "tnum",
                         ),
@@ -663,7 +667,7 @@ private fun ActivityFlatChip(
         Text(
             text = label,
             color = accentColor,
-            style = SkeinChatTypography.meta.copy(
+            style = SkeinTheme.chatStyle(SkeinChatTypography.meta).copy(
                 fontWeight = FontWeight.Medium,
                 fontFeatureSettings = "tnum",
             ),
@@ -674,6 +678,7 @@ private fun ActivityFlatChip(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ActivityDetailRow(
     item: ActivityItem,
@@ -745,112 +750,165 @@ private fun ActivityDetailRow(
         }
     }
 
+    val rowTitleStyle = SkeinTheme.chatStyle(SkeinChatTypography.activityRowTitle)
+    val rowSubtitleStyle = SkeinTheme.chatStyle(SkeinChatTypography.activitySubtitle)
+    val metaStyle = SkeinTheme.chatStyle(SkeinChatTypography.meta)
+
     Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
-                .clickable(role = Role.Button, onClick = onToggle)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(accessDotColor)
-                    .semantics { contentDescription = accessLabel },
-            )
-            AnimatedContent(
-                targetState = item.active,
-                transitionSpec = {
-                    if (reducedMotion) {
-                        fadeIn(snap()) togetherWith fadeOut(snap())
-                    } else {
-                        fadeIn(SkeinMotion.microEffectsSpec(false)) togetherWith
-                            fadeOut(SkeinMotion.exitFastEffectsSpec(false))
-                    }
-                },
-                label = "activity-detail-row-icon",
-            ) { isActive ->
-                if (isActive) {
-                    ActivityCategoryLoader(
-                        category = item.category,
-                        kind = item.kind,
-                        name = item.name,
-                        color = iconTint,
-                        modifier = Modifier.size(16.dp),
-                    )
-                } else {
-                    Icon(
-                        imageVector = activityCategoryIcon(item.category),
-                        contentDescription = null,
-                        tint = iconTint,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val isNarrow = maxWidth < 380.dp
             Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(SpaceHair),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clickable(role = Role.Button, onClick = onToggle)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(Space1),
             ) {
-                Text(
-                    text = displayTitle,
-                    color = colors.text,
-                    style = if (item.category == ProtocolConstants.ACTIVITY_CATEGORY_COMMAND) {
-                        SkeinChatTypography.activityCommandTitle
-                    } else {
-                        SkeinChatTypography.activityRowTitle
-                    },
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (locationSubtitle.isNotBlank()) {
-                    Text(
-                        text = locationSubtitle,
-                        color = if (subtitleIsFile) colors.accent else colors.textMuted,
-                        style = if (subtitleIsFile) {
-                            SkeinChatTypography.activityDetailMono
-                        } else {
-                            SkeinChatTypography.activitySubtitle
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(accessDotColor)
+                            .semantics { contentDescription = accessLabel },
+                    )
+                    AnimatedContent(
+                        targetState = item.active,
+                        transitionSpec = {
+                            if (reducedMotion) {
+                                fadeIn(snap()) togetherWith fadeOut(snap())
+                            } else {
+                                fadeIn(SkeinMotion.microEffectsSpec(false)) togetherWith
+                                    fadeOut(SkeinMotion.exitFastEffectsSpec(false))
+                            }
                         },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                        label = "activity-detail-row-icon",
+                    ) { isActive ->
+                        if (isActive) {
+                            ActivityCategoryLoader(
+                                category = item.category,
+                                kind = item.kind,
+                                name = item.name,
+                                color = iconTint,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = activityCategoryIcon(item.category),
+                                contentDescription = null,
+                                tint = iconTint,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(SpaceHair),
+                    ) {
+                        Text(
+                            text = displayTitle,
+                            color = colors.text,
+                            style = if (item.category == ProtocolConstants.ACTIVITY_CATEGORY_COMMAND) {
+                                SkeinChatTypography.activityCommandTitle
+                            } else {
+                                rowTitleStyle
+                            },
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (locationSubtitle.isNotBlank()) {
+                            Text(
+                                text = locationSubtitle,
+                                color = if (subtitleIsFile) colors.accent else colors.textMuted,
+                                style = if (subtitleIsFile) {
+                                    SkeinChatTypography.activityDetailMono
+                                } else {
+                                    rowSubtitleStyle
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (!isNarrow) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+                        ) {
+                            if (item.additions > 0 || item.deletions > 0) {
+                                DiffStatsText(additions = item.additions, deletions = item.deletions)
+                            }
+                            if (decisionKey != null) {
+                                ActivityFlatChip(
+                                    label = skeinString(decisionKey),
+                                    accentColor = decisionTint,
+                                )
+                            }
+                            if (!expanded && collapsedDurationText.isNotEmpty()) {
+                                Text(
+                                    text = collapsedDurationText,
+                                    color = colors.textMuted,
+                                    style = metaStyle.copy(fontFeatureSettings = "tnum"),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            ActivityFlatChip(label = statusLabel, accentColor = statusTint)
+                            Icon(
+                                imageVector = Icons.Outlined.ExpandMore,
+                                contentDescription = null,
+                                tint = colors.textMuted,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .rotate(rowChevronDeg),
+                            )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.ExpandMore,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .rotate(rowChevronDeg),
+                        )
+                    }
                 }
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(SpaceTight),
-            ) {
-                if (item.additions > 0 || item.deletions > 0) {
-                    DiffStatsText(additions = item.additions, deletions = item.deletions)
+                if (isNarrow) {
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 30.dp),
+                        horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+                        verticalArrangement = Arrangement.spacedBy(Space1),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ActivityFlatChip(label = statusLabel, accentColor = statusTint)
+                        if (item.additions > 0 || item.deletions > 0) {
+                            DiffStatsText(additions = item.additions, deletions = item.deletions)
+                        }
+                        if (decisionKey != null) {
+                            ActivityFlatChip(
+                                label = skeinString(decisionKey),
+                                accentColor = decisionTint,
+                            )
+                        }
+                        if (!expanded && collapsedDurationText.isNotEmpty()) {
+                            Text(
+                                text = collapsedDurationText,
+                                color = colors.textMuted,
+                                style = metaStyle.copy(fontFeatureSettings = "tnum"),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                 }
-                if (decisionKey != null) {
-                    ActivityFlatChip(
-                        label = skeinString(decisionKey),
-                        accentColor = decisionTint,
-                    )
-                }
-                if (!expanded && collapsedDurationText.isNotEmpty()) {
-                    Text(
-                        text = collapsedDurationText,
-                        color = colors.textMuted,
-                        style = SkeinChatTypography.meta.copy(fontFeatureSettings = "tnum"),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-                ActivityFlatChip(label = statusLabel, accentColor = statusTint)
-                Icon(
-                    imageVector = Icons.Outlined.ExpandMore,
-                    contentDescription = null,
-                    tint = colors.textMuted,
-                    modifier = Modifier
-                        .size(16.dp)
-                        .rotate(rowChevronDeg),
-                )
             }
         }
 
@@ -1117,20 +1175,21 @@ private fun ActivityDetailSection(
         Text(
             text = label,
             color = colors.textMuted,
-            style = SkeinChatTypography.meta,
+            style = SkeinTheme.chatStyle(SkeinChatTypography.meta),
             fontWeight = FontWeight.SemiBold,
         )
         if (scrollableBody && useCardContainer) {
-            SelectionContainer {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 180.dp)
-                        .clip(RoundedCornerShape(RadiusSM))
-                        .background(colors.background.copy(alpha = if (colors.isDark) 0.45f else 0.72f))
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                ) {
+            val vScroll = rememberScrollState()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 180.dp)
+                    .clip(RoundedCornerShape(RadiusSM))
+                    .background(colors.background.copy(alpha = if (colors.isDark) 0.45f else 0.72f))
+                    .verticalScroll(vScroll, enabled = vScroll.maxValue > 0)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                SelectionContainer {
                     Text(
                         text = body,
                         color = bodyColor,
@@ -1139,13 +1198,14 @@ private fun ActivityDetailSection(
                 }
             }
         } else if (scrollableBody) {
-            SelectionContainer {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 180.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
+            val vScroll = rememberScrollState()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 180.dp)
+                    .verticalScroll(vScroll, enabled = vScroll.maxValue > 0),
+            ) {
+                SelectionContainer {
                     Text(
                         text = body,
                         color = bodyColor,

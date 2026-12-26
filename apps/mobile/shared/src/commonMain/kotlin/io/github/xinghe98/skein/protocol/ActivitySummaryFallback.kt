@@ -224,12 +224,18 @@ object ActivitySummaryFallback {
         if (canonicalItems.isEmpty()) return null
         val includeExtraTurnItems = !restrictToRawIds && cleanTurnId.isNotEmpty()
         val rawIds = HashSet<String>(turnToolCalls.size + turnWorkLogs.size)
+        val blankToolSignatures = ArrayList<Pair<Long, String>>()
+        val blankWorkLogSignatures = ArrayList<Pair<Long, String>>()
         var hasBlankTurnMatchedRaw = false
         for (tc in turnToolCalls) {
             val id = tc.toolCallId.trim()
             if (id.isEmpty()) {
-                if (!includeExtraTurnItems || tc.turnId.trim() != cleanTurnId) return null
-                hasBlankTurnMatchedRaw = true
+                if (restrictToRawIds) {
+                    blankToolSignatures.add(tc.seq to tc.name.trim())
+                } else {
+                    if (!includeExtraTurnItems || tc.turnId.trim() != cleanTurnId) return null
+                    hasBlankTurnMatchedRaw = true
+                }
                 continue
             }
             rawIds.add(id)
@@ -237,28 +243,57 @@ object ActivitySummaryFallback {
         for (wl in turnWorkLogs) {
             val id = wl.entryId.trim()
             if (id.isEmpty()) {
-                if (!includeExtraTurnItems || wl.turnId.trim() != cleanTurnId) return null
-                hasBlankTurnMatchedRaw = true
+                if (restrictToRawIds) {
+                    blankWorkLogSignatures.add(wl.seq to wl.title.trim())
+                } else {
+                    if (!includeExtraTurnItems || wl.turnId.trim() != cleanTurnId) return null
+                    hasBlankTurnMatchedRaw = true
+                }
                 continue
             }
             rawIds.add(id)
         }
-        if (rawIds.isEmpty()) return null
+        if (rawIds.isEmpty() && blankToolSignatures.isEmpty() && blankWorkLogSignatures.isEmpty()) return null
 
-        val filtered = ArrayList<ActivityItem>(rawIds.size)
+        val filtered = ArrayList<ActivityItem>(rawIds.size + blankToolSignatures.size + blankWorkLogSignatures.size)
         val coveredIds = HashSet<String>(rawIds.size)
+        val remainingBlankTools = blankToolSignatures.toMutableList()
+        val remainingBlankWLs = blankWorkLogSignatures.toMutableList()
         var matchedExtraTurnItem = false
         for (item in canonicalItems) {
             val itemId = item.id.trim()
             val itemTurnId = item.turnId.trim()
+            if (cleanTurnId.isNotEmpty() && itemTurnId.isNotEmpty() && itemTurnId != cleanTurnId) {
+                continue
+            }
             val directMatch = itemId.isNotEmpty() && itemId in rawIds
             val linkedFollowUpMatch = !directMatch &&
                 item.collab?.kind == ProtocolConstants.COLLAB_KIND_FOLLOWUP &&
                 (cleanTurnId.isEmpty() || itemTurnId.isEmpty() || itemTurnId == cleanTurnId) &&
                 item.collab.linkedItemId.trim().let { it.isNotEmpty() && it in rawIds }
-            val turnMatch = !directMatch && !linkedFollowUpMatch &&
+            var blankSigMatch = false
+            if (!directMatch && !linkedFollowUpMatch && restrictToRawIds) {
+                val toolMatchIdx = remainingBlankTools.indexOfFirst { (seq, name) ->
+                    (seq <= 0L || item.seq == seq) &&
+                        (name.isEmpty() || item.name.equals(name, ignoreCase = true) || item.title.equals(name, ignoreCase = true))
+                }
+                if (toolMatchIdx >= 0) {
+                    remainingBlankTools.removeAt(toolMatchIdx)
+                    blankSigMatch = true
+                } else {
+                    val wlMatchIdx = remainingBlankWLs.indexOfFirst { (seq, title) ->
+                        (seq <= 0L || item.seq == seq) &&
+                            (title.isEmpty() || item.title.equals(title, ignoreCase = true))
+                    }
+                    if (wlMatchIdx >= 0) {
+                        remainingBlankWLs.removeAt(wlMatchIdx)
+                        blankSigMatch = true
+                    }
+                }
+            }
+            val turnMatch = !directMatch && !linkedFollowUpMatch && !blankSigMatch &&
                 includeExtraTurnItems && itemTurnId == cleanTurnId
-            if (directMatch || linkedFollowUpMatch || turnMatch) {
+            if (directMatch || linkedFollowUpMatch || blankSigMatch || turnMatch) {
                 filtered.add(item)
                 if (directMatch) {
                     coveredIds.add(itemId)
@@ -270,6 +305,8 @@ object ActivitySummaryFallback {
         }
         if (filtered.isEmpty() ||
             !rawIds.all { it in coveredIds } ||
+            remainingBlankTools.isNotEmpty() ||
+            remainingBlankWLs.isNotEmpty() ||
             (hasBlankTurnMatchedRaw && !matchedExtraTurnItem)
         ) {
             return null
@@ -284,24 +321,50 @@ object ActivitySummaryFallback {
         restrictToRawIds: Boolean,
     ): ActivitySummary? {
         val rawIds = HashSet<String>(turnToolCalls.size + turnWorkLogs.size)
-        var hasBlankRawId = false
+        val blankToolSignatures = ArrayList<Pair<Long, String>>()
+        val blankWorkLogSignatures = ArrayList<Pair<Long, String>>()
         for (tc in turnToolCalls) {
             val id = tc.toolCallId.trim()
-            if (id.isNotEmpty()) rawIds.add(id) else hasBlankRawId = true
+            if (id.isNotEmpty()) rawIds.add(id) else blankToolSignatures.add(tc.seq to tc.name.trim())
         }
         for (wl in turnWorkLogs) {
             val id = wl.entryId.trim()
-            if (id.isNotEmpty()) rawIds.add(id) else hasBlankRawId = true
+            if (id.isNotEmpty()) rawIds.add(id) else blankWorkLogSignatures.add(wl.seq to wl.title.trim())
         }
         if (restrictToRawIds) {
-            if (rawIds.isEmpty() || hasBlankRawId) return null
+            if (rawIds.isEmpty() && blankToolSignatures.isEmpty() && blankWorkLogSignatures.isEmpty()) return null
+            val remainingBlankTools = blankToolSignatures.toMutableList()
+            val remainingBlankWLs = blankWorkLogSignatures.toMutableList()
             val filtered = turnScopedItems.filter { item ->
                 val itemId = item.id.trim()
-                itemId in rawIds ||
+                if (itemId in rawIds ||
                     (item.collab?.kind == ProtocolConstants.COLLAB_KIND_FOLLOWUP &&
                         item.collab.linkedItemId.trim() in rawIds)
+                ) {
+                    true
+                } else {
+                    val tIdx = remainingBlankTools.indexOfFirst { (seq, name) ->
+                        (seq <= 0L || item.seq == seq) &&
+                            (name.isEmpty() || item.name.equals(name, ignoreCase = true) || item.title.equals(name, ignoreCase = true))
+                    }
+                    if (tIdx >= 0) {
+                        remainingBlankTools.removeAt(tIdx)
+                        true
+                    } else {
+                        val wIdx = remainingBlankWLs.indexOfFirst { (seq, title) ->
+                            (seq <= 0L || item.seq == seq) &&
+                                (title.isEmpty() || item.title.equals(title, ignoreCase = true))
+                        }
+                        if (wIdx >= 0) {
+                            remainingBlankWLs.removeAt(wIdx)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }
             }
-            if (filtered.isEmpty()) return null
+            if (filtered.isEmpty() || remainingBlankTools.isNotEmpty() || remainingBlankWLs.isNotEmpty()) return null
             val coveredIds = filtered.mapTo(HashSet(filtered.size)) { it.id.trim() }
             return if (rawIds.all { it in coveredIds }) fromItems(filtered) else null
         }
@@ -318,12 +381,42 @@ object ActivitySummaryFallback {
         }
 
         val items = ArrayList<ActivityItem>(toolCalls.size + workLog.size)
-        val indexById = HashMap<String, Int>(toolCalls.size + workLog.size)
+        val indexByTurnAndId = HashMap<String, Int>(toolCalls.size + workLog.size)
+        val unkeyedById = HashMap<String, Int>()
+        val latestById = HashMap<String, Int>(toolCalls.size + workLog.size)
         val rawTCByIdx = HashMap<Int, ToolCallState>(toolCalls.size)
         val rawWLsByIdx = HashMap<Int, MutableList<WorkLogPayload>>(workLog.size)
 
+        fun activityKey(turnId: String, id: String): String = "$turnId\u0000$id"
+
+        fun lookupActivityIdx(turnId: String, id: String): Int {
+            if (id.isEmpty()) return -1
+            if (turnId.isNotEmpty()) {
+                indexByTurnAndId[activityKey(turnId, id)]?.let { return it }
+                unkeyedById[id]?.let { return it }
+                return -1
+            }
+            unkeyedById[id]?.let { return it }
+            latestById[id]?.let { return it }
+            return -1
+        }
+
+        fun recordActivityIdx(turnId: String, id: String, idx: Int) {
+            if (id.isEmpty()) return
+            latestById[id] = idx
+            if (turnId.isNotEmpty()) {
+                indexByTurnAndId[activityKey(turnId, id)] = idx
+                if (unkeyedById[id] == idx) {
+                    unkeyedById.remove(id)
+                }
+            } else {
+                unkeyedById[id] = idx
+            }
+        }
+
         toolCalls.forEachIndexed { idx, tc ->
             val id = tc.toolCallId.trim().ifEmpty { "tc-${tc.seq}-$idx" }
+            val turnId = tc.turnId.trim()
             val category = classifyCategory(tc.kind, tc.name)
             val status = normalizeStatus(tc.status)
             val cmd = if (category == ProtocolConstants.ACTIVITY_CATEGORY_COMMAND) {
@@ -338,7 +431,7 @@ object ActivitySummaryFallback {
 
             val item = ActivityItem(
                 id = id,
-                turnId = tc.turnId.trim(),
+                turnId = turnId,
                 seq = tc.seq,
                 category = category,
                 accessKind = classifyActivityAccessKind(tc.kind, tc.name, category),
@@ -360,9 +453,10 @@ object ActivitySummaryFallback {
                 durationMs = durationMs,
             )
 
-            val existingIdx = indexById[id]
-            if (existingIdx != null) {
+            val existingIdx = lookupActivityIdx(turnId, id)
+            if (existingIdx >= 0) {
                 items[existingIdx] = mergeActivityItems(items[existingIdx], item)
+                recordActivityIdx(items[existingIdx].turnId, id, existingIdx)
                 val prevTC = rawTCByIdx[existingIdx] ?: ToolCallState()
                 val prevInputEmpty = prevTC.input == null || prevTC.input is JsonNull
                 val newInputPresent = tc.input != null && tc.input !is JsonNull
@@ -375,7 +469,7 @@ object ActivitySummaryFallback {
                 )
             } else {
                 val itemIdx = items.size
-                indexById[id] = itemIdx
+                recordActivityIdx(turnId, id, itemIdx)
                 items.add(item)
                 rawTCByIdx[itemIdx] = tc
             }
@@ -383,18 +477,24 @@ object ActivitySummaryFallback {
 
         workLog.forEachIndexed { idx, wl ->
             val rawId = wl.entryId.trim()
-            val matchedIdx = if (rawId.isNotEmpty()) indexById[rawId] else null
+            val wlTurnId = wl.turnId.trim()
+            val matchedIdx = if (rawId.isNotEmpty()) lookupActivityIdx(wlTurnId, rawId) else -1
             val id = rawId.ifEmpty { "wl-$idx" }
 
-            val wlCat = classifyCategory(wl.kind, wl.title)
+            val wlCat = if (wl.subagent != null) {
+                ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT
+            } else {
+                classifyCategory(wl.kind, wl.title)
+            }
             val wlStatus = normalizeStatus(wl.status)
             val wlTitle = cleanSingleLine(wl.title, DEFAULT_TITLE_MAX_CHARS)
             val wlSummary = cleanSingleLine(wl.summary, DEFAULT_TITLE_MAX_CHARS)
 
-            if (matchedIdx != null) {
+            if (matchedIdx >= 0) {
                 var existing = items[matchedIdx]
-                if (existing.turnId.isEmpty() && wl.turnId.trim().isNotEmpty()) {
-                    existing = existing.copy(turnId = wl.turnId.trim())
+                if (existing.turnId.isEmpty() && wlTurnId.isNotEmpty()) {
+                    existing = existing.copy(turnId = wlTurnId)
+                    recordActivityIdx(existing.turnId, id, matchedIdx)
                 }
                 if (existing.seq == 0L && wl.seq > 0L) {
                     existing = existing.copy(seq = wl.seq)
@@ -419,7 +519,18 @@ object ActivitySummaryFallback {
                 } else {
                     existing.command
                 }
-                val mergedSummary = if (wlSummary.isNotEmpty() && existing.summary.isEmpty()) wlSummary else existing.summary
+                val mergedSummary = if (wlSummary.isNotEmpty() &&
+                    (existing.summary.isEmpty() || (wl.subagent != null && !isStatusActive(wlStatus)))
+                ) {
+                    wlSummary
+                } else {
+                    existing.summary
+                }
+                val mergedDurationMs = if (wl.subagent != null && wl.subagent.durationMs > 0L) {
+                    wl.subagent.durationMs
+                } else {
+                    existing.durationMs
+                }
                 val mergedStatus = mergeActivityStatus(existing.status, wlStatus)
                 val withCommand = existing.copy(
                     locations = locs,
@@ -428,6 +539,7 @@ object ActivitySummaryFallback {
                     deletions = maxOf(existing.deletions, wl.deletions),
                     summary = mergedSummary,
                     command = mergedCommand,
+                    durationMs = mergedDurationMs,
                 )
                 items[matchedIdx] = withCommand.copy(
                     title = choosePreferredTitle(withCommand, wlTitle),
@@ -451,10 +563,11 @@ object ActivitySummaryFallback {
             val title = wlTitle
                 .ifEmpty { formatFallbackFilesTitle(paths, wl.kind.trim()) }
                 .ifEmpty { id }
+            val wlDurMs = if (wl.subagent != null && wl.subagent.durationMs > 0L) wl.subagent.durationMs else 0L
 
             val item = ActivityItem(
                 id = id,
-                turnId = wl.turnId.trim(),
+                turnId = wlTurnId,
                 seq = wl.seq,
                 category = wlCat,
                 accessKind = classifyActivityAccessKind(wl.kind, "", wlCat),
@@ -468,10 +581,11 @@ object ActivitySummaryFallback {
                 deletions = wl.deletions.coerceAtLeast(0),
                 status = wlStatus,
                 active = isStatusActive(wlStatus),
+                durationMs = wlDurMs,
             )
             val itemIdx = items.size
             if (rawId.isNotEmpty()) {
-                indexById[rawId] = itemIdx
+                recordActivityIdx(wlTurnId, rawId, itemIdx)
             }
             items.add(item)
             rawWLsByIdx.getOrPut(itemIdx) { ArrayList() }.add(wl)
@@ -526,9 +640,10 @@ object ActivitySummaryFallback {
             val isLinkedFollowUp = it.collab != null &&
                 it.collab.kind == ProtocolConstants.COLLAB_KIND_FOLLOWUP &&
                 it.collab.linkedItemId.isNotEmpty()
-            if (!isLinkedFollowUp) {
-                totalCount++
+            if (isLinkedFollowUp) {
+                continue
             }
+            totalCount++
             if (it.active) {
                 activeCount++
                 if (it.category == ProtocolConstants.ACTIVITY_CATEGORY_COMMAND) {
@@ -559,11 +674,7 @@ object ActivitySummaryFallback {
                         unkeyedEdits++
                     }
                 }
-                else -> {
-                    if (!isLinkedFollowUp) {
-                        toolCount++
-                    }
-                }
+                else -> toolCount++
             }
         }
 
@@ -757,17 +868,13 @@ object ActivitySummaryFallback {
             PrettyActivityJson.encodeToString(JsonElement.serializer(), input)
         }.getOrElse { input.toString() }.trim()
         if (formatted.isEmpty() || formatted == "null" || formatted == "{}") return ""
-        return if (maxChars > 0 && formatted.length > maxChars) {
-            formatted.take(maxChars).trimEnd() + "…"
-        } else {
-            formatted
-        }
+        return truncateCodePoints(formatted, maxChars, reserveEllipsisSlot = false)
     }
 
     private fun formatOutputPreview(raw: String, maxChars: Int): String {
         val trimmed = raw.trimEnd('\r', '\n')
-        if (trimmed.isEmpty() || maxChars <= 0 || trimmed.length <= maxChars) return trimmed
-        return trimmed.take(maxChars).trimEnd() + "…"
+        if (trimmed.isEmpty() || maxChars <= 0) return trimmed
+        return truncateCodePoints(trimmed, maxChars, reserveEllipsisSlot = false)
     }
 
     private fun buildToolCallTitle(
@@ -902,7 +1009,7 @@ object ActivitySummaryFallback {
         return outLocs to outPaths
     }
 
-    private fun mergeActivityStatus(a: String, b: String): String {
+    internal fun mergeActivityStatus(a: String, b: String): String {
         val na = normalizeStatus(a)
         val nb = normalizeStatus(b)
         if (na == "failed" || nb == "failed") return "failed"
@@ -996,11 +1103,35 @@ object ActivitySummaryFallback {
             }
         }
         val out = sb.toString().trim()
-        return if (maxChars > 0 && out.length > maxChars) {
-            out.take(maxChars - 1).trimEnd() + "…"
-        } else {
-            out
+        return truncateCodePoints(out, maxChars, reserveEllipsisSlot = true)
+    }
+
+    /**
+     * UTF-16 surrogate-pair-safe Unicode codepoint truncation matching Go rune slicing so
+     * astral emoji / CJK extension characters are never split mid-surrogate.
+     */
+    internal fun truncateCodePoints(
+        raw: String,
+        maxRunes: Int,
+        reserveEllipsisSlot: Boolean = true,
+    ): String {
+        if (raw.isEmpty() || maxRunes <= 0) return raw
+        var runeCount = 0
+        var cutLimit = if (reserveEllipsisSlot) (maxRunes - 1).coerceAtLeast(1) else maxRunes
+        var cutOffset = raw.length
+        var i = 0
+        val len = raw.length
+        while (i < len) {
+            if (runeCount == cutLimit) {
+                cutOffset = i
+            }
+            val step = if (raw[i].isHighSurrogate() && i + 1 < len && raw[i + 1].isLowSurrogate()) 2 else 1
+            i += step
+            runeCount++
         }
+        if (runeCount <= maxRunes) return raw
+        if (reserveEllipsisSlot && maxRunes == 1) return "…"
+        return raw.substring(0, cutOffset).trimEnd() + "…"
     }
 }
 

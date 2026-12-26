@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -108,6 +109,7 @@ fun DiffReviewPane(
     actions: SkeinUiActions,
     selectedFilePath: String? = null,
     onSelectFilePath: (String?) -> Unit = {},
+    collapsedFiles: MutableMap<String, Boolean>? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
@@ -169,7 +171,8 @@ fun DiffReviewPane(
     var activeNoteTarget by remember(sessionId) { mutableStateOf<ActiveNoteTarget?>(null) }
     var noteDraftText by rememberSaveable(sessionId) { mutableStateOf("") }
     var batchPromptText by rememberSaveable(sessionId) { mutableStateOf("") }
-    val collapsedFiles = remember(sessionId) { mutableStateMapOf<String, Boolean>() }
+    val localCollapsedFiles = remember(sessionId) { mutableStateMapOf<String, Boolean>() }
+    val resolvedCollapsedFiles = collapsedFiles ?: localCollapsedFiles
 
     val activeSelectedPath = remember(selectedFilePath, parsedFiles) {
         selectedFilePath?.takeIf { target -> parsedFiles.any { it.path == target } }
@@ -346,11 +349,11 @@ fun DiffReviewPane(
             ) {
                 itemsIndexed(displayedFiles, key = { idx, _ -> displayedFileKeys[idx] }) { idx, file ->
                     val fileKey = displayedFileKeys[idx]
-                    val expanded = collapsedFiles[fileKey] != true
+                    val expanded = resolvedCollapsedFiles[fileKey] != true
                     DiffFileCard(
                         file = file,
                         expanded = expanded,
-                        onToggleExpanded = { collapsedFiles[fileKey] = expanded },
+                        onToggleExpanded = { resolvedCollapsedFiles[fileKey] = expanded },
                         canMutateWorktree = canMutateWorktree,
                         fileAnnotations = annotationsByFile[file.path].orEmpty(),
                         activeNoteTarget = activeNoteTarget?.takeIf { it.filePath == file.path },
@@ -478,6 +481,7 @@ private fun DiffFileCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .defaultMinSize(minHeight = 44.dp)
                     .clickable(onClick = onToggleExpanded)
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -843,42 +847,48 @@ private fun DiffFileFilterPill(
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
         label = "diff-file-pill-fg",
     )
-    SkeinCompactSurface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = container,
-        contentColor = fg,
-        border = if (selected) null else BorderStroke(0.5.dp, tokens.hairlineBorder),
-        pressedScale = 0.96f,
+    Box(
+        modifier = Modifier
+            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        Row(
-            modifier = Modifier
-                .height(24.dp)
-                .padding(horizontal = 8.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Surface(
+            shape = CircleShape,
+            color = container,
+            contentColor = fg,
+            border = if (selected) null else BorderStroke(0.5.dp, tokens.hairlineBorder),
         ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 11.5.sp,
-                    lineHeight = 14.sp,
-                ),
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                softWrap = false,
-            )
-            if (count != null && count > 0) {
+            Row(
+                modifier = Modifier
+                    .height(26.dp)
+                    .padding(horizontal = 9.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Text(
-                    text = "$count",
-                    style = SkeinTypographyTokens.monoSmall.copy(
-                        fontSize = 10.sp,
-                        lineHeight = 12.sp,
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.5.sp,
+                        lineHeight = 14.sp,
                     ),
-                    color = if (selected) fg.copy(alpha = 0.8f) else colors.textMuted,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                     softWrap = false,
                 )
+                if (count != null && count > 0) {
+                    Text(
+                        text = "$count",
+                        style = SkeinTypographyTokens.monoSmall.copy(
+                            fontSize = 10.sp,
+                            lineHeight = 12.sp,
+                        ),
+                        color = if (selected) fg.copy(alpha = 0.8f) else colors.textMuted,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
         }
     }
@@ -895,38 +905,43 @@ private fun DiffPillChipButton(
     enabled: Boolean = true,
     border: BorderStroke? = null,
 ) {
-    SkeinCompactSurface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(7.dp),
-        color = containerColor,
-        contentColor = contentColor,
-        border = border,
-        pressedScale = 0.95f,
-        modifier = modifier.alpha(if (enabled) 1f else 0.45f),
+    Box(
+        modifier = modifier
+            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .alpha(if (enabled) 1f else 0.45f),
+        contentAlignment = Alignment.Center,
     ) {
-        Row(
-            modifier = Modifier
-                .defaultMinSize(minHeight = 24.dp)
-                .padding(horizontal = 8.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Surface(
+            shape = RoundedCornerShape(7.dp),
+            color = containerColor,
+            contentColor = contentColor,
+            border = border,
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(12.dp),
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 11.sp,
-                    lineHeight = 14.sp,
-                ),
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false,
-            )
+            Row(
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 28.dp)
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(12.dp),
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                    ),
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
         }
     }
 }
@@ -1113,8 +1128,8 @@ private fun InlineAnnotationComposerCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 26.dp)
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -1136,8 +1151,8 @@ private fun InlineAnnotationComposerCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 26.dp)
-                            .padding(horizontal = 11.dp, vertical = 4.dp),
+                            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -1284,7 +1299,7 @@ private fun PendingAnnotationsSendBar(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 28.dp)
+                        .defaultMinSize(minHeight = 44.dp)
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,

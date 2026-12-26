@@ -592,3 +592,92 @@ func mustJSON(t *testing.T, v any) json.RawMessage {
 	}
 	return b
 }
+
+func TestColleagueLedgerSignatureSameLengthMutationAndNonExpandableCard(t *testing.T) {
+	// 1. P2-6: colleagueLedgerDataSignature detects same-length subtask & update mutations.
+	base := client.ActivityItem{
+		ID:     "sa-sig-1",
+		Title:  "Worker",
+		Status: "running",
+		Collab: &client.SubagentCollab{
+			Phase:   "working",
+			Summary: "Step A",
+			SubTasks: []client.CollabSubTask{
+				{Name: "Audit file 1", Agent: "research", Task: "Inspect alpha"},
+			},
+			Updates: []client.CollabUpdate{
+				{Text: "Checking alpha"},
+			},
+		},
+	}
+	sigBase := colleagueLedgerDataSignature(base)
+
+	mutSubTask := base
+	mutSubTask.Collab = &client.SubagentCollab{
+		Phase:   "working",
+		Summary: "Step A",
+		SubTasks: []client.CollabSubTask{
+			{Name: "Audit file 2", Agent: "research", Task: "Inspect alpha"},
+		},
+		Updates: base.Collab.Updates,
+	}
+	if colleagueLedgerDataSignature(mutSubTask) == sigBase {
+		t.Fatal("colleagueLedgerDataSignature must detect same-length SubTask name mutation")
+	}
+
+	mutUpdate := base
+	mutUpdate.Collab = &client.SubagentCollab{
+		Phase:    "working",
+		Summary:  "Step A",
+		SubTasks: base.Collab.SubTasks,
+		Updates: []client.CollabUpdate{
+			{Text: "Checking gamma"},
+		},
+	}
+	if colleagueLedgerDataSignature(mutUpdate) == sigBase {
+		t.Fatal("colleagueLedgerDataSignature must detect same-length Update text mutation")
+	}
+
+	// 2. P3: Non-expandable colleague card (Collab == nil, no details) must NOT expose RoleButton.
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active thread")
+	}
+	th.PendingApproval = nil
+	nonExpSub := client.ActivityItem{
+		ID:       "sa-bare-1",
+		Title:    "Static Helper",
+		Category: client.ActivityCategorySubagent,
+		Status:   "done",
+	}
+	msg := &timelineMessage{
+		ID:      1401,
+		MsgKey:  "msg-sub-nonexp",
+		Role:    protocol.RoleAssistant,
+		Harness: protocol.HarnessCodex,
+		Content: "Done.",
+		Done:    true,
+		Activity: client.ActivitySummary{
+			Items:         []client.ActivityItem{nonExpSub},
+			SubagentCount: 1,
+			TotalCount:    1,
+		},
+	}
+	th.Messages = []*timelineMessage{
+		{ID: 1400, MsgKey: "u-sub-ne", Role: protocol.RoleUser, Content: "Check", Done: true},
+		msg,
+	}
+	app.planSteps = nil
+	app.notifyAll()
+
+	tt := ui.NewTester(app.View, 1280, 820)
+	if !tt.HasText("Static Helper") {
+		t.Fatalf("expected non-expandable colleague card rendered; texts=%v", tt.Texts())
+	}
+	if _, asBtn := tt.AccessByRole(ui.RoleButton, "Static Helper"); asBtn {
+		t.Fatal("non-expandable colleague card must NOT expose RoleButton")
+	}
+}

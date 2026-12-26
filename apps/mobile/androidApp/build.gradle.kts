@@ -23,7 +23,7 @@ val resolvedVersionCode: Int =
 
 val resolvedVersionName: String =
     resolveGradleOrEnv("skein.versionName", "SKEIN_ANDROID_VERSION_NAME")
-        ?: "0.1.28"
+        ?: "0.1.29"
 
 val userHomePath = System.getProperty("user.home")?.trim().orEmpty()
 val localSigningPropsFile: File? =

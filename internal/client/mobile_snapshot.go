@@ -107,11 +107,13 @@ func compactTimelineForMobile(tl *SessionTimeline) *SessionTimeline {
 		cp.QueuedTurns = qts
 	}
 
-	var coveredByID map[string]string // item.ID -> item.TurnID
+	var coveredByTurnID map[string]bool // "turnID\x00itemID" -> true
+	var coveredUnkeyed map[string]bool  // itemID -> true
 	if tl.ActivitySummary != nil && len(tl.ActivitySummary.Items) > 0 {
 		sumCopy := *tl.ActivitySummary
 		items := make([]ActivityItem, len(tl.ActivitySummary.Items))
-		coveredByID = make(map[string]string, len(tl.ActivitySummary.Items))
+		coveredByTurnID = make(map[string]bool, len(tl.ActivitySummary.Items))
+		coveredUnkeyed = make(map[string]bool)
 		cutoff := len(tl.ActivitySummary.Items) - mobileRecentFullActivityItems
 		if cutoff < 0 {
 			cutoff = 0
@@ -119,11 +121,16 @@ func compactTimelineForMobile(tl *SessionTimeline) *SessionTimeline {
 		for i, it := range tl.ActivitySummary.Items {
 			id := strings.TrimSpace(it.ID)
 			if id != "" {
-				coveredByID[id] = strings.TrimSpace(it.TurnID)
+				tid := strings.TrimSpace(it.TurnID)
+				if tid != "" {
+					coveredByTurnID[tid+"\x00"+id] = true
+				} else {
+					coveredUnkeyed[id] = true
+				}
 			}
 			if i < cutoff {
 				if it.Output != "" {
-					it.Output = FormatOutputPreview(it.Output, mobileHistoricalOutputMaxRunes)
+					it.Output = truncateMarkdownSafeRunes(strings.TrimRight(it.Output, "\r\n"), mobileHistoricalOutputMaxRunes)
 				}
 				if it.InputText != "" {
 					it.InputText = FormatOutputPreview(it.InputText, mobileHistoricalInputMaxRunes)
@@ -133,7 +140,7 @@ func compactTimelineForMobile(tl *SessionTimeline) *SessionTimeline {
 				}
 			} else {
 				if it.Output != "" {
-					it.Output = FormatOutputPreview(it.Output, defaultOutputPreviewMaxRunes)
+					it.Output = truncateMarkdownSafeRunes(strings.TrimRight(it.Output, "\r\n"), defaultOutputPreviewMaxRunes)
 				}
 				if it.Collab != nil {
 					it.Collab = cloneSubagentCollab(it.Collab)
@@ -145,16 +152,28 @@ func compactTimelineForMobile(tl *SessionTimeline) *SessionTimeline {
 		cp.ActivitySummary = &sumCopy
 	}
 
-	if len(tl.ToolCalls) > 0 && len(coveredByID) > 0 {
+	if len(tl.ToolCalls) > 0 && (len(coveredByTurnID) > 0 || len(coveredUnkeyed) > 0) {
 		tcs := make([]ToolCallState, len(tl.ToolCalls))
 		for i, tc := range tl.ToolCalls {
 			id := strings.TrimSpace(tc.ToolCallID)
-			if coveredTurn, ok := coveredByID[id]; ok {
-				tcTurn := strings.TrimSpace(tc.TurnID)
-				if tcTurn == "" || coveredTurn == tcTurn {
-					tc.Output = ""
-					tc.Input = nil
+			tcTurn := strings.TrimSpace(tc.TurnID)
+			covered := false
+			if tcTurn != "" {
+				covered = coveredByTurnID[tcTurn+"\x00"+id] || coveredUnkeyed[id]
+			} else if id != "" {
+				covered = coveredUnkeyed[id]
+				if !covered {
+					for k := range coveredByTurnID {
+						if strings.HasSuffix(k, "\x00"+id) {
+							covered = true
+							break
+						}
+					}
 				}
+			}
+			if covered {
+				tc.Output = ""
+				tc.Input = nil
 			}
 			tcs[i] = tc
 		}
@@ -164,6 +183,36 @@ func compactTimelineForMobile(tl *SessionTimeline) *SessionTimeline {
 	return &cp
 }
 
+const (
+	toolOutputOmittedPrefix = "\n… (+"
+	toolOutputOmittedSuffix = " chars omitted) …\n"
+)
+
+func parseBoundedToolOutput(s string) (head, tail string, omitted int, ok bool) {
+	pIdx := strings.Index(s, toolOutputOmittedPrefix)
+	if pIdx < 0 {
+		return "", "", 0, false
+	}
+	numStart := pIdx + len(toolOutputOmittedPrefix)
+	sIdx := strings.Index(s[numStart:], toolOutputOmittedSuffix)
+	if sIdx <= 0 {
+		return "", "", 0, false
+	}
+	numStr := s[numStart : numStart+sIdx]
+	n := 0
+	for i := 0; i < len(numStr); i++ {
+		ch := numStr[i]
+		if ch < '0' || ch > '9' {
+			return "", "", 0, false
+		}
+		n = n*10 + int(ch-'0')
+	}
+	if n <= 0 {
+		return "", "", 0, false
+	}
+	return s[:pIdx], s[numStart+sIdx+len(toolOutputOmittedSuffix):], n, true
+}
+
 func appendBoundedToolOutput(existing, delta string, maxRunes int) string {
 	if delta == "" {
 		return existing
@@ -171,18 +220,265 @@ func appendBoundedToolOutput(existing, delta string, maxRunes int) string {
 	if maxRunes <= 0 {
 		return existing + delta
 	}
+	headBudget := maxRunes / 2
+	tailBudget := maxRunes - headBudget
 	existingRunes := utf8.RuneCountInString(existing)
-	if existingRunes >= maxRunes {
-		return existing
+
+	if existingRunes > maxRunes {
+		if head, tail, prevOmitted, hasMarker := parseBoundedToolOutput(existing); hasMarker {
+			headRunes := utf8.RuneCountInString(head)
+			if headRunes <= headBudget {
+				availTail := maxRunes - headRunes
+				if availTail < 1 {
+					availTail = 1
+				}
+				tailPool := []rune(tail + delta)
+				dropped := 0
+				if len(tailPool) > availTail {
+					dropped = len(tailPool) - availTail
+					tailPool = tailPool[dropped:]
+				}
+				newOmitted := prevOmitted + dropped
+				return fmt.Sprintf("%s%s%d%s%s", head, toolOutputOmittedPrefix, newOmitted, toolOutputOmittedSuffix, string(tailPool))
+			}
+		}
 	}
-	remaining := maxRunes - existingRunes
-	if len(delta) <= remaining || utf8.RuneCountInString(delta) <= remaining {
+
+	deltaRunes := utf8.RuneCountInString(delta)
+	if existingRunes+deltaRunes <= maxRunes {
 		return existing + delta
 	}
-	runes := []rune(delta)
-	omitted := len(runes) - remaining
-	prefix := strings.TrimRight(string(runes[:remaining]), "\r\n")
-	return fmt.Sprintf("%s%s\n… (+%d chars truncated)", existing, prefix, omitted)
+
+	combined := []rune(existing + delta)
+	omitted := len(combined) - headBudget - tailBudget
+	if omitted <= 0 {
+		return string(combined)
+	}
+	head := string(combined[:headBudget])
+	tail := string(combined[len(combined)-tailBudget:])
+	return fmt.Sprintf("%s%s%d%s%s", head, toolOutputOmittedPrefix, omitted, toolOutputOmittedSuffix, tail)
+}
+
+// truncateMarkdownSafeRunes slices text to at most maxRunes valid UTF-8 runes,
+// preferring clean line/word boundaries, closing any unclosed fenced code block
+// (``` or ~~~) opened before the cut, dropping broken trailing markdown link/image
+// openers ([...(, ![...) or partial table delimiter lines, and appending `…`.
+func truncateMarkdownSafeRunes(text string, maxRunes int) string {
+	if maxRunes <= 0 || text == "" {
+		return ""
+	}
+	if len(text) <= maxRunes || utf8.RuneCountInString(text) <= maxRunes {
+		return text
+	}
+	runes := []rune(text)
+	if maxRunes == 1 {
+		return "…"
+	}
+
+	limit := maxRunes - 1
+	inFence, fenceChar, fenceLen := scanUnclosedMarkdownFence(string(runes[:limit]))
+	if inFence {
+		closingLen := 1 + fenceLen + 2 // "\n" + fence + "\n…"
+		if maxRunes > closingLen+2 {
+			limit = maxRunes - closingLen
+			inFence, fenceChar, fenceLen = scanUnclosedMarkdownFence(string(runes[:limit]))
+		}
+	}
+
+	cut := chooseMarkdownCutBoundary(runes, limit, inFence)
+	candidate := string(runes[:cut])
+	inFence, fenceChar, fenceLen = scanUnclosedMarkdownFence(candidate)
+	candidate = stripBrokenTrailingMarkdown(candidate, inFence)
+	inFence, fenceChar, fenceLen = scanUnclosedMarkdownFence(candidate)
+	candidate = strings.TrimRight(candidate, " \t\r\n")
+
+	if candidate == "" {
+		fallback := strings.TrimRight(string(runes[:maxRunes-1]), " \t\r\n")
+		if fallback == "" {
+			return "…"
+		}
+		return fallback + "…"
+	}
+
+	if inFence {
+		closing := "\n" + strings.Repeat(string(fenceChar), fenceLen) + "\n…"
+		closingRunes := utf8.RuneCountInString(closing)
+		if utf8.RuneCountInString(candidate)+closingRunes > maxRunes {
+			avail := maxRunes - closingRunes
+			if avail <= 0 {
+				return strings.TrimRight(string(runes[:maxRunes-1]), " \t\r\n") + "…"
+			}
+			candRunes := []rune(candidate)
+			if len(candRunes) > avail {
+				candidate = strings.TrimRight(string(candRunes[:avail]), " \t\r\n")
+			}
+			inFence, fenceChar, fenceLen = scanUnclosedMarkdownFence(candidate)
+			if !inFence {
+				if candidate == "" {
+					return strings.TrimRight(string(runes[:maxRunes-1]), " \t\r\n") + "…"
+				}
+				return candidate + "…"
+			}
+			closing = "\n" + strings.Repeat(string(fenceChar), fenceLen) + "\n…"
+		}
+		if candidate == "" {
+			return strings.TrimRight(string(runes[:maxRunes-1]), " \t\r\n") + "…"
+		}
+		return candidate + closing
+	}
+
+	return candidate + "…"
+}
+
+func chooseMarkdownCutBoundary(runes []rune, limit int, preferLineOnly bool) int {
+	if limit <= 0 || limit >= len(runes) {
+		return limit
+	}
+	minKeep := (limit * 4) / 5
+	if minKeep < 1 {
+		minKeep = 1
+	}
+	for i := limit; i >= minKeep; i-- {
+		if i < len(runes) && runes[i] == '\n' {
+			return i
+		}
+	}
+	if !preferLineOnly {
+		for i := limit; i >= minKeep; i-- {
+			if i < len(runes) && (runes[i] == ' ' || runes[i] == '\t') {
+				return i
+			}
+		}
+	}
+	return limit
+}
+
+func trimUpTo3LeadingSpaces(line string) string {
+	n := 0
+	for n < len(line) && n < 3 && line[n] == ' ' {
+		n++
+	}
+	return line[n:]
+}
+
+func parseMarkdownFenceOpener(line string) (fenceChar rune, fenceLen int, ok bool) {
+	trimmed := trimUpTo3LeadingSpaces(strings.TrimRight(line, "\r"))
+	if len(trimmed) < 3 {
+		return 0, 0, false
+	}
+	ch := trimmed[0]
+	if ch != '`' && ch != '~' {
+		return 0, 0, false
+	}
+	n := 0
+	for n < len(trimmed) && trimmed[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return 0, 0, false
+	}
+	if ch == '`' && strings.ContainsRune(trimmed[n:], '`') {
+		return 0, 0, false
+	}
+	return rune(ch), n, true
+}
+
+func isMarkdownFenceCloser(line string, fenceChar rune, fenceLen int) bool {
+	trimmed := trimUpTo3LeadingSpaces(strings.TrimRight(line, " \t\r"))
+	if len(trimmed) < fenceLen {
+		return false
+	}
+	n := 0
+	for n < len(trimmed) && rune(trimmed[n]) == fenceChar {
+		n++
+	}
+	return n >= fenceLen && n == len(trimmed)
+}
+
+func scanUnclosedMarkdownFence(s string) (inFence bool, fenceChar rune, fenceLen int) {
+	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	for _, line := range lines {
+		if !inFence {
+			if ch, n, ok := parseMarkdownFenceOpener(line); ok {
+				inFence = true
+				fenceChar = ch
+				fenceLen = n
+			}
+		} else if isMarkdownFenceCloser(line, fenceChar, fenceLen) {
+			inFence = false
+			fenceChar = 0
+			fenceLen = 0
+		}
+	}
+	return inFence, fenceChar, fenceLen
+}
+
+func isPartialTableDelimiterLine(line string) bool {
+	t := strings.TrimSpace(line)
+	if t == "" || !strings.ContainsRune(t, '|') {
+		return false
+	}
+	hasSep := false
+	for _, r := range t {
+		switch r {
+		case '-', ':':
+			hasSep = true
+		case '|', ' ', '\t':
+		default:
+			return false
+		}
+	}
+	return hasSep
+}
+
+func stripBrokenTrailingMarkdown(s string, inFence bool) string {
+	s = strings.TrimRight(s, " \t\r\n")
+	if s == "" {
+		return ""
+	}
+	lastNL := strings.LastIndexByte(s, '\n')
+	lineStart := 0
+	if lastNL >= 0 {
+		lineStart = lastNL + 1
+	}
+	lastLine := s[lineStart:]
+
+	// Drop a trailing bare opening fence line with no content lines beneath it.
+	if _, _, isOpener := parseMarkdownFenceOpener(lastLine); isOpener {
+		return strings.TrimRight(s[:lineStart], " \t\r\n")
+	}
+
+	if inFence {
+		return s
+	}
+
+	// Drop trailing partial/dangling markdown table delimiter row (e.g. "| --- | :--").
+	if isPartialTableDelimiterLine(lastLine) && lineStart > 0 {
+		return strings.TrimRight(s[:lineStart], " \t\r\n")
+	}
+
+	// Drop a broken trailing markdown link/image opener `[...(` or `![...` on the last line.
+	if idx := strings.LastIndex(lastLine, "]("); idx >= 0 && !strings.ContainsRune(lastLine[idx+2:], ')') {
+		openIdx := strings.LastIndexByte(lastLine[:idx], '[')
+		if openIdx >= 0 {
+			if openIdx > 0 && lastLine[openIdx-1] == '!' {
+				openIdx--
+			}
+			if lineStart+openIdx > 0 {
+				return strings.TrimRight(s[:lineStart+openIdx], " \t\r\n")
+			}
+		}
+	}
+	if openIdx := strings.LastIndexByte(lastLine, '['); openIdx >= 0 && !strings.ContainsRune(lastLine[openIdx+1:], ']') {
+		if openIdx > 0 && lastLine[openIdx-1] == '!' {
+			openIdx--
+		}
+		if lineStart+openIdx > 0 {
+			return strings.TrimRight(s[:lineStart+openIdx], " \t\r\n")
+		}
+	}
+
+	return s
 }
 
 func compactHistoricalCollabForMobile(in *SubagentCollab) *SubagentCollab {

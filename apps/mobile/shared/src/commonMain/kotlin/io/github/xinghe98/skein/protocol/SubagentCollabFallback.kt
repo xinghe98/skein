@@ -540,7 +540,16 @@ object SubagentCollabFallback {
         } else {
             existing.filePaths
         }
-        val nextStatus = if (incoming.status.trim().isNotEmpty()) incoming.status else existing.status
+        val nextStatus = when {
+            existing.status.trim().isEmpty() -> incoming.status
+            incoming.status.trim().isEmpty() -> existing.status
+            else -> ActivitySummaryFallback.mergeActivityStatus(existing.status, incoming.status)
+        }
+        val nextSeq = if (incoming.seq > 0L && (existing.seq == 0L || incoming.seq < existing.seq)) {
+            incoming.seq
+        } else {
+            existing.seq
+        }
         return existing.copy(
             entryId = incoming.entryId.trim().ifEmpty { existing.entryId },
             turnId = incoming.turnId.trim().ifEmpty { existing.turnId },
@@ -552,6 +561,7 @@ object SubagentCollabFallback {
             deletions = maxOf(existing.deletions, incoming.deletions),
             status = nextStatus,
             subagent = mergeSubagentRunMeta(existing.subagent, incoming.subagent),
+            seq = nextSeq,
         )
     }
 
@@ -933,45 +943,61 @@ object SubagentCollabFallback {
     ): Int {
         if (recipient.isEmpty()) return -1
         val turnId = items[followUpIdx].turnId.trim()
+        val fuSeq = items[followUpIdx].seq
 
-        fun matchByConvId(idx: Int): Boolean {
+        fun matchById(idx: Int): Boolean {
             val cand = items[idx]
-            return cand.category == ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT &&
-                cand.collab != null &&
-                cand.collab.kind == ProtocolConstants.COLLAB_KIND_ASSIGNMENT &&
-                cand.collab.conversationId.isNotEmpty() &&
-                cand.collab.conversationId.trim().equals(recipient, ignoreCase = true)
+            val collab = cand.collab ?: return false
+            if (cand.category != ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT ||
+                collab.kind != ProtocolConstants.COLLAB_KIND_ASSIGNMENT
+            ) {
+                return false
+            }
+            if (collab.conversationId.trim().equals(recipient, ignoreCase = true)) return true
+            if (collab.childSessionId.trim().equals(recipient, ignoreCase = true)) return true
+            return false
         }
 
-        fun matchByName(idx: Int): Boolean {
+        fun matchByNameOrRole(idx: Int): Boolean {
             val cand = items[idx]
-            return cand.category == ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT &&
-                cand.collab != null &&
-                cand.collab.kind == ProtocolConstants.COLLAB_KIND_ASSIGNMENT &&
-                cand.collab.displayName.isNotEmpty() &&
-                cand.collab.displayName.trim().equals(recipient, ignoreCase = true)
+            val collab = cand.collab ?: return false
+            if (cand.category != ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT ||
+                collab.kind != ProtocolConstants.COLLAB_KIND_ASSIGNMENT
+            ) {
+                return false
+            }
+            if (collab.displayName.trim().equals(recipient, ignoreCase = true)) return true
+            if (collab.role.trim().equals(recipient, ignoreCase = true)) return true
+            return false
         }
 
-        // 1. Prefer same TurnID (ConversationID first, then DisplayName; nearest preceding first, then any in turn).
+        // 1. Prefer same TurnID (ConversationID/ChildSessionID first, then DisplayName/Role; nearest preceding first, then any in turn).
         for (j in followUpIdx - 1 downTo 0) {
-            if (items[j].turnId.trim() == turnId && matchByConvId(j)) return j
+            if (items[j].turnId.trim() == turnId && matchById(j)) return j
         }
         for (j in followUpIdx + 1 until items.size) {
-            if (items[j].turnId.trim() == turnId && matchByConvId(j)) return j
+            if (items[j].turnId.trim() == turnId && matchById(j)) return j
         }
         for (j in followUpIdx - 1 downTo 0) {
-            if (items[j].turnId.trim() == turnId && matchByName(j)) return j
+            if (items[j].turnId.trim() == turnId && matchByNameOrRole(j)) return j
         }
         for (j in followUpIdx + 1 until items.size) {
-            if (items[j].turnId.trim() == turnId && matchByName(j)) return j
+            if (items[j].turnId.trim() == turnId && matchByNameOrRole(j)) return j
         }
 
-        // 2. Fallback: any earlier assignment across turns (most recent first).
+        // 2. Fallback: any earlier assignment across turns (most recent first), then later items
+        //    whose sequence is unset or does not postdate the follow-up (e.g. WorkLog-only items).
         for (j in followUpIdx - 1 downTo 0) {
-            if (matchByConvId(j)) return j
+            if (matchById(j)) return j
+        }
+        for (j in followUpIdx + 1 until items.size) {
+            if (matchById(j) && (fuSeq == 0L || items[j].seq == 0L || items[j].seq <= fuSeq)) return j
         }
         for (j in followUpIdx - 1 downTo 0) {
-            if (matchByName(j)) return j
+            if (matchByNameOrRole(j)) return j
+        }
+        for (j in followUpIdx + 1 until items.size) {
+            if (matchByNameOrRole(j) && (fuSeq == 0L || items[j].seq == 0L || items[j].seq <= fuSeq)) return j
         }
         return -1
     }

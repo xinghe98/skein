@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Canonical artifact category values shared by DiffFileStat, ArtifactInfo,
@@ -176,6 +177,15 @@ func IsPreviewableImageExt(filePath string) bool {
 	}
 }
 
+// IsPreviewableOrVectorImageExt reports whether filePath is a raster image
+// supported by Skein's built-in image previewer or an SVG vector image.
+func IsPreviewableOrVectorImageExt(filePath string) bool {
+	if IsPreviewableImageExt(filePath) {
+		return true
+	}
+	return normalizedFileExt(filePath) == ".svg"
+}
+
 // MarkdownTable represents a parsed GitHub Flavored Markdown pipe table.
 type MarkdownTable struct {
 	Index      int        `json:"index"`
@@ -192,20 +202,30 @@ func ExtractMarkdownTables(md string) []MarkdownTable {
 	inFence := false
 	var fenceChar byte
 	fenceLen := 0
+	fenceQuoteDepth := 0
 
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
-		if fc, fl, ok := parseFenceLine(line); ok {
+		qDepth, _ := stripBlockquotePrefix(line)
+		if inFence && fenceQuoteDepth > 0 && qDepth < fenceQuoteDepth {
+			inFence = false
+			fenceChar = 0
+			fenceLen = 0
+			fenceQuoteDepth = 0
+		}
+		if fqd, fc, fl, finfo, ok := parseFlexibleFenceLine(line); ok {
 			if !inFence {
 				inFence = true
 				fenceChar = fc
 				fenceLen = fl
+				fenceQuoteDepth = fqd
 				continue
 			}
-			if fc == fenceChar && fl >= fenceLen && strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), string(fc))) == "" {
+			if fqd == fenceQuoteDepth && fc == fenceChar && fl >= fenceLen && finfo == "" {
 				inFence = false
 				fenceChar = 0
 				fenceLen = 0
+				fenceQuoteDepth = 0
 				continue
 			}
 		}
@@ -213,52 +233,83 @@ func ExtractMarkdownTables(md string) []MarkdownTable {
 			continue
 		}
 
-		if i+1 >= len(lines) {
-			continue
+		if tbl, nextIdx, ok := parseGFMTableAt(lines, i, len(tables)); ok {
+			tables = append(tables, tbl)
+			i = nextIdx - 1
 		}
-		if !hasUnescapedPipe(line) || !hasUnescapedPipe(lines[i+1]) {
-			continue
-		}
-		headers, okH := splitGFMTableRow(line)
-		aligns, okD := parseGFMDelimiterRow(lines[i+1])
-		if !okH || !okD || len(headers) == 0 || len(headers) != len(aligns) {
-			continue
-		}
-
-		tbl := MarkdownTable{
-			Index:      len(tables),
-			Headers:    headers,
-			Alignments: aligns,
-			Rows:       [][]string{},
-		}
-		j := i + 2
-		for j < len(lines) {
-			bodyLine := lines[j]
-			if strings.TrimSpace(bodyLine) == "" {
-				break
-			}
-			if _, _, isFence := parseFenceLine(bodyLine); isFence {
-				break
-			}
-			if !hasUnescapedPipe(bodyLine) {
-				break
-			}
-			cells, okRow := splitGFMTableRow(bodyLine)
-			if !okRow {
-				break
-			}
-			row := make([]string, len(headers))
-			for c := 0; c < len(headers) && c < len(cells); c++ {
-				row[c] = cells[c]
-			}
-			tbl.Rows = append(tbl.Rows, row)
-			j++
-		}
-		tables = append(tables, tbl)
-		i = j - 1
 	}
 
 	return tables
+}
+
+func parseGFMTableAt(lines []string, start, tableIndex int) (MarkdownTable, int, bool) {
+	if start+1 >= len(lines) {
+		return MarkdownTable{}, start, false
+	}
+	line := lines[start]
+	delimLine := lines[start+1]
+	if !hasUnescapedPipe(line) || !hasUnescapedPipe(delimLine) {
+		return MarkdownTable{}, start, false
+	}
+	headers, okH := splitGFMTableRow(line)
+	aligns, okD := parseGFMDelimiterRow(delimLine)
+	if !okH || !okD || len(headers) == 0 || len(headers) != len(aligns) {
+		return MarkdownTable{}, start, false
+	}
+
+	tbl := MarkdownTable{
+		Index:      tableIndex,
+		Headers:    headers,
+		Alignments: aligns,
+		Rows:       [][]string{},
+	}
+	j := start + 2
+	for j < len(lines) {
+		bodyLine := lines[j]
+		if isGFMTableTerminator(bodyLine) {
+			break
+		}
+		cells, okRow := splitGFMTableRow(bodyLine)
+		if !okRow {
+			break
+		}
+		row := make([]string, len(headers))
+		for c := 0; c < len(headers) && c < len(cells); c++ {
+			row[c] = cells[c]
+		}
+		tbl.Rows = append(tbl.Rows, row)
+		j++
+	}
+	return tbl, j, true
+}
+
+func isGFMTableTerminator(line string) bool {
+	if strings.TrimSpace(line) == "" {
+		return true
+	}
+	if _, _, ok := parseFenceLine(line); ok {
+		return true
+	}
+	if _, _, ok := parseATXHeading(line); ok {
+		return true
+	}
+	// Blockquote (0-3 leading spaces followed by '>').
+	i := 0
+	for i < len(line) && i < 3 && line[i] == ' ' {
+		i++
+	}
+	if i < len(line) && line[i] == '>' {
+		return true
+	}
+	// Horizontal rule (0-3 leading spaces).
+	if i < len(line) && (i == 0 || line[i] != ' ') && isHorizontalRule(strings.TrimSpace(line[i:])) {
+		return true
+	}
+	// Unordered or ordered list item (0-3 leading spaces).
+	if isListItemLine(line) {
+		return true
+	}
+	return false
 }
 
 // FormatTableTSV formats tbl as tab-separated text suitable for direct paste into
@@ -356,35 +407,10 @@ func StripMarkdownToPlainText(md string) string {
 		}
 
 		// Convert GFM tables to TSV lines.
-		if i+1 < len(lines) && hasUnescapedPipe(line) && hasUnescapedPipe(lines[i+1]) {
-			if headers, okH := splitGFMTableRow(line); okH {
-				if aligns, okD := parseGFMDelimiterRow(lines[i+1]); okD && len(headers) == len(aligns) {
-					tbl := MarkdownTable{Headers: headers, Alignments: aligns}
-					j := i + 2
-					for j < len(lines) {
-						bodyLine := lines[j]
-						if strings.TrimSpace(bodyLine) == "" || !hasUnescapedPipe(bodyLine) {
-							break
-						}
-						if _, _, isFence := parseFenceLine(bodyLine); isFence {
-							break
-						}
-						cells, okRow := splitGFMTableRow(bodyLine)
-						if !okRow {
-							break
-						}
-						row := make([]string, len(headers))
-						for c := 0; c < len(headers) && c < len(cells); c++ {
-							row[c] = cells[c]
-						}
-						tbl.Rows = append(tbl.Rows, row)
-						j++
-					}
-					out = append(out, strings.Split(FormatTableTSV(tbl), "\n")...)
-					i = j - 1
-					continue
-				}
-			}
+		if tbl, nextIdx, ok := parseGFMTableAt(lines, i, 0); ok {
+			out = append(out, strings.Split(FormatTableTSV(tbl), "\n")...)
+			i = nextIdx - 1
+			continue
 		}
 
 		trimmed := strings.TrimSpace(line)
@@ -395,11 +421,14 @@ func StripMarkdownToPlainText(md string) string {
 			continue
 		}
 
-		// Skip thematic horizontal rules (---, ***, ___).
+		// Skip thematic horizontal rules (---, ***, ___) and Setext underlines (===).
 		if isHorizontalRule(trimmed) {
 			if len(out) > 0 && out[len(out)-1] != "" {
 				out = append(out, "")
 			}
+			continue
+		}
+		if _, isSetext := parseSetextUnderline(line); isSetext && len(out) > 0 && strings.TrimSpace(out[len(out)-1]) != "" {
 			continue
 		}
 
@@ -454,43 +483,17 @@ type OutlineHeading struct {
 	Line  int    `json:"line"`
 }
 
-// ExtractMarkdownOutline extracts H1–H6 headings outside fenced code blocks with
-// stable GitHub/MyGo-compatible CJK-friendly anchor slugs.
+// ExtractMarkdownOutline extracts H1–H6 ATX headings and H1–H2 Setext headings
+// outside fenced code blocks with stable GitHub/MyGo-compatible CJK-friendly anchor slugs.
 func ExtractMarkdownOutline(md string) []OutlineHeading {
 	lines := splitNormalizedLines(md)
 	var headings []OutlineHeading
 	slugCounts := make(map[string]int)
 
-	inFence := false
-	var fenceChar byte
-	fenceLen := 0
-
-	for i, line := range lines {
-		if fc, fl, ok := parseFenceLine(line); ok {
-			if !inFence {
-				inFence = true
-				fenceChar = fc
-				fenceLen = fl
-				continue
-			}
-			if fc == fenceChar && fl >= fenceLen && strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), string(fc))) == "" {
-				inFence = false
-				fenceChar = 0
-				fenceLen = 0
-				continue
-			}
-		}
-		if inFence {
-			continue
-		}
-
-		level, rawTitle, ok := parseATXHeading(line)
-		if !ok {
-			continue
-		}
+	addHeading := func(level int, rawTitle string, lineNum int) {
 		title := strings.TrimSpace(stripInlineMarkdown(rawTitle))
 		if title == "" {
-			continue
+			return
 		}
 		baseSlug := generateHeadingSlug(title)
 		slug := baseSlug
@@ -503,8 +506,114 @@ func ExtractMarkdownOutline(md string) []OutlineHeading {
 			Level: level,
 			Title: title,
 			Slug:  slug,
-			Line:  i + 1,
+			Line:  lineNum,
 		})
+	}
+
+	inFence := false
+	var fenceChar byte
+	fenceLen := 0
+	fenceQuoteDepth := 0
+	canStartIndentedCode := true
+	inIndentedCode := false
+
+	var paraLines []string
+	paraStartLine := 0
+
+	clearPara := func() {
+		paraLines = paraLines[:0]
+		paraStartLine = 0
+	}
+
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		qDepth, _ := stripBlockquotePrefix(line)
+		if inFence && fenceQuoteDepth > 0 && qDepth < fenceQuoteDepth {
+			inFence = false
+			fenceChar = 0
+			fenceLen = 0
+			fenceQuoteDepth = 0
+		}
+		if fqd, fc, fl, finfo, ok := parseFlexibleFenceLine(line); ok {
+			if !inFence {
+				inFence = true
+				fenceChar = fc
+				fenceLen = fl
+				fenceQuoteDepth = fqd
+				clearPara()
+				canStartIndentedCode = false
+				inIndentedCode = false
+				continue
+			}
+			if fqd == fenceQuoteDepth && fc == fenceChar && fl >= fenceLen && finfo == "" {
+				inFence = false
+				fenceChar = 0
+				fenceLen = 0
+				fenceQuoteDepth = 0
+				canStartIndentedCode = true
+				continue
+			}
+		}
+		if inFence {
+			continue
+		}
+
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			clearPara()
+			canStartIndentedCode = true
+			inIndentedCode = false
+			continue
+		}
+
+		// Indented code block (4 spaces / leading tab when preceded by blank or indented code).
+		if (canStartIndentedCode || inIndentedCode) && leadingIndentColumns(line) >= 4 {
+			clearPara()
+			inIndentedCode = true
+			canStartIndentedCode = false
+			continue
+		}
+		inIndentedCode = false
+
+		// Check Setext heading underline when preceded by a paragraph.
+		if len(paraLines) > 0 {
+			if level, ok := parseSetextUnderline(line); ok {
+				addHeading(level, strings.Join(paraLines, " "), paraStartLine)
+				clearPara()
+				canStartIndentedCode = true
+				continue
+			}
+		}
+
+		// Skip GFM tables so table rows cannot become Setext headings.
+		if _, nextIdx, ok := parseGFMTableAt(lines, i, 0); ok {
+			clearPara()
+			canStartIndentedCode = false
+			i = nextIdx - 1
+			continue
+		}
+
+		// ATX heading.
+		if level, rawTitle, ok := parseATXHeading(line); ok {
+			clearPara()
+			canStartIndentedCode = true
+			addHeading(level, rawTitle, i+1)
+			continue
+		}
+
+		// Blockquote, list item, or horizontal rule breaks paragraph context.
+		if qDepth > 0 || isListItemLine(line) || (leadingIndentColumns(line) < 4 && isHorizontalRule(trimmed)) {
+			clearPara()
+			canStartIndentedCode = false
+			continue
+		}
+
+		// Regular paragraph line (candidate for a following Setext underline).
+		if len(paraLines) == 0 {
+			paraStartLine = i + 1
+		}
+		paraLines = append(paraLines, trimmed)
+		canStartIndentedCode = false
 	}
 	return headings
 }
@@ -604,6 +713,127 @@ func parseFenceLine(line string) (fenceChar byte, fenceLen int, ok bool) {
 	return ch, n, true
 }
 
+func stripBlockquotePrefix(line string) (depth int, rest string) {
+	s := line
+	for {
+		i := 0
+		for i < len(s) && i < 3 && s[i] == ' ' {
+			i++
+		}
+		if i < len(s) && s[i] == '>' {
+			depth++
+			s = s[i+1:]
+			if len(s) > 0 && s[0] == ' ' {
+				s = s[1:]
+			} else if len(s) > 0 && s[0] == '\t' {
+				s = "   " + s[1:]
+			}
+			continue
+		}
+		break
+	}
+	return depth, s
+}
+
+func leadingIndentColumns(s string) int {
+	cols := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case ' ':
+			cols++
+		case '\t':
+			cols += 4 - (cols % 4)
+		default:
+			return cols
+		}
+	}
+	return cols
+}
+
+// parseFlexibleFenceLine recognizes fenced code block delimiters inside
+// blockquotes (`> ``` `) and indented containers (e.g. list items).
+func parseFlexibleFenceLine(line string) (quoteDepth int, fenceChar byte, fenceLen int, info string, ok bool) {
+	quoteDepth, rest := stripBlockquotePrefix(line)
+	i := 0
+	for i < len(rest) && (rest[i] == ' ' || rest[i] == '\t') {
+		i++
+	}
+	if i >= len(rest) {
+		return 0, 0, 0, "", false
+	}
+	ch := rest[i]
+	if ch != '`' && ch != '~' {
+		return 0, 0, 0, "", false
+	}
+	j := i
+	for j < len(rest) && rest[j] == ch {
+		j++
+	}
+	n := j - i
+	if n < 3 {
+		return 0, 0, 0, "", false
+	}
+	tail := rest[j:]
+	if ch == '`' && strings.ContainsRune(tail, '`') {
+		return 0, 0, 0, "", false
+	}
+	return quoteDepth, ch, n, strings.TrimSpace(tail), true
+}
+
+func parseSetextUnderline(line string) (level int, ok bool) {
+	i := 0
+	for i < len(line) && i < 3 && line[i] == ' ' {
+		i++
+	}
+	if i >= len(line) {
+		return 0, false
+	}
+	ch := line[i]
+	if ch != '=' && ch != '-' {
+		return 0, false
+	}
+	j := i
+	for j < len(line) && line[j] == ch {
+		j++
+	}
+	if j == i {
+		return 0, false
+	}
+	for k := j; k < len(line); k++ {
+		if line[k] != ' ' && line[k] != '\t' {
+			return 0, false
+		}
+	}
+	if ch == '=' {
+		return 1, true
+	}
+	return 2, true
+}
+
+func isListItemLine(line string) bool {
+	i := 0
+	for i < len(line) && i < 3 && line[i] == ' ' {
+		i++
+	}
+	if i >= len(line) {
+		return false
+	}
+	ch := line[i]
+	if ch == '-' || ch == '*' || ch == '+' {
+		return i+1 < len(line) && (line[i+1] == ' ' || line[i+1] == '\t')
+	}
+	if ch >= '0' && ch <= '9' {
+		j := i
+		for j < len(line) && j-i < 9 && line[j] >= '0' && line[j] <= '9' {
+			j++
+		}
+		if j < len(line) && (line[j] == '.' || line[j] == ')') {
+			return j+1 < len(line) && (line[j+1] == ' ' || line[j+1] == '\t')
+		}
+	}
+	return false
+}
+
 func parseATXHeading(line string) (level int, title string, ok bool) {
 	i := 0
 	for i < len(line) && i < 3 && line[i] == ' ' {
@@ -655,19 +885,27 @@ func isHorizontalRule(trimmed string) bool {
 }
 
 func hasUnescapedPipe(line string) bool {
-	escaped := false
-	for i := 0; i < len(line); i++ {
-		if escaped {
-			escaped = false
-			continue
-		}
+	i := 0
+	for i < len(line) {
 		if line[i] == '\\' {
-			escaped = true
+			bs := 0
+			for i+bs < len(line) && line[i+bs] == '\\' {
+				bs++
+			}
+			if i+bs < len(line) && line[i+bs] == '|' {
+				if bs%2 == 0 {
+					return true
+				}
+				i += bs + 1
+				continue
+			}
+			i += bs
 			continue
 		}
 		if line[i] == '|' {
 			return true
 		}
+		i++
 	}
 	return false
 }
@@ -680,23 +918,46 @@ func splitGFMTableRow(line string) ([]string, bool) {
 	if strings.HasPrefix(s, "|") {
 		s = s[1:]
 	}
-	// Strip trailing unescaped '|'.
+	// Strip trailing unescaped '|'. An even run of backslashes before the closing '|'
+	// escapes pairs of backslashes rather than the pipe itself, so unescape them too.
 	if strings.HasSuffix(s, "|") {
 		bs := 0
 		for i := len(s) - 2; i >= 0 && s[i] == '\\'; i-- {
 			bs++
 		}
 		if bs%2 == 0 {
-			s = s[:len(s)-1]
+			s = s[:len(s)-1-bs] + strings.Repeat(`\`, bs/2)
 		}
 	}
 
 	var cells []string
 	var cur strings.Builder
 	for i := 0; i < len(s); i++ {
-		if s[i] == '\\' && i+1 < len(s) && s[i+1] == '|' {
-			cur.WriteByte('|')
-			i++
+		if s[i] == '\\' {
+			bs := 0
+			for i+bs < len(s) && s[i+bs] == '\\' {
+				bs++
+			}
+			if i+bs < len(s) && s[i+bs] == '|' {
+				for k := 0; k < bs/2; k++ {
+					cur.WriteByte('\\')
+				}
+				if bs%2 == 1 {
+					// Odd backslashes escape the pipe as a literal character inside the cell.
+					cur.WriteByte('|')
+					i += bs
+					continue
+				}
+				// Even backslashes leave the pipe unescaped so it splits the cell.
+				cells = append(cells, strings.TrimSpace(cur.String()))
+				cur.Reset()
+				i += bs
+				continue
+			}
+			for k := 0; k < bs; k++ {
+				cur.WriteByte('\\')
+			}
+			i += bs - 1
 			continue
 		}
 		if s[i] == '|' {
@@ -836,8 +1097,6 @@ func stripInlineMarkdown(s string) string {
 	if s == "" {
 		return ""
 	}
-	// 1. Unwrap inline code spans (`...`) first while protecting their contents from
-	// emphasis stripping by emitting them into segments.
 	var b strings.Builder
 	b.Grow(len(s))
 	i := 0
@@ -847,20 +1106,40 @@ func stripInlineMarkdown(s string) string {
 			i += 2
 			continue
 		}
-		// Inline code span.
+		// Inline code span: match exact backtick run count and strip single symmetric outer spaces.
 		if s[i] == '`' {
 			ticks := 0
 			for i+ticks < len(s) && s[i+ticks] == '`' {
 				ticks++
 			}
-			delim := s[i : i+ticks]
-			if end := strings.Index(s[i+ticks:], delim); end >= 0 {
-				content := s[i+ticks : i+ticks+end]
-				if len(content) >= 2 && strings.HasPrefix(content, " ") && strings.HasSuffix(content, " ") && strings.TrimSpace(content) != "" {
+			if closeIdx := findClosingBackticksProto(s, i+ticks, ticks); closeIdx >= 0 {
+				content := s[i+ticks : closeIdx]
+				if len(content) >= 2 && content[0] == ' ' && content[len(content)-1] == ' ' && strings.Trim(content, " ") != "" {
 					content = content[1 : len(content)-1]
 				}
 				b.WriteString(content)
-				i = i + ticks + end + ticks
+				i = closeIdx + ticks
+				continue
+			}
+			// Unmatched backtick run: emit literally so trailing sub-runs cannot mismatch later.
+			b.WriteString(s[i : i+ticks])
+			i += ticks
+			continue
+		}
+		// Inline HTML tags (<br>, <b>, <i>, <code>, <span>, <sub>, <sup>, <mark>, etc.)
+		// while preserving programming generics like List<String> and Vec<S>.
+		if s[i] == '<' {
+			if repl, nextIdx, ok := matchInlineFormattingHTMLTag(s, i); ok {
+				b.WriteString(repl)
+				i = nextIdx
+				continue
+			}
+		}
+		// HTML entities (&amp;, &lt;, &#39;, etc.) outside code spans.
+		if s[i] == '&' {
+			if decoded, nextIdx, ok := decodeHTMLEntityAt(s, i); ok {
+				b.WriteString(decoded)
+				i = nextIdx
 				continue
 			}
 		}
@@ -887,33 +1166,65 @@ func stripInlineMarkdown(s string) string {
 				continue
 			}
 		}
+		// Bold italic ***text*** or ___text___ (also handles ***bold** and italic*).
+		if strings.HasPrefix(s[i:], "***") {
+			if end := strings.Index(s[i+3:], "***"); end > 0 {
+				b.WriteString(stripInlineMarkdown(s[i+3 : i+3+end]))
+				i = i + 3 + end + 3
+				continue
+			}
+			if innerBoldEnd := strings.Index(s[i+3:], "**"); innerBoldEnd > 0 {
+				afterBold := i + 3 + innerBoldEnd + 2
+				if closeStar := strings.IndexByte(s[afterBold:], '*'); closeStar >= 0 && afterBold+closeStar > i+1 && s[afterBold+closeStar-1] != ' ' {
+					b.WriteString(stripInlineMarkdown(s[i+1 : afterBold+closeStar]))
+					i = afterBold + closeStar + 1
+					continue
+				}
+			}
+		}
+		if strings.HasPrefix(s[i:], "___") && isDelimiterWordBoundaryBefore(s, i) {
+			if end := strings.Index(s[i+3:], "___"); end > 0 && isDelimiterWordBoundaryAfter(s, i+3+end+3) {
+				b.WriteString(stripInlineMarkdown(s[i+3 : i+3+end]))
+				i = i + 3 + end + 3
+				continue
+			}
+		}
 		// Bold **text** or __text__.
 		if strings.HasPrefix(s[i:], "**") {
 			if end := strings.Index(s[i+2:], "**"); end > 0 {
+				// Handle nested italic ending together with bold: **bold *italic***.
+				if i+2+end+2 < len(s) && s[i+2+end+2] == '*' && strings.ContainsRune(s[i+2:i+2+end], '*') {
+					end++
+				}
 				b.WriteString(stripInlineMarkdown(s[i+2 : i+2+end]))
 				i = i + 2 + end + 2
 				continue
 			}
 		}
 		if strings.HasPrefix(s[i:], "__") && isDelimiterWordBoundaryBefore(s, i) {
-			if end := strings.Index(s[i+2:], "__"); end > 0 && isDelimiterWordBoundaryAfter(s, i+2+end+2) {
-				b.WriteString(stripInlineMarkdown(s[i+2 : i+2+end]))
-				i = i + 2 + end + 2
-				continue
+			if end := strings.Index(s[i+2:], "__"); end > 0 {
+				if i+2+end+2 < len(s) && s[i+2+end+2] == '_' && strings.ContainsRune(s[i+2:i+2+end], '_') {
+					end++
+				}
+				if isDelimiterWordBoundaryAfter(s, i+2+end+2) {
+					b.WriteString(stripInlineMarkdown(s[i+2 : i+2+end]))
+					i = i + 2 + end + 2
+					continue
+				}
 			}
 		}
 		// Italic *text* or _text_.
 		if s[i] == '*' && i+1 < len(s) && s[i+1] != ' ' && s[i+1] != '*' {
-			if end := strings.IndexByte(s[i+1:], '*'); end > 0 && s[i+end] != ' ' {
-				b.WriteString(stripInlineMarkdown(s[i+1 : i+1+end]))
-				i = i + 1 + end + 1
+			if closeIdx := findClosingSingleEmphasis(s, i+1, '*'); closeIdx > i+1 {
+				b.WriteString(stripInlineMarkdown(s[i+1 : closeIdx]))
+				i = closeIdx + 1
 				continue
 			}
 		}
 		if s[i] == '_' && i+1 < len(s) && s[i+1] != ' ' && s[i+1] != '_' && isDelimiterWordBoundaryBefore(s, i) {
-			if end := strings.IndexByte(s[i+1:], '_'); end > 0 && s[i+end] != ' ' && isDelimiterWordBoundaryAfter(s, i+1+end+1) {
-				b.WriteString(stripInlineMarkdown(s[i+1 : i+1+end]))
-				i = i + 1 + end + 1
+			if closeIdx := findClosingSingleEmphasis(s, i+1, '_'); closeIdx > i+1 && isDelimiterWordBoundaryAfter(s, closeIdx+1) {
+				b.WriteString(stripInlineMarkdown(s[i+1 : closeIdx]))
+				i = closeIdx + 1
 				continue
 			}
 		}
@@ -926,7 +1237,7 @@ func stripInlineMarkdown(s string) string {
 
 func isMarkdownEscapable(b byte) bool {
 	switch b {
-	case '\\', '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '+', '-', '.', '!', '|', '~':
+	case '\\', '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '+', '-', '.', '!', '|', '~', '<', '>', '&':
 		return true
 	default:
 		return false
@@ -937,7 +1248,7 @@ func isDelimiterWordBoundaryBefore(s string, idx int) bool {
 	if idx <= 0 {
 		return true
 	}
-	r := rune(s[idx-1])
+	r, _ := utf8.DecodeLastRuneInString(s[:idx])
 	return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 }
 
@@ -945,8 +1256,195 @@ func isDelimiterWordBoundaryAfter(s string, idx int) bool {
 	if idx >= len(s) {
 		return true
 	}
-	r := rune(s[idx])
+	r, _ := utf8.DecodeRuneInString(s[idx:])
 	return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+}
+
+func findClosingSingleEmphasis(s string, from int, ch byte) int {
+	for j := from; j < len(s); j++ {
+		if s[j] == '\\' && j+1 < len(s) {
+			j++
+			continue
+		}
+		if s[j] == ch {
+			// Skip nested double delimiter **...** / __...__ inside single emphasis (e.g. *italic **bold***).
+			if j+1 < len(s) && s[j+1] == ch && (j == from || s[j-1] == ' ' || s[j-1] == '\t') {
+				delim := string([]byte{ch, ch})
+				if endRel := strings.Index(s[j+2:], delim); endRel > 0 {
+					j = j + 2 + endRel + 1
+					continue
+				}
+			}
+			if j > from && s[j-1] != ' ' {
+				return j
+			}
+		}
+	}
+	return -1
+}
+
+func decodeHTMLEntityAt(s string, start int) (string, int, bool) {
+	if start >= len(s) || s[start] != '&' {
+		return "", 0, false
+	}
+	limit := min(len(s), start+32)
+	semi := -1
+	for j := start + 1; j < limit; j++ {
+		c := s[j]
+		if c == ';' {
+			semi = j
+			break
+		}
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '<' || c == '>' || c == '&' {
+			break
+		}
+	}
+	if semi <= start+1 {
+		return "", 0, false
+	}
+	cand := s[start : semi+1]
+	decoded := html.UnescapeString(cand)
+	if decoded == cand {
+		return "", 0, false
+	}
+	return decoded, semi + 1, true
+}
+
+func isInlineFormattingHTMLTagName(lowerName string) bool {
+	switch lowerName {
+	case "b", "strong", "i", "em", "u", "s", "del", "ins",
+		"code", "kbd", "samp", "var", "mark", "small", "sub", "sup",
+		"span", "a", "abbr", "cite", "q", "time", "font", "tt", "big",
+		"strike", "bdi", "bdo", "wbr", "ruby", "rt", "rp", "br":
+		return true
+	default:
+		return false
+	}
+}
+
+func isASCIIIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func matchInlineFormattingHTMLTag(s string, start int) (repl string, nextIdx int, ok bool) {
+	if start >= len(s) || s[start] != '<' {
+		return "", 0, false
+	}
+	pos := start + 1
+	if pos >= len(s) {
+		return "", 0, false
+	}
+	closing := false
+	if s[pos] == '/' {
+		closing = true
+		pos++
+	}
+	nameStart := pos
+	for pos < len(s) && ((s[pos] >= 'a' && s[pos] <= 'z') || (s[pos] >= 'A' && s[pos] <= 'Z')) {
+		pos++
+	}
+	if pos == nameStart {
+		return "", 0, false
+	}
+	rawName := s[nameStart:pos]
+	lowerName := asciiLower(rawName)
+	if !isInlineFormattingHTMLTagName(lowerName) {
+		return "", 0, false
+	}
+
+	// Next byte after tag name must terminate the name (whitespace, '/', or '>').
+	if pos >= len(s) {
+		return "", 0, false
+	}
+	if s[pos] != '>' && s[pos] != '/' && s[pos] != ' ' && s[pos] != '\t' && s[pos] != '\n' && s[pos] != '\r' {
+		return "", 0, false
+	}
+
+	// Find closing '>' while respecting quoted attributes and rejecting nested '<'.
+	end := -1
+	var quote byte
+	for j := pos; j < len(s); j++ {
+		c := s[j]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if closing {
+			if c == '>' {
+				end = j
+				break
+			}
+			if c != ' ' && c != '\t' {
+				return "", 0, false
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '<' {
+			return "", 0, false
+		}
+		if c == '>' {
+			end = j
+			break
+		}
+	}
+	if end < 0 {
+		return "", 0, false
+	}
+	innerAttrs := strings.TrimSpace(s[pos:end])
+	if !closing && innerAttrs != "" && innerAttrs != "/" {
+		// Reject generic comma-separated parameter lists like Result<A, B>.
+		if !strings.ContainsRune(innerAttrs, '=') && strings.ContainsRune(innerAttrs, ',') {
+			return "", 0, false
+		}
+	}
+
+	// Guard single-letter tags against programming generics like Vec<S>, Option<I>, Box<U>, List<A>.
+	if !closing && len(rawName) == 1 && innerAttrs == "" && start > 0 && isASCIIIdentByte(s[start-1]) {
+		// Uppercase single-letter type parameter immediately after an identifier (e.g. Vec<S>)
+		// is a generic, never an HTML tag, even if <s>...</s> appears later in the sentence.
+		if rawName[0] >= 'A' && rawName[0] <= 'Z' {
+			return "", 0, false
+		}
+		closeNeedle := "</" + lowerName
+		closeRel := asciiIndexFold(s[end+1:], closeNeedle)
+		if closeRel < 0 {
+			return "", 0, false
+		}
+		openNeedle := "<" + lowerName
+		if openRel := asciiIndexFold(s[end+1:end+1+closeRel], openNeedle); openRel >= 0 {
+			return "", 0, false
+		}
+	}
+
+	if lowerName == "br" {
+		if closing {
+			return "", end + 1, true
+		}
+		return "\n", end + 1, true
+	}
+
+	// Preserve literal content (with HTML entity decoding, without Markdown emphasis stripping)
+	// inside paired <code>...</code> tags.
+	if lowerName == "code" && !closing && !strings.HasSuffix(innerAttrs, "/") {
+		if closeRel := asciiIndexFold(s[end+1:], "</code"); closeRel >= 0 {
+			closeStart := end + 1 + closeRel
+			if closeGt := strings.IndexByte(s[closeStart:], '>'); closeGt >= 0 {
+				closeTagInner := strings.TrimSpace(s[closeStart+len("</code") : closeStart+closeGt])
+				if closeTagInner == "" {
+					codeBody := html.UnescapeString(s[end+1 : closeStart])
+					return codeBody, closeStart + closeGt + 1, true
+				}
+			}
+		}
+	}
+
+	return "", end + 1, true
 }
 
 func parseMarkdownLink(s string, openBracket int) (label string, nextIdx int, ok bool) {

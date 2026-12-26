@@ -222,6 +222,7 @@ func (app *App) renderTimelineBottomLiveStatus(_ ThemeSpec, threadID string) {
 		ui.Column().Key("timeline-bottom-live-status-col").
 			Style(
 				style.Grow(1),
+				style.MinWidth(0),
 				style.MaxWidth(func() style.Length {
 					app.shellRev.Get()
 					app.settingsRev.Get()
@@ -308,6 +309,8 @@ func (app *App) renderTimelineBottomLiveStatus(_ ThemeSpec, threadID string) {
 									client.TimelineLivePhaseRunningSubagent,
 									client.TimelineLivePhaseRunningTool:
 									drawActivityLoader(p, r, loaderKind, loaderAccent, muted, strokeW, anim, rm, false)
+								case client.TimelineLivePhaseStreaming:
+									drawStreamingCursorLoader(p, r, accent, muted, anim, rm, false)
 								default:
 									drawThinkingWeaveLoader(p, r, accent, muted, strokeW, anim, rm, false)
 								}

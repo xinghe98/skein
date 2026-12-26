@@ -2,6 +2,7 @@ package gui
 
 import (
 	"fmt"
+	"hash/fnv"
 	"math"
 	"sort"
 	"strings"
@@ -565,6 +566,7 @@ func (app *App) openChildSubagentThread(childSessionID string) bool {
 		app.vim.SetActiveTarget(eph.ID)
 	}
 	app.syncActiveThreadPanelsFromPool(eph)
+	app.captureMarkdownImageScopeSnapshot()
 	app.clearThreadHydrateBackoff(eph.ID)
 	app.ensureThreadTimelineHydrated(eph)
 	app.loadComposerDraftForCurrentContext()
@@ -760,6 +762,31 @@ func formatSubagentTrayDetailLine(it client.ActiveSubagentItem) string {
 	return strings.Join(parts, " · ")
 }
 
+func (app *App) activeSubagentsTraySignature(items []client.ActiveSubagentItem) uint64 {
+	if len(items) == 0 {
+		return 0
+	}
+	h := fnv.New64a()
+	writeStr := func(v string) {
+		_, _ = h.Write([]byte(v))
+		_, _ = h.Write([]byte{0})
+	}
+	for _, it := range items {
+		writeStr(it.ID)
+		writeStr(it.ChildSessionID)
+		writeStr(it.SourceItemID)
+		writeStr(it.Title)
+		writeStr(string(it.Harness))
+		writeStr(it.Model)
+		writeStr(it.ReasoningEffort)
+		writeStr(it.Role)
+		writeStr(it.ActivityDetail)
+		inspectable := it.ChildSessionID != "" && app.canInspectChildSubagent(it.ChildSessionID)
+		writeStr(fmt.Sprintf("%t|%d|%t", it.WaitingApproval, it.PendingApprovalCount, inspectable))
+	}
+	return h.Sum64()
+}
+
 func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float32) {
 	c := ui.Current()
 
@@ -831,15 +858,38 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 						app.notifyTimeline()
 					})
 					toggle.Children(func() {
-						ui.Dynamic(func() {
-							app.themeRev.Get()
+						type subagentHeaderKey struct {
+							count        int
+							sig          uint64
+							expanded     bool
+							animate      bool
+							reduceMotion bool
+							locale       string
+							themeRev     uint64
+						}
+						ui.DynamicOn(func() subagentHeaderKey {
+							tRev := app.themeRev.Get()
 							items := readItems()
+							return subagentHeaderKey{
+								count:        len(items),
+								sig:          app.activeSubagentsTraySignature(items),
+								expanded:     app.subagentTrayExpanded,
+								animate:      app.shouldAnimateThinkingIn(c),
+								reduceMotion: c != nil && c.Preferences().ReduceMotion,
+								locale:       app.effectiveLocale(),
+								themeRev:     tRev,
+							}
+						}, func(hk subagentHeaderKey) {
+							if hk.count == 0 {
+								return
+							}
+							items := app.activeSubagentsForThread(app.activeThread())
 							if len(items) == 0 {
 								return
 							}
 							spec := app.currentTheme()
-							animate := app.shouldAnimateThinkingIn(c)
-							reduceMotion := c != nil && c.Preferences().ReduceMotion
+							animate := hk.animate
+							reduceMotion := hk.reduceMotion
 							summary, waitingCount := formatSubagentTraySummary(app, items)
 							anyWaiting := waitingCount > 0
 
@@ -879,8 +929,8 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 								ui.Row().Key("subagent-tray-harnesses").
 									Style(style.Align(style.Center), style.Gap(Space1), style.NoShrink(true)).
 									Children(func() {
-										for _, hk := range harnesses {
-											renderBrandLogo(protocol.ResolveHarnessBrand(hk), 14).AccessHidden(true)
+										for _, hkKind := range harnesses {
+											renderBrandLogo(protocol.ResolveHarnessBrand(hkKind), 14).AccessHidden(true)
 										}
 									})
 							}
@@ -904,7 +954,7 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 								)
 
 							// 4. Optional concise right meta when 1 item & collapsed (no waiting approval)
-							if len(items) == 1 && !app.subagentTrayExpanded && !anyWaiting {
+							if len(items) == 1 && !hk.expanded && !anyWaiting {
 								if model := strings.TrimSpace(items[0].Model); model != "" {
 									ui.Text(model).
 										Style(
@@ -920,7 +970,7 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 
 							// 5. Chevron toggle
 							chevron := "▾"
-							if app.subagentTrayExpanded {
+							if hk.expanded {
 								chevron = "▴"
 							}
 							ui.Text(chevron).Style(
@@ -932,25 +982,39 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 					})
 
 					// Quick Review pill on collapsed header when any subagent needs approval
-					ui.Dynamic(func() {
-						app.themeRev.Get()
+					type subagentQuickReviewKey struct {
+						show           bool
+						childSessionID string
+						sourceItemID   string
+						locale         string
+						themeRev       uint64
+					}
+					ui.DynamicOn(func() subagentQuickReviewKey {
+						tRev := app.themeRev.Get()
 						items := readItems()
 						if len(items) == 0 || app.subagentTrayExpanded {
-							return
+							return subagentQuickReviewKey{themeRev: tRev}
 						}
-						var waitingItem *client.ActiveSubagentItem
 						for i := range items {
 							if items[i].WaitingApproval {
-								waitingItem = &items[i]
-								break
+								return subagentQuickReviewKey{
+									show:           true,
+									childSessionID: items[i].ChildSessionID,
+									sourceItemID:   items[i].SourceItemID,
+									locale:         app.effectiveLocale(),
+									themeRev:       tRev,
+								}
 							}
 						}
-						if waitingItem == nil {
+						return subagentQuickReviewKey{themeRev: tRev}
+					}, func(rk subagentQuickReviewKey) {
+						if !rk.show {
 							return
 						}
 						spec := app.currentTheme()
 						m := app.msgs()
-						target := *waitingItem
+						targetChildID := rk.childSessionID
+						targetSourceID := rk.sourceItemID
 						reviewBtn := ui.ButtonBase().Key("btn-subagent-tray-quick-review").
 							Role(ui.RoleButton).
 							Label(m.SubagentTrayActionReview()).
@@ -977,10 +1041,10 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 							)
 						})
 						reviewBtn.OnClick(func() {
-							if target.ChildSessionID != "" && app.openChildSubagentThread(target.ChildSessionID) {
+							if targetChildID != "" && app.openChildSubagentThread(targetChildID) {
 								return
 							}
-							app.locateSubagentInTimeline(app.activeThread(), target.SourceItemID, target.ChildSessionID)
+							app.locateSubagentInTimeline(app.activeThread(), targetSourceID, targetChildID)
 						})
 					})
 				})
@@ -997,15 +1061,38 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 						ui.Column().Key("subagent-tray-list").
 							Style(style.Width(style.Fill), style.Gap(0)).
 							Children(func() {
-								ui.Dynamic(func() {
-									app.themeRev.Get()
+								type subagentListKey struct {
+									count    int
+									sig      uint64
+									threadID string
+									locale   string
+									themeRev uint64
+								}
+								ui.DynamicOn(func() subagentListKey {
+									tRev := app.themeRev.Get()
 									items := readItems()
+									tid := ""
+									if cur := app.activeThread(); cur != nil {
+										tid = cur.ID
+									}
+									return subagentListKey{
+										count:    len(items),
+										sig:      app.activeSubagentsTraySignature(items),
+										threadID: tid,
+										locale:   app.effectiveLocale(),
+										themeRev: tRev,
+									}
+								}, func(lk subagentListKey) {
+									if lk.count == 0 {
+										return
+									}
+									cur := app.activeThread()
+									items := app.activeSubagentsForThread(cur)
 									if len(items) == 0 {
 										return
 									}
 									spec := app.currentTheme()
 									m := app.msgs()
-									cur := app.activeThread()
 									for _, it := range items {
 										item := it
 										dotCol := spec.Tokens.StatusWorking

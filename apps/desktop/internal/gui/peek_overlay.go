@@ -118,6 +118,31 @@ func (app *App) setAllPendingApprovals(items []pendingApprovalItem) {
 			delete(app.peekDetailsExpanded, id)
 		}
 	}
+	if len(app.questionDrafts) > 0 {
+		for id := range app.questionDrafts {
+			if activeIDs[id] {
+				continue
+			}
+			stillOnThread := false
+			for _, pg := range app.projects {
+				if pg == nil {
+					continue
+				}
+				for _, th := range pg.Threads {
+					if th != nil && th.PendingApproval != nil && questionDraftKey(th.PendingApproval) == id {
+						stillOnThread = true
+						break
+					}
+				}
+				if stillOnThread {
+					break
+				}
+			}
+			if !stillOnThread {
+				delete(app.questionDrafts, id)
+			}
+		}
+	}
 	app.reconcilePeekOverlayAfterQueueChange()
 }
 
@@ -655,14 +680,52 @@ func (app *App) renderPeekOverlay(_ ThemeSpec) {
 				panel.OnClick(func() {})
 
 				animateModalPanelEnter(panel).Children(func() {
-					ui.Dynamic(func() {
+					type peekPanelKey struct {
+						valid          bool
+						approvalID     string
+						idx            int
+						total          int
+						sessionID      string
+						sessionTitle   string
+						projectName    string
+						isOtherSession bool
+						detailsOpen    bool
+						isQuestion     bool
+						vimEnabled     bool
+						locale         string
+						themeRev       uint64
+					}
+					ui.DynamicOn(func() peekPanelKey {
 						app.overlayRev.Get()
 						app.sidebarRev.Get()
-						app.sidebarAgeTickRev.Get()
 						app.shellRev.Get()
-						app.themeRev.Get()
+						tRev := app.themeRev.Get()
 						app.vimRev.Get()
 
+						item, idx := app.currentPeekItem()
+						if idx < 0 {
+							return peekPanelKey{themeRev: tRev}
+						}
+						req := item.Request
+						return peekPanelKey{
+							valid:          true,
+							approvalID:     req.ApprovalID,
+							idx:            idx,
+							total:          len(app.allPendingApprovals),
+							sessionID:      item.SessionID,
+							sessionTitle:   strings.TrimSpace(item.SessionTitle),
+							projectName:    strings.TrimSpace(item.ProjectName),
+							isOtherSession: item.SessionID != "" && item.SessionID != app.activeThreadID,
+							detailsOpen:    app.peekDetailsExpanded != nil && app.peekDetailsExpanded[req.ApprovalID],
+							isQuestion:     isQuestionApproval(&req),
+							vimEnabled:     app.vimEnabled,
+							locale:         app.effectiveLocale(),
+							themeRev:       tRev,
+						}
+					}, func(pk peekPanelKey) {
+						if !pk.valid {
+							return
+						}
 						item, idx := app.currentPeekItem()
 						if idx < 0 {
 							return
@@ -671,25 +734,31 @@ func (app *App) renderPeekOverlay(_ ThemeSpec) {
 						spec := app.currentTheme()
 						tok := app.surfaceTokens()
 						m := app.msgs()
-						req := item.Request
-						isOtherSession := item.SessionID != "" && item.SessionID != app.activeThreadID
+						isOtherSession := pk.isOtherSession
 
-						waitStart := item.CreatedAt
-						if waitStart.IsZero() {
-							if th := app.threadByID(item.SessionID); th != nil {
-								waitStart = app.effectiveThreadWaitingSince(th)
+						peekWaitStart := item.CreatedAt
+						peekSessionID := item.SessionID
+						readPeekElapsed := func() (string, client.EscalationTier) {
+							app.sidebarAgeTickRev.Get()
+							app.overlayRev.Get()
+							ws := peekWaitStart
+							if ws.IsZero() {
+								if th := app.threadByID(peekSessionID); th != nil {
+									ws = app.effectiveThreadWaitingSince(th)
+								}
 							}
-						}
-						now := app.now()
-						elapsedText := app.formatSidebarElapsed(waitStart, now)
-						escTier := client.EscalationNone
-						if !waitStart.IsZero() && app.escalationEnabledFlag() {
-							escTier = client.EvaluateEscalationTier(now.Sub(waitStart))
+							now := app.now()
+							txt := app.formatSidebarElapsed(ws, now)
+							tier := client.EscalationNone
+							if !ws.IsZero() && app.escalationEnabledFlag() {
+								tier = client.EvaluateEscalationTier(now.Sub(ws))
+							}
+							return txt, tier
 						}
 
 						// 1. Header row: Title + Counter (1 / N) + Prev/Next + Defer
 						ui.Row().Key("peek-overlay-header").
-							Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(Space2), style.Wrap(true)).
+							Style(style.Width(style.Fill), style.NoShrink(true), style.Align(style.Center), style.Gap(Space2), style.Wrap(true)).
 							Children(func() {
 								ui.Text(m.ApprovalPeekTitle()).
 									Style(
@@ -742,6 +811,7 @@ func (app *App) renderPeekOverlay(_ ThemeSpec) {
 						ui.Row().Key("peek-session-bar").
 							Style(
 								style.Width(style.Fill),
+								style.NoShrink(true),
 								style.Padding(SpaceTight, Space2),
 								style.Gap(Space2),
 								style.Align(style.Center),
@@ -798,21 +868,35 @@ func (app *App) renderPeekOverlay(_ ThemeSpec) {
 										)
 								}
 
-								if elapsedText != "" {
-									elapsedCol := spec.UI.TextMuted
-									if escTier >= client.EscalationRing {
-										elapsedCol = tok.StatusApproval
-									}
-									ui.Text(m.ApprovalWaitingElapsed(elapsedText)).
+								// Leaf-only 1Hz elapsed waiting clock so ticking never tears down Peek.
+								ui.Show(func() bool {
+									txt, _ := readPeekElapsed()
+									return txt != ""
+								}, func() {
+									ui.Text(func() string {
+										app.themeRev.Get()
+										txt, _ := readPeekElapsed()
+										if txt == "" {
+											return ""
+										}
+										return app.msgs().ApprovalWaitingElapsed(txt)
+									}).
 										Key("peek-waiting-elapsed").
 										Style(
 											style.FontSize(11),
 											style.FontFeatures("tnum"),
 											style.SingleLine(true),
 											style.NoShrink(true),
-											style.TextColor(elapsedCol),
+											style.TextColor(func() style.Color {
+												app.themeRev.Get()
+												_, tier := readPeekElapsed()
+												if tier >= client.EscalationRing {
+													return app.surfaceTokens().StatusApproval
+												}
+												return app.currentTheme().UI.TextMuted
+											}),
 										)
-								}
+								})
 
 								ui.Button(m.ApprovalPeekOpenSession()).
 									Key("btn-peek-open-session").
@@ -824,7 +908,7 @@ func (app *App) renderPeekOverlay(_ ThemeSpec) {
 							})
 
 						// 3. Body: Structured Question OR Risk Approval card
-						if isQuestionApproval(&req) {
+						if pk.isQuestion {
 							app.renderStructuredQuestionCardForTarget(
 								spec,
 								func() (*threadItem, *protocol.ApprovalRequest, string, string) {
@@ -850,6 +934,7 @@ func (app *App) renderPeekOverlay(_ ThemeSpec) {
 }
 
 func (app *App) renderPeekRiskApprovalBody(spec ThemeSpec, item pendingApprovalItem) {
+	c := ui.Current()
 	tok := app.surfaceTokens()
 	m := app.msgs()
 	req := item.Request
@@ -882,6 +967,7 @@ func (app *App) renderPeekRiskApprovalBody(spec ThemeSpec, item pendingApprovalI
 	ui.Column().Key("peek-approval-body").
 		Style(
 			style.Width(style.Fill),
+			style.MinHeight(0),
 			style.Padding(Space3),
 			style.Gap(Space2),
 			style.Radius(RadiusLG),
@@ -890,8 +976,8 @@ func (app *App) renderPeekRiskApprovalBody(spec ThemeSpec, item pendingApprovalI
 			style.BorderColor(boundaryCol.Alpha(0.55)),
 		).
 		Children(func() {
-			// Boundary chip + summary line
-			ui.Row().Style(style.Width(style.Fill), style.Gap(Space2), style.Align(style.Center), style.Wrap(true)).Children(func() {
+			// Fixed top: Boundary chip + summary line
+			ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(Space2), style.Align(style.Center), style.Wrap(true)).Children(func() {
 				ui.Text(boundaryLabel).
 					Key("peek-boundary-badge").
 					Style(
@@ -910,103 +996,134 @@ func (app *App) renderPeekRiskApprovalBody(spec ThemeSpec, item pendingApprovalI
 					Style(
 						style.FontSize(13),
 						style.FontWeight(style.Semibold),
+						style.SingleLine(true),
 						style.MinWidth(0),
 						style.Grow(1),
 						style.TextColor(spec.UI.Text),
 					).
+					TruncateMiddle().
 					Tooltip(summary)
 			})
 
-			if cmd := strings.TrimSpace(req.Command); cmd != "" {
-				ui.Box().
-					Style(
-						style.Width(style.Fill),
-						style.Padding(SpaceTight, Space2),
-						style.Radius(RadiusMD),
-						style.Background(tok.TrayBg),
-						style.BorderWidth(1),
-						style.BorderColor(tok.HairlineBorder),
-					).
-					Children(func() {
-						ui.Text(cmd).
-							Key("peek-approval-command").
-							Style(
-								style.FontSize(12),
-								style.TextColor(spec.UI.Text),
-							).
-							Selectable()
-					})
-			} else if fp := strings.TrimSpace(req.FilePath); fp != "" {
-				ui.Text(fp).
-					Key("peek-approval-filepath").
-					Style(style.FontSize(12), style.TextColor(spec.UI.TextMuted)).
-					Selectable()
-			}
-
-			if msg := strings.TrimSpace(req.Message); msg != "" && msg != summary {
-				ui.Text(msg).
-					Key("peek-approval-message").
-					Style(style.FontSize(12), style.TextColor(spec.UI.TextMuted))
-			}
-
-			if hasDetails {
-				toggleLabel := m.ApprovalDetailsShow()
-				if detailsOpen {
-					toggleLabel = m.ApprovalDetailsHide()
-				}
-				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
-					ui.Button(toggleLabel).
-						Key("btn-peek-details-toggle").
-						KeepFocus().
-						Style(style.Padding(SpaceHair, Space2), style.Radius(RadiusSM)).
-						OnClick(func() {
-							if app.peekDetailsExpanded == nil {
-								app.peekDetailsExpanded = make(map[string]bool)
+			// Scrollable middle: command, filepath, message, and expandable details
+			// bounded dynamically to viewport height so bottom actions never clip.
+			ui.ScrollView().Key("peek-approval-content-scroll").
+				Style(
+					style.Width(style.Fill),
+					style.MinHeight(0),
+					style.MaxHeight(func() style.Length {
+						winH := c.Size().Get().Height
+						capH := float32(360)
+						if winH > 0 {
+							avail := winH*0.86 - 260
+							if avail < 120 {
+								avail = 120
 							}
-							app.peekDetailsExpanded[req.ApprovalID] = !app.peekDetailsExpanded[req.ApprovalID]
-							app.notifyOverlay()
-						})
+							if avail < capH {
+								capH = avail
+							}
+						}
+						return style.Px(capH)
+					}),
+				).
+				Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(Space2)).Children(func() {
+						if cmd := strings.TrimSpace(req.Command); cmd != "" {
+							ui.Box().
+								Style(
+									style.Width(style.Fill),
+									style.Padding(SpaceTight, Space2),
+									style.Radius(RadiusMD),
+									style.Background(tok.TrayBg),
+									style.BorderWidth(1),
+									style.BorderColor(tok.HairlineBorder),
+								).
+								Children(func() {
+									ui.Text(cmd).
+										Key("peek-approval-command").
+										Style(
+											style.Font(platformCodeFont()),
+											style.FontSize(12),
+											style.TextColor(spec.UI.Text),
+										).
+										Selectable()
+								})
+						} else if fp := strings.TrimSpace(req.FilePath); fp != "" {
+							ui.Text(fp).
+								Key("peek-approval-filepath").
+								Style(style.FontSize(12), style.TextColor(spec.UI.TextMuted)).
+								Selectable()
+						}
+
+						if msg := strings.TrimSpace(req.Message); msg != "" && msg != summary {
+							ui.Text(msg).
+								Key("peek-approval-message").
+								Style(style.FontSize(12), style.TextColor(spec.UI.TextMuted)).
+								Selectable()
+						}
+
+						if hasDetails {
+							toggleLabel := m.ApprovalDetailsShow()
+							if detailsOpen {
+								toggleLabel = m.ApprovalDetailsHide()
+							}
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+								ui.Button(toggleLabel).
+									Key("btn-peek-details-toggle").
+									KeepFocus().
+									Style(style.Padding(SpaceHair, Space2), style.Radius(RadiusSM)).
+									OnClick(func() {
+										if app.peekDetailsExpanded == nil {
+											app.peekDetailsExpanded = make(map[string]bool)
+										}
+										app.peekDetailsExpanded[req.ApprovalID] = !app.peekDetailsExpanded[req.ApprovalID]
+										app.notifyOverlay()
+									})
+							})
+
+							if detailsOpen {
+								ui.ScrollView().Key("peek-details-scroll").
+									Style(
+										style.Width(style.Fill),
+										style.MaxHeight(200),
+										style.Padding(Space2),
+										style.Radius(RadiusMD),
+										style.Background(tok.TrayBg),
+										style.BorderWidth(1),
+										style.BorderColor(tok.HairlineBorder),
+									).
+									Children(func() {
+										ui.Column().Style(style.Width(style.Fill), style.Gap(Space1)).Children(func() {
+											if cwd := strings.TrimSpace(req.Cwd); cwd != "" {
+												ui.Text(cwd).Style(style.FontSize(11), style.TextColor(spec.UI.TextMuted)).Selectable()
+											}
+											if len(req.FilePaths) > 0 {
+												ui.Text(strings.Join(req.FilePaths, "\n")).
+													Style(style.FontSize(11), style.TextColor(spec.UI.TextMuted)).
+													Selectable()
+											}
+											if patch := strings.TrimSpace(req.Patch); patch != "" {
+												ui.Text(patch).
+													Key("peek-approval-patch").
+													Style(style.Font(platformCodeFont()), style.FontSize(11), style.TextColor(spec.UI.Text)).
+													Selectable()
+											}
+										})
+									})
+							}
+						}
+					})
 				})
 
-				if detailsOpen {
-					ui.ScrollView().Key("peek-details-scroll").
-						Style(
-							style.Width(style.Fill),
-							style.MaxHeight(200),
-							style.Padding(Space2),
-							style.Radius(RadiusMD),
-							style.Background(tok.TrayBg),
-							style.BorderWidth(1),
-							style.BorderColor(tok.HairlineBorder),
-						).
-						Children(func() {
-							ui.Column().Style(style.Width(style.Fill), style.Gap(Space1)).Children(func() {
-								if cwd := strings.TrimSpace(req.Cwd); cwd != "" {
-									ui.Text(cwd).Style(style.FontSize(11), style.TextColor(spec.UI.TextMuted))
-								}
-								if len(req.FilePaths) > 0 {
-									ui.Text(strings.Join(req.FilePaths, "\n")).
-										Style(style.FontSize(11), style.TextColor(spec.UI.TextMuted))
-								}
-								if patch := strings.TrimSpace(req.Patch); patch != "" {
-									ui.Text(patch).
-										Key("peek-approval-patch").
-										Style(style.FontSize(11), style.TextColor(spec.UI.Text)).
-										Selectable()
-								}
-							})
-						})
-				}
-			}
-
-			if syncingFn() {
+			// Fixed bottom: syncing warning + action buttons
+			ui.Show(syncingFn, func() {
 				ui.Text(m.ApprovalSyncingLocked()).
 					Role(ui.RoleStatus).
-					Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(tok.StatusApproval))
-			}
+					Style(style.FontSize(11), style.FontWeight(style.Bold), style.NoShrink(true), style.TextColor(tok.StatusApproval))
+			})
 
 			// Action bar targeting this item's session without switching activeThreadID
-			ui.Row().Style(style.Width(style.Fill), style.Gap(SpaceTight), style.Wrap(true), style.Justify(style.End), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(SpaceTight), style.Wrap(true), style.Justify(style.End), style.Align(style.Center)).Children(func() {
 				onceLabel := m.ApprovalApproveOnce()
 				sessLabel := m.ApprovalApproveSession()
 				denyLabel := m.ApprovalDeny()

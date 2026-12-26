@@ -259,6 +259,139 @@ func parseOptionalMentionLineSuffix(cand string) (basePath string, startLine int
 	return cand[:colon], n, len(cand) - colon
 }
 
+// computeMentionCodeMask returns a per-byte mask marking bytes inside fenced
+// code blocks (``` / ~~~) and inline backtick code spans so decorators or code
+// examples like `@task` or `` `@review` `` do not produce spurious mention spans.
+func computeMentionCodeMask(text string) []bool {
+	if !strings.ContainsAny(text, "`~") {
+		return nil
+	}
+	mask := make([]bool, len(text))
+
+	// Pass 1: mask fenced code blocks (``` / ~~~), including inside blockquotes/lists.
+	inFence := false
+	var fenceChar byte
+	fenceLen := 0
+	fenceQuoteDepth := 0
+
+	lineStart := 0
+	for lineStart <= len(text) {
+		nlRel := strings.IndexByte(text[lineStart:], '\n')
+		lineEnd := len(text)
+		nextStart := len(text) + 1
+		if nlRel >= 0 {
+			lineEnd = lineStart + nlRel
+			nextStart = lineEnd + 1
+		}
+		line := strings.TrimSuffix(text[lineStart:lineEnd], "\r")
+
+		qDepth, _ := stripBlockquotePrefix(line)
+		if inFence && fenceQuoteDepth > 0 && qDepth < fenceQuoteDepth {
+			inFence = false
+			fenceChar = 0
+			fenceLen = 0
+			fenceQuoteDepth = 0
+		}
+
+		if fqd, fc, fl, finfo, ok := parseFlexibleFenceLine(line); ok {
+			if !inFence {
+				inFence = true
+				fenceChar = fc
+				fenceLen = fl
+				fenceQuoteDepth = fqd
+				for k := lineStart; k < lineEnd; k++ {
+					mask[k] = true
+				}
+				lineStart = nextStart
+				continue
+			}
+			if fqd == fenceQuoteDepth && fc == fenceChar && fl >= fenceLen && finfo == "" {
+				for k := lineStart; k < lineEnd; k++ {
+					mask[k] = true
+				}
+				inFence = false
+				fenceChar = 0
+				fenceLen = 0
+				fenceQuoteDepth = 0
+				lineStart = nextStart
+				continue
+			}
+		}
+
+		if inFence {
+			for k := lineStart; k < lineEnd; k++ {
+				mask[k] = true
+			}
+		}
+		lineStart = nextStart
+	}
+
+	// Pass 2: mask inline backtick code spans outside fenced code blocks,
+	// terminating span search at blank lines (paragraph boundaries) or fenced blocks.
+	i := 0
+	for i < len(text) {
+		if mask[i] {
+			i++
+			continue
+		}
+		if text[i] == '\\' && i+1 < len(text) && text[i+1] == '`' {
+			i += 2
+			continue
+		}
+		if text[i] == '`' {
+			ticks := 0
+			for i+ticks < len(text) && !mask[i+ticks] && text[i+ticks] == '`' {
+				ticks++
+			}
+			closeIdx := findClosingMentionBackticks(text, mask, i+ticks, ticks)
+			if closeIdx >= 0 {
+				for k := i; k < closeIdx+ticks; k++ {
+					mask[k] = true
+				}
+				i = closeIdx + ticks
+				continue
+			}
+			i += ticks
+			continue
+		}
+		i++
+	}
+
+	return mask
+}
+
+func findClosingMentionBackticks(text string, mask []bool, fromIndex, tickCount int) int {
+	pos := fromIndex
+	for pos < len(text) {
+		if mask[pos] {
+			return -1
+		}
+		// Blank line ends the paragraph so an unclosed backtick cannot pair across paragraphs.
+		if text[pos] == '\n' {
+			j := pos + 1
+			for j < len(text) && (text[j] == ' ' || text[j] == '\t' || text[j] == '\r') {
+				j++
+			}
+			if j < len(text) && text[j] == '\n' {
+				return -1
+			}
+		}
+		if text[pos] == '`' {
+			count := 0
+			for pos+count < len(text) && !mask[pos+count] && text[pos+count] == '`' {
+				count++
+			}
+			if count == tickCount {
+				return pos
+			}
+			pos += count
+			continue
+		}
+		pos++
+	}
+	return -1
+}
+
 // FindMentionSpans resolves all `@[session]`, `@"file"`, `@role`, `@sessionID`, and
 // `@file` mentions in text against lookup. It returns:
 //   - spans: non-overlapping byte ranges sorted by Start ascending (for highlighting);
@@ -269,10 +402,17 @@ func FindMentionSpans(text string, lookup MentionLookup) (spans []MentionSpan, a
 		return nil, nil
 	}
 
+	codeMask := computeMentionCodeMask(text)
+	isInCode := func(idx int) bool {
+		return codeMask != nil && idx >= 0 && idx < len(codeMask) && codeMask[idx]
+	}
+
 	remaining := []byte(text)
 	maskRange := func(start, end int) {
 		for i := start; i < end && i < len(remaining); i++ {
-			remaining[i] = ' '
+			if remaining[i] != '\n' && remaining[i] != '\r' {
+				remaining[i] = ' '
+			}
 		}
 	}
 
@@ -363,6 +503,10 @@ func FindMentionSpans(text string, lookup MentionLookup) (spans []MentionSpan, a
 			break
 		}
 		start := pos + rel
+		if isInCode(start) {
+			pos = start + 2
+			continue
+		}
 		if start > 0 {
 			prevRune, _ := utf8.DecodeLastRuneInString(text[:start])
 			if !IsBracketMentionPrefixBoundary(prevRune) {
@@ -370,39 +514,43 @@ func FindMentionSpans(text string, lookup MentionLookup) (spans []MentionSpan, a
 				continue
 			}
 		}
-		closeRel := strings.IndexByte(text[start+2:], ']')
+		searchEnd := len(text)
+		if nlRel := strings.IndexAny(text[start+2:], "\r\n"); nlRel >= 0 {
+			searchEnd = start + 2 + nlRel
+		}
+		closeRel := strings.IndexByte(text[start+2:searchEnd], ']')
 		if closeRel < 0 {
-			break
+			// Unclosed @[ on this line: terminate at opener so later lines are not swallowed.
+			pos = start + 2
+			continue
 		}
 		end := start + 2 + closeRel + 1
 		inner := text[start+2 : end-1]
-		if !strings.ContainsAny(inner, "\r\n") {
-			tok := text[start:end]
-			matched := false
-			if picked, ok := lookup.PickedSessions[tok]; ok && strings.TrimSpace(picked.ID) != "" {
-				addSession(start, end, picked)
+		tok := text[start:end]
+		matched := false
+		if picked, ok := lookup.PickedSessions[tok]; ok && strings.TrimSpace(picked.ID) != "" {
+			addSession(start, end, picked)
+			matched = true
+		} else {
+			innerSanLower := strings.ToLower(SanitizeSessionMentionLabel(inner, ""))
+			innerRawLower := strings.ToLower(strings.TrimSpace(inner))
+			switch {
+			case innerSanLower != "" && lookup.SessionByLabel[innerSanLower].ID != "":
+				addSession(start, end, lookup.SessionByLabel[innerSanLower])
 				matched = true
-			} else {
-				innerSanLower := strings.ToLower(SanitizeSessionMentionLabel(inner, ""))
-				innerRawLower := strings.ToLower(strings.TrimSpace(inner))
-				switch {
-				case innerSanLower != "" && lookup.SessionByLabel[innerSanLower].ID != "":
-					addSession(start, end, lookup.SessionByLabel[innerSanLower])
-					matched = true
-				case innerSanLower != "" && lookup.SessionByTitle[innerSanLower].ID != "":
-					addSession(start, end, lookup.SessionByTitle[innerSanLower])
-					matched = true
-				case innerRawLower != "" && lookup.SessionByRawTitle[innerRawLower].ID != "":
-					addSession(start, end, lookup.SessionByRawTitle[innerRawLower])
-					matched = true
-				case innerRawLower != "" && lookup.SessionByID[innerRawLower].ID != "":
-					addSession(start, end, lookup.SessionByID[innerRawLower])
-					matched = true
-				}
+			case innerSanLower != "" && lookup.SessionByTitle[innerSanLower].ID != "":
+				addSession(start, end, lookup.SessionByTitle[innerSanLower])
+				matched = true
+			case innerRawLower != "" && lookup.SessionByRawTitle[innerRawLower].ID != "":
+				addSession(start, end, lookup.SessionByRawTitle[innerRawLower])
+				matched = true
+			case innerRawLower != "" && lookup.SessionByID[innerRawLower].ID != "":
+				addSession(start, end, lookup.SessionByID[innerRawLower])
+				matched = true
 			}
-			if matched {
-				maskRange(start, end)
-			}
+		}
+		if matched {
+			maskRange(start, end)
 		}
 		pos = end
 	}
@@ -416,6 +564,10 @@ func FindMentionSpans(text string, lookup MentionLookup) (spans []MentionSpan, a
 			break
 		}
 		start := pos + rel
+		if isInCode(start) {
+			pos = start + 2
+			continue
+		}
 		if start > 0 {
 			prevRune, _ := utf8.DecodeLastRuneInString(remStr[:start])
 			if !IsBracketMentionPrefixBoundary(prevRune) {
@@ -423,36 +575,50 @@ func FindMentionSpans(text string, lookup MentionLookup) (spans []MentionSpan, a
 				continue
 			}
 		}
-		closeRel := strings.IndexByte(remStr[start+2:], '"')
+		searchEnd := len(remStr)
+		if nlRel := strings.IndexAny(remStr[start+2:], "\r\n"); nlRel >= 0 {
+			searchEnd = start + 2 + nlRel
+		}
+		closeRel := strings.IndexByte(remStr[start+2:searchEnd], '"')
 		if closeRel < 0 {
-			break
+			// Unclosed @" on this line: terminate at opener so later lines are not swallowed.
+			pos = start + 2
+			continue
 		}
 		end := start + 2 + closeRel + 1
 		inner := remStr[start+2 : end-1]
-		if !strings.ContainsAny(inner, "\r\n") {
-			clean := normalizeMentionFilePath(inner)
-			matched := ""
-			if clean != "" {
-				if exact, ok := lookup.ExactFiles[clean]; ok {
-					matched = exact
-				} else if uniq, ok := lookup.UniqueFileBase[clean]; ok {
-					matched = uniq
-				} else if lookup.AllowQuotedExtFallback != nil &&
-					!strings.HasPrefix(clean, "../") && clean != ".." &&
-					lookup.AllowQuotedExtFallback(path.Base(clean)) {
-					matched = clean
-				}
+		clean := normalizeMentionFilePath(inner)
+		matched := ""
+		if clean != "" {
+			if exact, ok := lookup.ExactFiles[clean]; ok {
+				matched = exact
+			} else if uniq, ok := lookup.UniqueFileBase[clean]; ok {
+				matched = uniq
+			} else if lookup.AllowQuotedExtFallback != nil &&
+				!strings.HasPrefix(clean, "../") && clean != ".." &&
+				lookup.AllowQuotedExtFallback(path.Base(clean)) {
+				matched = clean
 			}
-			if matched != "" {
-				addFile(start, end, matched, 0)
-				maskRange(start, end)
-			}
+		}
+		if matched != "" {
+			addFile(start, end, matched, 0)
+			maskRange(start, end)
 		}
 		pos = end
 	}
 
+	// Mask all fenced code blocks and inline backtick code spans before scanning
+	// unbracketed @role, @sessionID, and @file mentions.
+	if codeMask != nil {
+		for idx, inCode := range codeMask {
+			if inCode && remaining[idx] != '\n' && remaining[idx] != '\r' {
+				remaining[idx] = ' '
+			}
+		}
+	}
+
 	// 1.75. Resolve standalone @<role> mentions against configured & available non-default
-	// host roles after masking @[session] and @"..." spans and before parsing @file mentions.
+	// host roles after masking @[session], @"...", and code spans and before parsing @file mentions.
 	if len(lookup.Roles) > 0 {
 		roleScan := string(remaining)
 		for pos := 0; pos < len(roleScan); {
@@ -467,8 +633,11 @@ func FindMentionSpans(text string, lookup MentionLookup) (spans []MentionSpan, a
 				if roleScan[atIdx+1] == '"' {
 					closeCh = '"'
 				}
-				if closeRel := strings.IndexByte(roleScan[atIdx+2:], closeCh); closeRel >= 0 &&
-					!strings.ContainsAny(roleScan[atIdx+2:atIdx+2+closeRel], "\r\n") {
+				searchEnd := len(roleScan)
+				if nlRel := strings.IndexAny(roleScan[atIdx+2:], "\r\n"); nlRel >= 0 {
+					searchEnd = atIdx + 2 + nlRel
+				}
+				if closeRel := strings.IndexByte(roleScan[atIdx+2:searchEnd], closeCh); closeRel >= 0 {
 					pos = atIdx + 2 + closeRel + 1
 					continue
 				}
@@ -579,8 +748,11 @@ func FindMentionSpans(text string, lookup MentionLookup) (spans []MentionSpan, a
 				if sessScan[atIdx+1] == '"' {
 					closeCh = '"'
 				}
-				if closeRel := strings.IndexByte(sessScan[atIdx+2:], closeCh); closeRel >= 0 &&
-					!strings.ContainsAny(sessScan[atIdx+2:atIdx+2+closeRel], "\r\n") {
+				searchEnd := len(sessScan)
+				if nlRel := strings.IndexAny(sessScan[atIdx+2:], "\r\n"); nlRel >= 0 {
+					searchEnd = atIdx + 2 + nlRel
+				}
+				if closeRel := strings.IndexByte(sessScan[atIdx+2:searchEnd], closeCh); closeRel >= 0 {
 					pos = atIdx + 2 + closeRel + 1
 					continue
 				}
@@ -638,8 +810,11 @@ func FindMentionSpans(text string, lookup MentionLookup) (spans []MentionSpan, a
 				if fileScan[atIdx+1] == '"' {
 					closeCh = '"'
 				}
-				if closeRel := strings.IndexByte(fileScan[atIdx+2:], closeCh); closeRel >= 0 &&
-					!strings.ContainsAny(fileScan[atIdx+2:atIdx+2+closeRel], "\r\n") {
+				searchEnd := len(fileScan)
+				if nlRel := strings.IndexAny(fileScan[atIdx+2:], "\r\n"); nlRel >= 0 {
+					searchEnd = atIdx + 2 + nlRel
+				}
+				if closeRel := strings.IndexByte(fileScan[atIdx+2:searchEnd], closeCh); closeRel >= 0 {
 					pos = atIdx + 2 + closeRel + 1
 					continue
 				}

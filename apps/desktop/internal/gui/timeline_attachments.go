@@ -5,13 +5,132 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"os"
 	"path"
 	"strings"
+	"sync"
+	"unsafe"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
+
+const attachmentFingerprintCacheMaxEntries = 128
+
+type attachmentFingerprintKey struct {
+	ptrAddr uintptr
+	length  int
+	head    [32]byte
+	mid     [32]byte
+	tail    [32]byte
+}
+
+var attachmentFingerprintCache struct {
+	mu      sync.Mutex
+	entries map[attachmentFingerprintKey][32]byte
+	order   []attachmentFingerprintKey
+}
+
+func makeAttachmentFingerprintKey(content string) attachmentFingerprintKey {
+	n := len(content)
+	k := attachmentFingerprintKey{
+		ptrAddr: uintptr(unsafe.Pointer(unsafe.StringData(content))),
+		length:  n,
+	}
+	if n == 0 {
+		return k
+	}
+	copy(k.head[:], content)
+	if n > 32 {
+		midStart := (n - 32) / 2
+		copy(k.mid[:], content[midStart:])
+		copy(k.tail[:], content[n-32:])
+	}
+	return k
+}
+
+// cachedAttachmentSHA256 memoizes SHA-256 digests of large inline attachment
+// payloads (multi-MB base64 images) without retaining the underlying strings,
+// eliminating per-frame hashing stalls while streaming.
+func cachedAttachmentSHA256(content string) [32]byte {
+	key := makeAttachmentFingerprintKey(content)
+	attachmentFingerprintCache.mu.Lock()
+	if digest, ok := attachmentFingerprintCache.entries[key]; ok {
+		attachmentFingerprintCache.mu.Unlock()
+		return digest
+	}
+	attachmentFingerprintCache.mu.Unlock()
+
+	digest := sha256.Sum256([]byte(content))
+
+	attachmentFingerprintCache.mu.Lock()
+	if attachmentFingerprintCache.entries == nil {
+		attachmentFingerprintCache.entries = make(map[attachmentFingerprintKey][32]byte, attachmentFingerprintCacheMaxEntries)
+	}
+	if _, exists := attachmentFingerprintCache.entries[key]; !exists {
+		for len(attachmentFingerprintCache.entries) >= attachmentFingerprintCacheMaxEntries && len(attachmentFingerprintCache.order) > 0 {
+			evict := attachmentFingerprintCache.order[0]
+			attachmentFingerprintCache.order = attachmentFingerprintCache.order[1:]
+			delete(attachmentFingerprintCache.entries, evict)
+		}
+		if cap(attachmentFingerprintCache.order) > 4*attachmentFingerprintCacheMaxEntries && len(attachmentFingerprintCache.order) <= attachmentFingerprintCacheMaxEntries {
+			attachmentFingerprintCache.order = append([]attachmentFingerprintKey(nil), attachmentFingerprintCache.order...)
+		}
+		attachmentFingerprintCache.entries[key] = digest
+		attachmentFingerprintCache.order = append(attachmentFingerprintCache.order, key)
+	}
+	attachmentFingerprintCache.mu.Unlock()
+	return digest
+}
+
+func (app *App) isUserAttachExpanded(msgID int) bool {
+	if app == nil || app.userAttachExpanded == nil {
+		return false
+	}
+	return app.userAttachExpanded[msgID]
+}
+
+func (app *App) setUserAttachExpanded(msgID int, expanded bool) {
+	if app == nil {
+		return
+	}
+	if app.userAttachExpanded == nil {
+		app.userAttachExpanded = make(map[int]bool)
+	}
+	if expanded {
+		app.userAttachExpanded[msgID] = true
+	} else {
+		delete(app.userAttachExpanded, msgID)
+	}
+}
+
+func (app *App) openInlineImagePreview(name string, img ui.ImageSource) {
+	if app == nil || img == nil {
+		return
+	}
+	displayName := strings.TrimSpace(name)
+	if displayName == "" {
+		displayName = "image"
+	}
+	app.rightPanelOpen = true
+	app.rightTab = rightTabArtifacts
+	app.previewOpen = true
+	app.previewPath = ""
+	app.previewName = displayName
+	app.previewCategory = protocol.ArtifactCategoryImage
+	app.previewLoading = false
+	app.previewErr = ""
+	app.previewTable = nil
+	app.previewSheet = ""
+	app.previewOffsetRow = 0
+	app.previewImage = img
+	app.previewImageZoom = false
+	app.previewMarkdownTable = nil
+	app.notifyShell()
+	app.notifyDiff()
+	app.notifyOffice()
+}
 
 const (
 	userBubbleImageMaxInitial = 8
@@ -108,28 +227,89 @@ func (app *App) useAttachmentImage(att protocol.ContextAttachment) *ui.Signal[in
 		if app.mdImageCache == nil {
 			app.mdImageCache = newMarkdownImageCache(markdownImageCacheMaxEntries)
 		}
-		sum := sha256.Sum256([]byte(inlineContent))
+		sum := cachedAttachmentSHA256(inlineContent)
 		cacheKey := "inline:" + hex.EncodeToString(sum[:])
 		if cached, ok := app.mdImageCache.Get(cacheKey); ok {
 			return ui.NewSignal(inlineImageLoadState{
 				done:   true,
 				src:    cached,
-				target: markdownImageTarget{previewTarget: attPath},
+				target: markdownImageTarget{previewTarget: attPath, cacheKeyBase: cacheKey},
 			})
 		}
-		if img, err := decodeInlineAttachmentImage(inlineContent, attPath); err == nil && img != nil {
-			app.mdImageCache.Put(cacheKey, img)
-			return ui.NewSignal(inlineImageLoadState{
-				done:   true,
-				src:    img,
-				target: markdownImageTarget{previewTarget: attPath},
-			})
-		} else if attPath == "" {
-			errMsg := "inline image unavailable"
-			if err != nil {
-				errMsg = err.Error()
+		c := ui.Current()
+		if app.headless || c == nil {
+			if img, err := decodeInlineAttachmentImage(inlineContent, attPath); err == nil && img != nil {
+				app.mdImageCache.Put(cacheKey, img)
+				return ui.NewSignal(inlineImageLoadState{
+					done:   true,
+					src:    img,
+					target: markdownImageTarget{previewTarget: attPath, cacheKeyBase: cacheKey},
+				})
+			} else if attPath == "" {
+				errMsg := "inline image unavailable"
+				if err != nil {
+					errMsg = err.Error()
+				}
+				return ui.NewSignal(inlineImageLoadState{done: true, err: errMsg})
 			}
-			return ui.NewSignal(inlineImageLoadState{done: true, err: errMsg})
+		} else {
+			sig := ui.NewSignal(inlineImageLoadState{
+				target: markdownImageTarget{previewTarget: attPath, cacheKeyBase: cacheKey},
+			})
+			alive := true
+			ui.OnCleanup(func() { alive = false })
+			var fallbackTarget markdownImageTarget
+			var hasFallbackTarget bool
+			if attPath != "" {
+				if t, err := app.resolveMarkdownImageTargetSpec(attPath); err == nil {
+					fallbackTarget = t
+					hasFallbackTarget = true
+				}
+			}
+			app.bgWG.Add(1)
+			go func() {
+				defer app.bgWG.Done()
+				img, err := decodeInlineAttachmentImage(inlineContent, attPath)
+				if err == nil && img != nil {
+					app.mdImageCache.Put(cacheKey, img)
+					next := inlineImageLoadState{
+						done:   true,
+						src:    img,
+						target: markdownImageTarget{previewTarget: attPath, cacheKeyBase: cacheKey},
+					}
+					c.Post(func() {
+						if alive {
+							sig.Set(next)
+						}
+					})
+					return
+				}
+				if hasFallbackTarget {
+					if fbImg, fbErr := app.loadResolvedMarkdownImage(fallbackTarget); fbErr == nil && fbImg != nil {
+						next := inlineImageLoadState{
+							done:   true,
+							src:    fbImg,
+							target: fallbackTarget,
+						}
+						c.Post(func() {
+							if alive {
+								sig.Set(next)
+							}
+						})
+						return
+					}
+				}
+				errMsg := "inline image unavailable"
+				if err != nil {
+					errMsg = err.Error()
+				}
+				c.Post(func() {
+					if alive {
+						sig.Set(inlineImageLoadState{done: true, err: errMsg})
+					}
+				})
+			}()
+			return sig
 		}
 	}
 	return app.useMarkdownImage(attPath)
@@ -160,7 +340,7 @@ func userBubbleAttachmentsCacheKey(msg *timelineMessage, themeRev uint64) string
 			fmt.Fprintf(&b, ":%d-%d", a.StartLine, a.EndLine)
 		}
 		if a.Content != "" {
-			sum := sha256.Sum256([]byte(a.Content))
+			sum := cachedAttachmentSHA256(a.Content)
 			fmt.Fprintf(&b, ":%d:%x", len(a.Content), sum[:8])
 		}
 		b.WriteByte('\x00')
@@ -257,6 +437,8 @@ func (app *App) renderUserBubbleAttachments(
 					s.Align(s.Center),
 					s.Gap(SpaceHair + 1),
 					s.Padding(2, 7),
+					s.MaxWidth(260),
+					s.MinWidth(0),
 					s.Radius(RadiusPill),
 					s.BorderWidth(1),
 					s.BorderColor(col.Alpha(mentionPillBorderAlpha)),
@@ -288,9 +470,10 @@ func (app *App) renderUserBubbleAttachments(
 							s.FontSize(11),
 							s.FontWeight(weight),
 							s.SingleLine(true),
-							s.NoShrink(true),
+							s.MinWidth(0),
 							s.TextColor(col),
-						)
+						).
+						TruncateMiddle()
 				}
 
 				if pill.clickDest != "" {
@@ -546,6 +729,7 @@ func (app *App) renderUserBubbleAttachments(
 			}
 
 			imgSrc := st.src
+			hasInlineContent := strings.TrimSpace(att.Content) != ""
 			btnAttrs := []s.Attr{
 				s.Radius(RadiusMD),
 				s.BorderWidth(1),
@@ -554,14 +738,10 @@ func (app *App) renderUserBubbleAttachments(
 				s.Overflow(s.Clip),
 				s.Align(s.Center),
 				s.Justify(s.Center),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.BorderColor(s.Palette.Accent.Alpha(0.55))),
+				s.Pressed(s.BorderColor(s.Palette.Accent)),
 				transitionInteractiveColors().attr(),
-			}
-			if previewPath != "" {
-				btnAttrs = append(btnAttrs,
-					s.Cursor(s.CursorPointer),
-					s.Hover(s.BorderColor(s.Palette.Accent.Alpha(0.55))),
-					s.Pressed(s.BorderColor(s.Palette.Accent)),
-				)
 			}
 
 			if gridTile {
@@ -619,11 +799,24 @@ func (app *App) renderUserBubbleAttachments(
 						s.MaxHeight(userBubbleSingleMaxH),
 					)
 			})
-			if previewPath != "" {
-				btn.OnClick(func() {
-					app.openArtifactPreview(previewPath, protocol.ArtifactCategoryImage)
-				})
-			}
+			btn.OnClick(func() {
+				if previewPath != "" {
+					if !hasInlineContent {
+						app.openArtifactPreview(previewPath, protocol.ArtifactCategoryImage)
+						return
+					}
+					// For inline base64 attachments that also carry a filename hint,
+					// prefer opening the workspace file only if it actually exists locally;
+					// otherwise preview the decoded in-memory image directly.
+					if target, err := app.resolveMarkdownImageTargetSpec(previewPath); err == nil && target.isLocalFile {
+						if fi, sErr := os.Stat(target.localAbsPath); sErr == nil && !fi.IsDir() {
+							app.openArtifactPreview(previewPath, protocol.ArtifactCategoryImage)
+							return
+						}
+					}
+				}
+				app.openInlineImagePreview(label, imgSrc)
+			})
 		})
 	}
 
@@ -631,7 +824,7 @@ func (app *App) renderUserBubbleAttachments(
 		if len(imageAtts) == 1 {
 			renderThumb(0, imageAtts[0], sigs[0], false)
 		} else {
-			expanded := ui.NewSignal(false)
+			expanded := ui.NewSignal(app.isUserAttachExpanded(msgID))
 			ui.Dynamic(func() {
 				isExpanded := expanded.Get()
 				visible := len(imageAtts)
@@ -668,6 +861,7 @@ func (app *App) renderUserBubbleAttachments(
 								Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text))
 						})
 						moreBtn.OnClick(func() {
+							app.setUserAttachExpanded(msgID, true)
 							expanded.Set(true)
 						})
 					}

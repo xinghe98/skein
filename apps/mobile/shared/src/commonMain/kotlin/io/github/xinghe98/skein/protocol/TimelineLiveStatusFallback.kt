@@ -310,17 +310,64 @@ object TimelineLiveStatusFallback {
         }
 
         var input = baseInput
-        val sum = timeline.resolvedActivitySummary()
-        if (sum.activeCount > 0) {
-            val dominant = dominantActiveActivityItem(sum.items)
-            if (dominant != null) {
+        val latestTurn = resolveLatestTimelineTurn(timeline)
+        fun isInCurrentTurn(turnId: String, seq: Long): Boolean {
+            val tid = turnId.trim()
+            if (tid.isNotEmpty()) {
+                if (timeline.turns[tid]?.completed == true) return false
+                if (latestTurn.turnId.isNotEmpty() && tid != latestTurn.turnId) return false
+                return true
+            }
+            if (seq > 0L) {
+                if (latestTurn.minSeq > 0L && seq < latestTurn.minSeq) return false
+                if (latestTurn.turnId.isNotEmpty() &&
+                    timeline.turns[latestTurn.turnId]?.completed == true &&
+                    latestTurn.maxSeq > 0L &&
+                    seq <= latestTurn.maxSeq
+                ) {
+                    return false
+                }
+            }
+            return true
+        }
+
+        val sum = when {
+            timeline.activitySummary != null &&
+                (timeline.activitySummary.items.isNotEmpty() || (timeline.toolCalls.isEmpty() && timeline.workLog.isEmpty())) ->
+                timeline.activitySummary
+            timeline.toolCalls.isNotEmpty() || timeline.workLog.isNotEmpty() ->
+                ActivitySummaryFallback.summarize(timeline.toolCalls, timeline.workLog)
+            else -> ActivitySummary()
+        }
+        if (sum.activeCount > 0 || sum.items.isNotEmpty()) {
+            var dominant: ActivityItem? = null
+            var latestSubagent: ActivityItem? = null
+            var activeCount = 0
+            for (i in sum.items.lastIndex downTo 0) {
+                val it = sum.items[i]
+                if (!it.active) continue
+                if (it.collab?.kind == ProtocolConstants.COLLAB_KIND_FOLLOWUP &&
+                    it.collab.linkedItemId.isNotEmpty()
+                ) {
+                    continue
+                }
+                if (!isInCurrentTurn(it.turnId, it.seq)) continue
+                activeCount++
+                if (it.category != ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT) {
+                    if (dominant == null) dominant = it
+                } else if (latestSubagent == null) {
+                    latestSubagent = it
+                }
+            }
+            val chosen = dominant ?: latestSubagent
+            if (chosen != null) {
                 input = input.copy(
                     hasActiveActivity = true,
-                    activeActivityCategory = dominant.category,
-                    activeActivityKind = dominant.kind,
-                    activeActivityName = dominant.name,
-                    activeActivityTitle = dominant.title,
-                    activeActivityCount = sum.activeCount,
+                    activeActivityCategory = chosen.category,
+                    activeActivityKind = chosen.kind,
+                    activeActivityName = chosen.name,
+                    activeActivityTitle = chosen.title,
+                    activeActivityCount = activeCount,
                 )
             }
         }
@@ -329,11 +376,12 @@ object TimelineLiveStatusFallback {
         var latestThoughtSeq = 0L
         for (i in timeline.thoughts.lastIndex downTo 0) {
             val tb = timeline.thoughts[i]
-            if (!tb.completed) {
-                hasActiveThought = true
-                if (tb.seq > latestThoughtSeq) {
-                    latestThoughtSeq = tb.seq
-                }
+            if (tb.completed) continue
+            val tbSeq = maxOf(tb.seq, tb.lastSeq)
+            if (!isInCurrentTurn(tb.turnId, tbSeq)) continue
+            hasActiveThought = true
+            if (tbSeq > latestThoughtSeq) {
+                latestThoughtSeq = tbSeq
             }
         }
 
@@ -342,9 +390,11 @@ object TimelineLiveStatusFallback {
         for (i in timeline.messages.lastIndex downTo 0) {
             val msg = timeline.messages[i]
             if (msg.role == ProtocolConstants.ROLE_ASSISTANT && msg.streaming && msg.content.trim().isNotEmpty()) {
+                val msgSeq = maxOf(msg.seq, msg.lastSeq)
+                if (!isInCurrentTurn(msg.turnId, msgSeq)) continue
                 hasStreamingContent = true
-                if (msg.seq > latestMessageSeq) {
-                    latestMessageSeq = msg.seq
+                if (msgSeq > latestMessageSeq) {
+                    latestMessageSeq = msgSeq
                 }
                 break
             }
@@ -483,8 +533,9 @@ object TimelineLiveStatusFallback {
                 for (tb in block.thoughts) {
                     if (!tb.completed) {
                         hasActiveThought = true
-                        if (tb.seq > latestThoughtSeq) {
-                            latestThoughtSeq = tb.seq
+                        val tbSeq = maxOf(tb.seq, tb.lastSeq)
+                        if (tbSeq > latestThoughtSeq) {
+                            latestThoughtSeq = tbSeq
                         }
                     }
                 }
@@ -498,8 +549,9 @@ object TimelineLiveStatusFallback {
                     (msg.streaming || (block.isStreaming && !blockHasActiveThought && !blockHasActiveSummary && blockActiveTools.isEmpty()))
                 ) {
                     hasStreamingContent = true
-                    if (msg.seq > latestMessageSeq) {
-                        latestMessageSeq = msg.seq
+                    val msgSeq = maxOf(msg.seq, msg.lastSeq)
+                    if (msgSeq > latestMessageSeq) {
+                        latestMessageSeq = msgSeq
                     }
                 }
             }

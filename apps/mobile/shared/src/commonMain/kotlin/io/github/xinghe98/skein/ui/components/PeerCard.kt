@@ -8,7 +8,9 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -318,33 +320,22 @@ private fun parsePeerMessageOpenTag(s: String): ParsedOpenTag? {
     return null
 }
 
-private fun cutLastTagBlock(s: String, tag: String): Pair<String, String>? {
+internal fun cutLastTagBlock(s: String, tag: String): Pair<String, String>? {
+    val trimmedRight = s.trimEnd()
     val closeTag = "</$tag>"
-    val closeIdx = s.lastIndexOf(closeTag)
-    if (closeIdx < 0) return null
+    if (!trimmedRight.endsWith(closeTag)) return null
+    val closeIdx = trimmedRight.length - closeTag.length
     val openTag = "<$tag>"
-    val openIdx = s.substring(0, closeIdx).lastIndexOf(openTag)
+    val openIdx = trimmedRight.substring(0, closeIdx).lastIndexOf(openTag)
     if (openIdx < 0) return null
 
-    val inner = s.substring(openIdx + openTag.length, closeIdx)
-    var before = s.substring(0, openIdx)
-    var after = s.substring(closeIdx + closeTag.length)
-
+    val inner = trimmedRight.substring(openIdx + openTag.length, closeIdx)
+    var before = trimmedRight.substring(0, openIdx)
     when {
-        before.endsWith("\r\n") && (after.isEmpty() || after.startsWith("\n") || after.startsWith("\r\n")) -> {
-            before = before.dropLast(2)
-        }
-        before.endsWith("\n") && (after.isEmpty() || after.startsWith("\n") || after.startsWith("\r\n")) -> {
-            before = before.dropLast(1)
-        }
-        before.isEmpty() && after.startsWith("\r\n") -> {
-            after = after.drop(2)
-        }
-        before.isEmpty() && after.startsWith("\n") -> {
-            after = after.drop(1)
-        }
+        before.endsWith("\r\n") -> before = before.dropLast(2)
+        before.endsWith("\n") -> before = before.dropLast(1)
     }
-    return inner to (before + after)
+    return inner to before
 }
 
 private fun parsePeerArtifactsList(raw: String): List<String> {
@@ -387,13 +378,28 @@ internal fun parsePeerTurnPrompt(content: String, steered: Boolean = false): Pee
     }
 
     var body = inner
-    cutLastTagBlock(body, "reply_hint")?.let { (_, rest) ->
-        body = rest
-    }
     var artifacts = emptyList<String>()
-    cutLastTagBlock(body, "artifacts")?.let { (rawArtifacts, rest) ->
-        body = rest
-        artifacts = parsePeerArtifactsList(rawArtifacts)
+    var strippedReplyHint = false
+    var strippedArtifacts = false
+    while (true) {
+        if (!strippedReplyHint) {
+            val cutHint = cutLastTagBlock(body, "reply_hint")
+            if (cutHint != null) {
+                body = cutHint.second
+                strippedReplyHint = true
+                continue
+            }
+        }
+        if (!strippedArtifacts) {
+            val cutArt = cutLastTagBlock(body, "artifacts")
+            if (cutArt != null) {
+                body = cutArt.second
+                artifacts = parsePeerArtifactsList(cutArt.first)
+                strippedArtifacts = true
+                continue
+            }
+        }
+        break
     }
     body = body.trim()
 
@@ -998,19 +1004,40 @@ fun PeerCard(
     }
     val highlightBg = lerp(tokens.cardBg, colors.accent, 0.24f)
 
+    val peerBodyStyle = SkeinTheme.chatStyle(SkeinChatTypography.peerBody)
+    val peerQuoteStyle = SkeinTheme.chatStyle(SkeinChatTypography.peerQuote)
+
     val timelineBg = colors.background
-    val incomingBorder = ensureContrast(tokens.statusWorking, timelineBg, WcagNonTextMinContrast)
-    val outgoingBorder = ensureContrast(colors.textMuted, tokens.cardBg, WcagNonTextMinContrast)
-    val gutterIn = ensureContrast(tokens.statusWorking, timelineBg, WcagNonTextMinContrast)
-    val gutterOut = ensureContrast(colors.textMuted, timelineBg, WcagNonTextMinContrast)
+    val cardPalette = remember(colors, tokens, kindTint) {
+        val inBorder = ensureContrast(tokens.statusWorking, timelineBg, WcagNonTextMinContrast)
+        val outBorder = ensureContrast(colors.textMuted, tokens.cardBg, WcagNonTextMinContrast)
+        val gIn = ensureContrast(tokens.statusWorking, timelineBg, WcagNonTextMinContrast)
+        val gOut = ensureContrast(colors.textMuted, timelineBg, WcagNonTextMinContrast)
+        val qStitch = ensureContrast(colors.textMuted, tokens.trayBg, WcagNonTextMinContrast)
+        val rLine = ensureContrast(kindTint, tokens.cardBg, WcagNonTextMinContrast)
+        val rShuttle = ensureContrast(kindTint, tokens.cardBg, WcagNonTextMinContrast)
+        val liveStitch = peerRelayStitchColor(kindTint, colors)
+        PeerCardComputedColors(
+            incomingBorder = inBorder,
+            outgoingBorder = outBorder,
+            gutterIn = gIn,
+            gutterOut = gOut,
+            quoteStitchColor = qStitch,
+            routeLineColor = rLine,
+            routeShuttleColor = rShuttle,
+            threadLive = liveStitch,
+        )
+    }
+    val incomingBorder = cardPalette.incomingBorder
+    val outgoingBorder = cardPalette.outgoingBorder
     val cardBorder = if (isOutgoing) outgoingBorder else incomingBorder
     val headerBandBg = if (isOutgoing) tokens.cardBg else tokens.trayBg
-    val gutterInk = if (isOutgoing) gutterOut else gutterIn
-    val quoteStitchColor = ensureContrast(colors.textMuted, tokens.trayBg, WcagNonTextMinContrast)
-    val routeLineColor = ensureContrast(kindTint, tokens.cardBg, WcagNonTextMinContrast)
-    val routeShuttleColor = ensureContrast(kindTint, tokens.cardBg, WcagNonTextMinContrast)
-    val repliesByParent = remember(currentSessionId, allPeerMessages, peerPresences, sessions) {
-        if (allPeerMessages.isEmpty()) emptyMap()
+    val gutterInk = if (isOutgoing) cardPalette.gutterOut else cardPalette.gutterIn
+    val quoteStitchColor = cardPalette.quoteStitchColor
+    val routeLineColor = cardPalette.routeLineColor
+    val routeShuttleColor = cardPalette.routeShuttleColor
+    val repliesByParent = remember(repliesSummary == null, currentSessionId, allPeerMessages, peerPresences, sessions) {
+        if (repliesSummary != null || allPeerMessages.isEmpty()) emptyMap()
         else indexPeerRepliesByParentId(currentSessionId, allPeerMessages, peerPresences, sessions)
     }
     val effectiveReplies = repliesSummary ?: repliesByParent[message.id.trim()]
@@ -1033,7 +1060,7 @@ fun PeerCard(
 
     // Selvedge & Shuttle gutter colors & live relay phase driver (read ONLY in drawBehind -> 0 recompositions/frame).
     val selvedgeMark = resolvePeerSelvedgeMark(direction, message.kind, steeredTurn)
-    val threadLive = peerRelayStitchColor(kindTint, colors)
+    val threadLive = cardPalette.threadLive
     val selvedgeSpec = PeerSelvedgeSpec(
         mark = selvedgeMark,
         knot = gutterInk,
@@ -1141,11 +1168,11 @@ fun PeerCard(
             border = if (isOutgoing) null else BorderStroke(1.dp, cardBorder),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .onSizeChanged { headerHeightPx = it.height }
-                        .defaultMinSize(minHeight = 32.dp)
+                        .defaultMinSize(minHeight = 44.dp)
                         .background(headerBandBg)
                         .skeinPressScale(headerInteraction, pressedScale = 0.99f)
                         .semantics {
@@ -1157,103 +1184,222 @@ fun PeerCard(
                             indication = null,
                             role = Role.Button,
                         ) { updateExpanded(!isExpanded) }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Space1),
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                 ) {
-                    Text(
-                        text = directionBadgeText,
-                        color = directionFg,
-                        style = SkeinChatTypography.peerMeta,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(RadiusSM))
-                            .background(directionBg)
-                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                    )
-                    if (isBroadcastDir) {
-                        Surface(
-                            shape = RoundedCornerShape(RadiusSM),
-                            color = tokens.cardBg,
-                            border = BorderStroke(1.dp, tokens.hairlineBorder),
+                    val isNarrowHeader = maxWidth < 360.dp
+                    if (!isNarrowHeader) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Space1),
                         ) {
                             Text(
-                                text = skeinString(SkeinStr.peer_card_broadcast_chip),
-                                color = colors.textMuted,
+                                text = directionBadgeText,
+                                color = directionFg,
                                 style = SkeinChatTypography.peerMeta,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 softWrap = false,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(RadiusSM))
+                                    .background(directionBg)
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                            if (isBroadcastDir) {
+                                Surface(
+                                    shape = RoundedCornerShape(RadiusSM),
+                                    color = tokens.cardBg,
+                                    border = BorderStroke(1.dp, tokens.hairlineBorder),
+                                ) {
+                                    Text(
+                                        text = skeinString(SkeinStr.peer_card_broadcast_chip),
+                                        color = colors.textMuted,
+                                        style = SkeinChatTypography.peerMeta,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(RadiusSM),
+                                color = kindTint.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, kindTint.copy(alpha = 0.35f)),
+                            ) {
+                                Text(
+                                    text = kindLabel,
+                                    color = kindTint,
+                                    style = SkeinChatTypography.peerMeta,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                            if (showCounterpartLogo) {
+                                BrandLogo(
+                                    brand = resolveHarnessBrand(counterpart.harness),
+                                    size = 12.dp,
+                                )
+                            }
+                            Text(
+                                text = counterpartTag,
+                                color = colors.text,
+                                style = SkeinChatTypography.peerTag,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (statusMicroCue.isNotEmpty()) {
+                                Text(
+                                    text = statusMicroCue,
+                                    color = colors.textMuted,
+                                    style = SkeinChatTypography.peerMeta,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            if (hopDepthText.isNotEmpty()) {
+                                Text(
+                                    text = "· $hopDepthText",
+                                    color = colors.textMuted,
+                                    style = SkeinChatTypography.peerMeta.copy(fontFeatureSettings = "tnum"),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            if (clockTimeText.isNotEmpty()) {
+                                Text(
+                                    text = clockTimeText,
+                                    color = colors.textMuted,
+                                    style = SkeinChatTypography.peerMeta.copy(fontFeatureSettings = "tnum"),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Outlined.ExpandMore,
+                                contentDescription = null,
+                                tint = colors.textMuted,
+                                modifier = Modifier
+                                    .size(15.dp)
+                                    .rotate(chevronRotation),
                             )
                         }
+                    } else {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(Space1),
+                            ) {
+                                Text(
+                                    text = directionBadgeText,
+                                    color = directionFg,
+                                    style = SkeinChatTypography.peerMeta,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(RadiusSM))
+                                        .background(directionBg)
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                                if (isBroadcastDir) {
+                                    Surface(
+                                        shape = RoundedCornerShape(RadiusSM),
+                                        color = tokens.cardBg,
+                                        border = BorderStroke(1.dp, tokens.hairlineBorder),
+                                    ) {
+                                        Text(
+                                            text = skeinString(SkeinStr.peer_card_broadcast_chip),
+                                            color = colors.textMuted,
+                                            style = SkeinChatTypography.peerMeta,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(RadiusSM),
+                                    color = kindTint.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, kindTint.copy(alpha = 0.35f)),
+                                ) {
+                                    Text(
+                                        text = kindLabel,
+                                        color = kindTint,
+                                        style = SkeinChatTypography.peerMeta,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.weight(1f))
+                                if (clockTimeText.isNotEmpty()) {
+                                    Text(
+                                        text = clockTimeText,
+                                        color = colors.textMuted,
+                                        style = SkeinChatTypography.peerMeta.copy(fontFeatureSettings = "tnum"),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Outlined.ExpandMore,
+                                    contentDescription = null,
+                                    tint = colors.textMuted,
+                                    modifier = Modifier
+                                        .size(15.dp)
+                                        .rotate(chevronRotation),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(Space1),
+                            ) {
+                                if (showCounterpartLogo) {
+                                    BrandLogo(
+                                        brand = resolveHarnessBrand(counterpart.harness),
+                                        size = 12.dp,
+                                    )
+                                }
+                                Text(
+                                    text = counterpartTag,
+                                    color = colors.text,
+                                    style = SkeinChatTypography.peerTag,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (statusMicroCue.isNotEmpty()) {
+                                    Text(
+                                        text = statusMicroCue,
+                                        color = colors.textMuted,
+                                        style = SkeinChatTypography.peerMeta,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                if (hopDepthText.isNotEmpty()) {
+                                    Text(
+                                        text = "· $hopDepthText",
+                                        color = colors.textMuted,
+                                        style = SkeinChatTypography.peerMeta.copy(fontFeatureSettings = "tnum"),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
                     }
-                    Surface(
-                        shape = RoundedCornerShape(RadiusSM),
-                        color = kindTint.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, kindTint.copy(alpha = 0.35f)),
-                    ) {
-                        Text(
-                            text = kindLabel,
-                            color = kindTint,
-                            style = SkeinChatTypography.peerMeta,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                        )
-                    }
-                    if (showCounterpartLogo) {
-                        BrandLogo(
-                            brand = resolveHarnessBrand(counterpart.harness),
-                            size = 12.dp,
-                        )
-                    }
-                    Text(
-                        text = counterpartTag,
-                        color = colors.text,
-                        style = SkeinChatTypography.peerTag,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (statusMicroCue.isNotEmpty()) {
-                        Text(
-                            text = statusMicroCue,
-                            color = colors.textMuted,
-                            style = SkeinChatTypography.peerMeta,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                    if (hopDepthText.isNotEmpty()) {
-                        Text(
-                            text = "· $hopDepthText",
-                            color = colors.textMuted,
-                            style = SkeinChatTypography.peerMeta.copy(fontFeatureSettings = "tnum"),
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                    if (clockTimeText.isNotEmpty()) {
-                        Text(
-                            text = clockTimeText,
-                            color = colors.textMuted,
-                            style = SkeinChatTypography.peerMeta.copy(fontFeatureSettings = "tnum"),
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Outlined.ExpandMore,
-                        contentDescription = null,
-                        tint = colors.textMuted,
-                        modifier = Modifier
-                            .size(15.dp)
-                            .rotate(chevronRotation),
-                    )
                 }
 
                 if (isOutgoing) {
@@ -1374,6 +1520,7 @@ fun PeerCard(
                                 .then(
                                     if (replyParentAvailable) {
                                         Modifier
+                                            .defaultMinSize(minHeight = 44.dp)
                                             .skeinPressScale(quoteInteraction, pressedScale = 0.99f)
                                             .semantics { role = Role.Button }
                                             .clickable(
@@ -1393,11 +1540,12 @@ fun PeerCard(
                                     .fillMaxWidth()
                                     .peerQuoteStitchBorder(quoteStitchColor)
                                     .padding(start = 11.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
+                                contentAlignment = Alignment.CenterStart,
                             ) {
                                 Text(
                                     text = replyQuoteText,
                                     color = colors.textMuted,
-                                    style = SkeinChatTypography.peerQuote,
+                                    style = peerQuoteStyle,
                                     maxLines = if (isExpanded) 2 else 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1412,7 +1560,7 @@ fun PeerCard(
                             Text(
                                 text = summary,
                                 color = colors.text,
-                                style = SkeinChatTypography.peerBody,
+                                style = peerBodyStyle,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
@@ -1437,7 +1585,7 @@ fun PeerCard(
                                         highlightFg = colors.text,
                                     ),
                                     color = colors.text,
-                                    style = SkeinChatTypography.peerQuote,
+                                    style = peerQuoteStyle,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -1445,31 +1593,36 @@ fun PeerCard(
                             }
                         }
                     } else if (message.body.isNotBlank()) {
-                        if (searchQuery.isNotBlank()) {
-                            SelectionContainer {
+                        if (searchQuery.isNotBlank() && searchSnippet != null) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(RadiusMD),
+                                color = tokens.trayBg,
+                            ) {
                                 Text(
                                     text = buildSearchHighlightedText(
-                                        text = message.body.trim(),
+                                        text = searchSnippet,
                                         query = searchQuery,
                                         highlightBg = highlightBg,
                                         highlightFg = colors.text,
                                     ),
                                     color = colors.text,
-                                    style = SkeinChatTypography.peerBody,
-                                    modifier = Modifier.fillMaxWidth(),
+                                    style = peerQuoteStyle,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                 )
                             }
-                        } else {
-                            MarkdownText(
-                                markdown = message.body.trim(),
-                                linkContext = linkContext,
-                                onLinkClick = onLinkClick,
-                                compactBody = true,
-                                onLoadWorkspaceImage = onLoadWorkspaceImage,
-                                imageCacheScopeKey = imageCacheScopeKey,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
                         }
+                        MarkdownText(
+                            markdown = message.body.trim(),
+                            linkContext = linkContext,
+                            onLinkClick = onLinkClick,
+                            compactBody = true,
+                            onLoadWorkspaceImage = onLoadWorkspaceImage,
+                            imageCacheScopeKey = imageCacheScopeKey,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
 
                     // Artifact chips with folded-corner file glyph + muted text (Desktop parity)
@@ -1544,7 +1697,7 @@ fun PeerCard(
                                     }
                                     Box(
                                         modifier = Modifier
-                                            .defaultMinSize(minHeight = 36.dp)
+                                            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
                                             .then(
                                                 if (targetExists) {
                                                     Modifier.skeinPressScale(jumpInteraction, pressedScale = 0.96f)
@@ -1596,7 +1749,7 @@ fun PeerCard(
                                                 )
                                                 Text(
                                                     text = skeinString(SkeinStr.peer_jump_to_thread),
-                                                    style = SkeinChatTypography.peerQuote,
+                                                    style = peerQuoteStyle,
                                                     fontWeight = FontWeight.Medium,
                                                     maxLines = 1,
                                                     softWrap = false,
@@ -1692,6 +1845,7 @@ private fun PeerRepliesReceipt(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .defaultMinSize(minHeight = 44.dp)
                 .semantics {
                     contentDescription = "↩ $countLabel · $sender"
                     if (clickable) role = Role.Button
@@ -1702,8 +1856,8 @@ private fun PeerRepliesReceipt(
                     indication = null,
                     role = Role.Button,
                 ) { onJump(summary.latestMessageId) }
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1739,7 +1893,7 @@ private fun PeerRepliesReceipt(
                 Text(
                     text = preview,
                     color = colors.text,
-                    style = SkeinChatTypography.peerQuote,
+                    style = SkeinTheme.chatStyle(SkeinChatTypography.peerQuote),
                     maxLines = if (expanded) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1807,6 +1961,17 @@ internal fun resolvePeerKindLabelKey(kind: String): String =
         ProtocolConstants.PEER_MSG_SPAWN -> SkeinStr.peer_kind_spawn
         else -> SkeinStr.peer_kind_info
     }
+
+private data class PeerCardComputedColors(
+    val incomingBorder: Color,
+    val outgoingBorder: Color,
+    val gutterIn: Color,
+    val gutterOut: Color,
+    val quoteStitchColor: Color,
+    val routeLineColor: Color,
+    val routeShuttleColor: Color,
+    val threadLive: Color,
+)
 
 @Composable
 private fun peerKindStyle(kind: String): Pair<String, Color> {

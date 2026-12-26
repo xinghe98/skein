@@ -1181,13 +1181,34 @@ func (app *App) cachedMarkdownMeta(content string, allowChunking bool) *markdown
 	return app.mdMetaCache.GetOrCompute(content, allowChunking)
 }
 
+func hasMarkdownQuoteOrHTMLBlock(content string) bool {
+	if strings.Contains(content, ">") || strings.Contains(content, "<!--") {
+		return true
+	}
+	// Case-insensitive ASCII check for <details without allocating a lowered copy.
+	const needle = "details"
+	for i := 0; i < len(content); i++ {
+		if content[i] != '<' {
+			continue
+		}
+		j := i + 1
+		if j < len(content) && content[j] == '/' {
+			j++
+		}
+		if j+len(needle) <= len(content) && strings.EqualFold(content[j:j+len(needle)], needle) {
+			return true
+		}
+	}
+	return false
+}
+
 func computeMarkdownMetaBase(content string) markdownContentMeta {
 	hasTables := false
 	if strings.Contains(content, "|") {
 		hasTables = len(client.ExtractMarkdownTables(content)) > 0
 	}
 	hasInlineImg := strings.Contains(content, "![")
-	hasRichBlocks := hasTables || hasInlineImg || containsCarouselFence(content)
+	hasRichBlocks := hasTables || hasInlineImg || containsCarouselFence(content) || hasMarkdownQuoteOrHTMLBlock(content)
 	var outline []protocol.OutlineHeading
 	if strings.Contains(content, "#") {
 		outline = client.ExtractMarkdownOutline(content)
@@ -1405,15 +1426,190 @@ func isMarkdownFenceClose(line string, fenceChar byte, fenceLen int) bool {
 	return true
 }
 
+const maxChunkSkipRefDefBytes = 64 * 1024
+
+func parseMarkdownFenceOpenRelaxed(line string) (fenceChar byte, fenceLen int, quoteDepth int, ok bool) {
+	unquoted, qDepth := stripBlockquotePrefixes(line)
+	trimmed := strings.TrimLeft(unquoted, " \t")
+	if len(trimmed) < 3 {
+		return 0, 0, 0, false
+	}
+	ch := trimmed[0]
+	if ch != '`' && ch != '~' {
+		return 0, 0, 0, false
+	}
+	n := 0
+	for n < len(trimmed) && trimmed[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return 0, 0, 0, false
+	}
+	if ch == '`' && strings.IndexByte(trimmed[n:], '`') >= 0 {
+		return 0, 0, 0, false
+	}
+	return ch, n, qDepth, true
+}
+
+func isMarkdownFenceCloseRelaxed(line string, fenceChar byte, fenceLen, quoteDepth int) bool {
+	unquoted := line
+	if quoteDepth > 0 {
+		unquoted = stripNBlockquotePrefixes(line, quoteDepth)
+	}
+	trimmed := strings.TrimLeft(unquoted, " \t")
+	if len(trimmed) < fenceLen || trimmed[0] != fenceChar {
+		return false
+	}
+	n := 0
+	for n < len(trimmed) && trimmed[n] == fenceChar {
+		n++
+	}
+	if n < fenceLen {
+		return false
+	}
+	for j := n; j < len(trimmed); j++ {
+		if trimmed[j] != ' ' && trimmed[j] != '\t' && trimmed[j] != '\r' {
+			return false
+		}
+	}
+	return true
+}
+
+func isMarkdownRefOrFootnoteDefLine(line string) bool {
+	i := 0
+	for i < len(line) && i < 3 && line[i] == ' ' {
+		i++
+	}
+	if i >= len(line) || line[i] != '[' {
+		return false
+	}
+	closeIdx := strings.IndexByte(line[i+1:], ']')
+	if closeIdx <= 0 {
+		return false
+	}
+	afterClose := i + 1 + closeIdx + 1
+	return afterClose < len(line) && line[afterClose] == ':'
+}
+
+func markdownContainsRefOrFootnoteDef(content string) bool {
+	inFence := false
+	fenceChar := byte(0)
+	fenceLen := 0
+	fenceQuote := 0
+	for pos := 0; pos < len(content); {
+		nl := strings.IndexByte(content[pos:], '\n')
+		var line string
+		if nl < 0 {
+			line = content[pos:]
+			pos = len(content)
+		} else {
+			line = content[pos : pos+nl]
+			pos += nl + 1
+		}
+		if inFence {
+			if isMarkdownFenceCloseRelaxed(line, fenceChar, fenceLen, fenceQuote) {
+				inFence = false
+			}
+			continue
+		}
+		if ch, n, qd, ok := parseMarkdownFenceOpenRelaxed(line); ok {
+			inFence = true
+			fenceChar, fenceLen, fenceQuote = ch, n, qd
+			continue
+		}
+		if isMarkdownRefOrFootnoteDefLine(line) {
+			return true
+		}
+	}
+	return false
+}
+
+func isOrderedListItemLine(line string) bool {
+	i := 0
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	digits := 0
+	for i < len(line) && line[i] >= '0' && line[i] <= '9' {
+		digits++
+		i++
+	}
+	if digits == 0 || digits > 9 || i >= len(line) {
+		return false
+	}
+	if line[i] != '.' && line[i] != ')' {
+		return false
+	}
+	i++
+	return i < len(line) && (line[i] == ' ' || line[i] == '\t')
+}
+
+func isIndentedListContinuationLine(line string) bool {
+	return strings.HasPrefix(line, "  ") || strings.HasPrefix(line, "\t")
+}
+
+func isBlockquoteLine(line string) bool {
+	trimmed := strings.TrimLeft(line, " \t")
+	return strings.HasPrefix(trimmed, ">")
+}
+
+func peekNextNonBlankLine(content string, start int) (string, bool) {
+	for pos := start; pos < len(content); {
+		nl := strings.IndexByte(content[pos:], '\n')
+		var line string
+		if nl < 0 {
+			line = content[pos:]
+			pos = len(content)
+		} else {
+			line = content[pos : pos+nl]
+			pos += nl + 1
+		}
+		if !isBlankMarkdownLine(line) {
+			return line, true
+		}
+	}
+	return "", false
+}
+
+func updateDetailsDepth(depth int, line string) int {
+	lower := strings.ToLower(line)
+	for i := 0; i < len(lower); {
+		openIdx := strings.Index(lower[i:], "<details")
+		closeIdx := strings.Index(lower[i:], "</details>")
+		if openIdx < 0 && closeIdx < 0 {
+			break
+		}
+		if openIdx >= 0 && (closeIdx < 0 || openIdx < closeIdx) {
+			after := i + openIdx + len("<details")
+			if after >= len(lower) || lower[after] == '>' || lower[after] == ' ' || lower[after] == '\t' || lower[after] == '\r' {
+				depth++
+			}
+			i = after
+		} else {
+			if depth > 0 {
+				depth--
+			}
+			i = i + closeIdx + len("</details>")
+		}
+	}
+	return depth
+}
+
 // splitMarkdownIntoSafeBlocks splits a large completed Markdown document into
 // virtualizable block-level chunks (~targetBytes each) strictly at top-level
-// blank lines or before ATX headings outside fenced code blocks and GFM pipe
-// tables, so fences and tables are never split in half.
+// blank lines or before ATX headings outside fenced code blocks (including
+// blockquoted/indented fences), GFM pipe tables, display math blocks ($$ / \[...\]),
+// <details> HTML blocks, indented list continuations, and loose ordered lists.
+// Documents containing reference link or footnote definitions (<= 64KB) are kept
+// intact so definitions remain resolvable.
 func splitMarkdownIntoSafeBlocks(content string, targetBytes int) []string {
 	if targetBytes <= 0 {
 		targetBytes = largeMarkdownChunkTargetBytes
 	}
 	if len(content) <= targetBytes {
+		return []string{content}
+	}
+	if len(content) <= maxChunkSkipRefDefBytes && markdownContainsRefOrFootnoteDef(content) {
 		return []string{content}
 	}
 
@@ -1425,7 +1621,13 @@ func splitMarkdownIntoSafeBlocks(content string, targetBytes int) []string {
 	inFence := false
 	fenceChar := byte(0)
 	fenceLen := 0
+	fenceQuoteDepth := 0
 	inTable := false
+	inMathDollar := false
+	inMathBracket := false
+	detailsDepth := 0
+	inOrderedList := false
+	prevWasQuote := false
 	skippingBlanks := false
 
 	for pos := 0; pos < len(content); {
@@ -1452,10 +1654,28 @@ func splitMarkdownIntoSafeBlocks(content string, targetBytes int) []string {
 		}
 
 		if inFence {
-			if isMarkdownFenceClose(line, fenceChar, fenceLen) {
+			if isMarkdownFenceCloseRelaxed(line, fenceChar, fenceLen, fenceQuoteDepth) {
 				inFence = false
 				fenceChar = 0
 				fenceLen = 0
+				fenceQuoteDepth = 0
+			}
+			pos = nextPos
+			continue
+		}
+
+		if inMathDollar {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "$$") || strings.HasSuffix(trimmed, "$$") {
+				inMathDollar = false
+			}
+			pos = nextPos
+			continue
+		}
+
+		if inMathBracket {
+			if strings.Contains(line, `\]`) {
+				inMathBracket = false
 			}
 			pos = nextPos
 			continue
@@ -1463,7 +1683,19 @@ func splitMarkdownIntoSafeBlocks(content string, targetBytes int) []string {
 
 		if isBlankMarkdownLine(line) {
 			inTable = false
-			if lineStart > chunkStart && lineStart-chunkStart >= targetBytes {
+			canSplitHere := detailsDepth == 0 && lineStart > chunkStart && lineStart-chunkStart >= targetBytes
+			if canSplitHere {
+				if nextLine, hasNext := peekNextNonBlankLine(content, nextPos); hasNext {
+					if isIndentedListContinuationLine(nextLine) {
+						canSplitHere = false
+					} else if inOrderedList && isOrderedListItemLine(nextLine) {
+						canSplitHere = false
+					} else if prevWasQuote && isBlockquoteLine(nextLine) {
+						canSplitHere = false
+					}
+				}
+			}
+			if canSplitHere {
 				chunk := strings.TrimRight(content[chunkStart:lineStart], "\r\n")
 				if chunk != "" {
 					chunks = append(chunks, chunk)
@@ -1471,21 +1703,47 @@ func splitMarkdownIntoSafeBlocks(content string, targetBytes int) []string {
 				}
 				chunkStart = nextPos
 				skippingBlanks = true
+				inOrderedList = false
+				prevWasQuote = false
 			}
 			pos = nextPos
 			continue
 		}
 
-		if ch, n, ok := parseMarkdownFenceOpen(line); ok {
+		if ch, n, qd, ok := parseMarkdownFenceOpenRelaxed(line); ok {
 			inFence = true
 			fenceChar = ch
 			fenceLen = n
+			fenceQuoteDepth = qd
 			inTable = false
 			pos = nextPos
 			continue
 		}
 
-		if !inTable && isATXHeadingLine(line) {
+		trimmedLine := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmedLine, "$$") {
+			// Multi-line display math unless opened and closed on the same line (e.g. $$x^2$$).
+			if trimmedLine == "$$" || !strings.HasSuffix(trimmedLine[2:], "$$") {
+				inMathDollar = true
+			}
+			inTable = false
+			pos = nextPos
+			continue
+		}
+		if strings.HasPrefix(trimmedLine, `\[`) {
+			if !strings.Contains(trimmedLine[2:], `\]`) {
+				inMathBracket = true
+			}
+			inTable = false
+			pos = nextPos
+			continue
+		}
+
+		if strings.ContainsRune(line, '<') {
+			detailsDepth = updateDetailsDepth(detailsDepth, line)
+		}
+
+		if !inTable && detailsDepth == 0 && isATXHeadingLine(line) {
 			if lineStart > chunkStart && lineStart-chunkStart >= targetBytes {
 				chunk := strings.TrimRight(content[chunkStart:lineStart], "\r\n")
 				if chunk != "" {
@@ -1494,9 +1752,18 @@ func splitMarkdownIntoSafeBlocks(content string, targetBytes int) []string {
 				}
 				chunkStart = lineStart
 			}
+			inOrderedList = false
+			prevWasQuote = false
 			pos = nextPos
 			continue
 		}
+
+		if isOrderedListItemLine(line) {
+			inOrderedList = true
+		} else if !isIndentedListContinuationLine(line) {
+			inOrderedList = false
+		}
+		prevWasQuote = isBlockquoteLine(line)
 
 		if strings.IndexByte(line, '|') >= 0 {
 			inTable = true
@@ -1672,13 +1939,17 @@ func (app *App) buildTimelineRowItems() []timelineRowItem {
 		}
 		return nil
 	}
+	isFlashActive := app.isFlashActive() && app.flashRuntime != nil && app.flashRuntime.Query() != ""
 	out := make([]timelineRowItem, 0, len(th.Messages)+1)
-	for _, msg := range th.Messages {
+	for msgIdx, msg := range th.Messages {
 		if msg == nil {
 			continue
 		}
 		chunkCount := 1
-		if msg.Role == protocol.RoleAssistant && msg.PeerCard == nil && msg.Done && len(msg.Content) > largeMarkdownChunkThreshold {
+		isVisualMsg := app.vimEnabled && msgIdx == app.timelineVisualMsgIdx && app.timelineVisualCtrl != nil
+		if !isVisualMsg && !isFlashActive &&
+			msg.Role == protocol.RoleAssistant && msg.PeerCard == nil && msg.Done &&
+			len(msg.Content) > largeMarkdownChunkThreshold {
 			meta := app.cachedMarkdownMeta(msg.Content, true)
 			if len(meta.chunks) > 1 {
 				chunkCount = len(meta.chunks)
@@ -1860,6 +2131,8 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 		}
 		app.timelineRev.Get()
 		app.sidebarRev.Get()
+		app.vimRev.Get()
+		app.overlayRev.Get()
 		return app.buildTimelineRowItems()
 	}, slices.Equal)
 
@@ -2350,6 +2623,7 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 					ui.Column().
 						Style(
 							style.Grow(1),
+							style.MinWidth(0),
 							style.MaxWidth(composerMaxW),
 							style.Align(style.Center),
 							style.Gap(func() float32 {
@@ -2693,6 +2967,7 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 		col := ui.Column().Key(colKey).
 			Style(
 				style.Grow(1),
+				style.MinWidth(0),
 				style.MaxWidth(func() style.Length {
 					app.shellRev.Get()
 					app.settingsRev.Get()
@@ -2964,6 +3239,11 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 				return
 			}
 
+			if item.role == protocol.RoleSystem {
+				app.renderTimelineSystemCard(app.currentTheme(), threadID, msgID, msgIdxFn, isVisualFn, flashQueryFn)
+				return
+			}
+
 			// Assistant: Harness provenance + Thinking disclosure + Activity summary & details + Content + Files Changed Chip
 			isFirstChunk := item.chunkIdx == 0
 			isLastChunk := item.chunkCount <= 1 || item.chunkIdx >= item.chunkCount-1
@@ -2996,8 +3276,8 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 				hasFocusedCode   bool
 				chunkIdx         int
 				chunkCount       int
+				useRichOpts      bool
 				flashQuery       string
-				searchQuery      string
 				highlightContent string
 				themeRev         uint64
 			}
@@ -3005,14 +3285,16 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 				app.timelineRev.Get()
 				app.overlayRev.Get()
 				fq := flashQueryFn()
-				sq := app.activeTimelineSearchQuery()
 				hc := ""
+				useRichOpts := true
 				if _, curMsg := resolve(); curMsg != nil {
-					if isFirstChunk && (fq != "" || sq != "") {
+					if isFirstChunk && fq != "" {
 						hc = curMsg.Content
-						if sq != "" && curMsg.ThoughtOpen && curMsg.ThoughtText != "" {
-							hc += "\x00" + curMsg.ThoughtText
-						}
+					}
+					if isChunked {
+						useRichOpts = app.cachedMarkdownMeta(chunkTextFor(curMsg), false).hasRichBlocks
+					} else if curMsg.Done {
+						useRichOpts = app.cachedMarkdownMeta(curMsg.Content, false).hasRichBlocks
 					}
 				}
 				return asstBodyKey{
@@ -3020,8 +3302,8 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 					hasFocusedCode:   isFirstChunk && hasFocusedCodeFn(),
 					chunkIdx:         item.chunkIdx,
 					chunkCount:       item.chunkCount,
+					useRichOpts:      useRichOpts,
 					flashQuery:       fq,
-					searchQuery:      sq,
 					highlightContent: hc,
 					themeRev:         app.themeRev.Get(),
 				}
@@ -3060,19 +3342,28 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 						}
 					}
 				}
-				if isFirstChunk && k.searchQuery != "" {
-					if _, curMsg := resolve(); curMsg != nil {
-						app.renderAssistantSearchSnippetPill(spec, curMsg, k.searchQuery)
-					}
+				if isFirstChunk {
+					ui.Dynamic(func() {
+						app.timelineRev.Get()
+						app.overlayRev.Get()
+						app.themeRev.Get()
+						sq := app.activeTimelineSearchQuery()
+						if sq == "" {
+							return
+						}
+						if _, curMsg := resolve(); curMsg != nil {
+							app.renderAssistantSearchSnippetPill(app.currentTheme(), curMsg, sq)
+						}
+					})
 				}
-				mdOpts := app.markdownOptsFor(true)
+				mdOpts := app.markdownOptsFor(k.useRichOpts)
 				var mv *markdown.ViewElement
 				if isChunked {
 					mv = markdown.View(
 						func() string {
 							app.timelineRev.Get()
 							_, curMsg := resolve()
-							return chunkTextFor(curMsg)
+							return preprocessMarkdownForDisplay(chunkTextFor(curMsg))
 						},
 						mdOpts,
 					)
@@ -3084,7 +3375,7 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 							if curMsg == nil {
 								return ""
 							}
-							return curMsg.Content
+							return preprocessMarkdownForDisplay(curMsg.Content)
 						},
 						func() bool {
 							app.timelineRev.Get()
@@ -3097,17 +3388,11 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 						mdOpts,
 					)
 				}
-				if isFirstChunk {
-					if app.activeMarkdownViews == nil {
-						app.activeMarkdownViews = make(map[int]*markdown.ViewElement)
-					}
-					app.activeMarkdownViews[msgID] = mv
-					ui.OnCleanup(func() {
-						if app.activeMarkdownViews != nil && app.activeMarkdownViews[msgID] == mv {
-							delete(app.activeMarkdownViews, msgID)
-						}
-					})
-				}
+				chunkIdx := item.chunkIdx
+				app.registerMarkdownView(msgID, chunkIdx, mv)
+				ui.OnCleanup(func() {
+					app.unregisterMarkdownView(msgID, chunkIdx, mv)
+				})
 			})
 
 			if isLastChunk {
@@ -3144,6 +3429,118 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 			}
 		})
 	})
+}
+
+func (app *App) renderTimelineSystemCard(
+	_ ThemeSpec,
+	threadID string,
+	msgID int,
+	msgIdxFn func() int,
+	isVisualFn func() bool,
+	flashQueryFn func() string,
+) {
+	resolve := func() (*threadItem, *timelineMessage) {
+		return app.resolveTimelineMessage(threadID, msgID, msgIdxFn)
+	}
+
+	ui.Column().Key(fmt.Sprintf("system-card-%d", msgID)).
+		Role(ui.RoleStatus).
+		Style(
+			style.Width(style.Fill),
+			style.MinWidth(0),
+			style.Padding(Space2, Space3),
+			style.Gap(Space1),
+			style.Radius(RadiusLG),
+			style.BorderWidth(1),
+			style.Dynamic(func() style.Attr {
+				app.themeRev.Get()
+				spec := app.currentTheme()
+				borderCol := spec.Tokens.HairlineBorder
+				if isVisualFn() {
+					borderCol = spec.StatusVisual
+				}
+				return style.Of(
+					style.Background(spec.Tokens.TrayBg),
+					style.BorderColor(borderCol),
+				)
+			}),
+		).
+		Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(Space1)).Children(func() {
+				ui.Text(func() string {
+					app.themeRev.Get()
+					return app.msgs().RoleSystemLabel()
+				}).Key(fmt.Sprintf("system-card-label-%d", msgID)).
+					Style(
+						style.Font(platformChatFont()),
+						style.FontSize(chatBadgeFontSize),
+						style.FontWeight(style.Bold),
+						style.SingleLine(true),
+						style.TextColor(style.Palette.TextMuted),
+					)
+			})
+
+			type sysBodyKey struct {
+				isVisual         bool
+				flashQuery       string
+				highlightContent string
+				themeRev         uint64
+			}
+			ui.DynamicOn(func() sysBodyKey {
+				app.timelineRev.Get()
+				app.overlayRev.Get()
+				fq := flashQueryFn()
+				hc := ""
+				if fq != "" {
+					if _, curMsg := resolve(); curMsg != nil {
+						hc = curMsg.Content
+					}
+				}
+				return sysBodyKey{
+					isVisual:         isVisualFn(),
+					flashQuery:       fq,
+					highlightContent: hc,
+					themeRev:         app.themeRev.Get(),
+				}
+			}, func(k sysBodyKey) {
+				spec := app.currentTheme()
+				if k.isVisual {
+					app.renderTimelineVisualCardBody(spec, threadID, msgID, msgIdxFn)
+					return
+				}
+				if k.flashQuery != "" {
+					idx := ui.Untrack(msgIdxFn)
+					if _, curMsg := resolve(); curMsg != nil {
+						if app.renderFlashHighlightedRich(spec, fmt.Sprintf("msg:%d", idx), curMsg.Content, style.Palette.Text) {
+							return
+						}
+					}
+				}
+				ui.Dynamic(func() {
+					app.timelineRev.Get()
+					app.overlayRev.Get()
+					app.themeRev.Get()
+					sq := app.activeTimelineSearchQuery()
+					if sq == "" {
+						return
+					}
+					if _, curMsg := resolve(); curMsg != nil {
+						app.renderAssistantSearchSnippetPill(app.currentTheme(), curMsg, sq)
+					}
+				})
+				markdown.View(
+					func() string {
+						app.timelineRev.Get()
+						_, curMsg := resolve()
+						if curMsg == nil {
+							return ""
+						}
+						return preprocessMarkdownForDisplay(curMsg.Content)
+					},
+					app.markdownOptsFor(false),
+				)
+			})
+		})
 }
 
 // PeerKindBadgeStyle returns the WCAG AA semantic foreground, background, and border
@@ -3409,10 +3806,11 @@ func (app *App) peerMarkdownOpts(spec ThemeSpec, withTableBlock bool) *markdown.
 		{Size: 1.00, Weight: style.Semibold, Color: t.Text, Top: 0.34, Bottom: 0.14, Rule: false},
 		{Size: 1.00, Weight: style.Semibold, Color: t.TextMuted, Top: 0.34, Bottom: 0.14, Rule: false},
 	}
-	base := app.markdownOptsFor(withTableBlock)
-	opts := *base
-	opts.Theme = theme
-	return &opts
+	peerBodyMaxW := float32(640)
+	if app.wideReading {
+		peerBodyMaxW = 1000
+	}
+	return app.cloneMarkdownOptsForContainer(theme, withTableBlock, peerBodyMaxW)
 }
 
 func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, msgIdxFn func() int, isVisualFn func() bool) {
@@ -3519,9 +3917,11 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 					TabStop(false).
 					Style(
 						style.Width(style.Fill),
+						style.MinWidth(0),
 						style.MinHeight(peerHeaderH),
 						style.Gap(Space1),
 						style.Align(style.Center),
+						style.Wrap(true),
 						style.Padding(SpaceHair, Space2),
 						style.Cursor(style.CursorPointer),
 						transitionInteractiveColors().attr(),
@@ -3766,44 +4166,61 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 					app.renderDisclosureChevron(showBodyFn)
 				})
 
-				headerDivider := ui.Box().Key(fmt.Sprintf("peer-card-header-divider-%d", msgID)).
-					AccessHidden(true).
-					Style(style.Width(style.Fill), style.Height(1), style.NoShrink(true))
-				var (
-					dividerSolid bool
-					dividerCol   style.Color
-				)
-				ui.Effect(func() {
+				hasBodyContentFn := func() bool {
 					app.timelineRev.Get()
-					app.themeRev.Get()
-					spec := app.currentTheme()
+					if showBodyFn() {
+						return true
+					}
 					_, _, pc := resolvePeer()
-					dividerSolid = pc == nil || !peerCardIsOutgoing(pc.Direction)
-					if dividerSolid {
-						dividerCol = spec.Tokens.HairlineBorder
-					} else {
-						dividerCol = EnsureContrast(peerTimelineTextMuted(spec), spec.Tokens.CardBg, 3.0)
+					if pc == nil {
+						return false
 					}
-					headerDivider.Repaint()
-				})
-				headerDivider.Draw(func(p *ui.Painter, r ui.Rect) {
-					col := resolvePainterColor(p, dividerCol)
-					if dividerSolid {
-						p.Fill(r, col, 0)
-						return
+					if strings.TrimSpace(pc.ReplyToID) != "" || strings.TrimSpace(pc.ReplyToPreview) != "" {
+						return true
 					}
-					var line ui.Path
-					line.MoveTo(r.X, r.Y+r.H/2).LineTo(r.X+r.W, r.Y+r.H/2).Dash(0, 3, 2.5)
-					p.StrokePath(&line, 1, col)
+					if strings.TrimSpace(pc.Summary) != "" || client.SummarizePeerPreview(pc.Body, 180) != "" {
+						return true
+					}
+					return false
+				}
+
+				ui.Show(hasBodyContentFn, func() {
+					headerDivider := ui.Box().Key(fmt.Sprintf("peer-card-header-divider-%d", msgID)).
+						AccessHidden(true).
+						Style(style.Width(style.Fill), style.Height(1), style.NoShrink(true))
+					var (
+						dividerSolid bool
+						dividerCol   style.Color
+					)
+					ui.Effect(func() {
+						app.timelineRev.Get()
+						app.themeRev.Get()
+						spec := app.currentTheme()
+						_, _, pc := resolvePeer()
+						dividerSolid = pc == nil || !peerCardIsOutgoing(pc.Direction)
+						if dividerSolid {
+							dividerCol = spec.Tokens.HairlineBorder
+						} else {
+							dividerCol = EnsureContrast(peerTimelineTextMuted(spec), spec.Tokens.CardBg, 3.0)
+						}
+						headerDivider.Repaint()
+					})
+					headerDivider.Draw(func(p *ui.Painter, r ui.Rect) {
+						col := resolvePainterColor(p, dividerCol)
+						if dividerSolid {
+							p.Fill(r, col, 0)
+							return
+						}
+						var line ui.Path
+						line.MoveTo(r.X, r.Y+r.H/2).LineTo(r.X+r.W, r.Y+r.H/2).Dash(0, 3, 2.5)
+						p.StrokePath(&line, 1, col)
+					})
 				})
 
 				ui.Dynamic(func() {
 					app.timelineRev.Get()
 					app.overlayRev.Get()
 					app.themeRev.Get()
-					if showBodyFn() {
-						return
-					}
 					if q := app.activeTimelineSearchQuery(); q != "" {
 						if _, curMsg, _ := resolvePeer(); curMsg != nil {
 							app.renderAssistantSearchSnippetPill(app.currentTheme(), curMsg, q)
@@ -3811,7 +4228,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 					}
 				})
 
-				ui.Show(func() bool { return true }, func() {
+				ui.Show(hasBodyContentFn, func() {
 					ui.Column().Key(fmt.Sprintf("peer-card-body-%d", msgID)).
 						Style(
 							style.Width(style.Fill),
@@ -3911,7 +4328,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 										if k.fromBranch != "" {
 											ui.Text(k.fromBranch).
 												Style(
-													style.Font("monospace"),
+													style.Font(platformCodeFont()),
 													style.FontSize(9.5),
 													style.SingleLine(true),
 													style.NoShrink(true),
@@ -3963,7 +4380,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 											if !k.isBroadcast && k.toBranch != "" {
 												ui.Text(k.toBranch).
 													Style(
-														style.Font("monospace"),
+														style.Font(platformCodeFont()),
 														style.FontSize(9.5),
 														style.SingleLine(true),
 														style.NoShrink(true),
@@ -4013,74 +4430,76 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 								return "↩ " + m.PeerCardReplyContext(sender, preview)
 							}
 							ui.Show(hasReplyQuoteFn, func() {
-								quoteRow := ui.Row().Key(fmt.Sprintf("peer-reply-quote-%d", msgID)).
-									Role(ui.RoleButton).
-									Label(replyQuoteFn).
-									Style(
+								canJumpReplyFn := func() bool {
+									app.timelineRev.Get()
+									curTh, _, pc := resolvePeer()
+									return pc != nil && hasPeerCardMessage(curTh, pc.ReplyToID)
+								}
+								ui.DynamicOn(canJumpReplyFn, func(canJump bool) {
+									quoteAttrs := []style.Attr{
 										style.Width(style.Fill),
 										style.MinWidth(0),
 										style.Align(style.Center),
 										style.Padding(SpaceHair+1, SpaceSnug),
 										style.Radius(RadiusSM),
 										style.Dynamic(func() style.Attr {
-											app.timelineRev.Get()
 											app.themeRev.Get()
 											spec := app.currentTheme()
-											curTh, _, pc := resolvePeer()
-											cursor := style.CursorDefault
-											if pc != nil && hasPeerCardMessage(curTh, pc.ReplyToID) {
-												cursor = style.CursorPointer
-											}
 											return style.Of(
 												style.Background(spec.Tokens.TrayBg),
 												style.BorderWidth(0),
-												style.Cursor(cursor),
 											)
 										}),
-									)
-								var quoteStitchCol style.Color
-								ui.Effect(func() {
-									app.themeRev.Get()
-									spec := app.currentTheme()
-									quoteStitchCol = EnsureContrast(peerTimelineTextMuted(spec), spec.Tokens.TrayBg, 3.0)
-									quoteRow.Repaint()
-								})
-								quoteRow.Draw(func(p *ui.Painter, r ui.Rect) {
-									drawPeerQuoteStitch(p, r, resolvePainterColor(p, quoteStitchCol))
-								})
-								quoteRow.OnClick(func() {
-									curTh, _, pc := resolvePeer()
-									if curTh == nil || pc == nil {
-										return
 									}
-									_ = app.focusPeerCardMessage(curTh, pc.ReplyToID)
-								})
-								quoteRow.Children(func() {
-									ui.Text(replyQuoteFn).
-										Style(
-											style.FontSize(10),
-											style.LineHeight(1.35),
-											style.MinWidth(0),
-											style.Grow(1),
-											style.MaxLines(func() int {
-												if showBodyFn() {
-													return 2
-												}
-												return 1
-											}),
-											style.TextColor(style.Palette.TextMuted),
-										).
-										Tooltip(replyQuoteFn)
+									quoteRow := ui.Row().Key(fmt.Sprintf("peer-reply-quote-%d", msgID))
+									if canJump {
+										quoteRow = quoteRow.Role(ui.RoleButton).Label(replyQuoteFn).Focusable().KeepFocus().TabStop(false)
+										quoteAttrs = append(quoteAttrs, style.Cursor(style.CursorPointer))
+										quoteRow.OnClick(func() {
+											curTh, _, pc := resolvePeer()
+											if curTh == nil || pc == nil {
+												return
+											}
+											_ = app.focusPeerCardMessage(curTh, pc.ReplyToID)
+										})
+									}
+									quoteRow.Style(quoteAttrs...)
+									var quoteStitchCol style.Color
+									ui.Effect(func() {
+										app.themeRev.Get()
+										spec := app.currentTheme()
+										quoteStitchCol = EnsureContrast(peerTimelineTextMuted(spec), spec.Tokens.TrayBg, 3.0)
+										quoteRow.Repaint()
+									})
+									quoteRow.Draw(func(p *ui.Painter, r ui.Rect) {
+										drawPeerQuoteStitch(p, r, resolvePainterColor(p, quoteStitchCol))
+									})
+									quoteRow.Children(func() {
+										ui.Text(replyQuoteFn).
+											Style(
+												style.FontSize(10),
+												style.LineHeight(1.35),
+												style.MinWidth(0),
+												style.Grow(1),
+												style.MaxLines(func() int {
+													if showBodyFn() {
+														return 2
+													}
+													return 1
+												}),
+												style.TextColor(style.Palette.TextMuted),
+											).
+											Tooltip(replyQuoteFn)
+									})
 								})
 							})
 
-							// 3. Markdown body (preserving Visual / Flash / Search highlight branches).
+							// 3. Markdown body (preserving Visual / Flash highlight branches; search keeps 12px Markdown via snippet pill).
 							type peerBodyKey struct {
 								expanded      bool
 								isVisual      bool
 								useTableOpts  bool
 								flashQuery    string
-								searchQuery   string
 								highlightBody string
 								themeRev      uint64
 							}
@@ -4092,11 +4511,10 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 								if app.isFlashActive() && app.flashRuntime != nil {
 									fq = app.flashRuntime.Query()
 								}
-								sq := app.activeTimelineSearchQuery()
 								hb := ""
 								useTableOpts := false
 								if _, _, pc := resolvePeer(); pc != nil {
-									if fq != "" || sq != "" {
+									if fq != "" {
 										hb = pc.Body
 									}
 									useTableOpts = app.cachedMarkdownMeta(pc.Body, false).hasRichBlocks
@@ -4106,7 +4524,6 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 									isVisual:      isVisualFn(),
 									useTableOpts:  useTableOpts,
 									flashQuery:    fq,
-									searchQuery:   sq,
 									highlightBody: hb,
 									themeRev:      app.themeRev.Get(),
 								}
@@ -4155,13 +4572,6 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 										}
 									}
 								}
-								if k.searchQuery != "" {
-									if _, _, pc := resolvePeer(); pc != nil && strings.TrimSpace(pc.Body) != "" {
-										if renderSearchHighlightedRich(spec, pc.Body, k.searchQuery, style.Palette.Text) {
-											return
-										}
-									}
-								}
 								ui.Show(func() bool {
 									app.timelineRev.Get()
 									_, _, pc := resolvePeer()
@@ -4174,12 +4584,18 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 											if pc == nil {
 												return ""
 											}
-											return pc.Body
+											return preprocessMarkdownForDisplay(pc.Body)
 										},
 										func() bool { return true },
 										app.peerMarkdownOpts(spec, k.useTableOpts),
 									)
 								})
+								if _, _, pc := resolvePeer(); pc != nil && strings.TrimSpace(pc.Body) != "" {
+									meta := app.cachedMarkdownMeta(pc.Body, false)
+									if len(meta.galleryImages) > 0 {
+										app.renderInlineImageGalleryRefs(fmt.Sprintf("peer-gallery-%d", msgID), meta.galleryImages)
+									}
+								}
 							})
 
 							// 4. Artifacts row with painted file glyph (expanded only).
@@ -4211,7 +4627,12 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 										})
 										for ai, art := range artifacts {
 											artPath := art
-											ui.Row().Key(fmt.Sprintf("peer-artifact-%d-%d", msgID, ai)).
+											artBtn := ui.ButtonBase().Key(fmt.Sprintf("peer-artifact-%d-%d", msgID, ai)).
+												Role(ui.RoleButton).
+												Label(artPath).
+												Tooltip(artPath).
+												KeepFocus().
+												TabStop(false).
 												Style(
 													style.Align(style.Center),
 													style.Gap(Space1),
@@ -4219,24 +4640,29 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 													style.MaxWidth(240),
 													style.Padding(1, Space1+1),
 													style.Radius(RadiusSM),
+													style.Cursor(style.CursorPointer),
+													transitionInteractiveColors().attr(),
 													artSurface,
-												).
-												Children(func() {
-													ui.Box().AccessHidden(true).
-														Style(style.Width(8), style.Height(10), style.NoShrink(true)).
-														Draw(func(p *ui.Painter, r ui.Rect) {
-															drawPeerFileGlyph(p, r, style.Palette.TextMuted)
-														})
-													ui.Text(artPath).
-														Style(
-															style.FontSize(10),
-															style.SingleLine(true),
-															style.MinWidth(0),
-															style.TextColor(style.Palette.TextMuted),
-														).
-														TruncateMiddle().
-														Tooltip(artPath)
-												})
+													style.Hover(style.Background(style.Palette.SurfaceHover)),
+												)
+											artBtn.Children(func() {
+												ui.Box().AccessHidden(true).
+													Style(style.Width(8), style.Height(10), style.NoShrink(true)).
+													Draw(func(p *ui.Painter, r ui.Rect) {
+														drawPeerFileGlyph(p, r, style.Palette.TextMuted)
+													})
+												ui.Text(artPath).
+													Style(
+														style.FontSize(10),
+														style.SingleLine(true),
+														style.MinWidth(0),
+														style.TextColor(style.Palette.TextMuted),
+													).
+													TruncateMiddle()
+											})
+											artBtn.OnClick(func() {
+												app.handleMarkdownLink(artPath)
+											})
 										}
 									})
 								})
@@ -4724,64 +5150,74 @@ func (app *App) renderPlanTray(_ ThemeSpec, _ *threadItem, maxW float32) {
 				app.planRev.Get()
 				return app.planTrayExpanded
 			}, func() {
-				ui.Column().Key("plan-tray-steps").
-					Style(style.Width(style.Fill), style.Gap(Space1), transitionDisclosureBody().attr()).
-					Children(func() {
-						ui.Dynamic(func() {
-							app.planRev.Get()
-							app.timelineRev.Get()
-							app.themeRev.Get()
-							spec := app.currentTheme()
-							m := app.msgs()
-							_, total, activeIdx, _, threadRunning, _ := computePlanSummary()
-							if total == 0 {
-								return
-							}
-							start, end := 0, total
-							if total > 6 && !app.planTrayShowAll {
-								start = max(0, min(activeIdx-1, total-3))
-								end = min(total, start+3)
-							}
-							if start > 0 {
-								ui.Button(m.PlanTrayEarlier(start)).Key("plan-tray-earlier").
-									KeepFocus().Style(style.Padding(SpaceHair, Space2)).
-									OnClick(func() {
-										app.planTrayShowAll = true
-										app.notifyPlan()
-									})
-							}
-							for i := start; i < end; i++ {
-								st := app.planSteps[i]
-								glyph, col := planStepGlyphAndColor(spec, st.Status, threadRunning)
-								ui.Row().Key(fmt.Sprintf("plan-tray-step-%d", i)).
-									Style(style.Width(style.Fill), style.Gap(Space2), style.Align(style.Center)).
-									Children(func() {
-										ui.Text(glyph).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(col))
-										titleAttrs := []style.Attr{
-											style.FontSize(12),
-											style.SingleLine(true),
-											style.MinWidth(0),
-											style.Grow(1),
-										}
-										if st.Status == "skipped" || st.Status == "done" {
-											titleAttrs = append(titleAttrs, style.TextColor(style.Palette.TextMuted))
-										}
-										if st.Status == "skipped" {
-											titleAttrs = append(titleAttrs, style.Strikethrough(true))
-										}
-										ui.Text(st.Title).Style(titleAttrs...).TruncateMiddle()
-									})
-							}
-							if end < total {
-								ui.Button(m.PlanTrayLater(total - end)).Key("plan-tray-later").
-									KeepFocus().Style(style.Padding(SpaceHair, Space2)).
-									OnClick(func() {
-										app.planTrayShowAll = true
-										app.notifyPlan()
-									})
-							}
+				renderStepsCol := func() {
+					ui.Column().Key("plan-tray-steps").
+						Style(style.Width(style.Fill), style.Gap(Space1), transitionDisclosureBody().attr()).
+						Children(func() {
+							ui.Dynamic(func() {
+								app.planRev.Get()
+								app.timelineRev.Get()
+								app.themeRev.Get()
+								spec := app.currentTheme()
+								m := app.msgs()
+								_, total, activeIdx, _, threadRunning, _ := computePlanSummary()
+								if total == 0 {
+									return
+								}
+								start, end := 0, total
+								if total > 6 && !app.planTrayShowAll {
+									start = max(0, min(activeIdx-1, total-3))
+									end = min(total, start+3)
+								}
+								if start > 0 {
+									ui.Button(m.PlanTrayEarlier(start)).Key("plan-tray-earlier").
+										KeepFocus().Style(style.Padding(SpaceHair, Space2)).
+										OnClick(func() {
+											app.planTrayShowAll = true
+											app.notifyPlan()
+										})
+								}
+								for i := start; i < end; i++ {
+									st := app.planSteps[i]
+									glyph, col := planStepGlyphAndColor(spec, st.Status, threadRunning)
+									ui.Row().Key(fmt.Sprintf("plan-tray-step-%d", i)).
+										Style(style.Width(style.Fill), style.Gap(Space2), style.Align(style.Center)).
+										Children(func() {
+											ui.Text(glyph).Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(col))
+											titleAttrs := []style.Attr{
+												style.FontSize(12),
+												style.SingleLine(true),
+												style.MinWidth(0),
+												style.Grow(1),
+											}
+											if st.Status == "skipped" || st.Status == "done" {
+												titleAttrs = append(titleAttrs, style.TextColor(style.Palette.TextMuted))
+											}
+											if st.Status == "skipped" {
+												titleAttrs = append(titleAttrs, style.Strikethrough(true))
+											}
+											ui.Text(st.Title).Style(titleAttrs...).TruncateMiddle()
+										})
+								}
+								if end < total {
+									ui.Button(m.PlanTrayLater(total - end)).Key("plan-tray-later").
+										KeepFocus().Style(style.Padding(SpaceHair, Space2)).
+										OnClick(func() {
+											app.planTrayShowAll = true
+											app.notifyPlan()
+										})
+								}
+							})
 						})
-					})
+				}
+				ui.Show(func() bool {
+					app.planRev.Get()
+					return app.planTrayShowAll
+				}, func() {
+					ui.ScrollView().Key("plan-tray-steps-scroll").
+						Style(style.Width(style.Fill), style.MaxHeight(240)).
+						Children(renderStepsCol)
+				}, renderStepsCol)
 			})
 		})
 }
@@ -5001,35 +5437,41 @@ func (app *App) renderSessionErrorCard(_ ThemeSpec, th *threadItem, maxW float32
 						style.FontSize(12),
 						style.FontWeight(style.Bold),
 						style.SingleLine(true),
+						style.MinWidth(0),
 						style.TextColor(func() style.Color {
 							app.themeRev.Get()
 							return app.currentTheme().Tokens.StatusFailed
 						}),
-					)
-				ui.Text(func() string {
-					_, lastErr, _ := readErr()
-					if lastErr == nil {
-						return ""
-					}
-					rpcCopy := lastErr.Error
-					return app.localizeRPCError(&rpcCopy)
-				}).Key("session-error-message").
-					Tooltip(func() string {
-						_, lastErr, isQuota := readErr()
-						if !isQuota || lastErr == nil {
-							return ""
-						}
-						raw := strings.TrimSpace(lastErr.Error.Message)
-						if raw == "" {
-							return ""
-						}
-						rpcCopy := lastErr.Error
-						if raw == strings.TrimSpace(app.localizeRPCError(&rpcCopy)) {
-							return ""
-						}
-						return raw
-					}).
-					Style(style.FontSize(12), style.TextColor(style.Palette.Text), style.MinWidth(0))
+					).TruncateMiddle()
+				ui.ScrollView().Key("session-error-message-scroll").
+					Style(style.Width(style.Fill), style.MaxHeight(160)).
+					Children(func() {
+						ui.Text(func() string {
+							_, lastErr, _ := readErr()
+							if lastErr == nil {
+								return ""
+							}
+							rpcCopy := lastErr.Error
+							return app.localizeRPCError(&rpcCopy)
+						}).Key("session-error-message").
+							Selectable().
+							Tooltip(func() string {
+								_, lastErr, isQuota := readErr()
+								if !isQuota || lastErr == nil {
+									return ""
+								}
+								raw := strings.TrimSpace(lastErr.Error.Message)
+								if raw == "" {
+									return ""
+								}
+								rpcCopy := lastErr.Error
+								if raw == strings.TrimSpace(app.localizeRPCError(&rpcCopy)) {
+									return ""
+								}
+								return raw
+							}).
+							Style(style.FontSize(12), style.TextColor(style.Palette.Text), style.MinWidth(0))
+					})
 			})
 
 			ui.Row().Style(style.Align(style.Center), style.Gap(SpaceTight), style.NoShrink(true)).Children(func() {
@@ -5200,6 +5642,36 @@ func (app *App) renderApprovalBanner(_ ThemeSpec, _ *threadItem, _ *protocol.App
 		return ""
 	}
 
+	approvalDetailsKey := func(req *protocol.ApprovalRequest) string {
+		if req == nil {
+			return ""
+		}
+		if id := strings.TrimSpace(req.ApprovalID); id != "" {
+			return id
+		}
+		return "session:" + strings.TrimSpace(req.SessionID)
+	}
+	approvalHasDetails := func(req *protocol.ApprovalRequest) bool {
+		if req == nil {
+			return false
+		}
+		summary := approvalRequestSummary(req)
+		return strings.TrimSpace(req.Command) != "" ||
+			strings.TrimSpace(req.Cwd) != "" ||
+			len(req.FilePaths) > 0 ||
+			strings.TrimSpace(req.Patch) != "" ||
+			(strings.TrimSpace(req.Message) != "" && strings.TrimSpace(req.Message) != summary)
+	}
+	detailsOpenFn := func() bool {
+		app.timelineRev.Get()
+		app.overlayRev.Get()
+		_, req := currentReq()
+		if req == nil || app.peekDetailsExpanded == nil {
+			return false
+		}
+		return app.peekDetailsExpanded[approvalDetailsKey(req)]
+	}
+
 	ui.Column().Key("approval-banner").
 		Role(ui.RoleAlert).
 		Style(
@@ -5314,9 +5786,130 @@ func (app *App) renderApprovalBanner(_ ThemeSpec, _ *threadItem, _ *protocol.App
 							}),
 						)
 				})
+
+				ui.Show(func() bool {
+					app.timelineRev.Get()
+					app.sidebarRev.Get()
+					_, req := currentReq()
+					return approvalHasDetails(req) && detailsOpenFn()
+				}, func() {
+					type approvalDetailsDrawerKey struct {
+						id       string
+						cmd      string
+						cwd      string
+						files    string
+						msg      string
+						patch    string
+						themeRev uint64
+					}
+					ui.DynamicOn(func() approvalDetailsDrawerKey {
+						app.timelineRev.Get()
+						app.sidebarRev.Get()
+						tRev := app.themeRev.Get()
+						_, req := currentReq()
+						if req == nil {
+							return approvalDetailsDrawerKey{themeRev: tRev}
+						}
+						return approvalDetailsDrawerKey{
+							id:       approvalDetailsKey(req),
+							cmd:      strings.TrimSpace(req.Command),
+							cwd:      strings.TrimSpace(req.Cwd),
+							files:    strings.Join(req.FilePaths, "\n"),
+							msg:      strings.TrimSpace(req.Message),
+							patch:    strings.TrimSpace(req.Patch),
+							themeRev: tRev,
+						}
+					}, func(dk approvalDetailsDrawerKey) {
+						if dk.id == "" {
+							return
+						}
+						spec := app.currentTheme()
+						tok := app.surfaceTokens()
+						_, req := currentReq()
+						summary := ""
+						if req != nil {
+							summary = approvalRequestSummary(req)
+						}
+						ui.ScrollView().Key("approval-details-scroll").
+							Style(
+								style.Width(style.Fill),
+								style.MaxHeight(180),
+								style.Padding(Space2),
+								style.Radius(RadiusMD),
+								style.Background(tok.TrayBg),
+								style.BorderWidth(1),
+								style.BorderColor(tok.HairlineBorder),
+							).
+							Children(func() {
+								ui.Column().Style(style.Width(style.Fill), style.Gap(Space1)).Children(func() {
+									if dk.cmd != "" {
+										ui.Text(dk.cmd).
+											Key("approval-detail-command").
+											Style(style.Font(platformCodeFont()), style.FontSize(11.5), style.TextColor(spec.UI.Text)).
+											Selectable()
+									}
+									if dk.cwd != "" {
+										ui.Text(dk.cwd).
+											Key("approval-detail-cwd").
+											Style(style.FontSize(11), style.TextColor(spec.UI.TextMuted)).
+											Selectable()
+									}
+									if dk.files != "" {
+										ui.Text(dk.files).
+											Key("approval-detail-files").
+											Style(style.FontSize(11), style.TextColor(spec.UI.TextMuted)).
+											Selectable()
+									}
+									if dk.msg != "" && dk.msg != summary {
+										ui.Text(dk.msg).
+											Key("approval-detail-message").
+											Style(style.FontSize(11.5), style.TextColor(spec.UI.TextMuted)).
+											Selectable()
+									}
+									if dk.patch != "" {
+										ui.Text(dk.patch).
+											Key("approval-detail-patch").
+											Style(style.Font(platformCodeFont()), style.FontSize(11), style.TextColor(spec.UI.Text)).
+											Selectable()
+									}
+								})
+							})
+					})
+				})
 			})
 
 			ui.Row().Style(style.Width(style.Fill), style.Gap(SpaceTight), style.Wrap(true), style.Justify(style.End), style.Align(style.Center)).Children(func() {
+				ui.Show(func() bool {
+					app.timelineRev.Get()
+					app.sidebarRev.Get()
+					_, req := currentReq()
+					return approvalHasDetails(req)
+				}, func() {
+					ui.Button(func() string {
+						app.themeRev.Get()
+						if detailsOpenFn() {
+							return app.msgs().ApprovalDetailsHide()
+						}
+						return app.msgs().ApprovalDetailsShow()
+					}).Key("btn-approval-details-toggle").
+						KeepFocus().
+						Style(style.Padding(Space1, Space2), style.Radius(RadiusSM)).
+						OnClick(func() {
+							_, req := currentReq()
+							if req == nil {
+								return
+							}
+							key := approvalDetailsKey(req)
+							if app.peekDetailsExpanded == nil {
+								app.peekDetailsExpanded = make(map[string]bool)
+							}
+							app.peekDetailsExpanded[key] = !app.peekDetailsExpanded[key]
+							app.notifyTimeline()
+							app.notifyOverlay()
+						})
+					ui.Spacer()
+				})
+
 				ui.PrimaryButton(func() string {
 					app.vimRev.Get()
 					app.themeRev.Get()
@@ -6629,6 +7222,9 @@ const (
 func timelineFocusTickOffset(role protocol.MessageRole) float32 {
 	if role == protocol.RoleUser {
 		return 10 + 1
+	}
+	if role == protocol.RoleSystem {
+		return Space2
 	}
 	return (assistantMetaRowH - timelineFocusTickH) / 2
 }

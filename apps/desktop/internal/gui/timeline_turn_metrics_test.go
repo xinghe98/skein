@@ -1362,3 +1362,158 @@ func TestReconcileTimelineMessagesDefensiveUniqueIDsGuard(t *testing.T) {
 		}
 	})
 }
+
+func TestTimelineStopReasonProjectionRenderAndTurnMetricsPersistence(t *testing.T) {
+	// 1. P2-4: Normalization covers canonical & variant stop reasons.
+	cases := map[string]string{
+		"cancelled":     "cancelled",
+		"canceled":      "cancelled",
+		"aborted":       "cancelled",
+		"max_tokens":    "max_tokens",
+		"length":        "max_tokens",
+		"error":         "error",
+		"failed":        "error",
+		"end_turn":      "",
+		"":              "",
+	}
+	for in, want := range cases {
+		if got := normalizeDesktopStopReason(in); got != want {
+			t.Errorf("normalizeDesktopStopReason(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active thread")
+	}
+	th.PendingApproval = nil
+	th.Messages = []*timelineMessage{
+		{ID: 610, MsgKey: "u-sr", Role: protocol.RoleUser, Content: "Test stop reasons", Done: true},
+		{
+			ID:         611,
+			MsgKey:     "a-sr-cancel",
+			Role:       protocol.RoleAssistant,
+			Harness:    protocol.HarnessCodex,
+			Content:    "Partial output before cancel.",
+			Done:       true,
+			StopReason: "cancelled",
+			TurnMetrics: &client.TurnMetrics{
+				TokensPerSec: 65.0,
+				TotalTokens:  420,
+				DurationMs:   2100,
+			},
+		},
+		{
+			ID:         612,
+			MsgKey:     "a-sr-max",
+			Role:       protocol.RoleAssistant,
+			Harness:    protocol.HarnessOMP,
+			Content:    "Output truncated at token cap.",
+			Done:       true,
+			StopReason: "max_tokens",
+		},
+		{
+			ID:         613,
+			MsgKey:     "a-sr-err",
+			Role:       protocol.RoleAssistant,
+			Harness:    protocol.HarnessAntigravity,
+			Content:    "Output interrupted by upstream error.",
+			Done:       true,
+			StopReason: "error",
+		},
+	}
+	app.planSteps = nil
+	app.notifyAll()
+
+	tt := ui.NewTester(app.View, 1380, 900)
+	for _, want := range []string{"Stopped", "Output limit reached", "Interrupted by error"} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing en-US StopReason badge %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	// Switch to zh-CN and verify localized stop-reason badges.
+	app.localeOverride = "zh-CN"
+	app.notifyAll()
+	tt.Frame()
+	for _, want := range []string{"已中止", "已达输出上限", "因错误中断"} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing zh-CN StopReason badge %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	// 2. P2-1: TurnMetrics breakdown expansion persists across unmount/remount!
+	app.localeOverride = "en-US"
+	app.notifyAll()
+	tt.Frame()
+	if err := tt.Click("65.0 tok/s · 2.1s"); err != nil {
+		t.Fatalf("expand turn metrics: %v", err)
+	}
+	if !app.isTurnMetricsExpanded(611) {
+		t.Fatal("expected turnMetricsExpanded[611] == true")
+	}
+	// Simulate virtual list unmount (switch away & back).
+	origMsgs := th.Messages
+	th.Messages = nil
+	app.notifyTimelineList()
+	app.notifyTimeline()
+	tt.Frame()
+	th.Messages = origMsgs
+	app.notifyTimelineList()
+	app.notifyTimeline()
+	tt.Frame()
+	if !tt.HasText("All tokens consumed in this turn") {
+		t.Fatalf("expected turn metrics breakdown to remain expanded after unmount/remount; texts=%v", tt.Texts())
+	}
+}
+
+func TestTimelineRoleSystemDedicatedCardAndNarrowMinWidth(t *testing.T) {
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active thread")
+	}
+	th.PendingApproval = nil
+	longUnbroken := "https://example.invalid/" + strings.Repeat("segment", 24)
+	th.Messages = []*timelineMessage{
+		{
+			ID:      710,
+			MsgKey:  "sys-notice-1",
+			Role:    protocol.RoleSystem,
+			Harness: protocol.HarnessCodex, // must NOT render AI harness badge on system card!
+			Content: "Session context compacted to fit model window.\n\nRef: `" + longUnbroken + "`",
+			Done:    true,
+		},
+	}
+	app.sidebarOpen = false
+	app.rightPanelOpen = false
+	app.planSteps = nil
+	app.notifyAll()
+
+	// Narrow viewport (520x700) to verify P1-4 MinWidth(0) prevents centered column overflow.
+	tt := ui.NewTester(app.View, 520, 700)
+	if !tt.HasText("SYSTEM") {
+		t.Fatalf("expected RoleSystem card badge 'SYSTEM'; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Session context compacted to fit model window.") {
+		t.Fatalf("expected RoleSystem markdown content rendered; texts=%v", tt.Texts())
+	}
+	if badgeRect, ok := tt.Find("SYSTEM"); ok {
+		if badgeRect.X < 0 || badgeRect.X+badgeRect.W > 520 {
+			t.Fatalf("RoleSystem badge overflowed narrow 520px viewport: bounds=%+v", badgeRect)
+		}
+	}
+
+	// Verify zh-CN system label.
+	app.localeOverride = "zh-CN"
+	app.notifyAll()
+	tt.Frame()
+	if !tt.HasText("系统") {
+		t.Fatalf("expected zh-CN RoleSystem badge '系统'; texts=%v", tt.Texts())
+	}
+}

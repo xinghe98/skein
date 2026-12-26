@@ -524,3 +524,50 @@ func TestPlatformChatFontSeparationAndVimEditorDefaults(t *testing.T) {
 		t.Errorf("syncBeforeTimelineVisualBuild LineHeight = %v, want %v", visCtrl.state.LineHeight, chatComposerLineHeight)
 	}
 }
+
+func TestUnifiedCodeBlockLocalizedCopyAndUnclosedEOFFence(t *testing.T) {
+	app := New(Options{Headless: true, InitialLocale: "zh-CN"})
+	defer app.Close()
+
+	th := app.activeThread()
+	th.Messages = []*timelineMessage{
+		{
+			ID:      995,
+			Role:    protocol.RoleAssistant,
+			Harness: protocol.HarnessOMP,
+			Done:    true,
+			// Unclosed fence at EOF in a finished message (e.g. truncated at max tokens).
+			Content: "Truncated snippet:\n\n```go\nfmt.Println(\"hello\")\n",
+		},
+	}
+	app.notifyTimeline()
+
+	tt := ui.NewTester(app.View, 1380, 900)
+	tt.Advance(2 * time.Second)
+
+	copyBtnLabel := app.msgs().MarkdownCodeCopyLabel()
+	copyBtnText := app.msgs().MarkdownCodeCopy()
+	copiedBtnText := app.msgs().MarkdownCodeCopied()
+
+	if !tt.HasText(copyBtnText) {
+		t.Fatalf("expected localized zh-CN copy button %q; texts=%v", copyBtnText, tt.Texts())
+	}
+	info, ok := tt.AccessByRole(ui.RoleButton, copyBtnLabel)
+	if !ok {
+		t.Fatalf("expected code copy button with localized label %q; texts=%v", copyBtnLabel, tt.Texts())
+	}
+	if info.Disabled {
+		t.Fatal("copy button on non-empty unclosed EOF fence in finished message must NOT be permanently disabled")
+	}
+
+	tt.ClickAt(ui.Point{X: info.Bounds.X + info.Bounds.W/2, Y: info.Bounds.Y + info.Bounds.H/2})
+	tt.Frame()
+
+	if got := app.readClipboardText(); !strings.Contains(got, `fmt.Println("hello")`) {
+		t.Fatalf("clipboard after clicking Copy = %q, want fmt.Println(\"hello\")", got)
+	}
+	if !tt.HasText(copiedBtnText) {
+		t.Fatalf("expected localized copied feedback %q after click; texts=%v", copiedBtnText, tt.Texts())
+	}
+	assertZeroReactiveHygiene(t, tt, "unified-codeblock-unclosed-fence-copy")
+}

@@ -1234,5 +1234,17 @@
   "settings_notif_waiting_escalation": "等待超时提醒",
   "settings_notif_waiting_escalation_desc": "待审批超过 30 秒和 2 分钟时逐步升级提醒",
   "settings_notif_chatty_mute_suggestion": "高频提醒静音建议",
-  "settings_notif_chatty_mute_suggestion_desc": "后台会话短时间多次提醒时提示一键静音"
+  "settings_notif_chatty_mute_suggestion_desc": "后台会话短时间多次提醒时提示一键静音",
+  "tool_access_subagent": "子代理",
+  "timeline_stop_reason_cancelled": "已中止",
+  "timeline_stop_reason_max_tokens": "已达输出上限",
+  "timeline_stop_reason_error": "因错误中断",
+  "timeline_thought_bare": "已思考",
+  "timeline_loading_history": "正在加载对话记录…",
+  "markdown_code_toggle_wrap": "切换自动换行",
+  "image_zoom_in": "放大",
+  "image_zoom_out": "缩小",
+  "markdown_image_open_external": "打开图片链接",
+  "markdown_image_svg_preview_hint": "矢量图（.svg）",
+  "markdown_table_scroll_hint": "左右滑动查看更多"
 }

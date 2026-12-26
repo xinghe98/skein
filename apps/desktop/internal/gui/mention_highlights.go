@@ -344,9 +344,10 @@ func buildUserBubbleMentionSpans(
 				pos = en
 			}
 		} else {
-			// Fallback for rare Unicode case-folding length changes: let existing search renderer handle it.
-			if len(mentionSpans) == 0 {
-				return nil, false
+			// Rune-level case-folding fallback when byte length changes under strings.ToLower
+			// (e.g. Turkish dotted capital I 'İ'), preserving both mentions and search highlights.
+			for _, rg := range findCaseInsensitiveRanges(content, q) {
+				searchRanges = append(searchRanges, byteRange{start: rg[0], end: rg[1]})
 			}
 		}
 	}

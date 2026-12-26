@@ -47,61 +47,155 @@ func isDesktopQuestionStepAnswered(q protocol.QuestionPrompt, selected map[strin
 	return false
 }
 
-func (app *App) syncQuestionDraftForApproval(req *protocol.ApprovalRequest) {
-	if !isQuestionApproval(req) {
-		if app.questionApprovalID != "" {
-			app.questionApprovalID = ""
-			app.questionStepIdx = 0
-			app.questionSelected = make(map[string]map[string]bool)
-			app.questionOtherMap = make(map[string]string)
-			if app.questionOtherSig != nil {
-				app.questionOtherSig.Set("")
+type questionDraftState struct {
+	approvalID string
+	stepIdx    int
+	selected   map[string]map[string]bool
+	otherMap   map[string]string
+	otherSig   *ui.Signal[string]
+}
+
+func questionDraftKey(req *protocol.ApprovalRequest) string {
+	if req == nil {
+		return ""
+	}
+	if id := strings.TrimSpace(req.ApprovalID); id != "" {
+		return id
+	}
+	if sid := strings.TrimSpace(req.SessionID); sid != "" {
+		return "session:" + sid
+	}
+	return "__default__"
+}
+
+func (app *App) mirrorQuestionDraftToLegacyFields(d *questionDraftState) {
+	if app == nil {
+		return
+	}
+	if d == nil {
+		app.questionApprovalID = ""
+		app.questionStepIdx = 0
+		app.questionSelected = make(map[string]map[string]bool)
+		app.questionOtherMap = make(map[string]string)
+		if app.questionOtherSig == nil {
+			app.questionOtherSig = ui.NewSignal("")
+		} else {
+			app.questionOtherSig.Set("")
+		}
+		return
+	}
+	app.questionApprovalID = d.approvalID
+	app.questionStepIdx = d.stepIdx
+	app.questionSelected = d.selected
+	app.questionOtherMap = d.otherMap
+	app.questionOtherSig = d.otherSig
+}
+
+func (app *App) ensureQuestionDraft(req *protocol.ApprovalRequest) *questionDraftState {
+	if app == nil || !isQuestionApproval(req) {
+		return nil
+	}
+	key := questionDraftKey(req)
+	if app.questionDrafts == nil {
+		app.questionDrafts = make(map[string]*questionDraftState)
+	}
+	if d := app.questionDrafts[key]; d != nil {
+		if len(req.Questions) > 0 {
+			if d.stepIdx < 0 {
+				d.stepIdx = 0
 			}
+			if d.stepIdx >= len(req.Questions) {
+				d.stepIdx = len(req.Questions) - 1
+			}
+		} else {
+			d.stepIdx = 0
 		}
-		return
-	}
-	if app.questionApprovalID == req.ApprovalID {
-		if len(req.Questions) > 0 && app.questionStepIdx >= len(req.Questions) {
-			app.questionStepIdx = len(req.Questions) - 1
+		if d.selected == nil {
+			d.selected = make(map[string]map[string]bool)
 		}
-		return
+		if d.otherMap == nil {
+			d.otherMap = make(map[string]string)
+		}
+		if d.otherSig == nil {
+			initialText := ""
+			if len(req.Questions) > 0 {
+				initialText = d.otherMap[desktopQuestionID(req.Questions[d.stepIdx], d.stepIdx)]
+			}
+			d.otherSig = ui.NewSignal(initialText)
+		}
+		return d
 	}
-	app.questionApprovalID = req.ApprovalID
-	app.questionStepIdx = 0
-	app.questionSelected = make(map[string]map[string]bool, len(req.Questions))
-	app.questionOtherMap = make(map[string]string, len(req.Questions))
+
+	d := &questionDraftState{
+		approvalID: req.ApprovalID,
+		stepIdx:    0,
+		selected:   make(map[string]map[string]bool, len(req.Questions)),
+		otherMap:   make(map[string]string, len(req.Questions)),
+	}
 	for i, q := range req.Questions {
 		qid := desktopQuestionID(q, i)
 		if len(q.Options) == 0 && strings.TrimSpace(q.InitialValue) != "" {
-			app.questionOtherMap[qid] = q.InitialValue
+			d.otherMap[qid] = q.InitialValue
 		}
 	}
-	if app.questionOtherSig != nil {
-		initialText := ""
-		if len(req.Questions) > 0 {
-			initialText = app.questionOtherMap[desktopQuestionID(req.Questions[0], 0)]
-		}
-		app.questionOtherSig.Set(initialText)
+	initialText := ""
+	if len(req.Questions) > 0 {
+		initialText = d.otherMap[desktopQuestionID(req.Questions[0], 0)]
+	}
+	d.otherSig = ui.NewSignal(initialText)
+	app.questionDrafts[key] = d
+	return d
+}
+
+func (app *App) clearQuestionDraft(req *protocol.ApprovalRequest) {
+	if app == nil || req == nil {
+		return
+	}
+	key := questionDraftKey(req)
+	if app.questionDrafts != nil {
+		delete(app.questionDrafts, key)
+	}
+	if app.questionApprovalID == req.ApprovalID || (req.ApprovalID == "" && app.questionApprovalID == key) {
+		app.mirrorQuestionDraftToLegacyFields(nil)
 	}
 }
 
-func (app *App) flushCurrentQuestionOther(req *protocol.ApprovalRequest) {
-	if req == nil || len(req.Questions) == 0 || app.questionOtherSig == nil {
+func (app *App) syncQuestionDraftForApproval(req *protocol.ApprovalRequest) {
+	if !isQuestionApproval(req) {
+		if app.questionApprovalID != "" {
+			app.mirrorQuestionDraftToLegacyFields(nil)
+		}
 		return
 	}
-	idx := app.questionStepIdx
+	d := app.ensureQuestionDraft(req)
+	app.mirrorQuestionDraftToLegacyFields(d)
+}
+
+func (app *App) flushCurrentQuestionOther(req *protocol.ApprovalRequest) {
+	if req == nil || len(req.Questions) == 0 {
+		return
+	}
+	d := app.ensureQuestionDraft(req)
+	if d == nil || d.otherSig == nil {
+		return
+	}
+	idx := d.stepIdx
 	if idx < 0 || idx >= len(req.Questions) {
 		idx = 0
 	}
 	qid := desktopQuestionID(req.Questions[idx], idx)
-	if app.questionOtherMap == nil {
-		app.questionOtherMap = make(map[string]string)
+	if d.otherMap == nil {
+		d.otherMap = make(map[string]string)
 	}
-	app.questionOtherMap[qid] = app.questionOtherSig.Peek()
+	d.otherMap[qid] = d.otherSig.Peek()
 }
 
 func (app *App) selectQuestionStep(req *protocol.ApprovalRequest, nextIdx int) {
 	if req == nil || len(req.Questions) == 0 {
+		return
+	}
+	d := app.ensureQuestionDraft(req)
+	if d == nil {
 		return
 	}
 	app.flushCurrentQuestionOther(req)
@@ -111,11 +205,12 @@ func (app *App) selectQuestionStep(req *protocol.ApprovalRequest, nextIdx int) {
 	if nextIdx >= len(req.Questions) {
 		nextIdx = len(req.Questions) - 1
 	}
-	app.questionStepIdx = nextIdx
+	d.stepIdx = nextIdx
 	nextQID := desktopQuestionID(req.Questions[nextIdx], nextIdx)
-	if app.questionOtherSig != nil {
-		app.questionOtherSig.Set(app.questionOtherMap[nextQID])
+	if d.otherSig != nil {
+		d.otherSig.Set(d.otherMap[nextQID])
 	}
+	app.mirrorQuestionDraftToLegacyFields(d)
 	app.notifyTimeline()
 	app.notifyOverlay()
 }
@@ -128,14 +223,18 @@ func (app *App) toggleQuestionOptionForHost(req *protocol.ApprovalRequest, q pro
 	if req == nil || app.isHostSyncingFor(hostID) || app.approvalInFlight {
 		return
 	}
-	qid := desktopQuestionID(q, qIdx)
-	if app.questionSelected == nil {
-		app.questionSelected = make(map[string]map[string]bool)
+	d := app.ensureQuestionDraft(req)
+	if d == nil {
+		return
 	}
-	cur := app.questionSelected[qid]
+	qid := desktopQuestionID(q, qIdx)
+	if d.selected == nil {
+		d.selected = make(map[string]map[string]bool)
+	}
+	cur := d.selected[qid]
 	if cur == nil {
 		cur = make(map[string]bool)
-		app.questionSelected[qid] = cur
+		d.selected[qid] = cur
 	}
 	if q.MultiSelect {
 		if cur[optID] {
@@ -144,14 +243,15 @@ func (app *App) toggleQuestionOptionForHost(req *protocol.ApprovalRequest, q pro
 			cur[optID] = true
 		}
 	} else {
-		app.questionSelected[qid] = map[string]bool{optID: true}
-		if app.questionOtherMap != nil {
-			app.questionOtherMap[qid] = ""
+		d.selected[qid] = map[string]bool{optID: true}
+		if d.otherMap != nil {
+			d.otherMap[qid] = ""
 		}
-		if app.questionOtherSig != nil {
-			app.questionOtherSig.Set("")
+		if d.otherSig != nil && d.stepIdx == qIdx {
+			d.otherSig.Set("")
 		}
 	}
+	app.mirrorQuestionDraftToLegacyFields(d)
 	app.notifyTimeline()
 	app.notifyOverlay()
 }
@@ -160,11 +260,15 @@ func (app *App) buildDesktopQuestionAnswers(req *protocol.ApprovalRequest) []pro
 	if req == nil || len(req.Questions) == 0 {
 		return nil
 	}
+	d := app.ensureQuestionDraft(req)
+	if d == nil {
+		return nil
+	}
 	app.flushCurrentQuestionOther(req)
 	out := make([]protocol.QuestionAnswer, 0, len(req.Questions))
 	for i, q := range req.Questions {
 		qid := desktopQuestionID(q, i)
-		sel := app.questionSelected[qid]
+		sel := d.selected[qid]
 		var optIDs []string
 		for _, opt := range q.Options {
 			if sel[opt.ID] {
@@ -174,7 +278,7 @@ func (app *App) buildDesktopQuestionAnswers(req *protocol.ApprovalRequest) []pro
 		out = append(out, protocol.QuestionAnswer{
 			QuestionID: qid,
 			OptionIDs:  optIDs,
-			Other:      strings.TrimSpace(app.questionOtherMap[qid]),
+			Other:      strings.TrimSpace(d.otherMap[qid]),
 		})
 	}
 	return out
@@ -257,7 +361,7 @@ func (app *App) resolveQuestionForSession(
 	delete(app.peekDetailsExpanded, reqCopy.ApprovalID)
 	delete(app.approvalEscalationTier, reqCopy.ApprovalID)
 	delete(app.approvalNudged, reqCopy.ApprovalID)
-	app.syncQuestionDraftForApproval(nil)
+	app.clearQuestionDraft(&reqCopy)
 	app.rebuildLocalPendingApprovals()
 	app.rebuildFlatThreads()
 	if !app.IsPeekOverlayOpen() && (app.vim.Context() == vim.CtxApproval || app.vim.Context() == vim.CtxOverlay) {
@@ -290,6 +394,9 @@ func (app *App) renderStructuredQuestionCardForTarget(
 	keyPrefix string,
 	maxW float32,
 ) {
+	c := ui.Current()
+	isPeek := keyPrefix != ""
+
 	syncingFn := func() bool {
 		app.shellRev.Get()
 		app.sidebarRev.Get()
@@ -308,11 +415,10 @@ func (app *App) renderStructuredQuestionCardForTarget(
 		Style(
 			style.Width(style.Fill),
 			style.MaxWidth(maxW),
+			style.MinHeight(0),
 			style.Radius(RadiusXL),
 			transitionInlineTray().attr(),
 			style.Dynamic(func() style.Attr {
-				app.timelineRev.Get()
-				app.sidebarRev.Get()
 				app.themeRev.Get()
 				spec := app.currentTheme()
 				accent := spec.Tokens.StatusPlan
@@ -326,23 +432,67 @@ func (app *App) renderStructuredQuestionCardForTarget(
 			}),
 		).
 		Children(func() {
-			ui.Dynamic(func() {
+			type questionCardKey struct {
+				valid           bool
+				draftKey        string
+				approvalID      string
+				targetSessionID string
+				targetHostID    string
+				stepIdx         int
+				title           string
+				message         string
+				questionCount   int
+				locale          string
+				themeRev        uint64
+				maxW            float32
+			}
+			ui.DynamicOn(func() questionCardKey {
 				app.timelineRev.Get()
 				app.sidebarRev.Get()
 				app.shellRev.Get()
 				app.overlayRev.Get()
-				app.themeRev.Get()
+				tRev := app.themeRev.Get()
 
+				_, req, targetSessionID, targetHostID := resolveTarget()
+				if req == nil {
+					return questionCardKey{themeRev: tRev}
+				}
+				draft := app.ensureQuestionDraft(req)
+				stepIdx := 0
+				if draft != nil {
+					stepIdx = draft.stepIdx
+				}
+				return questionCardKey{
+					valid:           true,
+					draftKey:        questionDraftKey(req),
+					approvalID:      req.ApprovalID,
+					targetSessionID: targetSessionID,
+					targetHostID:    targetHostID,
+					stepIdx:         stepIdx,
+					title:           strings.TrimSpace(req.Title),
+					message:         strings.TrimSpace(req.Message),
+					questionCount:   len(req.Questions),
+					locale:          app.effectiveLocale(),
+					themeRev:        tRev,
+					maxW:            maxW,
+				}
+			}, func(qk questionCardKey) {
+				if !qk.valid {
+					return
+				}
 				th, req, targetSessionID, targetHostID := resolveTarget()
 				if req == nil {
 					return
 				}
-				app.syncQuestionDraftForApproval(req)
+				draft := app.ensureQuestionDraft(req)
+				if draft == nil {
+					return
+				}
 				spec := app.currentTheme()
 				m := app.msgs()
 				accent := spec.Tokens.StatusPlan
 				questions := req.Questions
-				stepIdx := app.questionStepIdx
+				stepIdx := draft.stepIdx
 				if len(questions) > 0 {
 					if stepIdx < 0 {
 						stepIdx = 0
@@ -366,8 +516,59 @@ func (app *App) renderStructuredQuestionCardForTarget(
 					titleText = m.QuestionTrayTitle()
 				}
 
-				// Header row: badge + title + step counter
-				ui.Row().Style(style.Width(style.Fill), style.Gap(Space2), style.Align(style.Center)).Children(func() {
+				hasNext := len(questions) > 0 && stepIdx < len(questions)-1
+				isPrimaryDisabled := func(track bool) bool {
+					if track {
+						app.overlayRev.Get()
+						app.timelineRev.Get()
+						if disabledFn() {
+							return true
+						}
+					} else {
+						if app.isHostSyncingFor(targetHostID) || app.approvalInFlight {
+							return true
+						}
+					}
+					if len(questions) == 0 {
+						return false
+					}
+					var liveOther string
+					if draft.otherSig != nil {
+						if track {
+							liveOther = draft.otherSig.Get()
+						} else {
+							liveOther = draft.otherSig.Peek()
+						}
+					}
+					if hasNext && curQ != nil {
+						return !isDesktopQuestionStepAnswered(*curQ, draft.selected[curQID], liveOther)
+					}
+					for i, q := range questions {
+						qid := desktopQuestionID(q, i)
+						other := draft.otherMap[qid]
+						if i == stepIdx {
+							other = liveOther
+						}
+						if !isDesktopQuestionStepAnswered(q, draft.selected[qid], other) {
+							return true
+						}
+					}
+					return false
+				}
+				primaryDisabled := func() bool {
+					return isPrimaryDisabled(true)
+				}
+
+				submitAnswer := func(cancelled bool) {
+					var answers []protocol.QuestionAnswer
+					if !cancelled {
+						answers = app.buildDesktopQuestionAnswers(req)
+					}
+					app.resolveQuestionForSession(targetSessionID, targetHostID, req, answers, cancelled)
+				}
+
+				// 1. Pinned Header row: badge + title + step counter
+				ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(Space2), style.Align(style.Center)).Children(func() {
 					ui.Text(m.ApprovalBoundaryQuestion()).
 						Key(keyPrefix+"question-boundary-badge").
 						Style(
@@ -397,29 +598,22 @@ func (app *App) renderStructuredQuestionCardForTarget(
 							Style(
 								style.FontSize(11),
 								style.SingleLine(true),
+								style.NoShrink(true),
 								style.TextColor(style.Palette.TextMuted),
 							)
 					}
 				})
 
-				if msg := strings.TrimSpace(req.Message); msg != "" && (curQ == nil || msg != strings.TrimSpace(curQ.Question)) {
-					app.renderQuestionMarkdownText(spec, keyPrefix+"question-msg-"+req.ApprovalID, msg, true)
-				}
-
-				// Multi-question step tabs (RadiusSM + neutral selection plate, WCAG AA >= 4.5:1)
+				// 2. Pinned Multi-question step tabs (reactive answered indicator without tearing down focused input)
 				if len(questions) > 1 {
-					ui.Row().Style(style.Width(style.Fill), style.Gap(Space1), style.Wrap(true)).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(Space1), style.Wrap(true)).Children(func() {
 						for idx, q := range questions {
 							qIdx := idx
 							qid := desktopQuestionID(q, idx)
 							isCur := idx == stepIdx
-							answered := len(app.questionSelected[qid]) > 0 || strings.TrimSpace(app.questionOtherMap[qid]) != ""
-							label := strings.TrimSpace(q.Header)
-							if label == "" {
-								label = fmt.Sprintf("%d", idx+1)
-							}
-							if answered {
-								label = "✓ " + label
+							baseLabel := strings.TrimSpace(q.Header)
+							if baseLabel == "" {
+								baseLabel = fmt.Sprintf("%d", idx+1)
 							}
 							bg := spec.Tokens.SecondaryBtnBg
 							fg := spec.UI.TextMuted
@@ -431,7 +625,18 @@ func (app *App) renderStructuredQuestionCardForTarget(
 								borderCol = spec.Tokens.ActiveBorder
 								weight = style.Bold
 							}
-							ui.Button(label).
+							ui.Button(func() string {
+								app.timelineRev.Get()
+								app.overlayRev.Get()
+								otherVal := draft.otherMap[qid]
+								if isCur && draft.otherSig != nil {
+									otherVal = draft.otherSig.Get()
+								}
+								if len(draft.selected[qid]) > 0 || strings.TrimSpace(otherVal) != "" {
+									return "✓ " + baseLabel
+								}
+								return baseLabel
+							}).
 								Key(fmt.Sprintf("%squestion-step-tab-%d", keyPrefix, qIdx)).
 								KeepFocus().
 								Style(
@@ -451,287 +656,337 @@ func (app *App) renderStructuredQuestionCardForTarget(
 					})
 				}
 
-				submitAnswer := func(cancelled bool) {
-					var answers []protocol.QuestionAnswer
-					if !cancelled {
-						answers = app.buildDesktopQuestionAnswers(req)
-					}
-					app.resolveQuestionForSession(targetSessionID, targetHostID, req, answers, cancelled)
-				}
-
-				// Active question body + options
-				if curQ != nil {
-					qVal := *curQ
-					if strings.TrimSpace(qVal.Header) != "" || qVal.MultiSelect || qVal.Skippable {
-						ui.Row().Style(style.Width(style.Fill), style.Gap(Space2), style.Align(style.Center)).Children(func() {
-							if hdr := strings.TrimSpace(qVal.Header); hdr != "" {
-								ui.Text(hdr).Style(
-									style.FontSize(11),
-									style.FontWeight(style.Bold),
-									style.TextColor(accent),
-								)
+				// 3. Scrollable middle: message, prompt markdown, artifact chips, options & free-text input
+				ui.ScrollView().Key(fmt.Sprintf("%squestion-body-scroll-%s-%d", keyPrefix, qk.draftKey, stepIdx)).
+					Style(
+						style.Width(style.Fill),
+						style.MinHeight(0),
+						style.MaxHeight(func() style.Length {
+							winH := c.Size().Get().Height
+							capH := float32(340)
+							if isPeek {
+								capH = 380
 							}
-							if qVal.MultiSelect {
-								ui.Text(m.QuestionMultiHint()).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+							if winH > 0 {
+								var avail float32
+								if isPeek {
+									avail = winH*0.86 - 260
+								} else {
+									avail = winH - 340
+								}
+								if avail < 120 {
+									avail = 120
+								}
+								if avail < capH {
+									capH = avail
+								}
 							}
-							if qVal.Skippable {
-								ui.Text(m.QuestionOptionalBadge()).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+							return style.Px(capH)
+						}),
+					).
+					Children(func() {
+						ui.Column().Style(style.Width(style.Fill), style.Gap(Space2)).Children(func() {
+							if msg := strings.TrimSpace(req.Message); msg != "" && (curQ == nil || msg != strings.TrimSpace(curQ.Question)) {
+								app.renderQuestionMarkdownText(spec, keyPrefix+"question-msg-"+req.ApprovalID, msg, true, maxW)
 							}
-						})
-					}
 
-					if promptText := strings.TrimSpace(qVal.Question); promptText != "" {
-						ui.Column().
-							Key(keyPrefix+"question-prompt-text").
-							Style(style.Width(style.Fill), style.Gap(Space1)).
-							Children(func() {
-								app.renderQuestionMarkdownText(spec, fmt.Sprintf("%squestion-q-%s-%s", keyPrefix, req.ApprovalID, curQID), promptText, false)
-							})
-					}
-
-					if chips := app.resolveQuestionArtifactChips(th, req, curQ); len(chips) > 0 {
-						ui.Row().
-							Key(fmt.Sprintf("%squestion-artifact-chips-%s-%s", keyPrefix, req.ApprovalID, curQID)).
-							Style(style.Width(style.Fill), style.Gap(Space1), style.Wrap(true)).
-							Children(func() {
-								for ci, chip := range chips {
-									ch := chip
-									glyph := questionArtifactChipGlyph(ch.Category)
-									btn := ui.ButtonBase().
-										Key(fmt.Sprintf("%squestion-artifact-chip-%d", keyPrefix, ci)).
-										Role(ui.RoleButton).
-										Label(ch.DisplayName + " · " + m.ArtifactsActionPreview()).
-										Tooltip(ch.ResolvedPath).
-										KeepFocus().
-										Style(
-											style.Padding(Space1, Space2),
-											style.Radius(RadiusMD),
-											style.Gap(Space1),
-											style.Align(style.Center),
-											style.BorderWidth(1),
-											style.Background(spec.Tokens.CardBg),
-											style.BorderColor(spec.Tokens.HairlineBorder),
-											style.Cursor(style.CursorPointer),
-											style.Hover(
-												style.Background(style.Palette.SurfaceHover),
-												style.BorderColor(style.Palette.Accent.Alpha(0.55)),
-											),
-										)
-									btn.Children(func() {
-										ui.Text(glyph).Style(
-											style.FontSize(11),
-											style.SingleLine(true),
-											style.NoShrink(true),
-											style.TextColor(style.Palette.TextMuted),
-										)
-										ui.Text(ch.DisplayName).Style(
-											style.FontSize(11.5),
-											style.FontWeight(style.Medium),
-											style.SingleLine(true),
-											style.TextColor(style.Palette.Text),
-										)
-										ui.Text("· "+m.ArtifactsActionPreview()).Style(
-											style.FontSize(11),
-											style.SingleLine(true),
-											style.NoShrink(true),
-											style.TextColor(style.Palette.Accent),
-										)
-									})
-									btn.OnClick(func() {
-										app.openArtifactPreview(ch.ResolvedPath, ch.Category)
-									})
-								}
-							})
-					}
-
-					if len(qVal.Options) > 0 {
-						selMap := app.questionSelected[curQID]
-						ui.Column().Style(style.Width(style.Fill), style.Gap(Space1)).Children(func() {
-							for _, opt := range qVal.Options {
-								option := opt
-								selected := selMap[option.ID]
-								indicator := "○"
-								if qVal.MultiSelect {
-									if selected {
-										indicator = "☑"
-									} else {
-										indicator = "☐"
-									}
-								} else if selected {
-									indicator = "●"
-								}
-								rowBG := spec.Tokens.CardBg
-								rowBorder := style.Palette.Border
-								if selected {
-									rowBG = accent.Alpha(0.14)
-									rowBorder = accent.Alpha(0.75)
-								}
-								ui.Row().
-									Key(keyPrefix+"question-opt-"+option.ID).
-									Style(
-										style.Width(style.Fill),
-										style.Padding(SpaceTight, Space2),
-										style.Gap(Space2),
-										style.Align(style.Center),
-										style.Radius(RadiusMD),
-										style.Background(rowBG),
-										style.BorderWidth(1),
-										style.BorderColor(rowBorder),
-									).
-									OnClick(func() {
-										app.toggleQuestionOptionForHost(req, qVal, stepIdx, option.ID, targetHostID)
-									}).
-									Children(func() {
-										indColor := style.Palette.TextMuted
-										if selected {
-											indColor = accent
+							if curQ != nil {
+								qVal := *curQ
+								if strings.TrimSpace(qVal.Header) != "" || qVal.MultiSelect || qVal.Skippable {
+									ui.Row().Style(style.Width(style.Fill), style.Gap(Space2), style.Align(style.Center), style.Wrap(true)).Children(func() {
+										if hdr := strings.TrimSpace(qVal.Header); hdr != "" {
+											ui.Text(hdr).Style(
+												style.FontSize(11),
+												style.FontWeight(style.Bold),
+												style.TextColor(accent),
+											)
 										}
-										ui.Text(indicator).Style(style.FontSize(12), style.FontWeight(style.Bold), style.TextColor(indColor))
-										ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(SpaceHair)).Children(func() {
+										if qVal.MultiSelect {
+											ui.Text(m.QuestionMultiHint()).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+										}
+										if qVal.Skippable {
+											ui.Text(m.QuestionOptionalBadge()).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+										}
+									})
+								}
+
+								if promptText := strings.TrimSpace(qVal.Question); promptText != "" {
+									ui.Column().
+										Key(keyPrefix+"question-prompt-text").
+										Style(style.Width(style.Fill), style.Gap(Space1)).
+										Children(func() {
+											app.renderQuestionMarkdownText(spec, fmt.Sprintf("%squestion-q-%s-%s", keyPrefix, req.ApprovalID, curQID), promptText, false, maxW)
+										})
+								}
+
+								if chips := app.resolveQuestionArtifactChips(th, req, curQ); len(chips) > 0 {
+									ui.Row().
+										Key(fmt.Sprintf("%squestion-artifact-chips-%s-%s", keyPrefix, req.ApprovalID, curQID)).
+										Style(style.Width(style.Fill), style.Gap(Space1), style.Wrap(true)).
+										Children(func() {
+											for ci, chip := range chips {
+												ch := chip
+												glyph := questionArtifactChipGlyph(ch.Category)
+												btn := ui.ButtonBase().
+													Key(fmt.Sprintf("%squestion-artifact-chip-%d", keyPrefix, ci)).
+													Role(ui.RoleButton).
+													Label(ch.DisplayName + " · " + m.ArtifactsActionPreview()).
+													Tooltip(ch.ResolvedPath).
+													KeepFocus().
+													Style(
+														style.Padding(Space1, Space2),
+														style.Radius(RadiusMD),
+														style.Gap(Space1),
+														style.Align(style.Center),
+														style.BorderWidth(1),
+														style.Background(spec.Tokens.CardBg),
+														style.BorderColor(spec.Tokens.HairlineBorder),
+														style.Cursor(style.CursorPointer),
+														style.Hover(
+															style.Background(style.Palette.SurfaceHover),
+															style.BorderColor(style.Palette.Accent.Alpha(0.55)),
+														),
+													)
+												btn.Children(func() {
+													ui.Text(glyph).Style(
+														style.FontSize(11),
+														style.SingleLine(true),
+														style.NoShrink(true),
+														style.TextColor(style.Palette.TextMuted),
+													)
+													ui.Text(ch.DisplayName).Style(
+														style.FontSize(11.5),
+														style.FontWeight(style.Medium),
+														style.SingleLine(true),
+														style.TextColor(style.Palette.Text),
+													)
+													ui.Text("· "+m.ArtifactsActionPreview()).Style(
+														style.FontSize(11),
+														style.SingleLine(true),
+														style.NoShrink(true),
+														style.TextColor(style.Palette.Accent),
+													)
+												})
+												btn.OnClick(func() {
+													app.openArtifactPreview(ch.ResolvedPath, ch.Category)
+												})
+											}
+										})
+								}
+
+								if len(qVal.Options) > 0 {
+									optRole := ui.RoleRadio
+									if qVal.MultiSelect {
+										optRole = ui.RoleCheckBox
+									}
+									ui.Column().Style(style.Width(style.Fill), style.Gap(Space1)).Children(func() {
+										for optIdx, opt := range qVal.Options {
+											option := opt
+											optKeyID := option.ID
+											if optKeyID == "" {
+												optKeyID = fmt.Sprintf("idx-%d", optIdx)
+											}
 											lbl := strings.TrimSpace(option.Label)
 											if lbl == "" {
 												lbl = option.ID
 											}
-											weight := style.Regular
-											if selected {
-												weight = style.Bold
+											if lbl == "" {
+												lbl = fmt.Sprintf("%d", optIdx+1)
 											}
-											ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(weight), style.TextColor(style.Palette.Text))
-											if desc := strings.TrimSpace(option.Description); desc != "" {
-												ui.Text(desc).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+											selectedFn := func() bool {
+												app.timelineRev.Get()
+												app.overlayRev.Get()
+												return draft.selected[curQID][option.ID]
 											}
-										})
+											optBtn := ui.ButtonBase().
+												Key(fmt.Sprintf("%squestion-opt-%d-%s", keyPrefix, optIdx, optKeyID)).
+												Role(optRole).
+												Checked(selectedFn).
+												Label(lbl).
+												Focusable().
+												KeepFocus().
+												TabStop(false).
+												Style(
+													style.Width(style.Fill),
+													style.Padding(SpaceTight, Space2),
+													style.Gap(Space2),
+													style.Align(style.Center),
+													style.Radius(RadiusMD),
+													style.BorderWidth(1),
+													style.Cursor(style.CursorPointer),
+													transitionInteractiveColors().attr(),
+													style.Dynamic(func() style.Attr {
+														app.themeRev.Get()
+														curSpec := app.currentTheme()
+														curAccent := curSpec.Tokens.StatusPlan
+														if selectedFn() {
+															return style.Of(
+																style.Background(curAccent.Alpha(0.14)),
+																style.BorderColor(curAccent.Alpha(0.75)),
+																style.Hover(
+																	style.Background(curAccent.Alpha(0.20)),
+																	style.BorderColor(curAccent),
+																),
+															)
+														}
+														return style.Of(
+															style.Background(curSpec.Tokens.CardBg),
+															style.BorderColor(style.Palette.Border),
+															style.Hover(
+																style.Background(style.Palette.SurfaceHover),
+																style.BorderColor(curAccent.Alpha(0.55)),
+															),
+														)
+													}),
+												)
+											optBtn.OnClick(func() {
+												app.toggleQuestionOptionForHost(req, qVal, stepIdx, option.ID, targetHostID)
+											})
+											optBtn.Children(func() {
+												ui.Text(func() string {
+													selected := selectedFn()
+													if qVal.MultiSelect {
+														if selected {
+															return "☑"
+														}
+														return "☐"
+													}
+													if selected {
+														return "●"
+													}
+													return "○"
+												}).Style(
+													style.FontSize(12),
+													style.FontWeight(style.Bold),
+													style.NoShrink(true),
+													style.TextColor(func() style.Color {
+														app.themeRev.Get()
+														if selectedFn() {
+															return app.currentTheme().Tokens.StatusPlan
+														}
+														return style.Palette.TextMuted
+													}),
+												)
+												ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(SpaceHair)).Children(func() {
+													ui.Text(lbl).Style(
+														style.FontSize(12),
+														style.TextColor(style.Palette.Text),
+														style.Dynamic(func() style.Attr {
+															if selectedFn() {
+																return style.FontWeight(style.Bold)
+															}
+															return style.FontWeight(style.Regular)
+														}),
+													)
+													if desc := strings.TrimSpace(option.Description); desc != "" {
+														ui.Text(desc).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+													}
+												})
+											})
+										}
 									})
+								}
+
+								// Free-text or "Other" input
+								if qVal.AllowOther || len(qVal.Options) == 0 {
+									placeholder := strings.TrimSpace(qVal.Placeholder)
+									if placeholder == "" {
+										if len(qVal.Options) > 0 {
+											placeholder = m.QuestionOtherPlaceholder()
+										} else {
+											placeholder = m.QuestionAnswerPlaceholder()
+										}
+									}
+									if len(qVal.Options) > 0 {
+										ui.Text(m.QuestionOtherLabel()).
+											Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+									}
+									onTextChanged := func() {
+										app.recordUserTyping(app.now())
+										val := draft.otherSig.Peek()
+										if draft.otherMap == nil {
+											draft.otherMap = make(map[string]string)
+										}
+										draft.otherMap[curQID] = val
+										if !qVal.MultiSelect && strings.TrimSpace(val) != "" {
+											if len(draft.selected[curQID]) > 0 {
+												delete(draft.selected, curQID)
+												app.mirrorQuestionDraftToLegacyFields(draft)
+												app.notifyTimeline()
+												app.notifyOverlay()
+											}
+										}
+									}
+									onFocus := func(focused bool) {
+										app.questionInputFocus = focused
+										if focused {
+											app.vim.SetMode(vim.ModeInsert)
+											app.vim.SetContext(vim.CtxOverlay)
+										} else if app.vim.Context() == vim.CtxOverlay {
+											app.vim.SetMode(vim.ModeNormal)
+											if app.IsPeekOverlayOpen() {
+												app.vim.SetContext(vim.CtxApproval)
+											} else {
+												app.vim.SetContext(vim.CtxTimeline)
+											}
+										}
+									}
+									onInputSubmit := func() {
+										if isPrimaryDisabled(false) {
+											return
+										}
+										if hasNext {
+											app.selectQuestionStep(req, stepIdx+1)
+										} else {
+											submitAnswer(false)
+										}
+									}
+									if qVal.Multiline {
+										ta := ui.TextArea(draft.otherSig).
+											Placeholder(placeholder).
+											ReadOnly(disabledFn).
+											OnChange(onTextChanged).
+											OnSubmit(onInputSubmit)
+										ta.Key(keyPrefix+"question-other-textarea-"+curQID).
+											OnFocus(onFocus).
+											Style(
+												style.Width(style.Fill),
+												style.MinHeight(68),
+												style.MaxHeight(140),
+												style.FontSize(12),
+												style.Padding(SpaceTight, Space2),
+												style.Radius(RadiusMD),
+											)
+									} else {
+										inp := ui.TextInput(draft.otherSig).
+											Placeholder(placeholder).
+											Password(qVal.IsSecret).
+											ReadOnly(disabledFn).
+											OnChange(onTextChanged).
+											OnSubmit(onInputSubmit)
+										inp.Key(keyPrefix+"question-other-input-"+curQID).
+											OnFocus(onFocus).
+											Style(
+												style.Width(style.Fill),
+												style.Height(30),
+												style.FontSize(12),
+												style.Padding(0, Space2),
+												style.Radius(RadiusMD),
+											)
+									}
+								}
 							}
 						})
-					}
+					})
 
-					// Free-text or "Other" input
-					if qVal.AllowOther || len(qVal.Options) == 0 {
-						placeholder := strings.TrimSpace(qVal.Placeholder)
-						if placeholder == "" {
-							if len(qVal.Options) > 0 {
-								placeholder = m.QuestionOtherPlaceholder()
-							} else {
-								placeholder = m.QuestionAnswerPlaceholder()
-							}
-						}
-						if len(qVal.Options) > 0 {
-							ui.Text(m.QuestionOtherLabel()).
-								Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
-						}
-						onTextChanged := func() {
-							app.recordUserTyping(app.now())
-							val := app.questionOtherSig.Peek()
-							if app.questionOtherMap == nil {
-								app.questionOtherMap = make(map[string]string)
-							}
-							app.questionOtherMap[curQID] = val
-							if !qVal.MultiSelect && strings.TrimSpace(val) != "" {
-								if len(app.questionSelected[curQID]) > 0 {
-									delete(app.questionSelected, curQID)
-									app.notifyTimeline()
-									app.notifyOverlay()
-								}
-							}
-						}
-						onFocus := func(focused bool) {
-							app.questionInputFocus = focused
-							if focused {
-								app.vim.SetMode(vim.ModeInsert)
-								app.vim.SetContext(vim.CtxOverlay)
-							} else if app.vim.Context() == vim.CtxOverlay {
-								app.vim.SetMode(vim.ModeNormal)
-								if app.IsPeekOverlayOpen() {
-									app.vim.SetContext(vim.CtxApproval)
-								} else {
-									app.vim.SetContext(vim.CtxTimeline)
-								}
-							}
-						}
-						if qVal.Multiline {
-							ta := ui.TextArea(app.questionOtherSig).
-								Placeholder(placeholder).
-								ReadOnly(disabledFn).
-								OnChange(onTextChanged).
-								OnSubmit(func() {
-									if stepIdx < len(questions)-1 {
-										app.selectQuestionStep(req, stepIdx+1)
-									} else {
-										submitAnswer(false)
-									}
-								})
-							ta.Key(keyPrefix+"question-other-textarea-"+curQID).
-								OnFocus(onFocus).
-								Style(
-									style.Width(style.Fill),
-									style.MinHeight(68),
-									style.MaxHeight(140),
-									style.FontSize(12),
-									style.Padding(SpaceTight, Space2),
-									style.Radius(RadiusMD),
-								)
-						} else {
-							inp := ui.TextInput(app.questionOtherSig).
-								Placeholder(placeholder).
-								Password(qVal.IsSecret).
-								ReadOnly(disabledFn).
-								OnChange(onTextChanged).
-								OnSubmit(func() {
-									if stepIdx < len(questions)-1 {
-										app.selectQuestionStep(req, stepIdx+1)
-									} else {
-										submitAnswer(false)
-									}
-								})
-							inp.Key(keyPrefix+"question-other-input-"+curQID).
-								OnFocus(onFocus).
-								Style(
-									style.Width(style.Fill),
-									style.Height(30),
-									style.FontSize(12),
-									style.Padding(0, Space2),
-									style.Radius(RadiusMD),
-								)
-						}
-					}
-				}
-
-				if syncingFn() {
+				// 4. Pinned syncing alert + Footer action bar: Cancel · Back · Next/Submit
+				ui.Show(syncingFn, func() {
 					ui.Text(m.ApprovalSyncingLocked()).
 						Role(ui.RoleStatus).
-						Style(style.FontSize(11), style.FontWeight(style.Bold), style.TextColor(spec.Tokens.StatusApproval))
-				}
+						Style(style.FontSize(11), style.FontWeight(style.Bold), style.NoShrink(true), style.TextColor(spec.Tokens.StatusApproval))
+				})
 
-				// Footer action bar: Cancel · Back · Next/Submit
-				hasNext := len(questions) > 0 && stepIdx < len(questions)-1
-				primaryDisabled := func() bool {
-					app.overlayRev.Get()
-					app.timelineRev.Get()
-					if disabledFn() {
-						return true
-					}
-					if len(questions) == 0 {
-						return false
-					}
-					liveOther := app.questionOtherSig.Get()
-					if hasNext && curQ != nil {
-						return !isDesktopQuestionStepAnswered(*curQ, app.questionSelected[curQID], liveOther)
-					}
-					for i, q := range questions {
-						qid := desktopQuestionID(q, i)
-						other := app.questionOtherMap[qid]
-						if i == stepIdx {
-							other = liveOther
-						}
-						if !isDesktopQuestionStepAnswered(q, app.questionSelected[qid], other) {
-							return true
-						}
-					}
-					return false
-				}
-
-				ui.Row().Style(style.Width(style.Fill), style.Gap(SpaceTight), style.Justify(style.End), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(SpaceTight), style.Justify(style.End), style.Align(style.Center)).Children(func() {
 					ui.Button(m.QuestionActionCancel()).
 						Key(keyPrefix+"btn-question-cancel").
 						KeepFocus().
@@ -801,31 +1056,55 @@ func isQuestionPreviewableArtifactExt(p string) bool {
 		isMarkdownInlineImageExt(p)
 }
 
-func (app *App) questionMarkdownOpts(spec ThemeSpec, muted bool, withRichBlocks bool) *markdown.Options {
-	opts := app.collabMarkdownOpts(spec, muted)
-	if opts.Theme != nil {
-		if muted {
-			opts.Theme.FontSize = 12
-		} else {
-			opts.Theme.FontSize = 13
-		}
-		opts.Theme.LineHeight = 1.48
-		opts.Theme.BlockSpacing = 0.35
+func (app *App) questionMarkdownOpts(spec ThemeSpec, muted bool, withRichBlocks bool, maxW float32) *markdown.Options {
+	if app.mdOpts.Theme == nil || app.mdPlainOpts.Theme == nil {
+		app.configureMarkdownOptions()
 	}
-	if !withRichBlocks {
-		opts.Block = nil
+	t := spec.UI
+	if t == nil {
+		t = ui.Current().Theme()
 	}
-	return opts
+	theme := &markdown.Theme{}
+	if muted {
+		syncThoughtMarkdownTheme(theme, t, spec)
+		theme.FontSize = 12
+	} else {
+		syncChatMarkdownTheme(theme, t, spec)
+		theme.FontSize = 13
+	}
+	theme.LineHeight = 1.48
+	theme.BlockSpacing = 0.35
+	theme.ItemSpacing = 0.22
+	theme.ListIndent = 1.30
+	theme.CodeBlockRadius = RadiusMD
+	theme.CodeBlockPadding = 0.65
+	headingColor := t.Text
+	if muted {
+		headingColor = t.TextMuted
+	}
+	theme.Headings = [6]markdown.HeadingStyle{
+		{Size: 1.12, Weight: style.Semibold, Color: headingColor, Top: 0.72, Bottom: 0.26, Rule: false},
+		{Size: 1.07, Weight: style.Semibold, Color: headingColor, Top: 0.64, Bottom: 0.24, Rule: false},
+		{Size: 1.03, Weight: style.Semibold, Color: headingColor, Top: 0.56, Bottom: 0.22, Rule: false},
+		{Size: 1.00, Weight: style.Semibold, Color: headingColor, Top: 0.48, Bottom: 0.20, Rule: false},
+		{Size: 1.00, Weight: style.Semibold, Color: headingColor, Top: 0.44, Bottom: 0.18, Rule: false},
+		{Size: 1.00, Weight: style.Semibold, Color: t.TextMuted, Top: 0.44, Bottom: 0.18, Rule: false},
+	}
+	bodyMaxW := maxW - Space3*2
+	if bodyMaxW < 240 {
+		bodyMaxW = maxW
+	}
+	return app.cloneMarkdownOptsForContainer(theme, withRichBlocks, bodyMaxW)
 }
 
-func (app *App) renderQuestionMarkdownText(spec ThemeSpec, keyPrefix, text string, muted bool) {
+func (app *App) renderQuestionMarkdownText(spec ThemeSpec, keyPrefix, text string, muted bool, maxW float32) {
 	clean := strings.TrimSpace(text)
 	if clean == "" {
 		return
 	}
 	meta := app.cachedMarkdownMeta(clean, false)
-	opts := app.questionMarkdownOpts(spec, muted, meta.hasRichBlocks)
-	markdown.View(clean, opts)
+	opts := app.questionMarkdownOpts(spec, muted, meta.hasRichBlocks, maxW)
+	markdown.View(preprocessMarkdownForDisplay(clean), opts)
 	if len(meta.galleryImages) > 0 {
 		app.renderInlineImageGalleryRefs(keyPrefix+"-gallery", meta.galleryImages)
 	}
@@ -834,7 +1113,7 @@ func (app *App) renderQuestionMarkdownText(spec ThemeSpec, keyPrefix, text strin
 var (
 	reQuestionExternalURL  = regexp.MustCompile(`(?i)\b(?:https?|mailto|ftp|ftps|ws|wss|ssh|data|javascript)://[^\s<>()\[\]"'` + "`" + `]+`)
 	reQuestionFileURI      = regexp.MustCompile(`(?i)file://[^\s<>()\[\]"'` + "`" + `，。；：！？（）【】「」、]+`)
-	reQuestionMdLink       = regexp.MustCompile(`!?\[[^\]]*\]\(([^)\r\n]+)\)`)
+	reQuestionMdLink       = regexp.MustCompile(`!?\[[^\]]*\]\((<[^>\r\n]+>|(?:[^()\r\n]|\([^()\r\n]*\))+)\)`)
 	reQuestionInlineCode   = regexp.MustCompile("`([^`\r\n]+)`")
 	reQuestionBareArtifact = regexp.MustCompile(`(?i)(?:[A-Za-z]:[/\\]|/)?[A-Za-z0-9_.\-]+(?:[/\\][A-Za-z0-9_.\-]+)*\.(?:md|markdown|txt|docx|xlsx|csv|tsv|png|jpe?g|webp|gif|bmp|svg)\b`)
 	reQuestionAnyPathToken = regexp.MustCompile(`(?i)(?:file://[^\s<>()\[\]"'` + "`" + `，。；：！？（）【】「」、]+|(?:[A-Za-z]:[/\\]|/)[^\s<>()\[\]"'` + "`" + `，。；：！？（）【】「」、]+\.(?:md|markdown|txt|docx|xlsx|csv|tsv|png|jpe?g|webp|gif|bmp|svg)|[A-Za-z0-9_.\-]+(?:[/\\][A-Za-z0-9_.\-]+)+\.(?:md|markdown|txt|docx|xlsx|csv|tsv|png|jpe?g|webp|gif|bmp|svg))`)
@@ -884,11 +1163,12 @@ func extractQuestionMentionedArtifacts(text string) []string {
 		out = append(out, norm)
 	}
 
-	for _, m := range reQuestionMdLink.FindAllStringSubmatch(masked, -1) {
-		if len(m) >= 2 {
+	masked = reQuestionMdLink.ReplaceAllStringFunc(masked, func(match string) string {
+		if m := reQuestionMdLink.FindStringSubmatch(match); len(m) >= 2 {
 			addToken(m[1])
 		}
-	}
+		return strings.Repeat(" ", len(match))
+	})
 	for _, m := range reQuestionInlineCode.FindAllStringSubmatch(masked, -1) {
 		if len(m) >= 2 {
 			addToken(m[1])
@@ -945,11 +1225,12 @@ func collectArtifactPathsFromText(text string, emit func(string)) {
 		return
 	}
 	masked := maskExternalURLsForArtifactScan(text)
-	for _, m := range reQuestionMdLink.FindAllStringSubmatch(masked, -1) {
-		if len(m) >= 2 {
+	masked = reQuestionMdLink.ReplaceAllStringFunc(masked, func(match string) string {
+		if m := reQuestionMdLink.FindStringSubmatch(match); len(m) >= 2 {
 			emit(m[1])
 		}
-	}
+		return strings.Repeat(" ", len(match))
+	})
 	for _, m := range reQuestionInlineCode.FindAllStringSubmatch(masked, -1) {
 		if len(m) >= 2 {
 			emit(m[1])

@@ -328,6 +328,8 @@ enum class SkeinStringKey(val id: String) {
     IMAGE_PREVIEW_TITLE("image_preview_title"),
     IMAGE_PREVIEW_UNAVAILABLE("image_preview_unavailable"),
     IMAGE_PREVIEW_ZOOM_HINT("image_preview_zoom_hint"),
+    IMAGE_ZOOM_IN("image_zoom_in"),
+    IMAGE_ZOOM_OUT("image_zoom_out"),
     LIVE_ACTIVITY_APPROVE_HINT("live_activity_approve_hint"),
     LIVE_ACTIVITY_COMPLETED("live_activity_completed"),
     LIVE_ACTIVITY_FAILED("live_activity_failed"),
@@ -342,6 +344,7 @@ enum class SkeinStringKey(val id: String) {
     MARKDOWN_ALERT_NOTE("markdown_alert_note"),
     MARKDOWN_ALERT_TIP("markdown_alert_tip"),
     MARKDOWN_ALERT_WARNING("markdown_alert_warning"),
+    MARKDOWN_CODE_TOGGLE_WRAP("markdown_code_toggle_wrap"),
     MARKDOWN_FILE_LINK_ATTACH_COMPOSER("markdown_file_link_attach_composer"),
     MARKDOWN_FILE_LINK_ATTACHED_FEEDBACK("markdown_file_link_attached_feedback"),
     MARKDOWN_FILE_LINK_COPY_PATH("markdown_file_link_copy_path"),
@@ -353,6 +356,9 @@ enum class SkeinStringKey(val id: String) {
     MARKDOWN_FILE_LINK_SHARE_FILE("markdown_file_link_share_file"),
     MARKDOWN_FILE_LINK_TITLE("markdown_file_link_title"),
     MARKDOWN_FILE_LINK_WORKSPACE_BADGE("markdown_file_link_workspace_badge"),
+    MARKDOWN_IMAGE_OPEN_EXTERNAL("markdown_image_open_external"),
+    MARKDOWN_IMAGE_SVG_PREVIEW_HINT("markdown_image_svg_preview_hint"),
+    MARKDOWN_TABLE_SCROLL_HINT("markdown_table_scroll_hint"),
     MEMORIES_ADD_TITLE("memories_add_title"),
     MEMORIES_CONTENT_PLACEHOLDER("memories_content_placeholder"),
     MEMORIES_DELETE_CD("memories_delete_cd"),
@@ -1017,6 +1023,7 @@ enum class SkeinStringKey(val id: String) {
     TIMELINE_LIVE_STATUS_WAITING_APPROVAL("timeline_live_status_waiting_approval"),
     TIMELINE_LIVE_STATUS_WAITING_QUESTION("timeline_live_status_waiting_question"),
     TIMELINE_LIVE_STATUS_WORKING("timeline_live_status_working"),
+    TIMELINE_LOADING_HISTORY("timeline_loading_history"),
     TIMELINE_OPTIMISTIC_DISMISS("timeline_optimistic_dismiss"),
     TIMELINE_OPTIMISTIC_FAILED("timeline_optimistic_failed"),
     TIMELINE_OPTIMISTIC_PENDING("timeline_optimistic_pending"),
@@ -1026,7 +1033,11 @@ enum class SkeinStringKey(val id: String) {
     TIMELINE_ROLE_USER("timeline_role_user"),
     TIMELINE_SESSION_ERROR_TITLE("timeline_session_error_title"),
     TIMELINE_STEERED_BADGE("timeline_steered_badge"),
+    TIMELINE_STOP_REASON_CANCELLED("timeline_stop_reason_cancelled"),
+    TIMELINE_STOP_REASON_ERROR("timeline_stop_reason_error"),
+    TIMELINE_STOP_REASON_MAX_TOKENS("timeline_stop_reason_max_tokens"),
     TIMELINE_STREAMING_BADGE("timeline_streaming_badge"),
+    TIMELINE_THOUGHT_BARE("timeline_thought_bare"),
     TIMELINE_THOUGHT_RUNNING("timeline_thought_running"),
     TIMELINE_THOUGHT_TITLE("timeline_thought_title"),
     TIMELINE_TOOL_DONE("timeline_tool_done"),
@@ -1069,6 +1080,7 @@ enum class SkeinStringKey(val id: String) {
     TOAST_WORKTREE_MOVED("toast_worktree_moved"),
     TOOL_ACCESS_EXECUTE("tool_access_execute"),
     TOOL_ACCESS_READ("tool_access_read"),
+    TOOL_ACCESS_SUBAGENT("tool_access_subagent"),
     TOOL_ACCESS_WRITE("tool_access_write"),
     TRANSPORT_LOCAL("transport_local"),
     TRANSPORT_RELAY("transport_relay"),
@@ -1576,6 +1588,8 @@ object SkeinStr {
     const val image_preview_title: String = "image_preview_title"
     const val image_preview_unavailable: String = "image_preview_unavailable"
     const val image_preview_zoom_hint: String = "image_preview_zoom_hint"
+    const val image_zoom_in: String = "image_zoom_in"
+    const val image_zoom_out: String = "image_zoom_out"
     const val live_activity_approve_hint: String = "live_activity_approve_hint"
     const val live_activity_completed: String = "live_activity_completed"
     const val live_activity_failed: String = "live_activity_failed"
@@ -1590,6 +1604,7 @@ object SkeinStr {
     const val markdown_alert_note: String = "markdown_alert_note"
     const val markdown_alert_tip: String = "markdown_alert_tip"
     const val markdown_alert_warning: String = "markdown_alert_warning"
+    const val markdown_code_toggle_wrap: String = "markdown_code_toggle_wrap"
     const val markdown_file_link_attach_composer: String = "markdown_file_link_attach_composer"
     const val markdown_file_link_attached_feedback: String = "markdown_file_link_attached_feedback"
     const val markdown_file_link_copy_path: String = "markdown_file_link_copy_path"
@@ -1601,6 +1616,9 @@ object SkeinStr {
     const val markdown_file_link_share_file: String = "markdown_file_link_share_file"
     const val markdown_file_link_title: String = "markdown_file_link_title"
     const val markdown_file_link_workspace_badge: String = "markdown_file_link_workspace_badge"
+    const val markdown_image_open_external: String = "markdown_image_open_external"
+    const val markdown_image_svg_preview_hint: String = "markdown_image_svg_preview_hint"
+    const val markdown_table_scroll_hint: String = "markdown_table_scroll_hint"
     const val memories_add_title: String = "memories_add_title"
     const val memories_content_placeholder: String = "memories_content_placeholder"
     const val memories_delete_cd: String = "memories_delete_cd"
@@ -2265,6 +2283,7 @@ object SkeinStr {
     const val timeline_live_status_waiting_approval: String = "timeline_live_status_waiting_approval"
     const val timeline_live_status_waiting_question: String = "timeline_live_status_waiting_question"
     const val timeline_live_status_working: String = "timeline_live_status_working"
+    const val timeline_loading_history: String = "timeline_loading_history"
     const val timeline_optimistic_dismiss: String = "timeline_optimistic_dismiss"
     const val timeline_optimistic_failed: String = "timeline_optimistic_failed"
     const val timeline_optimistic_pending: String = "timeline_optimistic_pending"
@@ -2274,7 +2293,11 @@ object SkeinStr {
     const val timeline_role_user: String = "timeline_role_user"
     const val timeline_session_error_title: String = "timeline_session_error_title"
     const val timeline_steered_badge: String = "timeline_steered_badge"
+    const val timeline_stop_reason_cancelled: String = "timeline_stop_reason_cancelled"
+    const val timeline_stop_reason_error: String = "timeline_stop_reason_error"
+    const val timeline_stop_reason_max_tokens: String = "timeline_stop_reason_max_tokens"
     const val timeline_streaming_badge: String = "timeline_streaming_badge"
+    const val timeline_thought_bare: String = "timeline_thought_bare"
     const val timeline_thought_running: String = "timeline_thought_running"
     const val timeline_thought_title: String = "timeline_thought_title"
     const val timeline_tool_done: String = "timeline_tool_done"
@@ -2317,6 +2340,7 @@ object SkeinStr {
     const val toast_worktree_moved: String = "toast_worktree_moved"
     const val tool_access_execute: String = "tool_access_execute"
     const val tool_access_read: String = "tool_access_read"
+    const val tool_access_subagent: String = "tool_access_subagent"
     const val tool_access_write: String = "tool_access_write"
     const val transport_local: String = "transport_local"
     const val transport_relay: String = "transport_relay"
@@ -2578,7 +2602,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1236) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1248) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2903,6 +2927,8 @@ object SkeinStringCatalog {
         put("image_preview_title", "Image Preview")
         put("image_preview_unavailable", "Image preview unavailable")
         put("image_preview_zoom_hint", "Tap controls to adjust zoom")
+        put("image_zoom_in", "Zoom in")
+        put("image_zoom_out", "Zoom out")
         put("live_activity_approve_hint", "Tap to review & approve")
         put("live_activity_completed", "Turn completed")
         put("live_activity_failed", "Attention needed")
@@ -2917,6 +2943,7 @@ object SkeinStringCatalog {
         put("markdown_alert_note", "Note")
         put("markdown_alert_tip", "Tip")
         put("markdown_alert_warning", "Warning")
+        put("markdown_code_toggle_wrap", "Toggle line wrap")
         put("markdown_file_link_attach_composer", "Reference in Composer")
         put("markdown_file_link_attached_feedback", "Added to composer")
         put("markdown_file_link_copy_path", "Copy Path")
@@ -2928,6 +2955,9 @@ object SkeinStringCatalog {
         put("markdown_file_link_share_file", "Download & Share")
         put("markdown_file_link_title", "File Link")
         put("markdown_file_link_workspace_badge", "Workspace")
+        put("markdown_image_open_external", "Open image link")
+        put("markdown_image_svg_preview_hint", "Vector image (.svg)")
+        put("markdown_table_scroll_hint", "Swipe horizontally for more")
         put("memories_add_title", "Add or Update Memory")
         put("memories_content_placeholder", "Memory content…")
         put("memories_delete_cd", "Delete memory")
@@ -3592,6 +3622,7 @@ object SkeinStringCatalog {
         put("timeline_live_status_waiting_approval", "Waiting for approval")
         put("timeline_live_status_waiting_question", "Waiting for answer")
         put("timeline_live_status_working", "Working")
+        put("timeline_loading_history", "Loading conversation…")
         put("timeline_optimistic_dismiss", "Dismiss")
         put("timeline_optimistic_failed", "! Not delivered · Tap to retry")
         put("timeline_optimistic_pending", "Sending…")
@@ -3601,7 +3632,11 @@ object SkeinStringCatalog {
         put("timeline_role_user", "USER")
         put("timeline_session_error_title", "Session Error")
         put("timeline_steered_badge", "Steer")
+        put("timeline_stop_reason_cancelled", "Stopped")
+        put("timeline_stop_reason_error", "Interrupted by error")
+        put("timeline_stop_reason_max_tokens", "Output limit reached")
         put("timeline_streaming_badge", "Streaming")
+        put("timeline_thought_bare", "Thought")
         put("timeline_thought_running", "Thinking…")
         put("timeline_thought_title", "Thought · %1\$s")
         put("timeline_tool_done", "done")
@@ -3644,6 +3679,7 @@ object SkeinStringCatalog {
         put("toast_worktree_moved", "Moved thread to worktree (%1\$s).")
         put("tool_access_execute", "Execute")
         put("tool_access_read", "Read")
+        put("tool_access_subagent", "Subagent")
         put("tool_access_write", "Write")
         put("transport_local", "Local")
         put("transport_relay", "E2EE Relay")
@@ -3817,7 +3853,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1236) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1248) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -4142,6 +4178,8 @@ object SkeinStringCatalog {
         put("image_preview_title", "图片预览")
         put("image_preview_unavailable", "图片预览暂不可用")
         put("image_preview_zoom_hint", "点击按钮调节缩放比例")
+        put("image_zoom_in", "放大")
+        put("image_zoom_out", "缩小")
         put("live_activity_approve_hint", "轻点查看并审批")
         put("live_activity_completed", "本轮已完成")
         put("live_activity_failed", "需要关注")
@@ -4156,6 +4194,7 @@ object SkeinStringCatalog {
         put("markdown_alert_note", "说明")
         put("markdown_alert_tip", "提示")
         put("markdown_alert_warning", "警告")
+        put("markdown_code_toggle_wrap", "切换自动换行")
         put("markdown_file_link_attach_composer", "引用到输入框")
         put("markdown_file_link_attached_feedback", "已添加到输入框")
         put("markdown_file_link_copy_path", "复制路径")
@@ -4167,6 +4206,9 @@ object SkeinStringCatalog {
         put("markdown_file_link_share_file", "下载并分享")
         put("markdown_file_link_title", "文件链接")
         put("markdown_file_link_workspace_badge", "工作区")
+        put("markdown_image_open_external", "打开图片链接")
+        put("markdown_image_svg_preview_hint", "矢量图（.svg）")
+        put("markdown_table_scroll_hint", "左右滑动查看更多")
         put("memories_add_title", "新增或更新记忆")
         put("memories_content_placeholder", "输入记忆内容…")
         put("memories_delete_cd", "删除记忆")
@@ -4831,6 +4873,7 @@ object SkeinStringCatalog {
         put("timeline_live_status_waiting_approval", "等待审批")
         put("timeline_live_status_waiting_question", "等待回答")
         put("timeline_live_status_working", "处理中")
+        put("timeline_loading_history", "正在加载对话记录…")
         put("timeline_optimistic_dismiss", "移除")
         put("timeline_optimistic_failed", "! 未送达 · 点击重发")
         put("timeline_optimistic_pending", "发送中…")
@@ -4840,7 +4883,11 @@ object SkeinStringCatalog {
         put("timeline_role_user", "用户")
         put("timeline_session_error_title", "会话错误")
         put("timeline_steered_badge", "中途引导")
+        put("timeline_stop_reason_cancelled", "已中止")
+        put("timeline_stop_reason_error", "因错误中断")
+        put("timeline_stop_reason_max_tokens", "已达输出上限")
         put("timeline_streaming_badge", "输出中")
+        put("timeline_thought_bare", "已思考")
         put("timeline_thought_running", "正在思考…")
         put("timeline_thought_title", "思考 · %1\$s")
         put("timeline_tool_done", "已完成")
@@ -4883,6 +4930,7 @@ object SkeinStringCatalog {
         put("toast_worktree_moved", "已将会话切换至工作树（%1\$s）。")
         put("tool_access_execute", "执行")
         put("tool_access_read", "读取")
+        put("tool_access_subagent", "子代理")
         put("tool_access_write", "写入")
         put("transport_local", "本机")
         put("transport_relay", "E2EE 中继")

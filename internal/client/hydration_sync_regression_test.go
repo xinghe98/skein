@@ -2,6 +2,7 @@ package client_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1033,5 +1034,205 @@ func TestResumeConnectionsPingBackfillsTailAndRetriesIncompleteTimelines(t *test
 	incReqMu.Unlock()
 	if len(gotIncAfter) < 3 || gotIncAfter[len(gotIncAfter)-1] != page1Cursor {
 		t.Fatalf("expected ResumeConnections retry to resume from cursor %d, got afterSeqs=%v", page1Cursor, gotIncAfter)
+	}
+}
+
+func TestP0_1_EndToEndHydrateSessionTimelinePreservesHistoryAfter600LiveDeltas(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	token, err := transport.GenerateBearerToken()
+	if err != nil {
+		t.Fatalf("GenerateBearerToken: %v", err)
+	}
+
+	const (
+		hostID     = "host-p01-e2e"
+		sid        = "sess-p01-history"
+		initialSeq = uint64(1000)
+		liveDeltas = 600
+	)
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+
+	mock := newMockDaemonServer(hostID, "p01-box", token, nil)
+	mock.projects["proj-p01"] = protocol.Project{
+		ID:            "proj-p01",
+		HostID:        hostID,
+		Name:          "skein",
+		RootPath:      "/repo/skein",
+		DefaultBranch: "main",
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	mock.worktrees["proj-p01"] = []protocol.WorktreeInfo{
+		{ID: "wt-p01", ProjectID: "proj-p01", Name: "main", Branch: "main", IsMain: true, UpdatedAt: now},
+	}
+
+	// Build 1000 historical events (seq 1..1000):
+	// seq 1: session.created
+	// seq 2..999 (499 turns): odd=turn.started, even=message.completed (each with unique turn/msg)
+	// seq 1000: turn.completed for last historical turn
+	history := make([]protocol.EventEnvelope, 0, initialSeq)
+	history = append(history, mustStatusTestEnvelope(t, 1, sid, "", now, protocol.EventSessionCreated, protocol.Session{
+		ID:         sid,
+		ProjectID:  "proj-p01",
+		WorktreeID: "wt-p01",
+		HostID:     hostID,
+		Title:      "Long Backfill Session",
+		Harness:    protocol.HarnessAntigravity,
+		Status:     protocol.SessionRunning,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}))
+	const histPairs = 499 // seq 2..999 => 499 user + 499 assistant messages
+	for i := 0; i < histPairs; i++ {
+		turnID := fmt.Sprintf("hist-turn-%03d", i+1)
+		uSeq := uint64(2 + i*2)
+		aSeq := uSeq + 1
+		history = append(history,
+			mustStatusTestEnvelope(t, uSeq, sid, turnID, now.Add(time.Duration(uSeq)*time.Millisecond), protocol.EventTurnStarted, protocol.TurnStartedPayload{
+				TurnID:  turnID,
+				Prompt:  fmt.Sprintf("Historical prompt %03d", i+1),
+				Harness: protocol.HarnessAntigravity,
+			}),
+			mustStatusTestEnvelope(t, aSeq, sid, turnID, now.Add(time.Duration(aSeq)*time.Millisecond), protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+				MessageID: fmt.Sprintf("hist-msg-%03d", i+1),
+				Role:      protocol.RoleAssistant,
+				Content:   fmt.Sprintf("Historical reply %03d", i+1),
+			}),
+		)
+	}
+	history = append(history, mustStatusTestEnvelope(t, initialSeq, sid, "hist-turn-499", now.Add(time.Second), protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID:     "hist-turn-499",
+		StopReason: "end_turn",
+	}))
+
+	mock.mu.Lock()
+	mock.nextSeq = initialSeq
+	mock.sessions[sid] = protocol.Session{
+		ID:         sid,
+		ProjectID:  "proj-p01",
+		WorktreeID: "wt-p01",
+		HostID:     hostID,
+		Title:      "Long Backfill Session",
+		Harness:    protocol.HarnessAntigravity,
+		Status:     protocol.SessionRunning,
+		LastSeq:    initialSeq,
+		CreatedAt:  now,
+		UpdatedAt:  now.Add(time.Second),
+	}
+	mock.mu.Unlock()
+
+	mock.customReplay = func(p protocol.ReplayEventsParams) (protocol.ReplayEventsResult, *protocol.RPCError, bool) {
+		mock.mu.Lock()
+		curSeq := mock.nextSeq
+		mock.mu.Unlock()
+		if p.SessionID == "" {
+			return protocol.ReplayEventsResult{CurrentSeq: curSeq, Events: []protocol.EventEnvelope{}, HasMore: false}, nil, false
+		}
+		limit := p.Limit
+		if limit <= 0 {
+			limit = 500
+		}
+		var page []protocol.EventEnvelope
+		hasMore := false
+		for _, ev := range history {
+			if ev.Seq <= p.AfterSeq {
+				continue
+			}
+			if len(page) >= limit {
+				hasMore = true
+				break
+			}
+			page = append(page, ev)
+		}
+		return protocol.ReplayEventsResult{
+			CurrentSeq: curSeq,
+			Events:     page,
+			HasMore:    hasMore,
+		}, nil, false
+	}
+
+	srv := startMockHTTPServer(t, mock)
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+	defer func() { _ = pool.Close() }()
+
+	if err := pool.RegisterHost(client.HostRegistration{
+		Host: protocol.HostInfo{
+			ID:      hostID,
+			Name:    "p01-box",
+			Mode:    protocol.TransportLocal,
+			Address: wsAddr,
+		},
+		Token:      token,
+		InitialSeq: initialSeq,
+	}); err != nil {
+		t.Fatalf("RegisterHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, hostID); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	if _, err := pool.ListSessions(ctx, hostID, "", false); err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+
+	// Receive 600 live streaming deltas (seq 1001..1600), crossing the 512 applied-seq window
+	// BEFORE HydrateSessionTimeline has backfilled seq 1..1000.
+	mock.broadcastEvent(mock.appendEvent(sid, "live-turn", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID:  "live-turn",
+		Prompt:  "Live prompt after reconnect",
+		Harness: protocol.HarnessAntigravity,
+	}))
+	for i := 0; i < liveDeltas-1; i++ {
+		mock.broadcastEvent(mock.appendEvent(sid, "live-turn", protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+			MessageID: "live-msg",
+			Role:      protocol.RoleAssistant,
+			Delta:     "x",
+		}))
+	}
+
+	waitForCondition(t, 5*time.Second, func() bool {
+		snap := pool.Snapshot()
+		tl := snap.Timelines[sid]
+		if tl == nil {
+			return false
+		}
+		for _, m := range tl.Messages {
+			if m.ID == "live-msg" && len(m.Content) == liveDeltas-1 {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Now hydrate historical events 1..1000.
+	if err := pool.HydrateSessionTimeline(ctx, hostID, sid); err != nil {
+		t.Fatalf("HydrateSessionTimeline: %v", err)
+	}
+
+	snap := pool.Snapshot()
+	tl := snap.Timelines[sid]
+	if tl == nil {
+		t.Fatalf("expected timeline for %s", sid)
+	}
+	if tl.TimelineIncomplete {
+		t.Fatal("expected TimelineIncomplete=false after full historical backfill")
+	}
+	// Expect: 499 historical user + 499 historical assistant + 1 live user + 1 live assistant = 1000 messages.
+	wantMessages := histPairs*2 + 2
+	if len(tl.Messages) != wantMessages {
+		t.Fatalf("expected all %d messages preserved (499 hist pairs + live turn), got %d", wantMessages, len(tl.Messages))
+	}
+	if tl.Messages[0].Seq != 2 || tl.Messages[0].Content != "Historical prompt 001" {
+		t.Fatalf("expected earliest historical message at index 0 (seq=2), got %+v", tl.Messages[0])
+	}
+	if tl.Messages[histPairs*2-1].Seq != 999 || tl.Messages[histPairs*2-1].Content != "Historical reply 499" {
+		t.Fatalf("expected last historical message at index %d (seq=999), got %+v", histPairs*2-1, tl.Messages[histPairs*2-1])
+	}
+	lastMsg := tl.Messages[len(tl.Messages)-1]
+	if lastMsg.ID != "live-msg" || len(lastMsg.Content) != liveDeltas-1 {
+		t.Fatalf("expected live streaming message preserved at tail with %d chars, got id=%q len=%d", liveDeltas-1, lastMsg.ID, len(lastMsg.Content))
 	}
 }

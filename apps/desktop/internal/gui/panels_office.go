@@ -51,6 +51,9 @@ func (app *App) resetOfficePanelForSwitch() {
 	if app.activeMarkdownViews != nil {
 		clear(app.activeMarkdownViews)
 	}
+	if app.activeMarkdownChunkViews != nil {
+		clear(app.activeMarkdownChunkViews)
+	}
 }
 
 func (app *App) ensureArtifactsLoaded(force bool) {
@@ -149,8 +152,8 @@ func scanLocalWorkspaceArtifacts(rootPath, query, category string, limit int) []
 			return nil
 		}
 		previewable := protocol.IsPreviewableTableExt(relSlash) ||
-			protocol.IsPreviewableDocExt(relSlash) ||
-			protocol.IsPreviewableImageExt(relSlash)
+			isDesktopPreviewableDocExt(relSlash) ||
+			protocol.IsPreviewableOrVectorImageExt(relSlash)
 		items = append(items, protocol.ArtifactInfo{
 			Path:        relSlash,
 			Name:        name,
@@ -216,14 +219,23 @@ func (app *App) openArtifactPreview(relPath, category string) {
 	if relPath == "" {
 		return
 	}
+	isDataURI := isSupportedInlineDataImageURI(relPath)
 	if category == "" {
-		category = protocol.ClassifyArtifactCategory(relPath)
+		if isDataURI {
+			category = protocol.ArtifactCategoryImage
+		} else {
+			category = protocol.ClassifyArtifactCategory(relPath)
+		}
 	}
 	app.rightPanelOpen = true
 	app.rightTab = rightTabArtifacts
 	app.previewOpen = true
 	app.previewPath = relPath
-	app.previewName = path.Base(strings.ReplaceAll(relPath, "\\", "/"))
+	if isDataURI {
+		app.previewName = "inline-image"
+	} else {
+		app.previewName = path.Base(strings.ReplaceAll(relPath, "\\", "/"))
+	}
 	app.previewCategory = category
 	app.previewSheet = ""
 	app.previewOffsetRow = 0
@@ -232,6 +244,7 @@ func (app *App) openArtifactPreview(relPath, category string) {
 	app.previewImageZoom = false
 	app.previewMarkdownTable = nil
 	app.previewErr = ""
+	app.captureMarkdownImageScopeSnapshotWithBaseDir(previewMarkdownBaseDir(relPath))
 	app.notifyShell()
 	app.notifyDiff()
 	app.loadArtifactPreview(relPath, "", 0)
@@ -241,6 +254,7 @@ func (app *App) closeArtifactPreview() {
 	app.previewOpen = false
 	app.previewLoading = false
 	app.previewErr = ""
+	app.captureMarkdownImageScopeSnapshot()
 	app.notifyOffice()
 }
 
@@ -253,8 +267,22 @@ func (app *App) loadArtifactPreview(relPath, sheet string, offsetRow int) {
 	app.previewOffsetRow = offsetRow
 	app.previewErr = ""
 
+	if isSupportedInlineDataImageURI(relPath) {
+		extHint, data, err := parseInlineDataImageURI(relPath)
+		if err != nil {
+			app.previewErr = err.Error()
+		} else if img, dErr := decodeMarkdownImageBytes(data, "inline"+extHint); dErr != nil {
+			app.previewErr = dErr.Error()
+		} else {
+			app.previewImage = img
+		}
+		app.previewLoading = false
+		app.notifyOffice()
+		return
+	}
+
 	hostID, projID, wtID, rootPath, isLocal := app.resolveWorkspaceScope()
-	isImg := isMarkdownInlineImageExt(relPath)
+	isImg := protocol.IsPreviewableOrVectorImageExt(relPath)
 
 	if app.pool != nil && app.hasLivePoolHost(hostID) {
 		resolvedHost := app.resolvePoolHostID(hostID)
@@ -275,7 +303,7 @@ func (app *App) loadArtifactPreview(relPath, sheet string, offsetRow int) {
 				if err != nil {
 					out.err = err.Error()
 				} else {
-					img, dErr := ui.DecodeImage(data)
+					img, dErr := decodeMarkdownImageBytes(data, p)
 					if dErr != nil {
 						out.err = dErr.Error()
 					} else {
@@ -307,8 +335,8 @@ func (app *App) loadArtifactPreview(relPath, sheet string, offsetRow int) {
 		return
 	}
 
-	// Offline / local fallback preview for CSV, TSV, MD, TXT, and Images (including
-	// allowed local agent brain artifacts).
+	// Offline / local fallback preview for CSV, TSV, MD, MDX, TXT, and Images (including
+	// SVG and allowed local agent brain artifacts).
 	localPath, ok := app.resolveLocalArtifactPreviewPath(relPath, rootPath, isLocal, isImg)
 	if !ok {
 		app.previewLoading = false
@@ -320,7 +348,7 @@ func (app *App) loadArtifactPreview(relPath, sheet string, offsetRow int) {
 		data, err := os.ReadFile(localPath)
 		if err != nil {
 			app.previewErr = err.Error()
-		} else if img, dErr := ui.DecodeImage(data); dErr != nil {
+		} else if img, dErr := decodeMarkdownImageBytes(data, localPath); dErr != nil {
 			app.previewErr = dErr.Error()
 		} else {
 			app.previewImage = img
@@ -747,8 +775,8 @@ func (app *App) renderArtifactsBrowser() {
 								badge := artifactCategoryBadge(art.Category, art.Name)
 								canPreview := art.Previewable ||
 									protocol.IsPreviewableTableExt(art.Path) ||
-									protocol.IsPreviewableDocExt(art.Path) ||
-									protocol.IsPreviewableImageExt(art.Path)
+									isDesktopPreviewableDocExt(art.Path) ||
+									protocol.IsPreviewableOrVectorImageExt(art.Path)
 
 								metaParts := make([]string, 0, 3)
 								if dir := path.Dir(strings.ReplaceAll(art.Path, "\\", "/")); dir != "." && dir != "" {
@@ -850,9 +878,11 @@ func (app *App) renderArtifactsBrowser() {
 													app.openArtifactPreview(art.Path, art.Category)
 												})
 											}
-											renderAct(fmt.Sprintf("btn-artifact-open-%d", idx), m.ArtifactsActionOpen(), false, func() {
-												app.openWorkspaceFileWithSystemApp(art.Path)
-											})
+											if !isBlockedSystemOpenExecutable(art.Path) {
+												renderAct(fmt.Sprintf("btn-artifact-open-%d", idx), m.ArtifactsActionOpen(), false, func() {
+													app.openWorkspaceFileWithSystemApp(art.Path)
+												})
+											}
 											if isLocal {
 												renderAct(fmt.Sprintf("btn-artifact-reveal-%d", idx), m.ArtifactsActionReveal(), false, func() {
 													app.revealWorkspaceFileInFolder(art.Path)
@@ -1016,14 +1046,16 @@ func (app *App) renderArtifactPreview() {
 										app.notifyOffice()
 									})
 							}
-							if app.previewPath != "" {
+							if app.previewPath != "" && !isSupportedInlineDataImageURI(app.previewPath) {
 								p := app.previewPath
-								ui.Button(m.PreviewOpenInApp()).Key("btn-preview-open-app").
-									KeepFocus().
-									Style(s.Padding(3, Space2)).
-									OnClick(func() {
-										app.openWorkspaceFileWithSystemApp(p)
-									})
+								if !isBlockedSystemOpenExecutable(p) {
+									ui.Button(m.PreviewOpenInApp()).Key("btn-preview-open-app").
+										KeepFocus().
+										Style(s.Padding(3, Space2)).
+										OnClick(func() {
+											app.openWorkspaceFileWithSystemApp(p)
+										})
+								}
 								ui.Button(m.ArtifactsActionSaveAs()).Key("btn-preview-save-as").
 									KeepFocus().
 									Style(s.Padding(3, Space2)).
@@ -1159,9 +1191,14 @@ func (app *App) renderArtifactPreview() {
 						Children(func() {
 							ui.Column().Style(s.Width(s.Fill), s.Padding(Space3), s.Gap(Space2)).Children(func() {
 								ext := strings.ToLower(path.Ext(app.previewPath))
-								if ext == ".md" || ext == ".markdown" || strings.EqualFold(tbl.Format, "md") {
-									markdown.View(tbl.TextPreview, &app.mdPreviewOpts)
-									app.renderAssistantInlineImageGallery("preview-md-gallery", tbl.TextPreview)
+								if ext == ".md" || ext == ".markdown" || ext == ".mdx" || strings.EqualFold(tbl.Format, "md") || strings.EqualFold(tbl.Format, "mdx") {
+									previewBaseDir := previewMarkdownBaseDir(app.previewPath)
+									mv := markdown.View(preprocessMarkdownForDisplay(tbl.TextPreview), &app.mdPreviewOpts)
+									app.registerMarkdownView(-1, 0, mv)
+									ui.OnCleanup(func() {
+										app.unregisterMarkdownView(-1, 0, mv)
+									})
+									app.renderAssistantInlineImageGalleryWithBaseDir("preview-md-gallery", tbl.TextPreview, previewBaseDir)
 								} else {
 									ui.Text(tbl.TextPreview).Selectable().Style(s.FontSize(12.5), s.TextColor(s.Palette.Text))
 								}
@@ -1282,7 +1319,7 @@ func (app *App) renderNativeSpreadsheetGrid(spec ThemeSpec, tbl *protocol.Worksp
 func (app *App) resolveOutlineTarget() (title string, headings []protocol.OutlineHeading, targetMsgID, targetMsgIdx int) {
 	if app.previewOpen && app.previewTable != nil && strings.TrimSpace(app.previewTable.TextPreview) != "" {
 		ext := strings.ToLower(path.Ext(app.previewPath))
-		if ext == ".md" || ext == ".markdown" || strings.EqualFold(app.previewTable.Format, "md") {
+		if ext == ".md" || ext == ".markdown" || ext == ".mdx" || strings.EqualFold(app.previewTable.Format, "md") || strings.EqualFold(app.previewTable.Format, "mdx") {
 			meta := app.cachedMarkdownMeta(app.previewTable.TextPreview, false)
 			return app.previewName, meta.outline, -1, -1
 		}
@@ -1396,10 +1433,8 @@ func (app *App) renderOutlineTab() {
 									app.setFocusedMsgIdx(targetMsgIdx)
 									app.timelineList.ScrollTo(targetRow, s.Start)
 								}
-								if targetMsgID > 0 && app.activeMarkdownViews != nil {
-									if mv := app.activeMarkdownViews[targetMsgID]; mv != nil {
-										mv.ScrollToAnchor(h.Slug)
-									}
+								if targetMsgID != 0 {
+									app.scrollActiveMarkdownAnchor(targetMsgID, h.Slug)
 								}
 								app.showToastInfo(app.msgs().OutlineJumpToast(h.Title))
 							})

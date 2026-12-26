@@ -174,3 +174,108 @@ func TestExtractWorkspaceDirectoriesAndDirectoryMentions(t *testing.T) {
 		t.Fatalf("expected 3 deduplicated attachments (2 dirs + 1 role), got %+v", extracted)
 	}
 }
+
+func TestFindMentionSpans_UnclosedDelimitersDoNotSwallowNextLine(t *testing.T) {
+	lookup := MentionLookup{
+		SessionByTitle: map[string]MentionSessionRef{
+			"auth rewrite": {ID: "sess-1", Title: "Auth Rewrite"},
+		},
+		Roles: map[string]MentionRoleRef{
+			"task": {Name: "task", TargetSummary: "fast"},
+		},
+		ExactFiles: map[string]string{
+			"docs/Q3 Budget 2026.xlsx": "docs/Q3 Budget 2026.xlsx",
+		},
+	}
+
+	text := "Draft @[unclosed session\nPlease coordinate with @[Auth Rewrite] and @task\nAlso @\"unclosed file\nCheck @\"docs/Q3 Budget 2026.xlsx\""
+	spans, atts := FindMentionSpans(text, lookup)
+	if len(spans) != 3 {
+		t.Fatalf("expected 3 mentions on subsequent lines, got %d: %+v", len(spans), spans)
+	}
+	want := []string{"@[Auth Rewrite]", "@task", `@"docs/Q3 Budget 2026.xlsx"`}
+	for i, w := range want {
+		if got := text[spans[i].Start:spans[i].End]; got != w {
+			t.Errorf("span[%d] = %q, want %q", i, got, w)
+		}
+	}
+	if len(atts) != 3 {
+		t.Fatalf("expected 3 attachments, got %+v", atts)
+	}
+}
+
+func TestFindMentionSpans_SkipsFencedAndInlineCode(t *testing.T) {
+	lookup := MentionLookup{
+		SessionByTitle: map[string]MentionSessionRef{
+			"auth rewrite":    {ID: "sess-1", Title: "Auth Rewrite"},
+			"fix `foo` bug":   {ID: "sess-2", Title: "Fix `foo` bug"},
+		},
+		Roles: map[string]MentionRoleRef{
+			"task":   {Name: "task", TargetSummary: "task-model"},
+			"plan":   {Name: "plan", TargetSummary: "plan-model"},
+			"review": {Name: "review", TargetSummary: "review-model"},
+		},
+		ExactFiles: map[string]string{
+			"app.go":                   "app.go",
+			"docs/Q3 Budget 2026.xlsx": "docs/Q3 Budget 2026.xlsx",
+		},
+		UniqueFileBase: map[string]string{
+			"app.go": "app.go",
+		},
+	}
+
+	text := "" +
+		"```python\n" +
+		"@task\n" +
+		"def run():\n" +
+		"    # @[Auth Rewrite] @app.go\n" +
+		"    pass\n" +
+		"```\n\n" +
+		"~~~ts\n" +
+		"@plan\n" +
+		"class Service {}\n" +
+		"~~~\n\n" +
+		"> ```python\n" +
+		"> @review\n" +
+		"> ```\n\n" +
+		"Inline code `@review`, `` `@task` ``, `@[Auth Rewrite]`, `@\"docs/Q3 Budget 2026.xlsx\"`, and `@app.go` must be ignored.\n" +
+		"Real mentions: ask @task, @[Fix `foo` bug], and @app.go!"
+
+	spans, atts := FindMentionSpans(text, lookup)
+	if len(spans) != 3 {
+		t.Fatalf("expected exactly 3 real mentions outside code, got %d: %+v", len(spans), spans)
+	}
+	want := []struct {
+		tok    string
+		kind   MentionKind
+		target string
+	}{
+		{"@task", MentionKindRole, "task"},
+		{"@[Fix `foo` bug]", MentionKindSession, "sess-2"},
+		{"@app.go", MentionKindFile, "app.go"},
+	}
+	for i, w := range want {
+		got := text[spans[i].Start:spans[i].End]
+		if got != w.tok || spans[i].Kind != w.kind || spans[i].Target != w.target {
+			t.Errorf("span[%d] = (%q, %s, %q), want (%q, %s, %q)",
+				i, got, spans[i].Kind, spans[i].Target, w.tok, w.kind, w.target)
+		}
+	}
+	if len(atts) != 3 {
+		t.Fatalf("expected 3 attachments, got %+v", atts)
+	}
+
+	// Unclosed stray backtick must not suppress mentions in the same or later paragraph.
+	stray := "don`t miss @task\n\nAlso check @review"
+	straySpans, _ := FindMentionSpans(stray, lookup)
+	if len(straySpans) != 2 || stray[straySpans[0].Start:straySpans[0].End] != "@task" || stray[straySpans[1].Start:straySpans[1].End] != "@review" {
+		t.Fatalf("unclosed stray backtick should not swallow mentions, got %+v", straySpans)
+	}
+
+	// Escaped backtick must not open a code span.
+	escaped := "\\`@task` should still mention @task"
+	escSpans, _ := FindMentionSpans(escaped, lookup)
+	if len(escSpans) != 2 {
+		t.Fatalf("expected 2 @task spans with escaped backtick, got %+v", escSpans)
+	}
+}

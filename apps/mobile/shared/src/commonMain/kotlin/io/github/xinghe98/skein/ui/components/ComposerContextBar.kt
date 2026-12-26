@@ -192,7 +192,7 @@ fun ComposerContextEdgeReadout(
     val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
-            .defaultMinSize(minHeight = 36.dp)
+            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
             .clip(readoutShape)
             .clickable(
                 interactionSource = interaction,
@@ -401,7 +401,7 @@ fun ComposerTopMetaRow(
             val accessInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
-                    .defaultMinSize(minHeight = 36.dp)
+                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
                     .clip(RoundedCornerShape(6.dp))
                     .clickable(
                         interactionSource = accessInteraction,
@@ -459,7 +459,7 @@ fun ComposerTopMetaRow(
                 val branchInteraction = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
-                        .defaultMinSize(minHeight = 36.dp)
+                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .clickable(
                             enabled = !isMovingWorktree,

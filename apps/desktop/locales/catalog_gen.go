@@ -16611,3 +16611,109 @@ func TrayQuit() string { return In(i18n.Locale()).TrayQuit() }
 func (msgs Messages) TrayQuit() string {
 	return Catalog.Format(msgs.locale, "trayQuit", nil)
 }
+
+// ToolAccessSubagent says "Subagent"
+// in the language the app shows.
+func ToolAccessSubagent() string { return In(i18n.Locale()).ToolAccessSubagent() }
+
+// ToolAccessSubagent says "Subagent"
+// in the language of msgs.
+func (msgs Messages) ToolAccessSubagent() string {
+	return Catalog.Format(msgs.locale, "toolAccessSubagent", nil)
+}
+
+// TimelineStopReasonCancelled says "Stopped"
+// in the language the app shows.
+func TimelineStopReasonCancelled() string { return In(i18n.Locale()).TimelineStopReasonCancelled() }
+
+// TimelineStopReasonCancelled says "Stopped"
+// in the language of msgs.
+func (msgs Messages) TimelineStopReasonCancelled() string {
+	return Catalog.Format(msgs.locale, "timelineStopReasonCancelled", nil)
+}
+
+// TimelineStopReasonMaxTokens says "Output limit reached"
+// in the language the app shows.
+func TimelineStopReasonMaxTokens() string { return In(i18n.Locale()).TimelineStopReasonMaxTokens() }
+
+// TimelineStopReasonMaxTokens says "Output limit reached"
+// in the language of msgs.
+func (msgs Messages) TimelineStopReasonMaxTokens() string {
+	return Catalog.Format(msgs.locale, "timelineStopReasonMaxTokens", nil)
+}
+
+// TimelineStopReasonError says "Interrupted by error"
+// in the language the app shows.
+func TimelineStopReasonError() string { return In(i18n.Locale()).TimelineStopReasonError() }
+
+// TimelineStopReasonError says "Interrupted by error"
+// in the language of msgs.
+func (msgs Messages) TimelineStopReasonError() string {
+	return Catalog.Format(msgs.locale, "timelineStopReasonError", nil)
+}
+
+// TimelineDiffNoFilesChanged says "+{additions} -{deletions} →"
+// in the language the app shows.
+func TimelineDiffNoFilesChanged(additions int, deletions int) string {
+	return In(i18n.Locale()).TimelineDiffNoFilesChanged(additions, deletions)
+}
+
+// TimelineDiffNoFilesChanged says "+{additions} -{deletions} →"
+// in the language of msgs.
+func (msgs Messages) TimelineDiffNoFilesChanged(additions int, deletions int) string {
+	return Catalog.Format(msgs.locale, "timelineDiffNoFilesChanged", map[string]any{"additions": additions, "deletions": deletions})
+}
+
+// MarkdownLinkBlockedOutsideWorkspace says "Blocked opening file outside workspace: {path}"
+// in the language the app shows.
+func MarkdownLinkBlockedOutsideWorkspace(path string) string {
+	return In(i18n.Locale()).MarkdownLinkBlockedOutsideWorkspace(path)
+}
+
+// MarkdownLinkBlockedOutsideWorkspace says "Blocked opening file outside workspace: {path}"
+// in the language of msgs.
+func (msgs Messages) MarkdownLinkBlockedOutsideWorkspace(path string) string {
+	return Catalog.Format(msgs.locale, "markdownLinkBlockedOutsideWorkspace", map[string]any{"path": path})
+}
+
+// MarkdownLinkBlockedExecutable says "Blocked launching executable file: {path}"
+// in the language the app shows.
+func MarkdownLinkBlockedExecutable(path string) string {
+	return In(i18n.Locale()).MarkdownLinkBlockedExecutable(path)
+}
+
+// MarkdownLinkBlockedExecutable says "Blocked launching executable file: {path}"
+// in the language of msgs.
+func (msgs Messages) MarkdownLinkBlockedExecutable(path string) string {
+	return Catalog.Format(msgs.locale, "markdownLinkBlockedExecutable", map[string]any{"path": path})
+}
+
+// MarkdownCodeCopy says "Copy"
+// in the language the app shows.
+func MarkdownCodeCopy() string { return In(i18n.Locale()).MarkdownCodeCopy() }
+
+// MarkdownCodeCopy says "Copy"
+// in the language of msgs.
+func (msgs Messages) MarkdownCodeCopy() string {
+	return Catalog.Format(msgs.locale, "markdownCodeCopy", nil)
+}
+
+// MarkdownCodeCopied says "Copied"
+// in the language the app shows.
+func MarkdownCodeCopied() string { return In(i18n.Locale()).MarkdownCodeCopied() }
+
+// MarkdownCodeCopied says "Copied"
+// in the language of msgs.
+func (msgs Messages) MarkdownCodeCopied() string {
+	return Catalog.Format(msgs.locale, "markdownCodeCopied", nil)
+}
+
+// MarkdownCodeCopyLabel says "Copy code"
+// in the language the app shows.
+func MarkdownCodeCopyLabel() string { return In(i18n.Locale()).MarkdownCodeCopyLabel() }
+
+// MarkdownCodeCopyLabel says "Copy code"
+// in the language of msgs.
+func (msgs Messages) MarkdownCodeCopyLabel() string {
+	return Catalog.Format(msgs.locale, "markdownCodeCopyLabel", nil)
+}
