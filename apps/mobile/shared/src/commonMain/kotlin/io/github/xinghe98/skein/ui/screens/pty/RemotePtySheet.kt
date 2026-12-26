@@ -284,16 +284,16 @@ fun RemotePtySheet(
                             renderVersion++
                             onClear()
                         },
-                        size = 40.dp,
-                        iconSize = 18.dp,
+                        size = 30.dp,
+                        iconSize = 15.dp,
                     )
 
                     SkeinTonalCircleButton(
                         icon = Icons.Outlined.Close,
                         contentDescription = skeinString(SkeinStr.pty_action_close),
                         onClick = onClose,
-                        size = 40.dp,
-                        iconSize = 18.dp,
+                        size = 30.dp,
+                        iconSize = 15.dp,
                     )
                 }
 
@@ -521,8 +521,8 @@ fun RemotePtySheet(
                             contentDescription = skeinString(SkeinStr.common_send),
                             onClick = { submitInputLine() },
                             enabled = !ptyState.closed,
-                            size = 48.dp,
-                            iconSize = 20.dp,
+                            size = 38.dp,
+                            iconSize = 17.dp,
                             containerColor = colors.accent,
                             contentColor = colors.accentText,
                         )

@@ -2589,18 +2589,18 @@ private fun MarkdownImageGalleryExpandPill(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .defaultMinSize(minHeight = 34.dp)
+            .clip(RoundedCornerShape(9.dp))
             .clickable(role = Role.Button, onClick = onClick),
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(9.dp),
         color = SkeinTheme.chipBg,
         border = BorderStroke(0.5.dp, tokens.hairlineBorder),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 44.dp)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .defaultMinSize(minHeight = 34.dp)
+                .padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
@@ -2608,13 +2608,13 @@ private fun MarkdownImageGalleryExpandPill(
                 imageVector = Icons.Outlined.Image,
                 contentDescription = null,
                 tint = colors.accent,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(14.dp),
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = "+$remainingCount ${skeinString(SkeinStr.artifacts_filter_image)}",
                 color = colors.accent,
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 softWrap = false,

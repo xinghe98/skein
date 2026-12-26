@@ -40,7 +40,7 @@ func TestProjectReorderRPCAndBroadcastIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LocalDialer.Dial conn2: %v", err)
 	}
-	reorderedCh := make(chan protocol.ProjectsReorderedPayload, 4)
+	reorderedCh := make(chan protocol.ProjectsReorderedPayload, 16)
 	doneCh := make(chan struct{})
 	go func() {
 		defer close(doneCh)
@@ -69,17 +69,50 @@ func TestProjectReorderRPCAndBroadcastIntegration(t *testing.T) {
 		<-doneCh
 	}()
 
-	openProj := func(path, name string) protocol.Project {
+	waitReorderBroadcast := func(wantIDs []string) {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case pushed := <-reorderedCh:
+				if len(pushed.Projects) != len(wantIDs) {
+					continue
+				}
+				matched := true
+				for i, wantID := range wantIDs {
+					if pushed.Projects[i].ID != wantID || pushed.Projects[i].SortOrder != i+1 {
+						matched = false
+						break
+					}
+				}
+				if matched {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for projects.reordered broadcast with order %v", wantIDs)
+			}
+		}
+	}
+
+	openProj := func(path, name string) ProjectOpenResult {
 		var res ProjectOpenResult
 		if err := client1.Call(ctx, protocol.MethodProjectOpen, ProjectOpenParams{Path: path, Name: name}, &res); err != nil {
 			t.Fatalf("project.open(%s): %v", name, err)
 		}
-		return res.Project
+		return res
 	}
 
-	pA := openProj(dirA, "Alpha")
-	pB := openProj(dirB, "Beta")
-	pC := openProj(dirC, "Gamma")
+	pA := openProj(dirA, "Alpha").Project
+	waitReorderBroadcast([]string{pA.ID})
+	pB := openProj(dirB, "Beta").Project
+	waitReorderBroadcast([]string{pB.ID, pA.ID})
+	resC := openProj(dirC, "Gamma")
+	pC := resC.Project
+	if pC.SortOrder != 1 || len(resC.Projects) != 3 ||
+		resC.Projects[0].ID != pC.ID || resC.Projects[1].ID != pB.ID || resC.Projects[2].ID != pA.ID {
+		t.Fatalf("opening Gamma must prepend ahead of Beta and Alpha: proj=%+v projects=%+v", pC, resC.Projects)
+	}
+	waitReorderBroadcast([]string{pC.ID, pB.ID, pA.ID})
 
 	// Empty project_ids must be rejected with ERR_INVALID_PARAMS.
 	if err := client1.Call(ctx, protocol.MethodProjectReorder, protocol.ProjectReorderParams{}, nil); err == nil {
@@ -105,32 +138,37 @@ func TestProjectReorderRPCAndBroadcastIntegration(t *testing.T) {
 	}
 
 	// Second client must receive live projects.reordered broadcast with matching order.
-	select {
-	case pushed := <-reorderedCh:
-		if len(pushed.Projects) != 3 || pushed.Projects[0].ID != pC.ID || pushed.Projects[1].ID != pA.ID || pushed.Projects[2].ID != pB.ID {
-			t.Fatalf("unexpected projects.reordered broadcast: %+v", pushed)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatalf("timed out waiting for projects.reordered broadcast")
-	}
+	waitReorderBroadcast(wantOrder)
 
 	// Reopening an existing project preserves its manual sort_order.
-	reopenedA := openProj(dirA, "Alpha")
-	if reopenedA.SortOrder != 2 {
-		t.Fatalf("reopened Alpha SortOrder = %d, want 2", reopenedA.SortOrder)
+	reopenedRes := openProj(dirA, "Alpha")
+	if reopenedRes.Project.SortOrder != 2 || len(reopenedRes.Projects) != 0 {
+		t.Fatalf("reopened Alpha = (sort=%d, projects=%d), want (sort=2, projects=0)",
+			reopenedRes.Project.SortOrder, len(reopenedRes.Projects))
 	}
 
-	// Opening a brand-new project after manual ordering appends it at maxSortOrder+1 (=4).
-	pD := openProj(dirD, "Delta")
-	if pD.SortOrder != 4 {
-		t.Fatalf("new project Delta SortOrder = %d, want 4", pD.SortOrder)
+	// Opening a brand-new project prepends it at sort_order=1 and shifts existing projects behind it.
+	resD := openProj(dirD, "Delta")
+	pD := resD.Project
+	if pD.SortOrder != 1 {
+		t.Fatalf("new project Delta SortOrder = %d, want 1", pD.SortOrder)
 	}
+	wantAll := []string{pD.ID, pC.ID, pA.ID, pB.ID}
+	if len(resD.Projects) != len(wantAll) {
+		t.Fatalf("len(resD.Projects) = %d, want %d", len(resD.Projects), len(wantAll))
+	}
+	for i, wantID := range wantAll {
+		if resD.Projects[i].ID != wantID || resD.Projects[i].SortOrder != i+1 {
+			t.Fatalf("resD.Projects[%d] = (%s, sort=%d), want (%s, sort=%d)",
+				i, resD.Projects[i].ID, resD.Projects[i].SortOrder, wantID, i+1)
+		}
+	}
+	waitReorderBroadcast(wantAll)
 
 	var listed []protocol.Project
 	if err := client1.Call(ctx, protocol.MethodProjectList, map[string]any{}, &listed); err != nil {
 		t.Fatalf("project.list: %v", err)
 	}
-	wantAll := []string{pC.ID, pA.ID, pB.ID, pD.ID}
 	if len(listed) != len(wantAll) {
 		t.Fatalf("len(listed) = %d, want %d", len(listed), len(wantAll))
 	}

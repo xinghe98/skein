@@ -4116,8 +4116,8 @@ fun ThreadWorkspaceScreen(
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    .defaultMinSize(minHeight = 30.dp)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
@@ -6365,8 +6365,8 @@ private fun ThreadDualLayerHeader(
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    .defaultMinSize(minHeight = 26.dp)
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
@@ -6519,8 +6519,9 @@ private fun ThreadSearchStrip(
                 contentDescription = skeinString(SkeinStr.thread_search_prev),
                 onClick = onPrevMatch,
                 enabled = matchCount > 0,
-                size = 34.dp,
-                iconSize = 18.dp,
+                size = 28.dp,
+                iconSize = 15.dp,
+                minTouchTarget = 36.dp,
                 containerColor = tokens.secondaryBtnBg,
             )
             SkeinTonalCircleButton(
@@ -6528,16 +6529,18 @@ private fun ThreadSearchStrip(
                 contentDescription = skeinString(SkeinStr.thread_search_next),
                 onClick = onNextMatch,
                 enabled = matchCount > 0,
-                size = 34.dp,
-                iconSize = 18.dp,
+                size = 28.dp,
+                iconSize = 15.dp,
+                minTouchTarget = 36.dp,
                 containerColor = tokens.secondaryBtnBg,
             )
             SkeinTonalCircleButton(
                 icon = Icons.Outlined.Close,
                 contentDescription = skeinString(SkeinStr.common_close),
                 onClick = onClose,
-                size = 34.dp,
-                iconSize = 18.dp,
+                size = 28.dp,
+                iconSize = 15.dp,
+                minTouchTarget = 36.dp,
                 containerColor = Color.Transparent,
                 contentColor = colors.textMuted,
             )
@@ -6834,8 +6837,8 @@ private fun UserChatBubbleCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .defaultMinSize(minHeight = 28.dp)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -6856,8 +6859,8 @@ private fun UserChatBubbleCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .defaultMinSize(minHeight = 28.dp)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -7529,7 +7532,7 @@ private fun AssistantTurnCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 44.dp)
+                        .defaultMinSize(minHeight = 44.dp) // design-lint:allow-card-height
                         .padding(horizontal = 13.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,

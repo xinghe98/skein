@@ -367,4 +367,65 @@ class DesignLintTest {
             SkeinTokens.nestedRadius(SkeinTokens.MobileComposerPillHeight / 2, SkeinTokens.Space1),
         )
     }
+
+    @Test
+    fun `compact surfaces and inline action buttons never inflate painted backgrounds to 44dp or 48dp`() {
+        val uiRoot = locateRepoPath("apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui")
+        val inflatedSizeRegex = Regex("""(?:minHeight|minWidth|min)\s*=\s*(4[4-9]|5[0-6])\.dp|\bheight\(\s*(4[4-9]|5[0-6])\.dp\s*\)""")
+        val violations = mutableListOf<LintViolation>()
+
+        uiRoot.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .forEach { file ->
+                val lines = file.readLines(Charsets.UTF_8)
+                lines.forEachIndexed { idx, line ->
+                    if (!line.contains("SkeinCompactSurface(")) return@forEachIndexed
+                    val windowEnd = minOf(lines.lastIndex, idx + 24)
+                    for (cursor in idx..windowEnd) {
+                        if (cursor > idx && lines[cursor].contains("SkeinCompactSurface(")) break
+                        val raw = lines[cursor]
+                        if (raw.contains("design-lint:allow-card-height")) continue
+                        val code = stripInlineLineComment(raw)
+                        if (inflatedSizeRegex.containsMatchIn(code)) {
+                            violations += LintViolation(
+                                file.name,
+                                cursor + 1,
+                                "SkeinCompactSurface must keep painted background compact (< 44.dp); found '${code.trim()}'",
+                            )
+                        }
+                    }
+                }
+            }
+
+        assertTrue(
+            "Inflated SkeinCompactSurface painted height violations:\n${violations.joinToString("\n")}",
+            violations.isEmpty(),
+        )
+
+        val artifactsSrc = locateRepoPath(
+            "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/review/ArtifactsPane.kt",
+        ).readText(Charsets.UTF_8)
+        val chipStart = artifactsSrc.indexOf("private fun ArtifactActionChip(")
+        assertTrue("Expected ArtifactActionChip in ArtifactsPane.kt", chipStart >= 0)
+        val chipEnd = artifactsSrc.indexOf("\n@Composable", startIndex = chipStart + 1).let {
+            if (it >= 0) it else artifactsSrc.length
+        }
+        val chipBlock = artifactsSrc.substring(chipStart, chipEnd)
+        assertTrue(
+            "ArtifactActionChip must keep compact height (30.dp) and never inflate painted surface to 44.dp",
+            chipBlock.contains("heightIn(min = 30.dp)") && !chipBlock.contains("44.dp"),
+        )
+        assertTrue(
+            "ArtifactsPane search-bar circle actions must stay <= 30.dp (28.dp matching FilesTreePane)",
+            !artifactsSrc.contains("size = 34.dp"),
+        )
+
+        val toastSrc = locateRepoPath(
+            "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/SkeinToastHost.kt",
+        ).readText(Charsets.UTF_8)
+        assertTrue(
+            "SkeinToastHost action button must use SkeinCompactSurface instead of Material 3 clickable Surface",
+            toastSrc.contains("item.action?.let") && toastSrc.contains("SkeinCompactSurface("),
+        )
+    }
 }

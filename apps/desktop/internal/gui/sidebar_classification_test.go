@@ -287,36 +287,59 @@ func TestSidebarAllSixModesSortOrdersCollapseSearchAndEmptyProjects(t *testing.T
 		return tt.HasText("Alpha approval task") && tt.HasText("Beta ACP smoke")
 	}, "all mock sessions hydrated")
 
-	// 0. Single-host setup renders a collapsed connected-hosts summary bar (no redundant "All Hosts" pill row).
-	//    Expanding it reveals local host details + Manage action while still omitting "All Hosts".
+	// 0. Single-host setup renders a top-header host switcher inside the 44px bar (above + New thread / search),
+	//    with no redundant inline "All Hosts" pill row. Clicking opens an anchored popover with ZERO layout shift
+	//    on the sidebar actions/projects below, preserving Vim NORMAL + IME-off.
 	if app.IsSidebarHostPanelOpen() {
-		t.Fatal("single-host connected-hosts panel must start collapsed")
+		t.Fatal("single-host host switcher popover must start closed")
 	}
 	if _, hasAllHosts := tt.AccessByRole(ui.RoleButton, "All Hosts"); hasAllHosts {
 		t.Fatalf("single-host setup must not render All Hosts button when collapsed; all=%+v", tt.AccessAll())
 	}
 	hostStatusBtn := requireAccess(t, tt, ui.RoleButton, "Connected · uxbox")
+	newThreadBtnBefore := requireAccess(t, tt, ui.RoleButton, "New thread")
+	alphaHdrBefore := requireAccess(t, tt, ui.RoleButton, "alpha")
+	if hostStatusBtn.Bounds.Y+hostStatusBtn.Bounds.H > 44.5 {
+		t.Fatalf("single-host switcher trigger must sit inside 44px top header; bounds=%+v", hostStatusBtn.Bounds)
+	}
+	if !(hostStatusBtn.Bounds.Y+hostStatusBtn.Bounds.H < newThreadBtnBefore.Bounds.Y) {
+		t.Fatalf("single-host switcher trigger must sit above + New thread; host=%+v newThread=%+v", hostStatusBtn.Bounds, newThreadBtnBefore.Bounds)
+	}
+	if !tt.HasText("uxbox") {
+		t.Fatalf("single-host header switcher must display host name 'uxbox'; texts=%v", tt.Texts())
+	}
+	assertNormalIMEOff(t, tt, app, "single-host-before-popover")
+
 	tt.ClickAt(ui.Point{X: hostStatusBtn.Bounds.X + hostStatusBtn.Bounds.W/2, Y: hostStatusBtn.Bounds.Y + hostStatusBtn.Bounds.H/2})
 	if !app.IsSidebarHostPanelOpen() {
-		t.Fatal("expected connected-hosts panel open after clicking Connected · uxbox bar")
+		t.Fatal("expected host switcher popover open after clicking Connected · uxbox header trigger")
+	}
+	assertNormalIMEOff(t, tt, app, "single-host-popover-open")
+	// Zero layout shift: + New thread and alpha project header Y bounds must remain identical!
+	newThreadBtnOpen := requireAccess(t, tt, ui.RoleButton, "New thread")
+	alphaHdrOpen := requireAccess(t, tt, ui.RoleButton, "alpha")
+	if newThreadBtnOpen.Bounds.Y != newThreadBtnBefore.Bounds.Y || alphaHdrOpen.Bounds.Y != alphaHdrBefore.Bounds.Y {
+		t.Fatalf("opening host switcher popover shifted sidebar layout below! newThread Y: %.1f->%.1f, alpha Y: %.1f->%.1f",
+			newThreadBtnBefore.Bounds.Y, newThreadBtnOpen.Bounds.Y, alphaHdrBefore.Bounds.Y, alphaHdrOpen.Bounds.Y)
 	}
 	if _, hasAllHosts := tt.AccessByRole(ui.RoleButton, "All Hosts"); hasAllHosts {
-		t.Fatalf("single-host expanded details panel must not render All Hosts filter button; all=%+v", tt.AccessAll())
+		t.Fatalf("single-host expanded details popover must not render All Hosts filter button; all=%+v", tt.AccessAll())
 	}
 	for _, want := range []string{"uxbox", "local", "live", "3 projects · 4 threads"} {
 		if !tt.HasText(want) {
-			t.Fatalf("single-host expanded panel missing %q; texts=%v", want, tt.Texts())
+			t.Fatalf("single-host expanded popover missing %q; texts=%v", want, tt.Texts())
 		}
 	}
 	requireAccess(t, tt, ui.RoleButton, "Manage hosts & pairing")
-	// Clicking the summary bar again collapses the details panel cleanly.
+	// Clicking the header trigger again closes the popover cleanly and preserves NORMAL + IME-off.
 	hostStatusBtn = requireAccess(t, tt, ui.RoleButton, "Connected · uxbox")
 	tt.ClickAt(ui.Point{X: hostStatusBtn.Bounds.X + hostStatusBtn.Bounds.W/2, Y: hostStatusBtn.Bounds.Y + hostStatusBtn.Bounds.H/2})
 	if app.IsSidebarHostPanelOpen() {
-		t.Fatal("expected connected-hosts panel collapsed after clicking bar a second time")
+		t.Fatal("expected host switcher popover closed after clicking header trigger a second time")
 	}
+	assertNormalIMEOff(t, tt, app, "single-host-popover-closed")
 	if _, hasManage := tt.AccessByRole(ui.RoleButton, "Manage hosts & pairing"); hasManage {
-		t.Fatal("collapsed connected-hosts panel must hide Manage hosts & pairing action")
+		t.Fatal("closed host switcher popover must hide Manage hosts & pairing action")
 	}
 
 	// 1. Default "projects" + "updated":
@@ -521,26 +544,34 @@ func TestSidebarHostGroupingOrderAndSmokeTimestamps(t *testing.T) {
 		t.Fatalf("host-partitioned projects FlatThreadIDs = %v, want %v", got, wantHostOrder)
 	}
 
-	// Collapsed by default: NO redundant top "All Hosts" pill row; only the single summary bar is shown.
+	// Collapsed by default: top header switcher sits inside the 44px bar showing "All Hosts" + "1/3"
+	// with accessible status "1/3 hosts connected", and NO standalone "All Hosts" filter row below.
 	if app.IsSidebarHostPanelOpen() {
-		t.Fatal("expected multi-host connected-hosts panel collapsed by default")
+		t.Fatal("expected multi-host switcher popover closed by default")
 	}
 	if _, hasAllHosts := tt.AccessByRole(ui.RoleButton, "All Hosts"); hasAllHosts {
 		t.Fatalf("collapsed multi-host sidebar must not render standalone All Hosts pill row; all=%+v", tt.AccessAll())
 	}
 	hostSummaryBtn := requireAccess(t, tt, ui.RoleButton, "1/3 hosts connected")
-	for _, want := range []string{"1/3 hosts connected", "Local", "local", "devbox", "SSH", "lab", "Relay(E2EE)"} {
+	newThreadBtnBefore := requireAccess(t, tt, ui.RoleButton, "New thread")
+	if hostSummaryBtn.Bounds.Y+hostSummaryBtn.Bounds.H > 44.5 {
+		t.Fatalf("multi-host switcher trigger must sit inside 44px top header; bounds=%+v", hostSummaryBtn.Bounds)
+	}
+	if !(hostSummaryBtn.Bounds.Y+hostSummaryBtn.Bounds.H < newThreadBtnBefore.Bounds.Y) {
+		t.Fatalf("multi-host switcher trigger must sit above + New thread; host=%+v newThread=%+v", hostSummaryBtn.Bounds, newThreadBtnBefore.Bounds)
+	}
+	for _, want := range []string{"All Hosts", "1/3", "Local", "local", "devbox", "SSH", "lab", "Relay(E2EE)"} {
 		if !tt.HasText(want) {
 			t.Fatalf("multi-host projects view missing %q; texts=%v", want, tt.Texts())
 		}
 	}
 
-	// With the host details panel collapsed, each host has only 1 button (its host partition header) in canonical Y order.
+	// With the host popover closed, each host has only 1 button (its host partition header) in canonical Y order.
 	localBtns := findButtonsNamed("Local")
 	devboxBtns := findButtonsNamed("devbox")
 	labBtns := findButtonsNamed("lab")
 	if len(localBtns) != 1 || len(devboxBtns) != 1 || len(labBtns) != 1 {
-		t.Fatalf("expected 1 button each (host partition header only while panel collapsed) for Local/devbox/lab, got %d/%d/%d",
+		t.Fatalf("expected 1 button each (host partition header only while popover closed) for Local/devbox/lab, got %d/%d/%d",
 			len(localBtns), len(devboxBtns), len(labBtns))
 	}
 	localHdr, devboxHdr, labHdr := localBtns[0], devboxBtns[0], labBtns[0]
@@ -575,46 +606,82 @@ func TestSidebarHostGroupingOrderAndSmokeTimestamps(t *testing.T) {
 		t.Fatal("expected Escape to close Open Project Modal")
 	}
 
-	// 5. Clicking the top Connected Hosts bar expands the inline details & host-filter panel showing
-	//    All Hosts (Checked=true) + Local/devbox/lab with transport badges & details + Manage action.
+	// 5. Clicking the top header switcher opens the anchored popover with ZERO layout shift on sidebar items below,
+	//    preserving Vim NORMAL + IME-off, showing All Hosts (Checked=true) + Local/devbox/lab + Manage action.
+	newThreadBtnBefore = requireAccess(t, tt, ui.RoleButton, "New thread")
+	localHdrBefore := findButtonsNamed("Local")[0]
+	assertNormalIMEOff(t, tt, app, "multi-host-before-popover")
 	hostSummaryBtn = requireAccess(t, tt, ui.RoleButton, "1/3 hosts connected")
 	tt.ClickAt(ui.Point{X: hostSummaryBtn.Bounds.X + hostSummaryBtn.Bounds.W/2, Y: hostSummaryBtn.Bounds.Y + hostSummaryBtn.Bounds.H/2})
 	if !app.IsSidebarHostPanelOpen() {
-		t.Fatal("expected connected-hosts panel open after clicking summary bar")
+		t.Fatal("expected host switcher popover open after clicking header switcher")
 	}
+	assertNormalIMEOff(t, tt, app, "multi-host-popover-open")
+	newThreadBtnOpen := requireAccess(t, tt, ui.RoleButton, "New thread")
+	if newThreadBtnOpen.Bounds.Y != newThreadBtnBefore.Bounds.Y {
+		t.Fatalf("opening multi-host popover shifted + New thread Y: %.1f -> %.1f", newThreadBtnBefore.Bounds.Y, newThreadBtnOpen.Bounds.Y)
+	}
+	// Verify Escape closes the host switcher popover cleanly while keeping NORMAL + IME-off.
+	tt.Key(0, ui.KeyEscape)
+	if app.IsSidebarHostPanelOpen() {
+		t.Fatal("expected Escape to close host switcher popover")
+	}
+	assertNormalIMEOff(t, tt, app, "multi-host-popover-after-esc")
+
+	// Reopen popover for host selection verification.
+	hostSummaryBtn = requireAccess(t, tt, ui.RoleButton, "1/3 hosts connected")
+	tt.ClickAt(ui.Point{X: hostSummaryBtn.Bounds.X + hostSummaryBtn.Bounds.W/2, Y: hostSummaryBtn.Bounds.Y + hostSummaryBtn.Bounds.H/2})
+	if !app.IsSidebarHostPanelOpen() {
+		t.Fatal("expected host switcher popover reopened")
+	}
+	// Confirm Local partition header below did NOT shift Y while popover is open (pick the higher-Y partition header).
+	localBtnsWhileOpen := findButtonsNamed("Local")
+	if len(localBtnsWhileOpen) < 2 {
+		t.Fatalf("expected 2 Local buttons while popover open (popover row + partition header), got %d", len(localBtnsWhileOpen))
+	}
+	partitionLocalY := max(localBtnsWhileOpen[0].Bounds.Y, localBtnsWhileOpen[1].Bounds.Y)
+	if partitionLocalY != localHdrBefore.Bounds.Y {
+		t.Fatalf("opening multi-host popover shifted Local partition header Y: %.1f -> %.1f", localHdrBefore.Bounds.Y, partitionLocalY)
+	}
+
 	allOption := requireAccess(t, tt, ui.RoleButton, "All Hosts")
 	if !allOption.Checked {
 		t.Fatalf("expected All Hosts option Checked=true by default: %+v", allOption)
 	}
 	for _, want := range []string{"3 projects · 3 threads", "live · 1 project · 1 thread", "disconnected · 1 project · 1 thread"} {
 		if !tt.HasText(want) {
-			t.Fatalf("expanded multi-host details panel missing %q; texts=%v", want, tt.Texts())
+			t.Fatalf("expanded multi-host details popover missing %q; texts=%v", want, tt.Texts())
 		}
 	}
 	requireAccess(t, tt, ui.RoleButton, "Manage hosts & pairing")
 
-	// Panel rows appear above project list headers (2 buttons each for Local/devbox/lab while expanded).
+	// Popover rows appear above project list headers (2 buttons each for Local/devbox/lab while open).
 	devboxBtns = findButtonsNamed("devbox")
 	if len(devboxBtns) != 2 {
-		t.Fatalf("expected 2 devbox buttons while host panel expanded (panel option + partition header), got %d", len(devboxBtns))
+		t.Fatalf("expected 2 devbox buttons while host popover open (popover option + partition header), got %d", len(devboxBtns))
 	}
-	// Clicking devbox inside the expanded panel filters ALL 5 sidebar modes, auto-collapses the panel,
-	// omits redundant host partition header in Projects mode, shows devbox chip on collapsed bar,
-	// and pre-selects devbox on Ctrl+O.
+	// Pick the popover option (smaller Y) and click devbox -> filters ALL 5 sidebar modes, auto-closes popover,
+	// updates header switcher to "devbox" with devbox's connection status ("Disconnected · devbox"),
+	// omits redundant host partition header in Projects mode, and pre-selects devbox on Ctrl+O.
 	devboxOption := devboxBtns[0]
+	if devboxBtns[1].Bounds.Y < devboxOption.Bounds.Y {
+		devboxOption = devboxBtns[1]
+	}
 	tt.ClickAt(ui.Point{X: devboxOption.Bounds.X + devboxOption.Bounds.W/2, Y: devboxOption.Bounds.Y + devboxOption.Bounds.H/2})
 	if app.SidebarHostFilter() != "host-devbox" {
 		t.Fatalf("SidebarHostFilter = %q, want host-devbox", app.SidebarHostFilter())
 	}
 	if app.IsSidebarHostPanelOpen() {
-		t.Fatal("expected connected-hosts panel to auto-collapse after selecting a host")
+		t.Fatal("expected host switcher popover to auto-close after selecting a host")
 	}
+	assertNormalIMEOff(t, tt, app, "multi-host-after-select-devbox")
 	if len(findButtonsNamed("devbox")) != 0 {
-		t.Fatalf("specific host selection with collapsed panel must omit redundant host partition header; devbox buttons=%d", len(findButtonsNamed("devbox")))
+		t.Fatalf("specific host selection with closed popover must omit redundant host partition header; devbox buttons=%d", len(findButtonsNamed("devbox")))
 	}
 	if !tt.HasText("devbox") {
-		t.Fatalf("collapsed connected-hosts bar must display active filter chip 'devbox'; texts=%v", tt.Texts())
+		t.Fatalf("header host switcher must display selected host name 'devbox'; texts=%v", tt.Texts())
 	}
+	requireAccess(t, tt, ui.RoleButton, "Disconnected · devbox")
 	for _, action := range []string{
 		vim.ActionSidebarViewProjects,
 		vim.ActionSidebarViewAttention,
@@ -641,13 +708,14 @@ func TestSidebarHostGroupingOrderAndSmokeTimestamps(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyEscape)
 
-	// Re-expanding the top Connected Hosts bar and clicking All Hosts restores all 3 threads and auto-collapses the panel.
+	// Reopening the header switcher (now showing "Disconnected · devbox") and clicking All Hosts
+	// restores all 3 threads, restores "All Hosts" + "1/3" in the header, and auto-closes the popover.
 	_ = app.Vim().Registry().Execute(vim.ActionSidebarViewProjects, nil)
 	tt.Frame()
-	hostSummaryBtn = requireAccess(t, tt, ui.RoleButton, "1/3 hosts connected")
+	hostSummaryBtn = requireAccess(t, tt, ui.RoleButton, "Disconnected · devbox")
 	tt.ClickAt(ui.Point{X: hostSummaryBtn.Bounds.X + hostSummaryBtn.Bounds.W/2, Y: hostSummaryBtn.Bounds.Y + hostSummaryBtn.Bounds.H/2})
 	if !app.IsSidebarHostPanelOpen() {
-		t.Fatal("expected connected-hosts panel re-expanded")
+		t.Fatal("expected host switcher popover reopened")
 	}
 	devboxOption = findButtonsNamed("devbox")[0]
 	if !devboxOption.Checked {
@@ -659,7 +727,11 @@ func TestSidebarHostGroupingOrderAndSmokeTimestamps(t *testing.T) {
 		t.Fatalf("expected empty SidebarHostFilter after clicking All Hosts, got %q", app.SidebarHostFilter())
 	}
 	if app.IsSidebarHostPanelOpen() {
-		t.Fatal("expected connected-hosts panel to auto-collapse after selecting All Hosts")
+		t.Fatal("expected host switcher popover to auto-close after selecting All Hosts")
+	}
+	requireAccess(t, tt, ui.RoleButton, "1/3 hosts connected")
+	if !tt.HasText("All Hosts") || !tt.HasText("1/3") {
+		t.Fatalf("expected header switcher restored to All Hosts + 1/3; texts=%v", tt.Texts())
 	}
 	if got := app.FlatThreadIDs(); !slices.Equal(got, wantHostOrder) {
 		t.Fatalf("FlatThreadIDs after restoring All Hosts = %v, want %v", got, wantHostOrder)
@@ -874,12 +946,13 @@ func TestSidebarHostScopeZeroProjectRemoteHostEmptyState(t *testing.T) {
 
 	tt := ui.NewTester(app.View, 1380, 860)
 	waitForCondition(t, tt, 3*time.Second, func() bool {
-		return tt.HasText("Local build") && tt.HasText("gpu-node") && tt.HasText("2/2 hosts connected")
+		_, hasHeader := tt.AccessByRole(ui.RoleButton, "2/2 hosts connected")
+		return tt.HasText("Local build") && tt.HasText("gpu-node") && hasHeader
 	}, "multi-host pool with zero-project remote hydrated")
 
 	// Collapsed by default: no standalone All Hosts pill row.
 	if app.IsSidebarHostPanelOpen() {
-		t.Fatal("expected connected-hosts panel collapsed by default")
+		t.Fatal("expected host switcher popover closed by default")
 	}
 	if _, hasAllHosts := tt.AccessByRole(ui.RoleButton, "All Hosts"); hasAllHosts {
 		t.Fatalf("collapsed sidebar must not show standalone All Hosts pill row; all=%+v", tt.AccessAll())
@@ -890,16 +963,16 @@ func TestSidebarHostScopeZeroProjectRemoteHostEmptyState(t *testing.T) {
 		t.Fatalf("expected zero-project remote host empty cue in All Hosts + Projects mode; texts=%v", tt.Texts())
 	}
 
-	// Expand Connected Hosts bar -> shows details for gpu-node + All Hosts; select gpu-node ->
-	// auto-collapses panel and shows dedicated host empty state + Open Project pre-selected to host-gpu!
+	// Open top header host switcher popover -> shows details for gpu-node + All Hosts; select gpu-node ->
+	// auto-closes popover, updates header to "Connected · gpu-node", and shows dedicated host empty state + Open Project pre-selected to host-gpu!
 	summaryBtn := requireAccess(t, tt, ui.RoleButton, "2/2 hosts connected")
 	tt.ClickAt(ui.Point{X: summaryBtn.Bounds.X + summaryBtn.Bounds.W/2, Y: summaryBtn.Bounds.Y + summaryBtn.Bounds.H/2})
 	if !app.IsSidebarHostPanelOpen() {
-		t.Fatal("expected connected-hosts panel expanded")
+		t.Fatal("expected host switcher popover open")
 	}
 	requireAccess(t, tt, ui.RoleButton, "All Hosts")
 	if !tt.HasText("live · gpu-node · No projects on this host yet") {
-		t.Fatalf("expected gpu-node details line inside expanded connected-hosts panel; texts=%v", tt.Texts())
+		t.Fatalf("expected gpu-node details line inside host switcher popover; texts=%v", tt.Texts())
 	}
 	var gpuButtons []ui.AccessInfo
 	for _, a := range tt.AccessAll() {
@@ -908,16 +981,22 @@ func TestSidebarHostScopeZeroProjectRemoteHostEmptyState(t *testing.T) {
 		}
 	}
 	if len(gpuButtons) < 1 {
-		t.Fatalf("expected gpu-node host option button inside expanded panel; all=%+v", tt.AccessAll())
+		t.Fatalf("expected gpu-node host option button inside host switcher popover; all=%+v", tt.AccessAll())
 	}
 	gpuOption := gpuButtons[0]
+	for _, btn := range gpuButtons[1:] {
+		if btn.Bounds.Y < gpuOption.Bounds.Y {
+			gpuOption = btn
+		}
+	}
 	tt.ClickAt(ui.Point{X: gpuOption.Bounds.X + gpuOption.Bounds.W/2, Y: gpuOption.Bounds.Y + gpuOption.Bounds.H/2})
 	if app.SidebarHostFilter() != "host-gpu" {
 		t.Fatalf("SidebarHostFilter = %q, want host-gpu", app.SidebarHostFilter())
 	}
 	if app.IsSidebarHostPanelOpen() {
-		t.Fatal("expected connected-hosts panel to auto-collapse after selecting gpu-node")
+		t.Fatal("expected host switcher popover to auto-close after selecting gpu-node")
 	}
+	requireAccess(t, tt, ui.RoleButton, "Connected · gpu-node")
 	if len(app.FlatThreadIDs()) != 0 {
 		t.Fatalf("expected 0 FlatThreadIDs on empty remote host, got %v", app.FlatThreadIDs())
 	}

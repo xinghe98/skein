@@ -61,6 +61,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
@@ -77,6 +78,7 @@ import io.github.xinghe98.skein.state.ProjectDirBrowserState
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.ConnectionPhaseBadge
+import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
 import io.github.xinghe98.skein.ui.components.SkeinIconTile
 import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.SkeinProjectTile
@@ -789,28 +791,30 @@ private fun ProjectDirBrowserContent(
                         root.label.ifBlank { root.path }
                     }
                     val selected = browser.currentPath == root.path
-                    Surface(
+                    SkeinCompactSurface(
                         onClick = { navigateTo(root.path) },
-                        modifier = Modifier.heightIn(min = 44.dp),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(8.dp),
                         color = if (selected) {
                             colors.activeControlTint.copy(alpha = 0.14f)
                         } else {
                             colors.surfaceInset
                         },
+                        contentColor = if (selected) colors.activeControlTint else colors.text,
                         border = BorderStroke(
                             width = 0.5.dp,
                             color = if (selected) colors.activeControlTint else tokens.hairlineBorder,
                         ),
                     ) {
                         Box(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 30.dp)
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = label,
                                 color = if (selected) colors.activeControlTint else colors.text,
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 maxLines = 1,
                                 softWrap = false,
@@ -831,8 +835,8 @@ private fun ProjectDirBrowserContent(
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 44.dp),
-                shape = RoundedCornerShape(10.dp),
+                    .heightIn(min = 34.dp),
+                shape = RoundedCornerShape(9.dp),
                 color = colors.surfaceInset,
                 border = BorderStroke(0.5.dp, tokens.hairlineBorder),
             ) {
@@ -840,7 +844,7 @@ private fun ProjectDirBrowserContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(pathScrollState)
-                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     Text(
@@ -852,28 +856,37 @@ private fun ProjectDirBrowserContent(
                     )
                 }
             }
-            OutlinedButton(
+            val upEnabled = browser.parentPath.isNotBlank() && !browser.isLoading
+            SkeinCompactSurface(
                 onClick = { navigateTo(browser.parentPath) },
-                enabled = browser.parentPath.isNotBlank() && !browser.isLoading,
-                modifier = Modifier.heightIn(min = 44.dp),
-                shape = RoundedCornerShape(10.dp),
+                enabled = upEnabled,
+                modifier = Modifier.alpha(if (upEnabled) 1f else 0.45f),
+                shape = RoundedCornerShape(9.dp),
+                color = tokens.secondaryBtnBg,
+                contentColor = colors.text,
                 border = BorderStroke(0.5.dp, tokens.hairlineBorder),
-                contentPadding = PaddingValues(horizontal = 10.dp),
-                colors = skeinOutlinedButtonColors(contentColor = colors.text),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.ArrowUpward,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = skeinString(SkeinStr.project_browse_parent_dir),
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 34.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ArrowUpward,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = skeinString(SkeinStr.project_browse_parent_dir),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
 
@@ -921,7 +934,7 @@ private fun ProjectDirBrowserContent(
                 },
                 modifier = Modifier.weight(1f),
             )
-            Surface(
+            SkeinCompactSurface(
                 onClick = {
                     lastDispatchedQuery = filterText
                     actions.onBrowseProjectDirs(
@@ -931,20 +944,22 @@ private fun ProjectDirBrowserContent(
                         filterText,
                     )
                 },
-                modifier = Modifier.heightIn(min = 44.dp),
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(9.dp),
                 color = if (browser.includeHidden) {
                     colors.activeControlTint.copy(alpha = 0.14f)
                 } else {
                     colors.surfaceInset
                 },
+                contentColor = if (browser.includeHidden) colors.activeControlTint else colors.text,
                 border = BorderStroke(
                     width = 0.5.dp,
                     color = if (browser.includeHidden) colors.activeControlTint else tokens.hairlineBorder,
                 ),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 34.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
@@ -956,12 +971,13 @@ private fun ProjectDirBrowserContent(
                         },
                         contentDescription = null,
                         tint = if (browser.includeHidden) colors.activeControlTint else colors.textMuted,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(14.dp),
                     )
                     Text(
                         text = skeinString(SkeinStr.project_browse_show_hidden),
                         color = if (browser.includeHidden) colors.activeControlTint else colors.text,
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
@@ -1031,19 +1047,27 @@ private fun ProjectDirBrowserContent(
                                 style = MaterialTheme.typography.bodySmall,
                                 textAlign = TextAlign.Center,
                             )
-                            OutlinedButton(
+                            SkeinCompactSurface(
                                 onClick = onBackToForm,
-                                modifier = Modifier.heightIn(min = 44.dp),
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(9.dp),
+                                color = tokens.secondaryBtnBg,
+                                contentColor = colors.text,
                                 border = BorderStroke(0.5.dp, tokens.hairlineBorder),
-                                colors = skeinOutlinedButtonColors(contentColor = colors.text),
                             ) {
-                                Text(
-                                    text = skeinString(SkeinStr.nav_back),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .heightIn(min = 34.dp)
+                                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = skeinString(SkeinStr.nav_back),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1078,7 +1102,7 @@ private fun ProjectDirBrowserContent(
                                 style = MaterialTheme.typography.bodySmall,
                                 textAlign = TextAlign.Center,
                             )
-                            OutlinedButton(
+                            SkeinCompactSurface(
                                 onClick = {
                                     lastDispatchedQuery = filterText
                                     actions.onBrowseProjectDirs(
@@ -1088,23 +1112,31 @@ private fun ProjectDirBrowserContent(
                                         filterText,
                                     )
                                 },
-                                modifier = Modifier.heightIn(min = 44.dp),
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(9.dp),
+                                color = tokens.secondaryBtnBg,
+                                contentColor = colors.text,
                                 border = BorderStroke(0.5.dp, tokens.hairlineBorder),
-                                colors = skeinOutlinedButtonColors(contentColor = colors.text),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = skeinString(SkeinStr.project_browse_retry),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .heightIn(min = 34.dp)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = skeinString(SkeinStr.project_browse_retry),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             }
                         }
                     }

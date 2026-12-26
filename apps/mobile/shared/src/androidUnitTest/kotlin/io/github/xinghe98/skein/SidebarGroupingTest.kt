@@ -13,6 +13,8 @@ import io.github.xinghe98.skein.protocol.ActiveSubagentItem
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.HostInfo
 import io.github.xinghe98.skein.protocol.HostState
+import io.github.xinghe98.skein.protocol.HostSwitcherMode
+import io.github.xinghe98.skein.protocol.HostSwitcherTone
 import io.github.xinghe98.skein.protocol.PairingBundle
 import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
@@ -26,6 +28,7 @@ import io.github.xinghe98.skein.protocol.SessionSourceContext
 import io.github.xinghe98.skein.protocol.SessionTimeline
 import io.github.xinghe98.skein.protocol.SidebarGroup
 import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
+import io.github.xinghe98.skein.protocol.SidebarHostScopeEntry
 import io.github.xinghe98.skein.protocol.SidebarTreeNode
 import io.github.xinghe98.skein.protocol.SidebarTreeRowMeta
 import io.github.xinghe98.skein.protocol.StateSnapshot
@@ -72,6 +75,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -550,13 +554,27 @@ class SidebarGroupingTest {
             sessionsSrc.contains("WebView"),
         )
         assertTrue(
-            "SessionsScreen.kt must wire SessionsHostDetailsPanel, HostPartitionSectionHeader, and selectableModes without standalone host scope pill bar",
-            sessionsSrc.contains("SessionsHostDetailsPanel(") &&
+            "SessionsScreen.kt must wire SessionsHostSwitcherTrigger, HostSwitcherSheet, buildHostSwitcherSummary, HostPartitionSectionHeader, and selectableModes without inline SessionsHostDetailsPanel or standalone host scope pill bar",
+            sessionsSrc.contains("SessionsHostSwitcherTrigger(") &&
+                sessionsSrc.contains("HostSwitcherSheet(") &&
+                sessionsSrc.contains("buildHostSwitcherSummary(") &&
                 sessionsSrc.contains("HostPartitionSectionHeader(") &&
+                !sessionsSrc.contains("SessionsHostDetailsPanel(") &&
                 sessionsSrc.contains("SessionGroupMode.selectableModes.forEach") &&
                 !sessionsSrc.contains("SessionGroupMode.entries.forEach") &&
                 !sessionsSrc.contains("toolbar-host-scope") &&
                 !sessionsSrc.contains("SkeinHostScopePill("),
+        )
+        val hostSwitcherSheetSrc = locateRepoFile(
+            "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/HostSwitcherSheet.kt",
+        ).readText(Charsets.UTF_8)
+        assertFalse(
+            "HostSwitcherSheet.kt must use SkeinTheme tokens instead of raw Color literals",
+            rawColorRegex.containsMatchIn(hostSwitcherSheetSrc),
+        )
+        assertFalse(
+            "HostSwitcherSheet.kt must never reference WebView",
+            hostSwitcherSheetSrc.contains("WebView"),
         )
         val settingsPagesSrc = locateRepoFile(
             "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsCategoryPages.kt",
@@ -2173,5 +2191,317 @@ class SidebarGroupingTest {
         assertNotNull(workOldMs)
         assertNotNull(workNewMs)
         assertTrue(workOldMs!! < workNewMs!!)
+    }
+
+    @Test
+    fun `opening a new project prepends it before all existing projects on its host and preserves reopen order`() = runTest {
+        val existing = listOf(
+            Project(id = "proj-a", hostId = "host-local", name = "Alpha", rootPath = "/repo/a", sortOrder = 2),
+            Project(id = "proj-b", hostId = "host-local", name = "Beta", rootPath = "/repo/b", sortOrder = 1),
+            Project(id = "proj-r1", hostId = "host-remote", name = "Remote1", rootPath = "/remote/1", sortOrder = 1),
+        )
+
+        // 1. Opening a brand-new project on host-local places it first (sortOrder=1) and shifts existing projects behind it.
+        val brandNew = Project(id = "proj-z-new", hostId = "host-local", name = "Zeta", rootPath = "/repo/z", sortOrder = 1)
+        val merged = SidebarGroupingFallback.mergeOpenedProjectForDisplay(existing, brandNew)
+        val localAfterNew = merged.filter { it.hostId == "host-local" }
+        assertEquals(listOf("proj-z-new", "proj-b", "proj-a"), localAfterNew.map { it.id })
+        assertEquals(listOf(1, 2, 3), localAfterNew.map { it.sortOrder })
+        val remoteAfterNew = merged.filter { it.hostId == "host-remote" }
+        assertEquals(listOf("proj-r1" to 1), remoteAfterNew.map { it.id to it.sortOrder })
+
+        // 2. Reopening an existing project preserves its sortOrder without jumping to front.
+        val reopenedA = Project(id = "proj-a", hostId = "host-local", name = "Alpha Renamed", rootPath = "/repo/a", sortOrder = 0)
+        val mergedReopen = SidebarGroupingFallback.mergeOpenedProjectForDisplay(merged, reopenedA)
+        val localAfterReopen = mergedReopen.filter { it.hostId == "host-local" }
+        assertEquals(listOf("proj-z-new", "proj-b", "proj-a"), localAfterReopen.map { it.id })
+        assertEquals(listOf(1, 2, 3), localAfterReopen.map { it.sortOrder })
+        assertEquals("Alpha Renamed", localAfterReopen.last().name)
+
+        // 3. DemoPreviewBridgeClient.openProjectWithName mirrors the exact prepend semantics.
+        val demo = DemoPreviewBridgeClient()
+        val hostId = demo.state.value.snapshot.hosts.first().host.id
+        val priorHostProjects = demo.state.value.snapshot.projects
+            .filter { it.hostId == hostId }
+            .map { it.id }
+        assertTrue(priorHostProjects.isNotEmpty())
+        val opened = demo.openProjectWithName(hostId, "/workspace/fresh-top-project", "Fresh Top").getOrThrow()
+        assertEquals(1, opened.sortOrder)
+        val afterOpenHostProjects = demo.state.value.snapshot.projects
+            .filter { it.hostId == hostId }
+        assertEquals(opened.id, afterOpenHostProjects.first().id)
+        assertEquals(1, afterOpenHostProjects.first().sortOrder)
+        assertEquals(
+            (1..afterOpenHostProjects.size).toList(),
+            afterOpenHostProjects.map { it.sortOrder },
+        )
+    }
+
+    @Test
+    fun `buildHostSwitcherSummary matches Go Layer 1 across empty, single, multi all, and scoped host states`() {
+        // 1. Empty hosts & entries (offline + connecting fallback)
+        val empty = SidebarGroupingFallback.buildHostSwitcherSummary(emptyList(), emptyList(), "")
+        assertEquals(HostSwitcherMode.EMPTY, empty.mode)
+        assertEquals(HostSwitcherTone.OFFLINE, empty.tone)
+        assertEquals(0, empty.totalCount)
+        assertEquals(0, empty.liveCount)
+        assertFalse(empty.activeConnecting)
+        assertNull(empty.syncPercent)
+
+        val emptyConnecting = SidebarGroupingFallback.buildHostSwitcherSummary(
+            entries = emptyList(),
+            hosts = listOf(
+                HostState(
+                    host = HostInfo(id = "host-dev", name = "devbox", mode = ProtocolConstants.TRANSPORT_WSS),
+                    phase = ProtocolConstants.PHASE_SYNCING_SEQ,
+                    syncLocalSeq = 42,
+                    syncTargetSeq = 100,
+                ),
+            ),
+            selectedHostFilter = "",
+        )
+        assertEquals(HostSwitcherMode.EMPTY, emptyConnecting.mode)
+        assertEquals(HostSwitcherTone.CONNECTING, emptyConnecting.tone)
+        assertTrue(emptyConnecting.activeConnecting)
+        assertEquals("host-dev", emptyConnecting.connectingHostId)
+        assertEquals("devbox", emptyConnecting.connectingName)
+        assertFalse(emptyConnecting.connectingIsLocal)
+        assertEquals(42, emptyConnecting.syncPercent)
+
+        // 2. Single host: live / syncing (75%, 99% cap, unknown) / offline
+        val singleLocalEntries = listOf(
+            SidebarHostScopeEntry(
+                hostId = "host-local",
+                name = "uxbox",
+                transport = ProtocolConstants.TRANSPORT_LOCAL,
+                isLocal = true,
+                connected = true,
+            ),
+        )
+        val singleLive = SidebarGroupingFallback.buildHostSwitcherSummary(
+            entries = singleLocalEntries,
+            hosts = listOf(
+                HostState(
+                    host = HostInfo(
+                        id = "host-local",
+                        name = "uxbox",
+                        mode = ProtocolConstants.TRANSPORT_LOCAL,
+                        connected = true,
+                    ),
+                    phase = ProtocolConstants.PHASE_LIVE,
+                ),
+            ),
+            selectedHostFilter = "",
+        )
+        assertEquals(HostSwitcherMode.SINGLE_HOST, singleLive.mode)
+        assertEquals(HostSwitcherTone.LIVE, singleLive.tone)
+        assertEquals("host-local", singleLive.selectedHostId)
+        assertEquals("uxbox", singleLive.selectedHostName)
+        assertTrue(singleLive.selectedIsLocal)
+        assertEquals(1, singleLive.liveCount)
+        assertEquals(1, singleLive.totalCount)
+        assertEquals("", singleLive.reconnectHostId)
+
+        val singleDevEntries = listOf(
+            SidebarHostScopeEntry(
+                hostId = "host-dev",
+                name = "devbox",
+                transport = ProtocolConstants.TRANSPORT_WSS,
+            ),
+        )
+        val singleSync75 = SidebarGroupingFallback.buildHostSwitcherSummary(
+            entries = singleDevEntries,
+            hosts = listOf(
+                HostState(
+                    host = HostInfo(id = "host-dev", name = "devbox", mode = ProtocolConstants.TRANSPORT_WSS),
+                    phase = ProtocolConstants.PHASE_SYNCING_SEQ,
+                    syncLocalSeq = 84,
+                    syncTargetSeq = 112,
+                ),
+            ),
+            selectedHostFilter = "",
+        )
+        assertEquals(HostSwitcherMode.SINGLE_HOST, singleSync75.mode)
+        assertEquals(HostSwitcherTone.CONNECTING, singleSync75.tone)
+        assertTrue(singleSync75.activeConnecting)
+        assertEquals("host-dev", singleSync75.connectingHostId)
+        assertEquals(75, singleSync75.syncPercent)
+
+        val singleSync99Cap = SidebarGroupingFallback.buildHostSwitcherSummary(
+            entries = singleDevEntries,
+            hosts = listOf(
+                HostState(
+                    host = HostInfo(id = "host-dev", name = "devbox", mode = ProtocolConstants.TRANSPORT_WSS),
+                    phase = ProtocolConstants.PHASE_SYNCING_SEQ,
+                    syncLocalSeq = 999,
+                    syncTargetSeq = 1000,
+                ),
+            ),
+            selectedHostFilter = "",
+        )
+        assertEquals(HostSwitcherTone.CONNECTING, singleSync99Cap.tone)
+        assertEquals(99, singleSync99Cap.syncPercent)
+
+        val singleSyncUnknown = SidebarGroupingFallback.buildHostSwitcherSummary(
+            entries = singleDevEntries,
+            hosts = listOf(
+                HostState(
+                    host = HostInfo(id = "host-dev", name = "devbox", mode = ProtocolConstants.TRANSPORT_WSS),
+                    phase = ProtocolConstants.PHASE_SYNCING_SEQ,
+                ),
+            ),
+            selectedHostFilter = "",
+        )
+        assertEquals(HostSwitcherTone.CONNECTING, singleSyncUnknown.tone)
+        assertTrue(singleSyncUnknown.activeConnecting)
+        assertNull(singleSyncUnknown.syncPercent)
+
+        val singleOffline = SidebarGroupingFallback.buildHostSwitcherSummary(
+            entries = listOf(
+                SidebarHostScopeEntry(
+                    hostId = "host-dev",
+                    name = "devbox",
+                    transport = ProtocolConstants.TRANSPORT_SSH,
+                ),
+            ),
+            hosts = listOf(
+                HostState(
+                    host = HostInfo(
+                        id = "host-dev",
+                        name = "devbox",
+                        mode = ProtocolConstants.TRANSPORT_SSH,
+                        connected = false,
+                    ),
+                    phase = ProtocolConstants.PHASE_DISCONNECTED,
+                ),
+            ),
+            selectedHostFilter = "",
+        )
+        assertEquals(HostSwitcherMode.SINGLE_HOST, singleOffline.mode)
+        assertEquals(HostSwitcherTone.OFFLINE, singleOffline.tone)
+        assertEquals("host-dev", singleOffline.reconnectHostId)
+
+        // 3. Multi-host: AllHosts vs ScopedHost (live, offline, unrelated syncing)
+        val multiEntries = listOf(
+            SidebarHostScopeEntry(
+                hostId = "host-local",
+                name = "local",
+                transport = ProtocolConstants.TRANSPORT_LOCAL,
+                isLocal = true,
+                connected = true,
+            ),
+            SidebarHostScopeEntry(
+                hostId = "host-dev",
+                name = "devbox",
+                transport = ProtocolConstants.TRANSPORT_SSH,
+                connected = false,
+            ),
+            SidebarHostScopeEntry(
+                hostId = "host-lab",
+                name = "lab",
+                transport = ProtocolConstants.TRANSPORT_RELAY,
+                connected = false,
+            ),
+        )
+        val multiHosts = listOf(
+            HostState(
+                host = HostInfo(
+                    id = "host-local",
+                    name = "local",
+                    mode = ProtocolConstants.TRANSPORT_LOCAL,
+                    connected = true,
+                ),
+                phase = ProtocolConstants.PHASE_LIVE,
+            ),
+            HostState(
+                host = HostInfo(
+                    id = "host-dev",
+                    name = "devbox",
+                    mode = ProtocolConstants.TRANSPORT_SSH,
+                    connected = false,
+                ),
+                phase = ProtocolConstants.PHASE_DISCONNECTED,
+            ),
+            HostState(
+                host = HostInfo(
+                    id = "host-lab",
+                    name = "lab",
+                    mode = ProtocolConstants.TRANSPORT_RELAY,
+                    connected = false,
+                ),
+                phase = ProtocolConstants.PHASE_DISCONNECTED,
+            ),
+        )
+
+        val allSummary = SidebarGroupingFallback.buildHostSwitcherSummary(multiEntries, multiHosts, "")
+        assertEquals(HostSwitcherMode.ALL_HOSTS, allSummary.mode)
+        assertEquals(HostSwitcherTone.LIVE, allSummary.tone)
+        assertEquals(1, allSummary.liveCount)
+        assertEquals(3, allSummary.totalCount)
+        assertEquals("", allSummary.selectedHostId)
+        assertEquals("", allSummary.reconnectHostId)
+
+        val scopedOffline = SidebarGroupingFallback.buildHostSwitcherSummary(multiEntries, multiHosts, "host-dev")
+        assertEquals(HostSwitcherMode.SCOPED_HOST, scopedOffline.mode)
+        assertEquals(HostSwitcherTone.OFFLINE, scopedOffline.tone)
+        assertEquals("host-dev", scopedOffline.selectedHostId)
+        assertEquals("devbox", scopedOffline.selectedHostName)
+        assertEquals("host-dev", scopedOffline.reconnectHostId)
+        assertEquals(1, scopedOffline.liveCount)
+        assertEquals(3, scopedOffline.totalCount)
+
+        val scopedLive = SidebarGroupingFallback.buildHostSwitcherSummary(multiEntries, multiHosts, "host-local")
+        assertEquals(HostSwitcherMode.SCOPED_HOST, scopedLive.mode)
+        assertEquals(HostSwitcherTone.LIVE, scopedLive.tone)
+        assertEquals("host-local", scopedLive.selectedHostId)
+        assertTrue(scopedLive.selectedIsLocal)
+        assertEquals("", scopedLive.reconnectHostId)
+
+        // When an unrelated remote host is syncing, AllHosts shows connecting progress while scoping to local stays live.
+        val multiHostsSync = listOf(
+            multiHosts[0],
+            HostState(
+                host = HostInfo(id = "host-dev", name = "devbox", mode = ProtocolConstants.TRANSPORT_SSH),
+                phase = ProtocolConstants.PHASE_SYNCING_SEQ,
+                syncLocalSeq = 999,
+                syncTargetSeq = 1000,
+            ),
+            multiHosts[2],
+        )
+        val allSync = SidebarGroupingFallback.buildHostSwitcherSummary(multiEntries, multiHostsSync, "")
+        assertEquals(HostSwitcherMode.ALL_HOSTS, allSync.mode)
+        assertEquals(HostSwitcherTone.CONNECTING, allSync.tone)
+        assertTrue(allSync.activeConnecting)
+        assertEquals("host-dev", allSync.connectingHostId)
+        assertEquals("devbox", allSync.connectingName)
+        assertEquals(99, allSync.syncPercent)
+
+        val scopedLocalWhileRemoteSyncs = SidebarGroupingFallback.buildHostSwitcherSummary(
+            multiEntries,
+            multiHostsSync,
+            "host-local",
+        )
+        assertEquals(HostSwitcherMode.SCOPED_HOST, scopedLocalWhileRemoteSyncs.mode)
+        assertEquals(HostSwitcherTone.LIVE, scopedLocalWhileRemoteSyncs.tone)
+        assertFalse(scopedLocalWhileRemoteSyncs.activeConnecting)
+        assertNull(scopedLocalWhileRemoteSyncs.syncPercent)
+
+        // All offline in AllHosts exposes first offline host for quick inline reconnect.
+        val allOfflineHosts = listOf(
+            HostState(
+                host = HostInfo(id = "host-local", name = "local", mode = ProtocolConstants.TRANSPORT_LOCAL),
+                phase = ProtocolConstants.PHASE_DISCONNECTED,
+            ),
+            HostState(
+                host = HostInfo(id = "host-dev", name = "devbox", mode = ProtocolConstants.TRANSPORT_SSH),
+                phase = ProtocolConstants.PHASE_DISCONNECTED,
+            ),
+        )
+        val allOffline = SidebarGroupingFallback.buildHostSwitcherSummary(multiEntries.take(2), allOfflineHosts, "")
+        assertEquals(HostSwitcherMode.ALL_HOSTS, allOffline.mode)
+        assertEquals(HostSwitcherTone.OFFLINE, allOffline.tone)
+        assertEquals("host-local", allOffline.reconnectHostId)
+        assertEquals(0, allOffline.liveCount)
+        assertEquals(2, allOffline.totalCount)
     }
 }

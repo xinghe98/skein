@@ -1353,6 +1353,231 @@ func NormalizeSidebarHostFilter(hostID string, entries []SidebarHostScopeEntry) 
 	return ""
 }
 
+// HostSwitcherTone represents the semantic connection tone rendered by the
+// top-level host switcher across desktop and mobile frontends.
+type HostSwitcherTone string
+
+const (
+	HostSwitcherToneLive       HostSwitcherTone = "live"
+	HostSwitcherToneConnecting HostSwitcherTone = "connecting"
+	HostSwitcherToneOffline    HostSwitcherTone = "offline"
+)
+
+// HostSwitcherMode identifies which scope state the top-level host switcher
+// trigger is presenting.
+type HostSwitcherMode string
+
+const (
+	HostSwitcherModeEmpty      HostSwitcherMode = "empty"
+	HostSwitcherModeSingleHost HostSwitcherMode = "single_host"
+	HostSwitcherModeAllHosts   HostSwitcherMode = "all_hosts"
+	HostSwitcherModeScopedHost HostSwitcherMode = "scoped_host"
+)
+
+// HostSwitcherSummary is the canonical Layer 1 projection backing the top-level
+// host switcher trigger on both desktop (44px sidebar header) and mobile
+// (Sessions top switcher bar).
+type HostSwitcherSummary struct {
+	Mode              HostSwitcherMode `json:"mode"`
+	Tone              HostSwitcherTone `json:"tone"`
+	SelectedHostID    string           `json:"selected_host_id,omitempty"`
+	SelectedHostName  string           `json:"selected_host_name,omitempty"`
+	SelectedIsLocal   bool             `json:"selected_is_local,omitempty"`
+	ActiveConnecting  bool             `json:"active_connecting,omitempty"`
+	ConnectingHostID  string           `json:"connecting_host_id,omitempty"`
+	ConnectingName    string           `json:"connecting_name,omitempty"`
+	ConnectingIsLocal bool             `json:"connecting_is_local,omitempty"`
+	SyncPercent       int              `json:"sync_percent,omitempty"`
+	SyncPercentKnown  bool             `json:"sync_percent_known,omitempty"`
+	LiveCount         int              `json:"live_count"`
+	TotalCount        int              `json:"total_count"`
+	ReconnectHostID   string           `json:"reconnect_host_id,omitempty"`
+}
+
+// IsHostPhaseConnectingOrSyncing reports whether a host phase represents an
+// active dial, relay fallback, or initial sequence sync transition.
+func IsHostPhaseConnectingOrSyncing(phase ConnectionPhase) bool {
+	switch phase {
+	case PhaseConnectingLocal,
+		PhaseConnectingSSH,
+		PhaseConnectingWSS,
+		PhaseFallbackRelay,
+		PhaseSyncingSeq:
+		return true
+	default:
+		return false
+	}
+}
+
+// BuildHostSwitcherSummary derives the canonical top-level host switcher state
+// from the ordered host scope entries, live HostState list, and active scope
+// filter. When scoped to a specific host in multi-host mode, connection tone
+// and inline reconnect target reflect that selected host rather than global
+// connectivity across unrelated hosts.
+func BuildHostSwitcherSummary(
+	entries []SidebarHostScopeEntry,
+	hosts []HostState,
+	selectedHostFilter string,
+) HostSwitcherSummary {
+	hostsByID := make(map[string]HostState, len(hosts))
+	for _, hs := range hosts {
+		hid := strings.TrimSpace(hs.Host.ID)
+		if hid == "" {
+			continue
+		}
+		if _, exists := hostsByID[hid]; !exists {
+			hostsByID[hid] = hs
+		}
+	}
+
+	isEntryLive := func(e SidebarHostScopeEntry, hs *HostState) bool {
+		if hs != nil {
+			return hs.Phase == PhaseLive || (hs.Host.Connected && !IsHostPhaseConnectingOrSyncing(hs.Phase))
+		}
+		if len(hosts) == 0 {
+			return e.Connected || e.IsLocal
+		}
+		return e.Connected
+	}
+
+	resolveHostState := func(hostID string) *HostState {
+		hid := strings.TrimSpace(hostID)
+		if hid == "" {
+			hid = "host-local"
+		}
+		if hs, ok := hostsByID[hid]; ok {
+			copyHS := hs
+			return &copyHS
+		}
+		return nil
+	}
+
+	fillSyncProgress := func(out *HostSwitcherSummary, hs *HostState) {
+		if hs == nil || hs.Phase != PhaseSyncingSeq {
+			return
+		}
+		if pct, ok := SyncProgressPercent(hs.SyncLocalSeq, hs.SyncTargetSeq); ok {
+			out.SyncPercent = pct
+			out.SyncPercentKnown = true
+		}
+	}
+
+	total := len(entries)
+	if total == 0 {
+		out := HostSwitcherSummary{
+			Mode: HostSwitcherModeEmpty,
+			Tone: HostSwitcherToneOffline,
+		}
+		for _, hs := range hosts {
+			if IsHostPhaseConnectingOrSyncing(hs.Phase) {
+				out.Tone = HostSwitcherToneConnecting
+				out.ActiveConnecting = true
+				out.ConnectingHostID = strings.TrimSpace(hs.Host.ID)
+				out.ConnectingName = strings.TrimSpace(hs.Host.Name)
+				if out.ConnectingName == "" {
+					out.ConnectingName = out.ConnectingHostID
+				}
+				tr := strings.TrimSpace(string(hs.ActiveMode))
+				if tr == "" {
+					tr = strings.TrimSpace(string(hs.Host.Mode))
+				}
+				out.ConnectingIsLocal = IsLocalHostIdentity(out.ConnectingHostID, out.ConnectingName, tr)
+				hsCopy := hs
+				fillSyncProgress(&out, &hsCopy)
+				break
+			}
+		}
+		return out
+	}
+
+	liveCount := 0
+	var firstConnectingEntry *SidebarHostScopeEntry
+	var firstConnectingHS *HostState
+	var firstOfflineReconnectID string
+
+	for i := range entries {
+		e := entries[i]
+		hs := resolveHostState(e.HostID)
+		if hs != nil && IsHostPhaseConnectingOrSyncing(hs.Phase) && firstConnectingHS == nil {
+			eCopy := e
+			firstConnectingEntry = &eCopy
+			firstConnectingHS = hs
+		}
+		if isEntryLive(e, hs) {
+			liveCount++
+		} else if firstOfflineReconnectID == "" && hs != nil && !IsHostPhaseConnectingOrSyncing(hs.Phase) {
+			if hid := strings.TrimSpace(hs.Host.ID); hid != "" {
+				firstOfflineReconnectID = hid
+			}
+		}
+	}
+
+	effFilter := NormalizeSidebarHostFilter(selectedHostFilter, entries)
+	applyFocusedEntry := func(mode HostSwitcherMode, e SidebarHostScopeEntry) HostSwitcherSummary {
+		hs := resolveHostState(e.HostID)
+		out := HostSwitcherSummary{
+			Mode:             mode,
+			SelectedHostID:   e.HostID,
+			SelectedHostName: e.Name,
+			SelectedIsLocal:  e.IsLocal,
+			LiveCount:        liveCount,
+			TotalCount:       total,
+		}
+		if hs != nil && IsHostPhaseConnectingOrSyncing(hs.Phase) {
+			out.Tone = HostSwitcherToneConnecting
+			out.ActiveConnecting = true
+			out.ConnectingHostID = e.HostID
+			out.ConnectingName = e.Name
+			out.ConnectingIsLocal = e.IsLocal
+			fillSyncProgress(&out, hs)
+			return out
+		}
+		if isEntryLive(e, hs) {
+			out.Tone = HostSwitcherToneLive
+			return out
+		}
+		out.Tone = HostSwitcherToneOffline
+		if hs != nil {
+			out.ReconnectHostID = strings.TrimSpace(hs.Host.ID)
+		}
+		return out
+	}
+
+	if total == 1 {
+		return applyFocusedEntry(HostSwitcherModeSingleHost, entries[0])
+	}
+
+	if effFilter != "" {
+		for _, e := range entries {
+			if strings.TrimSpace(e.HostID) == effFilter {
+				return applyFocusedEntry(HostSwitcherModeScopedHost, e)
+			}
+		}
+	}
+
+	out := HostSwitcherSummary{
+		Mode:       HostSwitcherModeAllHosts,
+		LiveCount:  liveCount,
+		TotalCount: total,
+	}
+	if firstConnectingHS != nil && firstConnectingEntry != nil {
+		out.Tone = HostSwitcherToneConnecting
+		out.ActiveConnecting = true
+		out.ConnectingHostID = firstConnectingEntry.HostID
+		out.ConnectingName = firstConnectingEntry.Name
+		out.ConnectingIsLocal = firstConnectingEntry.IsLocal
+		fillSyncProgress(&out, firstConnectingHS)
+		return out
+	}
+	if liveCount > 0 {
+		out.Tone = HostSwitcherToneLive
+		return out
+	}
+	out.Tone = HostSwitcherToneOffline
+	out.ReconnectHostID = firstOfflineReconnectID
+	return out
+}
+
 // FilterSnapshotByHost returns a StateSnapshot scoped to hostID, or snap untouched
 // when hostID is empty (All Hosts).
 func FilterSnapshotByHost(snap StateSnapshot, hostID string) StateSnapshot {

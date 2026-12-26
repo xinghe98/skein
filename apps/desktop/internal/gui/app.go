@@ -1869,6 +1869,7 @@ func (app *App) selectActiveThread(th *threadItem) {
 		app.planNewStepDraft.Set("")
 		app.accessPopoverOpen.Set(false)
 		app.sidebarGroupMenuOpen.Set(false)
+		ensureBool(&app.sidebarHostPanelOpen).Set(false)
 		app.resetNewThreadProjectPickerForDismiss()
 		app.wherePopoverOpen.Set(false)
 		app.whereSubmenu = ""
@@ -2457,7 +2458,7 @@ func (app *App) IsSidebarGroupMenuOpen() bool {
 	return app.sidebarGroupMenuOpen.Peek()
 }
 
-// IsSidebarHostPanelOpen reports whether the inline sidebar connected-hosts details & filter panel is open.
+// IsSidebarHostPanelOpen reports whether the top-level sidebar host switcher popover is open.
 func (app *App) IsSidebarHostPanelOpen() bool {
 	return ensureBool(&app.sidebarHostPanelOpen).Peek()
 }
@@ -2848,6 +2849,7 @@ func (app *App) selectProject(projIdx int) {
 		app.collapsedProjects[pg.ID] = false
 	}
 	app.sidebarGroupMenuOpen.Set(false)
+	ensureBool(&app.sidebarHostPanelOpen).Set(false)
 	app.resetNewThreadProjectPickerForDismiss()
 	app.rebuildFlatThreads()
 	sorted := app.sortedThreadsForProject(pg)
@@ -7345,6 +7347,11 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 		return true
 	}
 
+	if ensureBool(&app.sidebarHostPanelOpen).Peek() && ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
+		app.closeSidebarHostMenu()
+		return true
+	}
+
 	if app.vim.Mode() == vim.ModePicker || app.vim.Mode() == vim.ModeDiffNote || app.vim.Mode() == vim.ModeCommand || app.vim.Mode() == vim.ModeOverlay {
 		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEscape && ev.Mods == 0 {
 			if app.hasComposerNonModalPopoverOpen() {
@@ -7367,6 +7374,7 @@ func (app *App) handleRootModalInput(now time.Time, ev ui.InputEvent) bool {
 		!app.timelineSearchOpen &&
 		!app.titleEditActive &&
 		!app.sidebarGroupMenuOpen.Peek() &&
+		!ensureBool(&app.sidebarHostPanelOpen).Peek() &&
 		!app.isNonModalTextFocused() &&
 		(!app.vimEnabled || (app.vim.PendingSeq() == "" && app.vim.PendingCount() == 0)) {
 		if app.tryDirectPasteAttachmentsIntoComposer() {

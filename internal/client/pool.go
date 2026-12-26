@@ -25,7 +25,7 @@ import (
 
 const (
 	defaultClientName         = "skein-client"
-	defaultClientVersion      = "0.1.29"
+	defaultClientVersion      = "0.1.30"
 	defaultWSSDialTimeout     = 4 * time.Second
 	defaultResumePingTimeout  = 2 * time.Second
 	defaultWSSCandidateStagger = 150 * time.Millisecond
@@ -3665,15 +3665,81 @@ func (p *Pool) OpenProject(ctx context.Context, hostID, rootPath, name string) (
 	}
 	var wrapped struct {
 		Worktrees []protocol.WorktreeInfo `json:"worktrees"`
+		Projects  []protocol.Project      `json:"projects"`
 	}
 	_ = json.Unmarshal(raw, &wrapped)
-	if trimmedHostID := strings.TrimSpace(hostID); trimmedHostID != "" {
+	trimmedHostID := strings.TrimSpace(hostID)
+	if trimmedHostID != "" {
 		proj.HostID = trimmedHostID
 	}
 	if proj.ID != "" {
 		p.mu.Lock()
-		p.proj.projects[proj.ID] = proj
-		p.proj.projectHosts[proj.ID] = strings.TrimSpace(hostID)
+		if len(wrapped.Projects) > 0 {
+			for i := range wrapped.Projects {
+				item := wrapped.Projects[i]
+				if strings.TrimSpace(item.ID) == "" {
+					continue
+				}
+				if trimmedHostID != "" {
+					item.HostID = trimmedHostID
+				}
+				if existing, exists := p.proj.projects[item.ID]; exists {
+					if item.WorkspaceKind == "" {
+						item.WorkspaceKind = existing.WorkspaceKind
+					}
+					if item.IconHash == "" && existing.IconHash != "" {
+						item.IconPNGBase64 = existing.IconPNGBase64
+						item.IconHash = existing.IconHash
+						item.IconSource = existing.IconSource
+					}
+				}
+				p.proj.projects[item.ID] = item
+				p.proj.projectHosts[item.ID] = trimmedHostID
+				if item.ID == proj.ID {
+					proj = item
+				}
+			}
+		} else {
+			_, existed := p.proj.projects[proj.ID]
+			if !existed && proj.SortOrder == 1 {
+				hasOrderOneCollision := false
+				for id, existing := range p.proj.projects {
+					if id == proj.ID {
+						continue
+					}
+					if strings.TrimSpace(existing.HostID) == trimmedHostID && existing.SortOrder == 1 {
+						hasOrderOneCollision = true
+						break
+					}
+				}
+				if hasOrderOneCollision {
+					for id, existing := range p.proj.projects {
+						if id == proj.ID {
+							continue
+						}
+						if strings.TrimSpace(existing.HostID) == trimmedHostID && existing.SortOrder >= 1 {
+							existing.SortOrder++
+							p.proj.projects[id] = existing
+						}
+					}
+				}
+			}
+			if existing, exists := p.proj.projects[proj.ID]; exists {
+				if proj.WorkspaceKind == "" {
+					proj.WorkspaceKind = existing.WorkspaceKind
+				}
+				if proj.SortOrder <= 0 && existing.SortOrder > 0 {
+					proj.SortOrder = existing.SortOrder
+				}
+				if proj.IconHash == "" && existing.IconHash != "" {
+					proj.IconPNGBase64 = existing.IconPNGBase64
+					proj.IconHash = existing.IconHash
+					proj.IconSource = existing.IconSource
+				}
+			}
+			p.proj.projects[proj.ID] = proj
+			p.proj.projectHosts[proj.ID] = trimmedHostID
+		}
 		if wrapped.Worktrees != nil {
 			p.proj.worktrees[proj.ID] = wrapped.Worktrees
 		}

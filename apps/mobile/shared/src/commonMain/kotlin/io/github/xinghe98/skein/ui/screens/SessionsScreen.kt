@@ -1,6 +1,5 @@
 package io.github.xinghe98.skein.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -47,7 +46,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PushPin
@@ -61,7 +59,6 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -144,10 +141,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.i18n.LocalSkeinLocale
-import io.github.xinghe98.skein.i18n.SkeinErrorLocalizer
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.SkeinStringCatalog
-import io.github.xinghe98.skein.i18n.resolve
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.IsoTimeParser
 import io.github.xinghe98.skein.platform.currentEpochMillis
@@ -157,6 +152,9 @@ import io.github.xinghe98.skein.protocol.ComposerDraft
 import io.github.xinghe98.skein.protocol.EscalationTier
 import io.github.xinghe98.skein.protocol.HarnessRegistry
 import io.github.xinghe98.skein.protocol.HostState
+import io.github.xinghe98.skein.protocol.HostSwitcherMode
+import io.github.xinghe98.skein.protocol.HostSwitcherSummary
+import io.github.xinghe98.skein.protocol.HostSwitcherTone
 import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.RelativeAgeUnit
@@ -415,8 +413,7 @@ fun SessionsScreen(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
-    val reducedMotion = rememberReducedMotion()
-    var hostDetailsExpanded by rememberSaveable { mutableStateOf(false) }
+    var hostSwitcherSheetOpen by rememberSaveable { mutableStateOf(false) }
     val pinnedExpanded = "attention:pinned" !in uiState.collapsedGroupKeys
     val workingExpanded = "attention:working" !in uiState.collapsedGroupKeys
     val readyExpanded = "attention:ready" !in uiState.collapsedGroupKeys
@@ -447,7 +444,7 @@ fun SessionsScreen(
     val canExpandHosts = uiState.hosts.isNotEmpty()
     LaunchedEffect(canExpandHosts) {
         if (!canExpandHosts) {
-            hostDetailsExpanded = false
+            hostSwitcherSheetOpen = false
         }
     }
     val effectiveHostFilter = SidebarGroupingFallback.normalizeSidebarHostFilter(
@@ -455,15 +452,12 @@ fun SessionsScreen(
         entries = hostScopeEntries,
     )
     val isMultiHost = hostScopeEntries.size >= 2
-    val activeFilterHostEntry = if (isMultiHost && effectiveHostFilter.isNotEmpty()) {
-        hostScopeEntries.firstOrNull { it.hostId == effectiveHostFilter }
-    } else {
-        null
-    }
-    val activeFilterHostLabel = when {
-        activeFilterHostEntry != null -> localizedHostScopeName(activeFilterHostEntry)
-        isMultiHost && effectiveHostFilter.isNotEmpty() -> hostNames[effectiveHostFilter] ?: effectiveHostFilter
-        else -> null
+    val hostSwitcherSummary = remember(hostScopeEntries, uiState.hosts, effectiveHostFilter) {
+        SidebarGroupingFallback.buildHostSwitcherSummary(
+            entries = hostScopeEntries,
+            hosts = uiState.hosts,
+            selectedHostFilter = effectiveHostFilter,
+        )
     }
     fun matchesHostScope(rawHostId: String): Boolean {
         if (effectiveHostFilter.isEmpty()) return true
@@ -523,11 +517,6 @@ fun SessionsScreen(
             peerPresences = uiState.peerPresences,
         )
     }
-
-    val liveHostCount = remember(uiState.hosts) {
-        uiState.hosts.count { it.isLive || it.host.connected }
-    }
-    val totalHostCount = uiState.hosts.size
 
     // Host-scoped live counts for filter chip badges
     val allUnarchived = remember(uiState.sessions, effectiveHostFilter) {
@@ -965,7 +954,7 @@ fun SessionsScreen(
             .background(containerBg),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Host Connection Status Card + Approvals Queue shortcut
+            // Host Switcher Trigger + Archived & Approvals shortcuts
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -978,18 +967,15 @@ fun SessionsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                SessionsHostStatusRow(
-                    hosts = uiState.hosts,
-                    liveHostCount = liveHostCount,
-                    totalHostCount = totalHostCount,
-                    expanded = hostDetailsExpanded && canExpandHosts,
+                SessionsHostSwitcherTrigger(
+                    summary = hostSwitcherSummary,
+                    sheetOpen = hostSwitcherSheetOpen && canExpandHosts,
                     canExpand = canExpandHosts,
-                    activeFilterLabel = activeFilterHostLabel,
                     onClick = {
                         if (!canExpandHosts) {
                             scrollSavingActions.onOpenPairing()
                         } else {
-                            hostDetailsExpanded = !hostDetailsExpanded
+                            hostSwitcherSheetOpen = true
                         }
                     },
                     onReconnect = { hostId -> actions.onConnectHost(hostId) },
@@ -1009,30 +995,6 @@ fun SessionsScreen(
                     badgeCount = uiState.approvals.size,
                     size = 32.dp,
                     iconSize = 16.dp,
-                )
-            }
-
-            AnimatedVisibility(
-                visible = hostDetailsExpanded && canExpandHosts,
-                enter = SkeinMotion.expandEnter(reducedMotion),
-                exit = SkeinMotion.collapseExit(reducedMotion),
-            ) {
-                SessionsHostDetailsPanel(
-                    hostScopeEntries = hostScopeEntries,
-                    hostStateById = hostStateById,
-                    effectiveHostFilter = effectiveHostFilter,
-                    isMultiHost = isMultiHost,
-                    horizontalPad = horizontalPad,
-                    onSelectHostFilter = { hostId ->
-                        actions.onSelectHostFilter(hostId)
-                        hostDetailsExpanded = false
-                    },
-                    onReconnectHost = { hostId -> actions.onConnectHost(hostId) },
-                    onManageHosts = {
-                        hostDetailsExpanded = false
-                        latestCaptureScrollPosition()
-                        actions.onSelectTab(MainTab.HOSTS)
-                    },
                 )
             }
 
@@ -2113,6 +2075,25 @@ fun SessionsScreen(
     }
     }
 
+    // Top-level Host Switcher bottom sheet (zero layout shift on the list below)
+    if (hostSwitcherSheetOpen && canExpandHosts) {
+        HostSwitcherSheet(
+            hostScopeEntries = hostScopeEntries,
+            hostStateById = hostStateById,
+            summary = hostSwitcherSummary,
+            effectiveHostFilter = effectiveHostFilter,
+            isMultiHost = isMultiHost,
+            onSelectHostFilter = { hostId -> actions.onSelectHostFilter(hostId) },
+            onReconnectHost = { hostId -> actions.onConnectHost(hostId) },
+            onOpenPairing = { scrollSavingActions.onOpenPairing() },
+            onManageHosts = {
+                latestCaptureScrollPosition()
+                actions.onSelectTab(MainTab.HOSTS)
+            },
+            onDismiss = { hostSwitcherSheetOpen = false },
+        )
+    }
+
     // Rename Thread Dialog (triggered from long-press context menu)
     renamingSession?.let { target ->
         RenameSessionDialog(
@@ -2792,13 +2773,10 @@ private fun LazyListScope.skeinSessionBucketItems(
 }
 
 @Composable
-private fun SessionsHostStatusRow(
-    hosts: List<HostState>,
-    liveHostCount: Int,
-    totalHostCount: Int,
-    expanded: Boolean,
+private fun SessionsHostSwitcherTrigger(
+    summary: HostSwitcherSummary,
+    sheetOpen: Boolean,
     canExpand: Boolean,
-    activeFilterLabel: String?,
     onClick: () -> Unit,
     onReconnect: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -2806,70 +2784,77 @@ private fun SessionsHostStatusRow(
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
-    val activeConnectingHost = hosts.firstOrNull { it.isConnectingOrSyncing }
-    val isConnectingOrSyncing = activeConnectingHost != null
-    val firstOfflineHost = if (!isConnectingOrSyncing && liveHostCount == 0) hosts.firstOrNull() else null
+    val isConnecting = summary.tone == HostSwitcherTone.CONNECTING
+    val isLive = summary.tone == HostSwitcherTone.LIVE
+    val isOffline = summary.tone == HostSwitcherTone.OFFLINE
 
-    val statusText = when {
-        activeConnectingHost != null -> {
-            val hostName = activeConnectingHost.host.name.ifBlank { activeConnectingHost.host.id }
-            val base = if (hostName.isNotBlank()) {
-                skeinString(SkeinStr.sessions_host_connecting_named, hostName)
+    val primaryLabel = when (summary.mode) {
+        HostSwitcherMode.EMPTY -> {
+            if (summary.activeConnecting) {
+                val base = skeinString(SkeinStr.sessions_host_connecting)
+                if (summary.syncPercent != null) "$base · ${summary.syncPercent}%" else base
             } else {
-                skeinString(SkeinStr.sessions_host_connecting)
-            }
-            val pct = activeConnectingHost.syncProgressPercent
-            if (activeConnectingHost.isSyncing && pct != null) {
-                "$base · ${pct}%"
-            } else {
-                base
+                skeinString(SkeinStr.sessions_host_none)
             }
         }
-        liveHostCount == 1 && totalHostCount == 1 -> {
-            val liveHost = hosts.first()
-            val liveHostName = liveHost.host.name.ifBlank { liveHost.host.id }
-            skeinString(SkeinStr.sessions_host_online_named, liveHostName)
+        HostSwitcherMode.SINGLE_HOST,
+        HostSwitcherMode.SCOPED_HOST,
+        -> {
+            val hostLabel = localizedHostDisplayName(
+                isLocal = summary.selectedIsLocal,
+                name = summary.selectedHostName,
+                hostId = summary.selectedHostId,
+            )
+            if (summary.activeConnecting && summary.syncPercent != null) {
+                "$hostLabel · ${summary.syncPercent}%"
+            } else {
+                hostLabel
+            }
         }
-        liveHostCount > 0 -> {
-            skeinString(SkeinStr.sessions_host_online_count, liveHostCount, totalHostCount)
+        HostSwitcherMode.ALL_HOSTS -> {
+            if (summary.activeConnecting && summary.syncPercent != null) {
+                val connectingLabel = localizedHostDisplayName(
+                    isLocal = summary.connectingIsLocal,
+                    name = summary.connectingName,
+                    hostId = summary.connectingHostId,
+                )
+                "$connectingLabel · ${summary.syncPercent}%"
+            } else {
+                skeinString(SkeinStr.sidebar_host_scope_all)
+            }
         }
-        firstOfflineHost != null -> {
-            val firstHostName = firstOfflineHost.host.name.ifBlank { firstOfflineHost.host.id }
-            skeinString(SkeinStr.sessions_host_offline_named, firstHostName)
-        }
-        else -> skeinString(SkeinStr.sessions_host_none)
     }
 
-    val statusTextColor = when {
-        isConnectingOrSyncing -> tokens.statusApproval
-        liveHostCount > 0 -> colors.text
-        else -> colors.textMuted
+    val labelColor = when (summary.tone) {
+        HostSwitcherTone.CONNECTING -> tokens.statusApproval
+        HostSwitcherTone.LIVE -> colors.text
+        HostSwitcherTone.OFFLINE -> colors.textMuted
     }
     val borderColor by animateColorAsState(
-        targetValue = if (expanded) colors.activeControlTint.copy(alpha = 0.45f) else tokens.hairlineBorder,
+        targetValue = if (sheetOpen) colors.activeControlTint.copy(alpha = 0.45f) else tokens.hairlineBorder,
         animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
-        label = "host-status-row-border",
+        label = "host-switcher-trigger-border",
     )
 
     SkeinCompactSurface(
         onClick = onClick,
         shape = RoundedCornerShape(10.dp),
         color = SkeinTheme.cardBg,
-        contentColor = statusTextColor,
-        border = BorderStroke(if (expanded) 1.dp else 0.5.dp, borderColor),
+        contentColor = labelColor,
+        border = BorderStroke(if (sheetOpen) 1.dp else 0.5.dp, borderColor),
         pressedScale = 0.99f,
         modifier = modifier
             .fillMaxWidth()
-            .height(32.dp),
+            .height(36.dp),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (isConnectingOrSyncing) {
+            if (isConnecting) {
                 BraidedThinkingIndicator(
                     color = tokens.statusApproval,
                     modifier = Modifier.size(width = 14.dp, height = 10.dp),
@@ -2877,25 +2862,46 @@ private fun SessionsHostStatusRow(
             } else {
                 Box(
                     modifier = Modifier
-                        .size(6.dp)
+                        .size(7.dp)
                         .clip(CircleShape)
-                        .background(if (liveHostCount > 0) tokens.statusDone else tokens.statusMuted),
+                        .background(if (isLive) tokens.statusDone else tokens.statusMuted),
                 )
             }
 
             Text(
-                text = statusText,
-                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
-                fontWeight = if (liveHostCount > 0 || isConnectingOrSyncing) FontWeight.Medium else FontWeight.Normal,
-                color = statusTextColor,
+                text = primaryLabel,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+                fontWeight = if (isLive || isConnecting) FontWeight.SemiBold else FontWeight.Medium,
+                color = labelColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
 
-            if (!expanded && firstOfflineHost != null && firstOfflineHost.host.id.isNotBlank()) {
+            if (summary.mode == HostSwitcherMode.ALL_HOSTS && !summary.activeConnecting && summary.totalCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(tokens.secondaryBtnBg)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "${summary.liveCount}/${summary.totalCount}",
+                        color = if (summary.liveCount > 0) colors.textMuted else tokens.statusMuted,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+
+            if (isOffline && summary.reconnectHostId.isNotBlank()) {
                 SkeinCompactSurface(
-                    onClick = { onReconnect(firstOfflineHost.host.id) },
+                    onClick = { onReconnect(summary.reconnectHostId) },
                     shape = RoundedCornerShape(6.dp),
                     color = tokens.secondaryBtnBg,
                     contentColor = colors.activeControlTint,
@@ -2912,25 +2918,6 @@ private fun SessionsHostStatusRow(
                 }
             }
 
-            if (!activeFilterLabel.isNullOrBlank()) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(tokens.menuSelectedBg)
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = activeFilterLabel,
-                        color = colors.activeControlTint,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 96.dp),
-                    )
-                }
-            }
-
             if (!canExpand) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
@@ -2940,333 +2927,17 @@ private fun SessionsHostStatusRow(
                 )
             } else {
                 val chevronRotation by animateFloatAsState(
-                    targetValue = if (expanded) 180f else 0f,
+                    targetValue = if (sheetOpen) 180f else 0f,
                     animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
-                    label = "host-status-chevron",
+                    label = "host-switcher-chevron",
                 )
                 Icon(
                     imageVector = Icons.Outlined.ExpandMore,
                     contentDescription = skeinString(SkeinStr.sidebar_host_toggle_details_cd),
-                    tint = if (expanded) colors.activeControlTint else colors.textMuted,
+                    tint = if (sheetOpen) colors.activeControlTint else colors.textMuted,
                     modifier = Modifier
                         .size(16.dp)
                         .rotate(chevronRotation),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SessionsHostDetailsPanel(
-    hostScopeEntries: List<SidebarHostScopeEntry>,
-    hostStateById: Map<String, HostState>,
-    effectiveHostFilter: String,
-    isMultiHost: Boolean,
-    horizontalPad: Dp,
-    onSelectHostFilter: (String) -> Unit,
-    onReconnectHost: (String) -> Unit,
-    onManageHosts: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = SkeinTheme.colors
-    val tokens = SkeinTheme.tokens
-    val totalProjects = remember(hostScopeEntries) { hostScopeEntries.sumOf { it.projectCount } }
-    val totalSessions = remember(hostScopeEntries) { hostScopeEntries.sumOf { it.sessionCount } }
-
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(start = horizontalPad, end = horizontalPad, top = 2.dp, bottom = 6.dp),
-        shape = RoundedCornerShape(12.dp),
-        color = SkeinTheme.cardBg,
-        border = BorderStroke(0.5.dp, tokens.hairlineBorder),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 320.dp)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            if (isMultiHost) {
-                val allSelected = effectiveHostFilter.isEmpty()
-                Text(
-                    text = skeinString(SkeinStr.sidebar_host_scope_label),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textMuted,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                        .background(if (allSelected) tokens.menuSelectedBg else Color.Transparent)
-                        .semantics {
-                            role = Role.Button
-                            selected = allSelected
-                        }
-                        .clickable(role = Role.Button) {
-                            onSelectHostFilter("")
-                        }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Dns,
-                        contentDescription = null,
-                        tint = if (allSelected) colors.activeControlTint else colors.textMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = skeinString(SkeinStr.sidebar_host_scope_all),
-                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.5.sp),
-                            fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (allSelected) colors.activeControlTint else colors.text,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = skeinString(SkeinStr.sidebar_host_counts_summary, totalProjects, totalSessions),
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                            color = colors.textMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (allSelected) {
-                        Icon(
-                            imageVector = Icons.Outlined.Check,
-                            contentDescription = null,
-                            tint = colors.activeControlTint,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-                HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
-            }
-
-            hostScopeEntries.forEachIndexed { index, entry ->
-                val hostState = hostStateById[entry.hostId]
-                val isConnectingOrSyncing = hostState?.isConnectingOrSyncing == true
-                val isConnected = hostState?.let {
-                    it.isLive || (it.host.connected && !it.isConnectingOrSyncing)
-                } ?: (entry.connected || entry.isLocal)
-                val isSelected = isMultiHost && effectiveHostFilter == entry.hostId
-                val hostTitle = localizedHostScopeName(entry)
-                val transportLabel = localizedTransportLabel(entry.transport)
-
-                val rpcError = hostState?.lastError
-                val detailText = if (rpcError != null) {
-                    SkeinErrorLocalizer.fromRpcError(rpcError).resolve()
-                } else {
-                    val phaseText = if (hostState != null) {
-                        val pct = hostState.syncProgressPercent
-                        if (hostState.isSyncing && pct != null) {
-                            skeinString(SkeinStr.sync_progress_label, pct)
-                        } else {
-                            when (hostState.phase) {
-                                ProtocolConstants.PHASE_LIVE -> skeinString(SkeinStr.phase_live)
-                                ProtocolConstants.PHASE_SYNCING_SEQ -> skeinString(SkeinStr.phase_syncing_seq)
-                                ProtocolConstants.PHASE_CONNECTING_WSS -> skeinString(SkeinStr.phase_connecting_wss)
-                                ProtocolConstants.PHASE_FALLBACK_RELAY -> skeinString(SkeinStr.phase_fallback_relay)
-                                ProtocolConstants.PHASE_CONNECTING_SSH -> skeinString(SkeinStr.phase_connecting_ssh)
-                                ProtocolConstants.PHASE_CONNECTING_LOCAL -> skeinString(SkeinStr.phase_connecting_local)
-                                else -> skeinString(SkeinStr.phase_disconnected)
-                            }
-                        }
-                    } else if (isConnected) {
-                        skeinString(SkeinStr.phase_live)
-                    } else {
-                        skeinString(SkeinStr.phase_disconnected)
-                    }
-
-                    val endpointText = if (!entry.isLocal && hostState != null) {
-                        compactHostEndpoint(hostState.host.address).ifBlank {
-                            compactHostEndpoint(hostState.host.relayUrl)
-                        }
-                    } else {
-                        ""
-                    }
-
-                    val daemonVersionText = if (hostState != null && endpointText.isBlank() && hostState.host.daemonVersion.isNotBlank()) {
-                        "v" + hostState.host.daemonVersion.trim().removePrefix("v")
-                    } else {
-                        ""
-                    }
-
-                    val countsText = if (entry.projectCount == 0 && entry.sessionCount == 0) {
-                        skeinString(SkeinStr.sidebar_host_empty_projects)
-                    } else {
-                        skeinString(SkeinStr.sidebar_host_counts_summary, entry.projectCount, entry.sessionCount)
-                    }
-
-                    buildList {
-                        if (phaseText.isNotBlank()) add(phaseText)
-                        if (endpointText.isNotBlank()) add(endpointText)
-                        if (daemonVersionText.isNotBlank()) add(daemonVersionText)
-                        if (countsText.isNotBlank()) add(countsText)
-                    }.joinToString(" · ")
-                }
-
-                val detailColor = when {
-                    rpcError != null -> tokens.statusFailed
-                    isConnectingOrSyncing -> tokens.statusApproval
-                    else -> colors.textMuted
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 52.dp)
-                        .background(if (isSelected) tokens.menuSelectedBg else Color.Transparent)
-                        .then(
-                            if (isMultiHost) {
-                                Modifier
-                                    .semantics {
-                                        role = Role.Button
-                                        selected = isSelected
-                                    }
-                                    .clickable(role = Role.Button) {
-                                        onSelectHostFilter(entry.hostId)
-                                    }
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier.width(16.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (isConnectingOrSyncing) {
-                            BraidedThinkingIndicator(
-                                color = tokens.statusApproval,
-                                modifier = Modifier.size(width = 14.dp, height = 10.dp),
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isConnected) tokens.statusDone else tokens.statusMuted),
-                            )
-                        }
-                    }
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = hostTitle,
-                                style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.5.sp),
-                                fontWeight = if (isSelected || !isMultiHost) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (isSelected) colors.activeControlTint else colors.text,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (transportLabel.isNotBlank()) {
-                                SkeinPill(
-                                    label = transportLabel,
-                                    accentColor = colors.textMuted,
-                                    monospace = true,
-                                )
-                            }
-                        }
-                        Text(
-                            text = detailText,
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                            color = detailColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    if (!isConnected && !isConnectingOrSyncing && hostState != null && hostState.host.id.isNotBlank()) {
-                        SkeinCompactSurface(
-                            onClick = { onReconnectHost(hostState.host.id) },
-                            shape = RoundedCornerShape(6.dp),
-                            color = tokens.secondaryBtnBg,
-                            contentColor = colors.activeControlTint,
-                            pressedScale = 0.96f,
-                        ) {
-                            Text(
-                                text = skeinString(SkeinStr.hosts_reconnect),
-                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
-
-                    if (isSelected) {
-                        Icon(
-                            imageVector = Icons.Outlined.Check,
-                            contentDescription = null,
-                            tint = colors.activeControlTint,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-
-                if (index < hostScopeEntries.lastIndex) {
-                    HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = tokens.hairlineBorder,
-                        modifier = Modifier.padding(start = 32.dp),
-                    )
-                }
-            }
-
-            if (isMultiHost || hostScopeEntries.isNotEmpty()) {
-                HorizontalDivider(thickness = 0.5.dp, color = tokens.hairlineBorder)
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 44.dp)
-                    .clickable(role = Role.Button, onClick = onManageHosts)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Dns,
-                    contentDescription = null,
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(15.dp),
-                )
-                Text(
-                    text = skeinString(SkeinStr.sidebar_host_details_manage),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.textMuted,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(15.dp),
                 )
             }
         }
@@ -3405,19 +3076,6 @@ private fun HostPartitionSectionHeader(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun localizedHostScopeName(entry: SidebarHostScopeEntry): String {
-    val isGenericLocalName = entry.name.isBlank() ||
-        entry.name.equals("local", ignoreCase = true) ||
-        entry.name.equals("localhost", ignoreCase = true) ||
-        entry.name == "host-local"
-    return if (entry.isLocal && isGenericLocalName) {
-        skeinString(SkeinStr.sidebar_host_local)
-    } else {
-        entry.name.ifBlank { entry.hostId }
     }
 }
 
@@ -3830,15 +3488,6 @@ private fun localizedStatusBucketLabel(bucket: String): String = when (bucket.tr
     ProtocolConstants.SIDEBAR_STATUS_NEEDS_YOU -> skeinString(SkeinStr.sidebar_section_needs_you)
     ProtocolConstants.SIDEBAR_STATUS_WORKING -> skeinString(SkeinStr.sidebar_section_working)
     else -> skeinString(SkeinStr.sidebar_section_settled)
-}
-
-@Composable
-private fun localizedTransportLabel(mode: String): String = when (mode.trim().lowercase()) {
-    ProtocolConstants.TRANSPORT_LOCAL -> skeinString(SkeinStr.transport_local)
-    ProtocolConstants.TRANSPORT_SSH -> skeinString(SkeinStr.transport_ssh)
-    ProtocolConstants.TRANSPORT_WSS -> skeinString(SkeinStr.transport_wss)
-    ProtocolConstants.TRANSPORT_RELAY -> skeinString(SkeinStr.transport_relay)
-    else -> mode.trim()
 }
 
 @Composable

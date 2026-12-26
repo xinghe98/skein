@@ -25,7 +25,6 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -43,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -54,6 +54,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.i18n.LocalSkeinLocale
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.SkeinStringCatalog
@@ -405,8 +406,8 @@ fun ApprovalPeekSheet(
                 ) {
                     Box(
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 44.dp)
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .defaultMinSize(minHeight = 30.dp)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -510,28 +511,33 @@ fun ApprovalPeekSheet(
                     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                         val stackNarrow = maxWidth < 380.dp
                         val approveOnceBtn: @Composable (Modifier) -> Unit = { btnMod ->
-                            Button(
+                            SkeinCompactSurface(
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     actions.onRespondApproval(current, ProtocolConstants.DECISION_APPROVE_ONCE)
                                 },
                                 enabled = !isSyncing,
-                                modifier = btnMod.defaultMinSize(minHeight = 48.dp),
+                                modifier = btnMod.alpha(if (isSyncing) 0.5f else 1f),
                                 shape = RoundedCornerShape(RadiusMD),
-                                contentPadding = PaddingValues(horizontal = Space2, vertical = Space2),
-                                colors = skeinPrimaryButtonColors(
-                                    containerColor = tokens.primaryBtnBg,
-                                    contentColor = tokens.primaryBtnText,
-                                ),
+                                color = tokens.primaryBtnBg,
+                                contentColor = tokens.primaryBtnText,
                             ) {
-                                Text(
-                                    text = skeinString(SkeinStr.approvals_approve_once),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 38.dp)
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = skeinString(SkeinStr.approvals_approve_once),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                         val approveSessionBtn: @Composable (Modifier) -> Unit = { btnMod ->
@@ -549,13 +555,13 @@ fun ApprovalPeekSheet(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .padding(horizontal = Space2, vertical = Space2),
+                                        .defaultMinSize(minHeight = 38.dp)
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         text = skeinString(SkeinStr.approvals_approve_session),
-                                        style = MaterialTheme.typography.labelLarge,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
                                         maxLines = 1,
                                         softWrap = false,
                                         overflow = TextOverflow.Ellipsis,
@@ -578,13 +584,13 @@ fun ApprovalPeekSheet(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .padding(horizontal = Space2, vertical = Space2),
+                                        .defaultMinSize(minHeight = 38.dp)
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         text = skeinString(SkeinStr.approvals_deny),
-                                        style = MaterialTheme.typography.labelLarge,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                         softWrap = false,
@@ -635,13 +641,13 @@ fun ApprovalPeekSheet(
                 ) {
                     Box(
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .padding(horizontal = Space3, vertical = Space2),
+                            .defaultMinSize(minHeight = 36.dp)
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = skeinString(SkeinStr.approval_peek_defer),
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
                             maxLines = 1,
                             softWrap = false,
                         )
@@ -656,13 +662,13 @@ fun ApprovalPeekSheet(
                 ) {
                     Box(
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .padding(horizontal = Space3, vertical = Space2),
+                            .defaultMinSize(minHeight = 36.dp)
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = skeinString(SkeinStr.common_close),
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
                             maxLines = 1,
                             softWrap = false,
                         )

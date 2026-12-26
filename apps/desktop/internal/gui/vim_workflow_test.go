@@ -3,7 +3,6 @@ package gui_test
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1531,13 +1530,24 @@ func TestVimRound2SearchHighlightEscClearAndSettingsCompactSearch(t *testing.T) 
 	}
 
 	// Jump back to match 1 ("1/3") so we explicitly assert search counter, RoleSearch bar, and Match: pills clear on <Esc>
-	// (using exact text match on "1/3" since right-panel Diff header renders "Hunk 1/4" and sidebar host status renders "1/3 hosts connected").
+	// (comparing against baseline "1/3" count since the top sidebar host switcher pill also displays "1/3" for 1/3 hosts connected).
+	countExactText := func(target string) int {
+		n := 0
+		for _, txt := range tt.Texts() {
+			if txt == target {
+				n++
+			}
+		}
+		return n
+	}
+	tt.Key(0, ui.KeyEscape)
+	baselineOneOfThree := countExactText("1/3")
 	tt.Type("gg")
 	tt.Type("/")
 	tt.Type("Ed25519")
 	tt.Key(0, ui.KeyEnter)
-	if !slices.Contains(tt.Texts(), "1/3") || !tt.HasText("Match:") {
-		t.Fatalf("expected both '1/3' counter and 'Match:' snippet pill visible while confirmed; texts=%v", tt.Texts())
+	if countExactText("1/3") != baselineOneOfThree+1 || !tt.HasText("Match:") {
+		t.Fatalf("expected both '1/3' search counter (+1 over baseline %d) and 'Match:' snippet pill visible while confirmed; texts=%v", baselineOneOfThree, tt.Texts())
 	}
 	hasConfirmedSearchBar := false
 	for _, acc := range tt.AccessAll() {
@@ -1551,8 +1561,8 @@ func TestVimRound2SearchHighlightEscClearAndSettingsCompactSearch(t *testing.T) 
 	}
 
 	tt.Key(0, ui.KeyEscape)
-	if slices.Contains(tt.Texts(), "1/3") || tt.HasText("Match:") {
-		t.Fatalf("expected single <Esc> in Timeline NORMAL to clear confirmed search bar & Match: pills; texts=%v", tt.Texts())
+	if countExactText("1/3") != baselineOneOfThree || tt.HasText("Match:") {
+		t.Fatalf("expected single <Esc> in Timeline NORMAL to clear confirmed search bar & Match: pills (baseline=%d); texts=%v", baselineOneOfThree, tt.Texts())
 	}
 	for _, acc := range tt.AccessAll() {
 		if acc.Role == ui.RoleSearch && acc.Bounds.W > 0 {

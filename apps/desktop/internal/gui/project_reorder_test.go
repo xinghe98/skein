@@ -696,3 +696,30 @@ func TestProjectReorderDragDropAndContextMenuUI(t *testing.T) {
 		t.Errorf("store writes: %v", sw)
 	}
 }
+
+func TestOpenNewProjectPrependsBeforeExistingProjectsOffline(t *testing.T) {
+	app := makeProjectReorderTestApp(t)
+	app.projects = []*projectGroup{
+		{ID: "proj-a", HostID: "host-local", Name: "Alpha", RootPath: "/repo/a", SortOrder: 1},
+		{ID: "proj-b", HostID: "host-local", Name: "Beta", RootPath: "/repo/b", SortOrder: 2},
+	}
+
+	newDir := t.TempDir()
+	app.openProjectModal(false)
+	app.submitOpenProject(newDir)
+
+	if len(app.projects) != 3 {
+		t.Fatalf("len(app.projects) = %d, want 3", len(app.projects))
+	}
+	if app.projects[0].RootPath != newDir || app.projects[0].SortOrder != 1 {
+		t.Fatalf("newly opened project must be first with SortOrder=1; got projects[0]=%+v", app.projects[0])
+	}
+	if app.projects[1].ID != "proj-a" || app.projects[1].SortOrder != 2 ||
+		app.projects[2].ID != "proj-b" || app.projects[2].SortOrder != 3 {
+		t.Fatalf("existing projects must shift behind newly opened project; got [%s:%d, %s:%d]",
+			app.projects[1].ID, app.projects[1].SortOrder, app.projects[2].ID, app.projects[2].SortOrder)
+	}
+	if app.selectedProjIdx != 0 || app.selectedProjectID != app.projects[0].ID {
+		t.Fatalf("selected project = (idx=%d, id=%q), want (0, %q)", app.selectedProjIdx, app.selectedProjectID, app.projects[0].ID)
+	}
+}

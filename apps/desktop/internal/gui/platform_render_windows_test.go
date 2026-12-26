@@ -102,9 +102,10 @@ func TestWindowsRenderedShellHasOpaqueBackbufferAndZeroClearTypeFringing(t *test
 				}
 			}
 
-			// 2. Inspect neutral-text sidebar header + search band (y=8..90: "skein"
-			// title, "按项目" group selector, and "搜索" search bar — strictly neutral
-			// monochrome ink over neutral surface, above the colored identity badges).
+			// 2. Inspect neutral-text sidebar nav actions + search band (y=46..120:
+			// "+ 新建对话", "搜索", and "打开项目" directly below the 44px header —
+			// strictly neutral monochrome ink over neutral surface, avoiding the 6px
+			// semantic host status dot in the 44px header and colored badges below).
 			// Under ClearType 3x1 RGB, vertical stems split into cyan (#54A4D9, B-R=133)
 			// and orange (#9F5822, R-B=125). Under grayscale AA, every pixel stays near
 			// neutral slate (|R-B| <= 30) while still rendering real high-contrast glyphs.
@@ -112,8 +113,8 @@ func TestWindowsRenderedShellHasOpaqueBackbufferAndZeroClearTypeFringing(t *test
 			brightInkPixels := 0
 			var worstPx color.RGBA
 			worstX, worstY := 0, 0
-			bgRef := img.RGBAAt(12, 12)
-			for y := 8; y < 90 && y < b.Max.Y; y++ {
+			bgRef := img.RGBAAt(12, 48)
+			for y := 46; y < 120 && y < b.Max.Y; y++ {
 				for x := 8; x < 230 && x < b.Max.X; x++ {
 					px := img.RGBAAt(x, y)
 					delta := absInt(int(px.R) - int(px.B))

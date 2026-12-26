@@ -35,10 +35,12 @@ type ProjectOpenParams struct {
 }
 
 // ProjectOpenResult embeds protocol.Project for direct unmarshaling compatibility
-// while also returning the discovered Git worktrees.
+// while also returning the discovered Git worktrees and, when a brand-new project
+// is prepended to the top of the project list, the updated ordered project slice.
 type ProjectOpenResult struct {
 	protocol.Project
 	Worktrees []protocol.WorktreeInfo `json:"worktrees"`
+	Projects  []protocol.Project      `json:"projects,omitempty"`
 }
 
 // ProjectIDParams identifies a target project.
@@ -1554,15 +1556,11 @@ func (s *Server) handleProjectOpen(ctx context.Context, params ProjectOpenParams
 	var createdAt time.Time
 	var iconPNGBase64, iconHash, iconSource string
 	var sortOrder int
-	var maxSortOrder int
 	foundExisting := false
 	existingList, err := s.store.ListProjects(ctx)
 	if err == nil {
 		for _, p := range existingList {
-			if p.SortOrder > maxSortOrder {
-				maxSortOrder = p.SortOrder
-			}
-			if !foundExisting && normalizeComparePath(p.RootPath) == normalizeComparePath(rootPath) {
+			if normalizeComparePath(p.RootPath) == normalizeComparePath(rootPath) {
 				projID = p.ID
 				createdAt = p.CreatedAt
 				iconPNGBase64 = p.IconPNGBase64
@@ -1570,11 +1568,9 @@ func (s *Server) handleProjectOpen(ctx context.Context, params ProjectOpenParams
 				iconSource = p.IconSource
 				sortOrder = p.SortOrder
 				foundExisting = true
+				break
 			}
 		}
-	}
-	if !foundExisting && maxSortOrder > 0 {
-		sortOrder = maxSortOrder + 1
 	}
 
 	now := time.Now().UTC()
@@ -1604,6 +1600,21 @@ func (s *Server) handleProjectOpen(ctx context.Context, params ProjectOpenParams
 		return ProjectOpenResult{}, err
 	}
 
+	var reorderedProjects []protocol.Project
+	if !foundExisting {
+		reordered, reorderErr := s.store.ReorderProjects(ctx, []string{proj.ID})
+		if reorderErr != nil {
+			return ProjectOpenResult{}, reorderErr
+		}
+		reorderedProjects = reordered
+		for _, p := range reordered {
+			if p.ID == proj.ID {
+				proj = p
+				break
+			}
+		}
+	}
+
 	if wsKind == protocol.WorkspaceKindFolder {
 		s.ensureFolderBaseline(ctx, rootPath)
 		wt := protocol.WorktreeInfo{
@@ -1630,9 +1641,13 @@ func (s *Server) handleProjectOpen(ctx context.Context, params ProjectOpenParams
 		if s.peerPresence != nil && !wt.Dirty {
 			s.peerPresence.MarkWorktreeCleanBaseline(wt.ID)
 		}
+		if len(reorderedProjects) > 0 {
+			s.broadcastProjectsReordered(reorderedProjects)
+		}
 		return ProjectOpenResult{
 			Project:   proj,
 			Worktrees: []protocol.WorktreeInfo{wt},
+			Projects:  reorderedProjects,
 		}, nil
 	}
 
@@ -1653,9 +1668,13 @@ func (s *Server) handleProjectOpen(ctx context.Context, params ProjectOpenParams
 		}
 	}
 
+	if len(reorderedProjects) > 0 {
+		s.broadcastProjectsReordered(reorderedProjects)
+	}
 	return ProjectOpenResult{
 		Project:   proj,
 		Worktrees: discovered,
+		Projects:  reorderedProjects,
 	}, nil
 }
 

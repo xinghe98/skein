@@ -872,3 +872,125 @@ func TestGroupSessionsBucketAwareAscendingNeedsYouWorkingAndDescendingSettledPro
 		t.Fatalf("expected Projects mode to keep UpdatedAt desc with s-work-long first, got %+v", projGroups)
 	}
 }
+
+func TestBuildHostSwitcherSummary(t *testing.T) {
+	// 1. Empty hosts & entries.
+	empty := BuildHostSwitcherSummary(nil, nil, "")
+	if empty.Mode != HostSwitcherModeEmpty || empty.Tone != HostSwitcherToneOffline || empty.TotalCount != 0 {
+		t.Fatalf("empty summary = %+v", empty)
+	}
+
+	// 2. Single host: live / syncing (75%, 99% cap, unknown) / offline.
+	singleEntries := []SidebarHostScopeEntry{
+		{HostID: "host-local", Name: "uxbox", Transport: string(protocol.TransportLocal), IsLocal: true, Connected: true},
+	}
+	singleLive := BuildHostSwitcherSummary(singleEntries, []HostState{
+		{Host: protocol.HostInfo{ID: "host-local", Name: "uxbox", Mode: protocol.TransportLocal, Connected: true}, Phase: PhaseLive},
+	}, "")
+	if singleLive.Mode != HostSwitcherModeSingleHost || singleLive.Tone != HostSwitcherToneLive ||
+		singleLive.SelectedHostID != "host-local" || singleLive.SelectedHostName != "uxbox" ||
+		!singleLive.SelectedIsLocal || singleLive.LiveCount != 1 || singleLive.TotalCount != 1 || singleLive.ReconnectHostID != "" {
+		t.Fatalf("single live summary = %+v", singleLive)
+	}
+
+	singleSyncing := BuildHostSwitcherSummary(
+		[]SidebarHostScopeEntry{{HostID: "host-dev", Name: "devbox", Transport: string(protocol.TransportWSS)}},
+		[]HostState{{
+			Host:          protocol.HostInfo{ID: "host-dev", Name: "devbox", Mode: protocol.TransportWSS},
+			Phase:         PhaseSyncingSeq,
+			SyncLocalSeq:  84,
+			SyncTargetSeq: 112,
+		}},
+		"",
+	)
+	if singleSyncing.Mode != HostSwitcherModeSingleHost || singleSyncing.Tone != HostSwitcherToneConnecting ||
+		!singleSyncing.ActiveConnecting || !singleSyncing.SyncPercentKnown || singleSyncing.SyncPercent != 75 {
+		t.Fatalf("single syncing summary = %+v", singleSyncing)
+	}
+
+	singleSyncUnknown := BuildHostSwitcherSummary(
+		[]SidebarHostScopeEntry{{HostID: "host-dev", Name: "devbox", Transport: string(protocol.TransportWSS)}},
+		[]HostState{{
+			Host:  protocol.HostInfo{ID: "host-dev", Name: "devbox", Mode: protocol.TransportWSS},
+			Phase: PhaseSyncingSeq,
+		}},
+		"",
+	)
+	if singleSyncUnknown.SyncPercentKnown || singleSyncUnknown.Tone != HostSwitcherToneConnecting {
+		t.Fatalf("single syncing unknown summary = %+v", singleSyncUnknown)
+	}
+
+	singleOffline := BuildHostSwitcherSummary(
+		[]SidebarHostScopeEntry{{HostID: "host-dev", Name: "devbox", Transport: string(protocol.TransportSSH)}},
+		[]HostState{{
+			Host:  protocol.HostInfo{ID: "host-dev", Name: "devbox", Mode: protocol.TransportSSH, Connected: false},
+			Phase: PhaseDisconnected,
+		}},
+		"",
+	)
+	if singleOffline.Mode != HostSwitcherModeSingleHost || singleOffline.Tone != HostSwitcherToneOffline || singleOffline.ReconnectHostID != "host-dev" {
+		t.Fatalf("single offline summary = %+v", singleOffline)
+	}
+
+	// 3. Multi-host: AllHosts vs ScopedHost (live vs offline vs syncing).
+	multiEntries := []SidebarHostScopeEntry{
+		{HostID: "host-local", Name: "local", Transport: string(protocol.TransportLocal), IsLocal: true, Connected: true},
+		{HostID: "host-dev", Name: "devbox", Transport: string(protocol.TransportSSH), Connected: false},
+		{HostID: "host-lab", Name: "lab", Transport: string(protocol.TransportRelay), Connected: false},
+	}
+	multiHosts := []HostState{
+		{Host: protocol.HostInfo{ID: "host-local", Name: "local", Mode: protocol.TransportLocal, Connected: true}, Phase: PhaseLive},
+		{Host: protocol.HostInfo{ID: "host-dev", Name: "devbox", Mode: protocol.TransportSSH, Connected: false}, Phase: PhaseDisconnected},
+		{Host: protocol.HostInfo{ID: "host-lab", Name: "lab", Mode: protocol.TransportRelay, Connected: false}, Phase: PhaseDisconnected},
+	}
+
+	allSummary := BuildHostSwitcherSummary(multiEntries, multiHosts, "")
+	if allSummary.Mode != HostSwitcherModeAllHosts || allSummary.Tone != HostSwitcherToneLive ||
+		allSummary.LiveCount != 1 || allSummary.TotalCount != 3 || allSummary.SelectedHostID != "" || allSummary.ReconnectHostID != "" {
+		t.Fatalf("multi all summary = %+v", allSummary)
+	}
+
+	scopedOffline := BuildHostSwitcherSummary(multiEntries, multiHosts, "host-dev")
+	if scopedOffline.Mode != HostSwitcherModeScopedHost || scopedOffline.Tone != HostSwitcherToneOffline ||
+		scopedOffline.SelectedHostID != "host-dev" || scopedOffline.SelectedHostName != "devbox" ||
+		scopedOffline.ReconnectHostID != "host-dev" || scopedOffline.LiveCount != 1 || scopedOffline.TotalCount != 3 {
+		t.Fatalf("multi scoped offline summary = %+v", scopedOffline)
+	}
+
+	scopedLive := BuildHostSwitcherSummary(multiEntries, multiHosts, "host-local")
+	if scopedLive.Mode != HostSwitcherModeScopedHost || scopedLive.Tone != HostSwitcherToneLive ||
+		scopedLive.SelectedHostID != "host-local" || !scopedLive.SelectedIsLocal || scopedLive.ReconnectHostID != "" {
+		t.Fatalf("multi scoped live summary = %+v", scopedLive)
+	}
+
+	// When a remote host is syncing, AllHosts reflects connecting progress while scoping to local stays live.
+	multiHostsSync := []HostState{
+		multiHosts[0],
+		{
+			Host:          protocol.HostInfo{ID: "host-dev", Name: "devbox", Mode: protocol.TransportSSH},
+			Phase:         PhaseSyncingSeq,
+			SyncLocalSeq:  999,
+			SyncTargetSeq: 1000,
+		},
+		multiHosts[2],
+	}
+	allSync := BuildHostSwitcherSummary(multiEntries, multiHostsSync, "")
+	if allSync.Mode != HostSwitcherModeAllHosts || allSync.Tone != HostSwitcherToneConnecting ||
+		!allSync.ActiveConnecting || allSync.ConnectingHostID != "host-dev" || !allSync.SyncPercentKnown || allSync.SyncPercent != 99 {
+		t.Fatalf("multi all syncing summary = %+v", allSync)
+	}
+	scopedLocalWhileRemoteSyncs := BuildHostSwitcherSummary(multiEntries, multiHostsSync, "host-local")
+	if scopedLocalWhileRemoteSyncs.Tone != HostSwitcherToneLive || scopedLocalWhileRemoteSyncs.ActiveConnecting {
+		t.Fatalf("scoped local should stay live while unrelated host syncs: %+v", scopedLocalWhileRemoteSyncs)
+	}
+
+	// All offline in AllHosts exposes first offline host for quick inline reconnect.
+	allOfflineHosts := []HostState{
+		{Host: protocol.HostInfo{ID: "host-local", Name: "local", Mode: protocol.TransportLocal}, Phase: PhaseDisconnected},
+		{Host: protocol.HostInfo{ID: "host-dev", Name: "devbox", Mode: protocol.TransportSSH}, Phase: PhaseDisconnected},
+	}
+	allOffline := BuildHostSwitcherSummary(multiEntries[:2], allOfflineHosts, "")
+	if allOffline.Mode != HostSwitcherModeAllHosts || allOffline.Tone != HostSwitcherToneOffline || allOffline.ReconnectHostID != "host-local" {
+		t.Fatalf("multi all offline summary = %+v", allOffline)
+	}
+}

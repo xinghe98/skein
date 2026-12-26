@@ -650,11 +650,16 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             name = name,
             rootPath = trimmed,
             defaultBranch = "main",
+            sortOrder = 1,
             createdAt = now,
             updatedAt = now,
         )
         _state.update { cur ->
-            cur.copy(snapshot = cur.snapshot.copy(projects = cur.snapshot.projects + project))
+            val merged = SidebarGroupingFallback.mergeOpenedProjectForDisplay(
+                existing = cur.snapshot.projects,
+                opened = project,
+            )
+            cur.copy(snapshot = cur.snapshot.copy(projects = merged))
         }
         project
     }
@@ -1792,6 +1797,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             name = resolvedName,
             rootPath = trimmed,
             defaultBranch = "main",
+            sortOrder = 1,
             createdAt = now,
             updatedAt = now,
         )
@@ -1806,9 +1812,13 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             updatedAt = now,
         )
         _state.update { cur ->
+            val mergedProjects = SidebarGroupingFallback.mergeOpenedProjectForDisplay(
+                existing = cur.snapshot.projects,
+                opened = project,
+            )
             cur.copy(
                 snapshot = cur.snapshot.copy(
-                    projects = cur.snapshot.projects + project,
+                    projects = mergedProjects,
                     worktrees = cur.snapshot.worktrees + (project.id to listOf(mainWt)),
                     branches = cur.snapshot.branches + (
                         project.id to listOf(

@@ -33,7 +33,6 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.WarningAmber
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -54,6 +53,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.SolidColor
@@ -69,6 +69,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.i18n.SkeinErrorLocalizer
 import io.github.xinghe98.skein.protocol.ActiveSubagentItem
 import io.github.xinghe98.skein.protocol.ApprovalRequest
@@ -1146,13 +1147,13 @@ internal fun SessionErrorTrayCard(
                     ) {
                         Box(
                             modifier = Modifier
-                                .defaultMinSize(minHeight = 44.dp)
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                                .defaultMinSize(minHeight = 32.dp)
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = skeinString(SkeinStr.session_error_switch_model_btn),
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 softWrap = false,
@@ -1338,32 +1339,33 @@ private fun ApprovalTelescopingBanner(
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                 val stackNarrow = maxWidth < 380.dp
                 val approveOnceButton: @Composable (Modifier) -> Unit = { btnMod ->
-                    val approveOnceInteraction = remember { MutableInteractionSource() }
-                    Button(
+                    SkeinCompactSurface(
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             onApproveOnce()
                         },
                         enabled = !isSyncing,
-                        interactionSource = approveOnceInteraction,
-                        modifier = btnMod
-                            .defaultMinSize(minHeight = 44.dp)
-                            .skeinPressScale(approveOnceInteraction, pressedScale = 0.96f),
+                        modifier = btnMod.alpha(if (isSyncing) 0.5f else 1f),
                         shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = Space2, vertical = Space2),
-                        colors = skeinPrimaryButtonColors(
-                            containerColor = tokens.statusDone,
-                            contentColor = colors.accentText,
-                        ),
+                        color = tokens.statusDone,
+                        contentColor = colors.accentText,
                     ) {
-                        Text(
-                            text = skeinString(SkeinStr.approvals_approve_once),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 36.dp)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = skeinString(SkeinStr.approvals_approve_once),
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
                 val approveSessionButton: @Composable (Modifier) -> Unit = { btnMod ->
@@ -1381,13 +1383,13 @@ private fun ApprovalTelescopingBanner(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = 44.dp)
-                                .padding(horizontal = Space2, vertical = Space2),
+                                .defaultMinSize(minHeight = 36.dp)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = skeinString(SkeinStr.approvals_approve_session),
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
@@ -1414,13 +1416,13 @@ private fun ApprovalTelescopingBanner(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = 44.dp)
-                                .padding(horizontal = Space2, vertical = Space2),
+                                .defaultMinSize(minHeight = 36.dp)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = skeinString(SkeinStr.approvals_deny),
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 softWrap = false,
@@ -1906,13 +1908,13 @@ fun StructuredQuestionTrayCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 44.dp)
-                            .padding(horizontal = 14.dp, vertical = Space2),
+                            .defaultMinSize(minHeight = 36.dp)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = skeinString(SkeinStr.question_action_cancel),
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
                             maxLines = 1,
                             softWrap = false,
                         )
@@ -1929,13 +1931,13 @@ fun StructuredQuestionTrayCard(
                     ) {
                         Box(
                             modifier = Modifier
-                                .defaultMinSize(minHeight = 44.dp)
-                                .padding(horizontal = 14.dp, vertical = Space2),
+                                .defaultMinSize(minHeight = 36.dp)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = skeinString(SkeinStr.question_action_back),
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
                                 maxLines = 1,
                                 softWrap = false,
                             )
@@ -1943,9 +1945,8 @@ fun StructuredQuestionTrayCard(
                     }
                 }
 
-                val primaryInteraction = remember { MutableInteractionSource() }
                 val primaryEnabled = !isSyncing && if (hasNext) currentReady else allReady
-                Button(
+                SkeinCompactSurface(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         if (hasNext) {
@@ -1955,30 +1956,33 @@ fun StructuredQuestionTrayCard(
                         }
                     },
                     enabled = primaryEnabled,
-                    interactionSource = primaryInteraction,
                     modifier = Modifier
                         .weight(1f)
-                        .defaultMinSize(minHeight = 44.dp)
-                        .skeinPressScale(primaryInteraction, pressedScale = 0.96f),
+                        .alpha(if (primaryEnabled) 1f else 0.45f),
                     shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = Space2, vertical = Space2),
-                    colors = skeinPrimaryButtonColors(
-                        containerColor = tokens.primaryBtnBg,
-                        contentColor = tokens.primaryBtnText,
-                    ),
+                    color = tokens.primaryBtnBg,
+                    contentColor = tokens.primaryBtnText,
                 ) {
-                    Text(
-                        text = if (hasNext) {
-                            skeinString(SkeinStr.question_action_next)
-                        } else {
-                            skeinString(SkeinStr.question_action_submit)
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 36.dp)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (hasNext) {
+                                skeinString(SkeinStr.question_action_next)
+                            } else {
+                                skeinString(SkeinStr.question_action_submit)
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -2002,23 +2006,23 @@ private fun QuestionMentionedArtifactsRow(
             val baseName = path.replace('\\', '/').substringAfterLast('/').ifBlank { path }
             SkeinCompactSurface(
                 onClick = { onPreviewArtifactPath(path) },
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(8.dp),
                 color = lerp(SkeinTheme.chipBg, colors.accent, 0.14f),
                 contentColor = colors.accent,
                 border = BorderStroke(0.5.dp, colors.accent.copy(alpha = 0.35f)),
             ) {
                 Row(
                     modifier = Modifier
-                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .defaultMinSize(minHeight = 30.dp)
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Visibility,
                         contentDescription = skeinString(SkeinStr.artifacts_action_preview),
                         tint = colors.accent,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(14.dp),
                     )
                     Text(
                         text = baseName,

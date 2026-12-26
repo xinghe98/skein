@@ -53,7 +53,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -91,6 +90,7 @@ import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.ApprovalPeekSheet
 import io.github.xinghe98.skein.ui.components.LocalSkeinWindowHeightDp
+import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
 import io.github.xinghe98.skein.ui.components.SkeinFloatingNavBar
 import io.github.xinghe98.skein.ui.components.SkeinFloatingNavItem
@@ -101,7 +101,6 @@ import io.github.xinghe98.skein.ui.components.SkeinToastHost
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.components.skeinNavTabStyle
-import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.screens.pty.RemotePtySheet
 import io.github.xinghe98.skein.ui.screens.review.ReviewPanelContainer
@@ -1104,7 +1103,6 @@ private fun AppUpdateFloatingBanner(
         if (shortCommit.isNotBlank()) add(shortCommit)
     }
 
-    val buttonContentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
     val hasFooterActions = updateState.isDownloadingOrVerifying ||
         updateState.needsInstallPermission ||
         updateState.isDownloadReady ||
@@ -1201,8 +1199,8 @@ private fun AppUpdateFloatingBanner(
                         icon = Icons.Outlined.Close,
                         contentDescription = skeinString(SkeinStr.common_dismiss),
                         onClick = actions.onDismissAppUpdateBanner,
-                        size = 44.dp,
-                        iconSize = 16.dp,
+                        size = 28.dp,
+                        iconSize = 15.dp,
                         containerColor = Color.Transparent,
                         contentColor = colors.textMuted,
                     )
@@ -1334,8 +1332,33 @@ private fun AppUpdateFloatingBanner(
                 )
             }
 
-            // Band 3: Right-aligned touch-ergonomic footer actions
+            // Band 3: Compact footer actions
             if (hasFooterActions) {
+                val renderUpdateAction: @Composable (label: String, primary: Boolean, onClick: () -> Unit) -> Unit =
+                    { label, primary, onClick ->
+                        SkeinCompactSurface(
+                            onClick = onClick,
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (primary) tokens.primaryBtnBg else tokens.secondaryBtnBg,
+                            contentColor = if (primary) tokens.primaryBtnText else colors.text,
+                            border = if (primary) null else BorderStroke(0.5.dp, tokens.hairlineBorder),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 34.dp)
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(Space2, Alignment.End),
@@ -1343,85 +1366,42 @@ private fun AppUpdateFloatingBanner(
                 ) {
                     when {
                         updateState.isDownloadingOrVerifying -> {
-                            OutlinedButton(
-                                onClick = actions.onCancelAppUpdateDownload,
-                                modifier = Modifier.heightIn(min = 44.dp),
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, tokens.hairlineBorder),
-                                colors = skeinOutlinedButtonColors(),
-                                contentPadding = buttonContentPadding,
-                            ) {
-                                Text(
-                                    text = skeinString(SkeinStr.update_action_cancel),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
+                            renderUpdateAction(
+                                skeinString(SkeinStr.update_action_cancel),
+                                false,
+                                actions.onCancelAppUpdateDownload,
+                            )
                         }
 
                         updateState.needsInstallPermission -> {
                             if (updateState.isDownloadReady) {
-                                OutlinedButton(
-                                    onClick = actions.onInstallDownloadedAppUpdate,
-                                    modifier = Modifier.heightIn(min = 44.dp),
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, tokens.hairlineBorder),
-                                    colors = skeinOutlinedButtonColors(),
-                                    contentPadding = buttonContentPadding,
-                                ) {
-                                    Text(
-                                        text = skeinString(SkeinStr.update_action_install),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                            }
-                            Button(
-                                onClick = actions.onAllowUnknownAppInstalls,
-                                modifier = Modifier.heightIn(min = 44.dp),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = skeinPrimaryButtonColors(),
-                                contentPadding = buttonContentPadding,
-                            ) {
-                                Text(
-                                    text = skeinString(SkeinStr.update_action_allow_install),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
+                                renderUpdateAction(
+                                    skeinString(SkeinStr.update_action_install),
+                                    false,
+                                    actions.onInstallDownloadedAppUpdate,
                                 )
                             }
+                            renderUpdateAction(
+                                skeinString(SkeinStr.update_action_allow_install),
+                                true,
+                                actions.onAllowUnknownAppInstalls,
+                            )
                         }
 
                         updateState.isDownloadReady -> {
-                            Button(
-                                onClick = actions.onInstallDownloadedAppUpdate,
-                                modifier = Modifier.heightIn(min = 44.dp),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = skeinPrimaryButtonColors(),
-                                contentPadding = buttonContentPadding,
-                            ) {
-                                Text(
-                                    text = skeinString(SkeinStr.update_action_install),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
+                            renderUpdateAction(
+                                skeinString(SkeinStr.update_action_install),
+                                true,
+                                actions.onInstallDownloadedAppUpdate,
+                            )
                         }
 
                         isIosTarget -> {
                             if (release.externalUrl.isNotBlank()) {
-                                Button(
-                                    onClick = { actions.onOpenExternalAppUpdateUrl(release.externalUrl) },
-                                    modifier = Modifier.heightIn(min = 44.dp),
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = skeinPrimaryButtonColors(),
-                                    contentPadding = buttonContentPadding,
-                                ) {
-                                    Text(
-                                        text = skeinString(SkeinStr.update_action_open_link),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
+                                renderUpdateAction(
+                                    skeinString(SkeinStr.update_action_open_link),
+                                    true,
+                                ) { actions.onOpenExternalAppUpdateUrl(release.externalUrl) }
                             }
                         }
 
@@ -1431,19 +1411,11 @@ private fun AppUpdateFloatingBanner(
                             } else {
                                 skeinString(SkeinStr.update_action_download)
                             }
-                            Button(
-                                onClick = actions.onStartAppUpdateDownload,
-                                modifier = Modifier.heightIn(min = 44.dp),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = skeinPrimaryButtonColors(),
-                                contentPadding = buttonContentPadding,
-                            ) {
-                                Text(
-                                    text = actionLabel,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
+                            renderUpdateAction(
+                                actionLabel,
+                                true,
+                                actions.onStartAppUpdateDownload,
+                            )
                         }
                     }
                 }

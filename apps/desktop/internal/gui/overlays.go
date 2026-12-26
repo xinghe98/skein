@@ -552,6 +552,7 @@ func (app *App) renderWhichKeyOverlay(_ ThemeSpec) {
 			ensureBool(&app.wherePopoverOpen).Get() ||
 			ensureBool(&app.modelPickerOpen).Get() ||
 			ensureBool(&app.sidebarGroupMenuOpen).Get() ||
+			ensureBool(&app.sidebarHostPanelOpen).Get() ||
 			ensureBool(&app.newThreadProjPickerOpen).Get() ||
 			ensureBool(&app.peekOverlayOpen).Get()
 		if !app.vimEnabled || app.whichKeyRuntime == nil || !app.whichKeyRuntime.Enabled() {

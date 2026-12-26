@@ -1128,8 +1128,8 @@ private fun InlineAnnotationComposerCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .defaultMinSize(minHeight = 28.dp)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -1151,8 +1151,8 @@ private fun InlineAnnotationComposerCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .defaultMinSize(minHeight = 28.dp)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -1299,7 +1299,7 @@ private fun PendingAnnotationsSendBar(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 44.dp)
+                        .defaultMinSize(minHeight = 34.dp)
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,

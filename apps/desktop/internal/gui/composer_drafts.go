@@ -510,6 +510,7 @@ func (app *App) openDraftProjectMode(projIdx int) {
 		app.commitPopoverOpen.Set(false)
 		app.accessPopoverOpen.Set(false)
 		app.sidebarGroupMenuOpen.Set(false)
+		ensureBool(&app.sidebarHostPanelOpen).Set(false)
 		app.resetNewThreadProjectPickerForDismiss()
 		app.wherePopoverOpen.Set(false)
 		app.whereSubmenu = ""

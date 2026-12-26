@@ -231,6 +231,7 @@ func (app *App) OpenPeekOverlay(approvalID string) {
 		}
 		app.closeComposerNonModalPopovers()
 		ensureBool(&app.sidebarGroupMenuOpen).Set(false)
+		ensureBool(&app.sidebarHostPanelOpen).Set(false)
 		app.resetNewThreadProjectPickerForDismiss()
 	}
 

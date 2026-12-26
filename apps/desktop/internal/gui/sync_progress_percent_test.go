@@ -138,15 +138,19 @@ func TestSidebarHostSyncProgressPercent(t *testing.T) {
 			tt := ui.NewTester(app.View, 1380, 900)
 			tt.Frame()
 
-			wantCollapsed := app.msgs().SidebarHostConnectingNamed("devbox") + " · 75%"
-			if !tt.HasText(wantCollapsed) {
-				t.Fatalf("collapsed sidebar host bar missing %q; texts=%v", wantCollapsed, tt.Texts())
+			wantHeaderTitle := "devbox · 75%"
+			wantHeaderLabel := app.msgs().SidebarHostConnectingNamed("devbox") + " · 75%"
+			if !tt.HasText(wantHeaderTitle) {
+				t.Fatalf("collapsed sidebar host switcher missing %q; texts=%v", wantHeaderTitle, tt.Texts())
+			}
+			if _, ok := tt.AccessByRole(ui.RoleButton, wantHeaderLabel); !ok {
+				t.Fatalf("collapsed sidebar host switcher missing accessible label %q; all=%+v", wantHeaderLabel, tt.AccessAll())
 			}
 			if tt.HasText("84/112") {
-				t.Fatalf("collapsed sidebar host bar must not display raw sequence ratio 84/112; texts=%v", tt.Texts())
+				t.Fatalf("collapsed sidebar host switcher must not display raw sequence ratio 84/112; texts=%v", tt.Texts())
 			}
 
-			// Expand the sidebar host status panel and check the host row detail line.
+			// Expand the sidebar host switcher popover and check the host row detail line.
 			ensureBool(&app.sidebarHostPanelOpen).Set(true)
 			app.notifySidebar()
 			tt.Frame()
@@ -165,13 +169,17 @@ func TestSidebarHostSyncProgressPercent(t *testing.T) {
 			app.notifySidebar()
 			tt.Frame()
 
-			wantCollapsed99 := app.msgs().SidebarHostConnectingNamed("devbox") + " · 99%"
+			wantHeaderTitle99 := "devbox · 99%"
+			wantHeaderLabel99 := app.msgs().SidebarHostConnectingNamed("devbox") + " · 99%"
 			wantExpanded99 := app.localizedPhase(client.PhaseSyncingSeq) + " 99%"
-			if !tt.HasText(wantCollapsed99) || !tt.HasText(wantExpanded99) {
-				t.Fatalf("sidebar missing 99%% progress (%q / %q); texts=%v", wantCollapsed99, wantExpanded99, tt.Texts())
+			if !tt.HasText(wantHeaderTitle99) || !tt.HasText(wantExpanded99) {
+				t.Fatalf("sidebar missing 99%% progress (%q / %q); texts=%v", wantHeaderTitle99, wantExpanded99, tt.Texts())
 			}
-			if tt.HasText("999/1000") {
-				t.Fatalf("sidebar must not display raw 999/1000; texts=%v", tt.Texts())
+			if _, ok := tt.AccessByRole(ui.RoleButton, wantHeaderLabel99); !ok {
+				t.Fatalf("sidebar host switcher missing 99%% accessible label %q; all=%+v", wantHeaderLabel99, tt.AccessAll())
+			}
+			if tt.HasText("999/1000") || tt.HasText("100%") {
+				t.Fatalf("sidebar must not display raw 999/1000 or 100%%; texts=%v", tt.Texts())
 			}
 
 			// Verify 0/0 (unknown target) omits percentage and never renders 0/0.
@@ -180,12 +188,15 @@ func TestSidebarHostSyncProgressPercent(t *testing.T) {
 			app.notifySidebar()
 			tt.Frame()
 
-			wantCollapsedUnknown := app.msgs().SidebarHostConnectingNamed("devbox")
-			if !tt.HasText(wantCollapsedUnknown) {
-				t.Fatalf("collapsed sidebar missing %q when targetSeq=0; texts=%v", wantCollapsedUnknown, tt.Texts())
+			wantHeaderLabelUnknown := app.msgs().SidebarHostConnectingNamed("devbox")
+			if !tt.HasText("devbox") {
+				t.Fatalf("collapsed sidebar host switcher missing %q when targetSeq=0; texts=%v", "devbox", tt.Texts())
+			}
+			if _, ok := tt.AccessByRole(ui.RoleButton, wantHeaderLabelUnknown); !ok {
+				t.Fatalf("collapsed sidebar host switcher missing accessible label %q when targetSeq=0; all=%+v", wantHeaderLabelUnknown, tt.AccessAll())
 			}
 			for _, txt := range tt.Texts() {
-				if strings.Contains(txt, "0/0") || strings.Contains(txt, wantCollapsedUnknown+" · ") || strings.Contains(txt, app.localizedPhase(client.PhaseSyncingSeq)+" 0%") {
+				if strings.Contains(txt, "0/0") || strings.Contains(txt, "devbox · ") || strings.Contains(txt, wantHeaderLabelUnknown+" · ") || strings.Contains(txt, app.localizedPhase(client.PhaseSyncingSeq)+" 0%") {
 					t.Fatalf("sidebar rendered unexpected ratio/percent when targetSeq=0: %q", txt)
 				}
 			}

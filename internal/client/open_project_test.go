@@ -140,4 +140,51 @@ func TestPoolOpenProjectInlineWorktreesAndBareFallback(t *testing.T) {
 			t.Fatalf("did not expect worktrees entry when bare project omits worktrees, got %+v", snap.Worktrees["proj-1"])
 		}
 	})
+
+	t.Run("PrependsNewProjectWithAuthoritativeProjectsList", func(t *testing.T) {
+		mock.mu.Lock()
+		mock.onProjectOpen = func(rootPath, name string) (any, *protocol.RPCError) {
+			newProj := protocol.Project{
+				ID:            "proj-zz-top",
+				HostID:        "host-op",
+				Name:          name,
+				RootPath:      rootPath,
+				DefaultBranch: "main",
+				SortOrder:     1,
+			}
+			return struct {
+				protocol.Project
+				Worktrees []protocol.WorktreeInfo `json:"worktrees"`
+				Projects  []protocol.Project      `json:"projects"`
+			}{
+				Project: newProj,
+				Projects: []protocol.Project{
+					newProj,
+					{ID: "proj-1", HostID: "host-op", Name: "bare", RootPath: "/bare", SortOrder: 2},
+					{ID: "proj-emb", HostID: "host-op", Name: "repo", RootPath: "/repo", SortOrder: 3},
+					{ID: "proj-wrap", HostID: "host-op", Name: "wrap", RootPath: "/wrap", SortOrder: 4},
+				},
+			}, nil
+		}
+		mock.mu.Unlock()
+
+		proj, err := pool.OpenProject(ctx, "host-op", "/zz-top", "zz-top")
+		if err != nil {
+			t.Fatalf("OpenProject (prepend): %v", err)
+		}
+		if proj.ID != "proj-zz-top" || proj.SortOrder != 1 {
+			t.Fatalf("unexpected prepended project: %+v", proj)
+		}
+		snap := pool.Snapshot()
+		wantIDs := []string{"proj-zz-top", "proj-1", "proj-emb", "proj-wrap"}
+		if len(snap.Projects) != len(wantIDs) {
+			t.Fatalf("len(snap.Projects) = %d, want %d (%+v)", len(snap.Projects), len(wantIDs), snap.Projects)
+		}
+		for i, wantID := range wantIDs {
+			if snap.Projects[i].ID != wantID || snap.Projects[i].SortOrder != i+1 {
+				t.Fatalf("snap.Projects[%d] = (%s, sort=%d), want (%s, sort=%d)",
+					i, snap.Projects[i].ID, snap.Projects[i].SortOrder, wantID, i+1)
+			}
+		}
+	})
 }

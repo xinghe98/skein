@@ -36,6 +36,7 @@ func (app *App) openSidebarGroupMenu() {
 	wasOverlay := app.vim != nil && app.vim.Mode() == vim.ModeOverlay
 	app.closeComposerNonModalPopovers()
 	app.resetNewThreadProjectPickerForDismiss()
+	ensureBool(&app.sidebarHostPanelOpen).Set(false)
 	ensureBool(&app.pickerOpen).Set(false)
 	app.commandOpen = false
 	ensureBool(&app.remoteModalOpen).Set(false)

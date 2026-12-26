@@ -300,8 +300,9 @@ fun ArtifactsPane(
                             actions.onLoadWorkspaceBackups(hostId, projectId, worktreeId, "")
                             backupsFilePath = ""
                         },
-                        size = 34.dp,
-                        iconSize = 16.dp,
+                        size = 28.dp,
+                        iconSize = 14.dp,
+                        minTouchTarget = 36.dp,
                     )
                     SkeinTonalCircleButton(
                         icon = Icons.Outlined.Refresh,
@@ -309,8 +310,9 @@ fun ArtifactsPane(
                         onClick = {
                             actions.onLoadWorkspaceArtifacts(hostId, projectId, worktreeId, searchQuery, selectedCategory)
                         },
-                        size = 34.dp,
-                        iconSize = 16.dp,
+                        size = 28.dp,
+                        iconSize = 14.dp,
+                        minTouchTarget = 36.dp,
                     )
                 }
             }
@@ -519,7 +521,7 @@ private fun ArtifactDeliverableCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (canInlinePreview) {
@@ -570,26 +572,28 @@ private fun ArtifactActionChip(
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     SkeinCompactSurface(
-        onClick = if (enabled) onClick else ({}),
+        onClick = onClick,
+        enabled = enabled,
         shape = RoundedCornerShape(8.dp),
         color = if (accent) tokens.primaryBtnBg else tokens.secondaryBtnBg,
         contentColor = if (accent) tokens.primaryBtnText else colors.text,
         border = if (accent) null else BorderStroke(0.5.dp, tokens.hairlineBorder),
-        modifier = Modifier.defaultMinSize(minWidth = 44.dp, minHeight = 44.dp),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier
+                .heightIn(min = 30.dp)
+                .padding(horizontal = 9.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(13.5.dp),
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 softWrap = false,
@@ -1092,14 +1096,14 @@ fun WorkspaceArtifactPreviewModal(
                                     enabled = !downloadingFile,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(46.dp),
+                                        .height(40.dp),
                                     shape = RoundedCornerShape(10.dp),
                                     colors = skeinPrimaryButtonColors(),
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
                                         contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
+                                        modifier = Modifier.size(15.dp),
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text(
@@ -1115,7 +1119,7 @@ fun WorkspaceArtifactPreviewModal(
                                     enabled = !downloadingFile,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(46.dp),
+                                        .height(40.dp),
                                     shape = RoundedCornerShape(10.dp),
                                     border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                                     colors = skeinOutlinedButtonColors(contentColor = colors.text),
@@ -1123,7 +1127,7 @@ fun WorkspaceArtifactPreviewModal(
                                     Icon(
                                         imageVector = Icons.Outlined.Share,
                                         contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
+                                        modifier = Modifier.size(15.dp),
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text(text = skeinString(SkeinStr.artifacts_action_share))
@@ -1296,15 +1300,28 @@ private fun SpreadsheetPreviewContent(
                             color = colors.textMuted,
                             style = MaterialTheme.typography.bodySmall,
                         )
-                        OutlinedButton(
+                        SkeinCompactSurface(
                             onClick = onLoadMore,
                             enabled = !loadingMore,
-                            modifier = Modifier.height(44.dp),
                             shape = RoundedCornerShape(8.dp),
+                            color = tokens.secondaryBtnBg,
+                            contentColor = colors.activeControlTint,
                             border = BorderStroke(0.5.dp, tokens.hairlineBorder),
-                            colors = skeinOutlinedButtonColors(contentColor = colors.activeControlTint),
                         ) {
-                            Text(text = skeinString(SkeinStr.table_preview_load_more))
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 30.dp)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = skeinString(SkeinStr.table_preview_load_more),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
                 }
@@ -1424,25 +1441,33 @@ fun WorkspaceBackupsSheet(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
-                                        OutlinedButton(
+                                        SkeinCompactSurface(
                                             onClick = { onRestore(entry) },
-                                            modifier = Modifier.height(44.dp),
                                             shape = RoundedCornerShape(8.dp),
+                                            color = tokens.secondaryBtnBg,
+                                            contentColor = colors.activeControlTint,
                                             border = BorderStroke(0.5.dp, tokens.hairlineBorder),
-                                            contentPadding = PaddingValues(horizontal = 12.dp),
-                                            colors = skeinOutlinedButtonColors(contentColor = colors.activeControlTint),
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Restore,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                            Spacer(Modifier.width(4.dp))
-                                            Text(
-                                                text = skeinString(SkeinStr.backups_restore_btn),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
+                                            Row(
+                                                modifier = Modifier
+                                                    .heightIn(min = 30.dp)
+                                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Restore,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                                Text(
+                                                    text = skeinString(SkeinStr.backups_restore_btn),
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
                                         }
                                     }
                                 }

@@ -407,8 +407,28 @@ func (app *App) submitOpenProject(rawPath string) {
 		DefaultBranch: defaultBranch,
 		WorkspaceKind: wsKind,
 	}
-	app.projects = append(app.projects, pg)
-	app.selectedProjIdx = len(app.projects) - 1
+	targetNormHost := normalizeSidebarHostID(pg.HostID)
+	var sameHost []*projectGroup
+	for _, existing := range app.projects {
+		if existing != nil && normalizeSidebarHostID(existing.HostID) == targetNormHost {
+			sameHost = append(sameHost, existing)
+		}
+	}
+	sortProjectGroupsForDisplay(sameHost)
+	pg.SortOrder = 1
+	for i, existing := range sameHost {
+		existing.SortOrder = i + 2
+	}
+	app.projects = append([]*projectGroup{pg}, app.projects...)
+	sortProjectGroupsForDisplay(app.projects)
+	newIdx := 0
+	for i, p := range app.projects {
+		if p != nil && p.ID == pg.ID {
+			newIdx = i
+			break
+		}
+	}
+	app.selectedProjIdx = newIdx
 	app.selectedProjectID = pg.ID
 	if !pg.IsGit() {
 		app.diffFiles = nil
@@ -423,7 +443,7 @@ func (app *App) submitOpenProject(rawPath string) {
 	ensureBool(&app.projectModalOpen).Set(false)
 	app.projectModalDismissedEmpty = false
 	app.settingsOpen = false
-	app.createNewThread(len(app.projects) - 1)
+	app.createNewThread(newIdx)
 	app.returnToNormalFocus(vim.CtxTimeline)
 	app.notifyWorkspace()
 	app.notifyOverlay()

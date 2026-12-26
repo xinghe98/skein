@@ -593,6 +593,62 @@ fun buildSidebarTreeRows(nodes: List<SidebarTreeNode>): List<SidebarTreeRowMeta>
 }
 
 /**
+ * Semantic connection tone rendered by the top-level host switcher across desktop and mobile
+ * clients. Mirrors Go `internal/client/sidebar_group.go` (`HostSwitcherTone`).
+ */
+enum class HostSwitcherTone {
+    LIVE,
+    CONNECTING,
+    OFFLINE,
+}
+
+/**
+ * Scope mode presented by the top-level host switcher trigger across desktop and mobile
+ * clients. Mirrors Go `internal/client/sidebar_group.go` (`HostSwitcherMode`).
+ */
+enum class HostSwitcherMode {
+    EMPTY,
+    SINGLE_HOST,
+    ALL_HOSTS,
+    SCOPED_HOST,
+}
+
+/**
+ * Canonical Layer 1 projection backing the top-level host switcher trigger on both desktop
+ * and mobile clients. Mirrors Go `client.HostSwitcherSummary`.
+ */
+data class HostSwitcherSummary(
+    val mode: HostSwitcherMode,
+    val tone: HostSwitcherTone,
+    val selectedHostId: String = "",
+    val selectedHostName: String = "",
+    val selectedIsLocal: Boolean = false,
+    val activeConnecting: Boolean = false,
+    val connectingHostId: String = "",
+    val connectingName: String = "",
+    val connectingIsLocal: Boolean = false,
+    val syncPercent: Int? = null,
+    val liveCount: Int = 0,
+    val totalCount: Int = 0,
+    val reconnectHostId: String = "",
+)
+
+/**
+ * Reports whether a host connection phase represents an active dial, relay fallback,
+ * or initial sequence catch-up sync transition. Mirrors Go `client.IsHostPhaseConnectingOrSyncing`.
+ */
+fun isHostPhaseConnectingOrSyncing(phase: String): Boolean =
+    when (phase.trim()) {
+        ProtocolConstants.PHASE_CONNECTING_LOCAL,
+        ProtocolConstants.PHASE_CONNECTING_SSH,
+        ProtocolConstants.PHASE_CONNECTING_WSS,
+        ProtocolConstants.PHASE_FALLBACK_RELAY,
+        ProtocolConstants.PHASE_SYNCING_SEQ,
+        -> true
+        else -> false
+    }
+
+/**
  * Pure Kotlin Multiplatform fallback mirror of Go `internal/client/sidebar_group.go`
  * (`GroupSessions`). Zero `java.*` or Android platform imports so both Android JVM
  * and iOS Kotlin/Native compile cleanly.
@@ -760,6 +816,178 @@ object SidebarGroupingFallback {
     }
 
     /**
+     * Derives the canonical top-level host switcher state from the ordered host scope entries,
+     * live [HostState] list, and active scope filter. When scoped to a specific host in
+     * multi-host mode, connection tone and inline reconnect target strictly reflect that
+     * selected host rather than global connectivity across unrelated hosts.
+     * Mirrors Go `client.BuildHostSwitcherSummary`.
+     */
+    fun buildHostSwitcherSummary(
+        entries: List<SidebarHostScopeEntry>,
+        hosts: List<HostState>,
+        selectedHostFilter: String,
+    ): HostSwitcherSummary {
+        val hostsById = HashMap<String, HostState>(hosts.size)
+        for (hs in hosts) {
+            val hid = hs.host.id.trim()
+            if (hid.isEmpty()) continue
+            if (hid !in hostsById) {
+                hostsById[hid] = hs
+            }
+        }
+
+        fun isEntryLive(e: SidebarHostScopeEntry, hs: HostState?): Boolean {
+            if (hs != null) {
+                return hs.phase == ProtocolConstants.PHASE_LIVE ||
+                    (hs.host.connected && !isHostPhaseConnectingOrSyncing(hs.phase))
+            }
+            if (hosts.isEmpty()) {
+                return e.connected || e.isLocal
+            }
+            return e.connected
+        }
+
+        fun resolveHostState(hostId: String): HostState? {
+            val hid = hostId.trim().ifEmpty { "host-local" }
+            return hostsById[hid]
+        }
+
+        fun resolveSyncPercent(hs: HostState?): Int? {
+            if (hs == null || hs.phase != ProtocolConstants.PHASE_SYNCING_SEQ) {
+                return null
+            }
+            return calculateSyncProgressPercent(hs.syncLocalSeq, hs.syncTargetSeq)
+        }
+
+        val total = entries.size
+        if (total == 0) {
+            for (hs in hosts) {
+                if (isHostPhaseConnectingOrSyncing(hs.phase)) {
+                    val hid = hs.host.id.trim()
+                    val name = hs.host.name.trim().ifEmpty { hid }
+                    val tr = hs.activeMode.trim().ifEmpty { hs.host.mode.trim() }
+                    return HostSwitcherSummary(
+                        mode = HostSwitcherMode.EMPTY,
+                        tone = HostSwitcherTone.CONNECTING,
+                        activeConnecting = true,
+                        connectingHostId = hid,
+                        connectingName = name,
+                        connectingIsLocal = isLocalHostIdentity(hid, name, tr),
+                        syncPercent = resolveSyncPercent(hs),
+                    )
+                }
+            }
+            return HostSwitcherSummary(
+                mode = HostSwitcherMode.EMPTY,
+                tone = HostSwitcherTone.OFFLINE,
+            )
+        }
+
+        var liveCount = 0
+        var firstConnectingEntry: SidebarHostScopeEntry? = null
+        var firstConnectingHs: HostState? = null
+        var firstOfflineReconnectId = ""
+
+        for (e in entries) {
+            val hs = resolveHostState(e.hostId)
+            if (hs != null && isHostPhaseConnectingOrSyncing(hs.phase) && firstConnectingHs == null) {
+                firstConnectingEntry = e
+                firstConnectingHs = hs
+            }
+            if (isEntryLive(e, hs)) {
+                liveCount += 1
+            } else if (firstOfflineReconnectId.isEmpty() && hs != null && !isHostPhaseConnectingOrSyncing(hs.phase)) {
+                val hid = hs.host.id.trim()
+                if (hid.isNotEmpty()) {
+                    firstOfflineReconnectId = hid
+                }
+            }
+        }
+
+        val effFilter = normalizeSidebarHostFilter(selectedHostFilter, entries)
+        fun applyFocusedEntry(mode: HostSwitcherMode, e: SidebarHostScopeEntry): HostSwitcherSummary {
+            val hs = resolveHostState(e.hostId)
+            if (hs != null && isHostPhaseConnectingOrSyncing(hs.phase)) {
+                return HostSwitcherSummary(
+                    mode = mode,
+                    tone = HostSwitcherTone.CONNECTING,
+                    selectedHostId = e.hostId,
+                    selectedHostName = e.name,
+                    selectedIsLocal = e.isLocal,
+                    activeConnecting = true,
+                    connectingHostId = e.hostId,
+                    connectingName = e.name,
+                    connectingIsLocal = e.isLocal,
+                    syncPercent = resolveSyncPercent(hs),
+                    liveCount = liveCount,
+                    totalCount = total,
+                )
+            }
+            if (isEntryLive(e, hs)) {
+                return HostSwitcherSummary(
+                    mode = mode,
+                    tone = HostSwitcherTone.LIVE,
+                    selectedHostId = e.hostId,
+                    selectedHostName = e.name,
+                    selectedIsLocal = e.isLocal,
+                    liveCount = liveCount,
+                    totalCount = total,
+                )
+            }
+            return HostSwitcherSummary(
+                mode = mode,
+                tone = HostSwitcherTone.OFFLINE,
+                selectedHostId = e.hostId,
+                selectedHostName = e.name,
+                selectedIsLocal = e.isLocal,
+                liveCount = liveCount,
+                totalCount = total,
+                reconnectHostId = hs?.host?.id?.trim().orEmpty(),
+            )
+        }
+
+        if (total == 1) {
+            return applyFocusedEntry(HostSwitcherMode.SINGLE_HOST, entries[0])
+        }
+
+        if (effFilter.isNotEmpty()) {
+            val scoped = entries.firstOrNull { it.hostId.trim() == effFilter }
+            if (scoped != null) {
+                return applyFocusedEntry(HostSwitcherMode.SCOPED_HOST, scoped)
+            }
+        }
+
+        if (firstConnectingHs != null && firstConnectingEntry != null) {
+            return HostSwitcherSummary(
+                mode = HostSwitcherMode.ALL_HOSTS,
+                tone = HostSwitcherTone.CONNECTING,
+                activeConnecting = true,
+                connectingHostId = firstConnectingEntry.hostId,
+                connectingName = firstConnectingEntry.name,
+                connectingIsLocal = firstConnectingEntry.isLocal,
+                syncPercent = resolveSyncPercent(firstConnectingHs),
+                liveCount = liveCount,
+                totalCount = total,
+            )
+        }
+        if (liveCount > 0) {
+            return HostSwitcherSummary(
+                mode = HostSwitcherMode.ALL_HOSTS,
+                tone = HostSwitcherTone.LIVE,
+                liveCount = liveCount,
+                totalCount = total,
+            )
+        }
+        return HostSwitcherSummary(
+            mode = HostSwitcherMode.ALL_HOSTS,
+            tone = HostSwitcherTone.OFFLINE,
+            liveCount = liveCount,
+            totalCount = total,
+            reconnectHostId = firstOfflineReconnectId,
+        )
+    }
+
+    /**
      * Returns a [StateSnapshot] scoped to [hostId], or [snap] untouched when [hostId] is blank
      * (All Hosts). Mirrors Go `client.FilterSnapshotByHost`.
      */
@@ -846,6 +1074,50 @@ object SidebarGroupingFallback {
                 }
             },
         )
+    }
+
+    /**
+     * Merges a newly opened or reopened [opened] project into [existing] while mirroring
+     * daemon `handleProjectOpen` ordering semantics:
+     * - Reopening an existing project updates it in place and preserves its positive `sortOrder`
+     *   if [opened] omits one.
+     * - Opening a brand-new project places it at the front of its host (`sortOrder = 1`) and
+     *   shifts all previously tracked projects on that host behind it (`2..N`) in their prior
+     *   display order.
+     */
+    fun mergeOpenedProjectForDisplay(
+        existing: List<Project>,
+        opened: Project,
+    ): List<Project> {
+        val openedId = opened.id.trim()
+        if (openedId.isEmpty()) return sortProjectsForDisplay(existing)
+        val prev = existing.firstOrNull { it.id == openedId }
+        if (prev != null) {
+            val resolved = if (opened.sortOrder <= 0 && prev.sortOrder > 0) {
+                opened.copy(sortOrder = prev.sortOrder)
+            } else {
+                opened
+            }
+            return sortProjectsForDisplay(
+                existing.map { if (it.id == openedId) resolved else it },
+            )
+        }
+        val targetHost = opened.hostId.trim()
+        val sameHost = ArrayList<Project>()
+        val otherHosts = ArrayList<Project>()
+        for (p in existing) {
+            if (p.hostId.trim() == targetHost) {
+                sameHost.add(p)
+            } else {
+                otherHosts.add(p)
+            }
+        }
+        val orderedSameHost = sortProjectsForDisplay(sameHost)
+        val placedOpened = opened.copy(sortOrder = 1)
+        val shiftedSameHost = orderedSameHost.mapIndexed { idx, p ->
+            p.copy(sortOrder = idx + 2)
+        }
+        return sortProjectsForDisplay(otherHosts + placedOpened + shiftedSameHost)
     }
 
     /**

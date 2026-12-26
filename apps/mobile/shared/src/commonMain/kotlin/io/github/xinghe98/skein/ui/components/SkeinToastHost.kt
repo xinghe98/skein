@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -389,7 +390,7 @@ private fun SkeinToastCard(
 
                 item.action?.let { toastAction ->
                     Spacer(modifier = Modifier.height(Space2))
-                    Surface(
+                    SkeinCompactSurface(
                         onClick = {
                             toastAction.onClick()
                             if (!toastAction.keep) {
@@ -401,12 +402,20 @@ private fun SkeinToastCard(
                         contentColor = colors.text,
                         border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                     ) {
-                        Text(
-                            text = toastAction.label.resolve(),
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                            color = colors.text,
-                            modifier = Modifier.padding(horizontal = Space3, vertical = SpaceTight),
-                        )
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 28.dp)
+                                .padding(horizontal = Space3, vertical = SpaceTight),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = toastAction.label.resolve(),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = colors.text,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
                 }
             }

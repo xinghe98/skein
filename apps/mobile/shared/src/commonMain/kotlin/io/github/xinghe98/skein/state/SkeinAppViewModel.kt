@@ -4389,11 +4389,10 @@ class SkeinAppViewModel(
                     projectBrowseRequestSeq += 1L
                 }
                 _uiState.update { cur ->
-                    val mergedProjects = if (cur.projects.any { it.id == proj.id }) {
-                        cur.projects.map { if (it.id == proj.id) proj else it }
-                    } else {
-                        cur.projects + proj
-                    }
+                    val mergedProjects = SidebarGroupingFallback.mergeOpenedProjectForDisplay(
+                        existing = cur.projects,
+                        opened = proj,
+                    )
                     val updatedState = cur.copy(
                         projects = mergedProjects,
                         projectOpenModalVisible = false,
