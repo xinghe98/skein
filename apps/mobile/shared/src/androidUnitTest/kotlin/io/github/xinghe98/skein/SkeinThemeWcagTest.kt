@@ -1154,4 +1154,31 @@ class SkeinThemeWcagTest {
             }
         }
     }
+
+    @Test
+    fun `image mention pills and composer image attachment chips using colleague4 pass WCAG AA across all 6 themes`() {
+        SkeinThemeId.entries.forEach { themeId ->
+            val colors = skeinColorsFor(themeId)
+            val tok = colors.tokens
+            val name = themeId.name
+            val imageFg = tok.colleague4
+
+            // 1) Live composer inline [Image #N] pill over composerBg (14% lerp fill)
+            val composerImagePillBg = lerp(colors.composerBg, imageFg, 0.14f)
+            assertContrastAtLeast("$name imageMention/composerBg", imageFg, colors.composerBg, 4.5)
+            assertContrastAtLeast("$name imageMention/composerPill14", imageFg, composerImagePillBg, 4.5)
+
+            // 2) Composer top image attachment chip (12% lerp fill) with #N badge, muted ext tag, and filename
+            val composerImageChipBg = lerp(colors.composerBg, imageFg, 0.12f)
+            assertContrastAtLeast("$name imageChipBadge/composerChip12", imageFg, composerImageChipBg, 4.5)
+            assertContrastAtLeast("$name imageChipExt/composerChip12", colors.textMuted, composerImageChipBg, 4.5)
+            assertContrastAtLeast("$name imageChipFilename/composerChip12", colors.text, composerImageChipBg, 4.5)
+
+            // 3) User chat bubble inline [Image #N] pill (surfaceHover in dark, surfaceInset in light)
+            val userBubbleBg = if (colors.isDark) colors.surfaceHover else colors.surfaceInset
+            val userBubbleImagePillBg = lerp(userBubbleBg, imageFg, 0.14f)
+            assertContrastAtLeast("$name imageMention/userBubbleBg", imageFg, userBubbleBg, 4.5)
+            assertContrastAtLeast("$name imageMention/userBubblePill14", imageFg, userBubbleImagePillBg, 4.5)
+        }
+    }
 }

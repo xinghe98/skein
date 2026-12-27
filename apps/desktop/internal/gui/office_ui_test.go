@@ -1198,28 +1198,28 @@ func TestOfficeDirectCtrlVPasteInStandardVimAndRootFocus(t *testing.T) {
 	app.applyVimMode(false)
 	tt.Frame()
 
-	// A1. Ctrl+V / Cmd+V with clipboard PNG attaches image directly, zero text inserted.
+	// A1. Ctrl+V / Cmd+V with clipboard PNG attaches image directly and inserts [Image #1] at cursor.
 	app.clipboardPasteReader = func() clipboardPastePayload {
 		return clipboardPastePayload{Images: [][]byte{png1}}
 	}
 	tt.Key(ui.Cmd, ui.KeyV)
 	tt.Frame()
-	if len(app.composerAttachments) != 1 || app.ComposerDraft() != "" {
-		t.Fatalf("Standard Ctrl+V PNG: expected 1 attachment and empty draft, got atts=%d draft=%q",
+	if len(app.composerAttachments) != 1 || app.ComposerDraft() != "[Image #1] " {
+		t.Fatalf("Standard Ctrl+V PNG: expected 1 attachment and '[Image #1] ' draft, got atts=%d draft=%q",
 			len(app.composerAttachments), app.ComposerDraft())
 	}
 	if app.toastText != "Attached clipboard screenshot." {
 		t.Fatalf("Standard Ctrl+V PNG toast = %q, want screenshot toast", app.toastText)
 	}
 
-	// A2. Ctrl+V / Cmd+V with multiple copied image files attaches all copied files directly.
+	// A2. Ctrl+V / Cmd+V with multiple copied image files attaches all copied files and inserts [Image #2] [Image #3] at cursor.
 	app.clipboardPasteReader = func() clipboardPastePayload {
 		return clipboardPastePayload{Files: []string{imgFile1, imgFile2}}
 	}
 	tt.Key(ui.Cmd, ui.KeyV)
 	tt.Frame()
-	if len(app.composerAttachments) != 3 || app.ComposerDraft() != "" {
-		t.Fatalf("Standard Ctrl+V Files: expected 3 attachments and empty draft, got atts=%d draft=%q",
+	if len(app.composerAttachments) != 3 || app.ComposerDraft() != "[Image #1] [Image #2] [Image #3] " {
+		t.Fatalf("Standard Ctrl+V Files: expected 3 attachments and '[Image #1] [Image #2] [Image #3] ' draft, got atts=%d draft=%q",
 			len(app.composerAttachments), app.ComposerDraft())
 	}
 	if app.toastText != "Attached 2 files" {
@@ -1299,11 +1299,13 @@ func TestOfficeDirectCtrlVPasteInStandardVimAndRootFocus(t *testing.T) {
 	}
 	tt.Key(ui.Cmd, ui.KeyV)
 	tt.Frame()
-	if len(app.composerAttachments) != 5 || app.ComposerDraft() != "" {
-		t.Fatalf("Vim Insert Ctrl+V PNG expected 5 attachments and empty draft, got atts=%d draft=%q",
+	if len(app.composerAttachments) != 5 || app.ComposerDraft() != "[Image #5] " {
+		t.Fatalf("Vim Insert Ctrl+V PNG expected 5 attachments and '[Image #5] ' draft, got atts=%d draft=%q",
 			len(app.composerAttachments), app.ComposerDraft())
 	}
 
+	app.composerDraft = ""
+	app.syncComposerFromDraft()
 	app.toastText = ""
 	app.clipboardPasteReader = nil
 	tt.SetClipboard("vim insert plain")
@@ -1402,12 +1404,14 @@ func TestOfficeDirectCtrlVPasteInStandardVimAndRootFocus(t *testing.T) {
 			t.Fatalf("choose context menu Paste (image): %v", err)
 		}
 		tt.Frame()
-		if len(app.composerAttachments) != 9 || app.ComposerDraft() != "" {
-			t.Fatalf("context menu Paste (image) expected 9 attachments and empty draft, got atts=%d draft=%q",
+		if len(app.composerAttachments) != 9 || app.ComposerDraft() != "[Image #9] " {
+			t.Fatalf("context menu Paste (image) expected 9 attachments and '[Image #9] ' draft, got atts=%d draft=%q",
 				len(app.composerAttachments), app.ComposerDraft())
 		}
 
 		// Right-click Paste with plain text only -> pastes text normally with zero warning toast.
+		app.composerDraft = ""
+		app.syncComposerFromDraft()
 		app.toastText = ""
 		app.clipboardPasteReader = nil
 		tt.SetClipboard("menu pasted text")

@@ -16,16 +16,17 @@ const (
 	MentionKindSession MentionKind = "session"
 	MentionKindRole    MentionKind = "role"
 	MentionKindFile    MentionKind = "file"
+	MentionKindImage   MentionKind = "image"
 )
 
-// MentionSpan represents a resolved, non-overlapping `@` mention token in text
-// using UTF-8 byte offsets [Start, End).
+// MentionSpan represents a resolved, non-overlapping mention token in text
+// (`@[session]`, `@role`, `@file`, or `[Image #N]`) using UTF-8 byte offsets [Start, End).
 type MentionSpan struct {
 	Start     int
 	End       int
 	Kind      MentionKind
-	Target    string // resolved session ID, canonical role slug, or normalized file path
-	Label     string // optional display title (session) or target summary (role)
+	Target    string // resolved session ID, canonical role slug, normalized file path, or image attachment path
+	Label     string // optional display title (session), target summary (role), or basename (file/image)
 	StartLine int    // optional 1-based line number from :L<n> or :<n>
 }
 
@@ -41,9 +42,16 @@ type MentionRoleRef struct {
 	TargetSummary string
 }
 
-// MentionLookup supplies the candidate sessions, roles, and files against which
-// inline `@` mentions are resolved. Both composer live-highlighting and timeline
-// user-bubble highlighting share this single deterministic matcher.
+// MentionImageRef describes a 1-based attached image referenced inline as `[Image #N]`.
+type MentionImageRef struct {
+	Index int
+	Path  string
+	Label string
+}
+
+// MentionLookup supplies the candidate sessions, roles, files, and attached images
+// against which inline mentions are resolved. Both composer live-highlighting and
+// timeline user-bubble highlighting share this single deterministic matcher.
 type MentionLookup struct {
 	PickedSessions    map[string]MentionSessionRef // exact "@[...]" token -> ref
 	SessionByID       map[string]MentionSessionRef // lower(id) -> ref
@@ -53,6 +61,7 @@ type MentionLookup struct {
 	Roles             map[string]MentionRoleRef    // CanonicalRoleName(name) -> ref
 	ExactFiles        map[string]string            // clean slash path -> canonical path
 	UniqueFileBase    map[string]string            // unique basename -> canonical path
+	Images            map[int]MentionImageRef      // 1-based attached image ordinal -> ref
 	// AllowQuotedExtFallback, when set, allows quoted @"..." file mentions whose
 	// basename satisfies this predicate even if the path is not yet in ExactFiles.
 	AllowQuotedExtFallback func(base string) bool
@@ -392,13 +401,16 @@ func findClosingMentionBackticks(text string, mask []bool, fromIndex, tickCount 
 	return -1
 }
 
-// FindMentionSpans resolves all `@[session]`, `@"file"`, `@role`, `@sessionID`, and
-// `@file` mentions in text against lookup. It returns:
+// FindMentionSpans resolves all `[Image #N]`, `@[session]`, `@"file"`, `@role`,
+// `@sessionID`, and `@file` mentions in text against lookup. It returns:
 //   - spans: non-overlapping byte ranges sorted by Start ascending (for highlighting);
 //   - attachments: deduplicated ContextAttachments in canonical extraction precedence
-//     (bracketed sessions -> quoted files -> roles -> unbracketed sessions -> unquoted files).
+//     (bracketed sessions -> quoted files -> roles -> unbracketed sessions -> unquoted files;
+//     `[Image #N]` spans reference already-attached images and never synthesize new attachments).
 func FindMentionSpans(text string, lookup MentionLookup) (spans []MentionSpan, attachments []ContextAttachment) {
-	if text == "" || !strings.ContainsRune(text, '@') {
+	hasAt := strings.ContainsRune(text, '@')
+	hasImages := len(lookup.Images) > 0 && strings.Contains(text, ImageMentionPrefix)
+	if text == "" || (!hasAt && !hasImages) {
 		return nil, nil
 	}
 
@@ -413,6 +425,43 @@ func FindMentionSpans(text string, lookup MentionLookup) (spans []MentionSpan, a
 			if remaining[i] != '\n' && remaining[i] != '\r' {
 				remaining[i] = ' '
 			}
+		}
+	}
+
+	// 0.5. Resolve `[Image #N]` inline references against attached images (1..N)
+	// outside fenced/inline code blocks and mask matched spans.
+	if hasImages {
+		for pos := 0; pos < len(text); {
+			rel := strings.Index(text[pos:], ImageMentionPrefix)
+			if rel < 0 {
+				break
+			}
+			start := pos + rel
+			if isInCode(start) {
+				pos = start + len(ImageMentionPrefix)
+				continue
+			}
+			ord, end, ok := parseImageMentionTokenAt(text, start)
+			if !ok {
+				pos = start + len(ImageMentionPrefix)
+				continue
+			}
+			if ref, exists := lookup.Images[ord]; exists {
+				spans = append(spans, MentionSpan{
+					Start:  start,
+					End:    end,
+					Kind:   MentionKindImage,
+					Target: ref.Path,
+					Label:  ref.Label,
+				})
+				maskRange(start, end)
+				pos = end
+				continue
+			}
+			pos = end
+		}
+		if !hasAt {
+			return spans, nil
 		}
 	}
 
@@ -871,6 +920,7 @@ func BuildBubbleMentionLookup(rawAtts []ContextAttachment, annotations []InlineA
 		Roles:             make(map[string]MentionRoleRef),
 		ExactFiles:        make(map[string]string),
 		UniqueFileBase:    make(map[string]string),
+		Images:            BuildMentionImagesMap(rawAtts),
 	}
 
 	baseCount := make(map[string]int)

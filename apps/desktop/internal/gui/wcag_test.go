@@ -295,16 +295,20 @@ func TestBuiltinThemesMeetWCAGAAAndQRContrast(t *testing.T) {
 			{"Colleague4/TrayBg", tok.Colleague4, tok.TrayBg},
 			{"Colleague4/SurfacePill", tok.Colleague4, gui.BlendOver(tok.Colleague4.Alpha(0.14), u.Surface)},
 			{"Colleague4/CardPill", tok.Colleague4, gui.BlendOver(tok.Colleague4.Alpha(0.14), tok.CardBg)},
-			// @mention highlights & pills (Session=StatusWorking, Role=Accent, File=Colleague2)
+			// @mention & [Image #N] highlights & pills (Session=StatusWorking, Role=Accent, File=Colleague2, Image=Colleague4)
 			{"MentionSession/ComposerPill", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), spec.ComposerBg)},
 			{"MentionRole/ComposerPill", u.Accent, gui.BlendOver(u.Accent.Alpha(0.14), spec.ComposerBg)},
 			{"MentionFile/ComposerPill", tok.Colleague2, gui.BlendOver(tok.Colleague2.Alpha(0.14), spec.ComposerBg)},
+			{"MentionImage/ComposerPill", tok.Colleague4, gui.BlendOver(tok.Colleague4.Alpha(0.14), spec.ComposerBg)},
+			{"MentionImage/ComposerChipPill", tok.Colleague4, gui.BlendOver(tok.Colleague4.Alpha(0.14), tok.TrayBg)},
 			{"MentionSession/UserBubbleDark", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), u.SurfaceHover)},
 			{"MentionRole/UserBubbleDark", u.Accent, gui.BlendOver(u.Accent.Alpha(0.14), u.SurfaceHover)},
 			{"MentionFile/UserBubbleDark", tok.Colleague2, gui.BlendOver(tok.Colleague2.Alpha(0.14), u.SurfaceHover)},
+			{"MentionImage/UserBubbleDark", tok.Colleague4, gui.BlendOver(tok.Colleague4.Alpha(0.14), u.SurfaceHover)},
 			{"MentionSession/UserBubbleLight", tok.StatusWorking, gui.BlendOver(tok.StatusWorking.Alpha(0.14), spec.SidebarBg)},
 			{"MentionRole/UserBubbleLight", u.Accent, gui.BlendOver(u.Accent.Alpha(0.14), spec.SidebarBg)},
 			{"MentionFile/UserBubbleLight", tok.Colleague2, gui.BlendOver(tok.Colleague2.Alpha(0.14), spec.SidebarBg)},
+			{"MentionImage/UserBubbleLight", tok.Colleague4, gui.BlendOver(tok.Colleague4.Alpha(0.14), spec.SidebarBg)},
 			// System notice card & Colleague telemetry role pill on TrayBg (WCAG 2.1 AA >= 4.5:1)
 			{"RoleSystemCard/Text/TrayBg", u.Text, tok.TrayBg},
 			{"RoleSystemCard/LabelMuted/TrayBg", u.TextMuted, tok.TrayBg},

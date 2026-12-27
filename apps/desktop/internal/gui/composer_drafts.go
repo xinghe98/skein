@@ -86,20 +86,12 @@ func restoredAttachmentInfo(att protocol.ContextAttachment) composerAttachmentIn
 	if base == "." || base == "/" {
 		base = key
 	}
-	kind := strings.ToLower(strings.TrimSpace(att.Kind))
-	isImage := kind == "image" || strings.HasPrefix(strings.ToLower(strings.TrimSpace(att.Content)), "data:image/")
-	if !isImage {
-		switch strings.ToLower(path.Ext(norm)) {
-		case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".heic", ".avif":
-			isImage = true
-		}
-	}
 	return composerAttachmentInfo{
 		Key:      key,
 		BaseName: base,
 		RelPath:  key,
 		Category: protocol.ClassifyArtifactCategory(key),
-		IsImage:  isImage,
+		IsImage:  protocol.IsImageContextAttachment(att),
 	}
 }
 

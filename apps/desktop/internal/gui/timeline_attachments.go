@@ -145,17 +145,7 @@ const (
 // isPreviewableImageAttachment reports whether a ContextAttachment represents an
 // image that should render as an inline thumbnail preview inside a user bubble.
 func isPreviewableImageAttachment(att protocol.ContextAttachment) bool {
-	kind := strings.ToLower(strings.TrimSpace(att.Kind))
-	if kind == protocol.ContextAttachmentSession || kind == protocol.ContextAttachmentRole {
-		return false
-	}
-	if kind == "image" {
-		return true
-	}
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(att.Content)), "data:image/") {
-		return true
-	}
-	return isMarkdownInlineImageExt(att.Path)
+	return protocol.IsImageContextAttachment(att)
 }
 
 // decodeInlineAttachmentImage decodes either a data:image/...;base64,... URI or

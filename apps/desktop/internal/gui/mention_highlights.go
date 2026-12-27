@@ -20,10 +20,11 @@ const (
 	mentionPillHoverBorder float32 = 0.55
 )
 
-// mentionColorForKind maps each semantic `@` mention kind to a WCAG AA theme token:
-//   - Session (`@session`): StatusWorking (crisp blue)
-//   - Role    (`@role`):    Accent (signature indigo/lavender/gold)
-//   - File    (`@file`):    Colleague2 (calm emerald/sage teal)
+// mentionColorForKind maps each semantic mention kind to a WCAG AA theme token:
+//   - Session (`@session`):  StatusWorking (crisp blue)
+//   - Role    (`@role`):     Accent (signature indigo/lavender/gold)
+//   - File    (`@file`):     Colleague2 (calm emerald/sage teal)
+//   - Image   (`[Image #N]`): Colleague4 (warm amber/ochre)
 func mentionColorForKind(spec ThemeSpec, kind protocol.MentionKind) s.Color {
 	switch kind {
 	case protocol.MentionKindSession:
@@ -33,6 +34,10 @@ func mentionColorForKind(spec ThemeSpec, kind protocol.MentionKind) s.Color {
 	case protocol.MentionKindFile:
 		if spec.Tokens.Colleague2.A > 0 {
 			return spec.Tokens.Colleague2
+		}
+	case protocol.MentionKindImage:
+		if spec.Tokens.Colleague4.A > 0 {
+			return spec.Tokens.Colleague4
 		}
 	case protocol.MentionKindRole:
 		if spec.UI != nil && spec.UI.Accent.A > 0 {
@@ -156,6 +161,8 @@ func (app *App) buildComposerMentionLookup(th *threadItem) (protocol.MentionLook
 		registerFile(dirPath)
 	}
 
+	imagesMap := protocol.BuildMentionImagesMap(app.composerAttachments)
+
 	lookup := protocol.MentionLookup{
 		PickedSessions:         pickedSessions,
 		SessionByID:            bySessID,
@@ -165,12 +172,13 @@ func (app *App) buildComposerMentionLookup(th *threadItem) (protocol.MentionLook
 		Roles:                  roleMap,
 		ExactFiles:             knownExact,
 		UniqueFileBase:         byBase,
+		Images:                 imagesMap,
 		AllowQuotedExtFallback: hasRecognizedFileExtension,
 	}
 
 	var keyB strings.Builder
-	fmt.Fprintf(&keyB, "p:%s|s:%s|sc:%d|ps:%d|rc:%d|fc:%d|pf:%d",
-		projectID, currentSessionID, len(allSiblings), len(pickedSessions), len(roleMap), len(knownExact), len(app.composerPickedFiles))
+	fmt.Fprintf(&keyB, "p:%s|s:%s|sc:%d|ps:%d|rc:%d|fc:%d|pf:%d|ic:%d",
+		projectID, currentSessionID, len(allSiblings), len(pickedSessions), len(roleMap), len(knownExact), len(app.composerPickedFiles), len(imagesMap))
 	for _, r := range delegatableRoles {
 		keyB.WriteByte('|')
 		keyB.WriteString(r.Name)
@@ -181,12 +189,18 @@ func (app *App) buildComposerMentionLookup(th *threadItem) (protocol.MentionLook
 		keyB.WriteByte(':')
 		keyB.WriteString(cand.Title)
 	}
+	for i := 1; i <= len(imagesMap); i++ {
+		if ref, ok := imagesMap[i]; ok {
+			keyB.WriteString("|img:")
+			keyB.WriteString(ref.Path)
+		}
+	}
 	return lookup, keyB.String()
 }
 
 // makeComposerMentionLanguage creates a lightweight single-line syntax.Language that
-// tokenizes resolved `@[session]`, `@role`, and `@file` mentions into distinct TokenKinds
-// styled by the composer editor Theme.
+// tokenizes resolved `@[session]`, `@role`, `@file`, and `[Image #N]` mentions into
+// distinct TokenKinds styled by the composer editor Theme.
 func makeComposerMentionLanguage(lookup protocol.MentionLookup) *syntax.Language {
 	return &syntax.Language{
 		Name: "skein-composer",
@@ -194,7 +208,7 @@ func makeComposerMentionLanguage(lookup protocol.MentionLookup) *syntax.Language
 			if len(line) == 0 {
 				return tokens, 0
 			}
-			if !strings.ContainsRune(line, '@') {
+			if !protocol.TextMayContainMention(line) {
 				return append(tokens, syntax.Token{End: len(line), Kind: syntax.TokenText}), 0
 			}
 			spans, _ := protocol.FindMentionSpans(line, lookup)
@@ -217,6 +231,8 @@ func makeComposerMentionLanguage(lookup protocol.MentionLookup) *syntax.Language
 					kind = syntax.TokenMeta
 				case protocol.MentionKindFile:
 					kind = syntax.TokenType
+				case protocol.MentionKindImage:
+					kind = syntax.TokenString
 				}
 				tokens = append(tokens, syntax.Token{End: sp.End, Kind: kind})
 				pos = sp.End
@@ -230,7 +246,7 @@ func makeComposerMentionLanguage(lookup protocol.MentionLookup) *syntax.Language
 }
 
 // applyComposerMentionThemeTokens configures the editor.Theme token styles for
-// inline session, role, and file mentions.
+// inline session, role, file, and attached-image mentions.
 func applyComposerMentionThemeTokens(theme *editor.Theme, spec ThemeSpec) {
 	if theme == nil {
 		return
@@ -247,6 +263,10 @@ func applyComposerMentionThemeTokens(theme *editor.Theme, spec ThemeSpec) {
 		Color: mentionColorForKind(spec, protocol.MentionKindFile),
 		Bold:  true,
 	}
+	theme.Tokens[syntax.TokenString] = editor.TokenStyle{
+		Color: mentionColorForKind(spec, protocol.MentionKindImage),
+		Bold:  true,
+	}
 }
 
 // syncComposerMentionHighlights refreshes the composer editor's live mention syntax
@@ -260,7 +280,7 @@ func (ctrl *vimEditorController) syncComposerMentionHighlights(spec ThemeSpec) {
 	buf := ctrl.state.Buffer
 	ver := buf.Version()
 	text := buf.String()
-	if !strings.ContainsRune(text, '@') {
+	if !protocol.TextMayContainMention(text) {
 		if len(ctrl.state.TextBackgrounds) > 0 {
 			ctrl.state.TextBackgrounds = nil
 		}
@@ -316,7 +336,7 @@ func buildUserBubbleMentionSpans(
 	}
 
 	var mentionSpans []protocol.MentionSpan
-	if strings.ContainsRune(content, '@') && (len(rawAtts) > 0 || len(fallbackChips) > 0) {
+	if protocol.TextMayContainMention(content) && (len(rawAtts) > 0 || len(fallbackChips) > 0) {
 		lookup := protocol.BuildBubbleMentionLookup(rawAtts, nil, fallbackChips)
 		mentionSpans, _ = protocol.FindMentionSpans(content, lookup)
 	}

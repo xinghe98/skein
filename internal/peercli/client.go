@@ -16,7 +16,7 @@ import (
 
 const (
 	peerClientName      = "skein-peer-cli"
-	peerClientVersion   = "0.1.33"
+	peerClientVersion   = "0.1.34"
 	defaultDialTimeout  = 10 * time.Second
 	defaultRPCTimeout   = 30 * time.Second
 	defaultWaitTimeout  = 60 * time.Second

@@ -22,14 +22,17 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.xinghe98.skein.platform.isImageContextAttachment
 import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.InlineAnnotation
 import io.github.xinghe98.skein.protocol.ModelRoleRules
@@ -44,6 +47,7 @@ enum class MentionSpanKind {
     SESSION,
     ROLE,
     FILE,
+    IMAGE,
 }
 
 data class MentionSpan(
@@ -65,6 +69,12 @@ data class MentionRoleRef(
     val targetSummary: String = "",
 )
 
+data class MentionImageRef(
+    val index: Int,
+    val path: String,
+    val label: String = "",
+)
+
 /**
  * Candidate lookup table mirroring `pkg/protocol/mentions.go:MentionLookup`.
  * Both composer live-highlighting and timeline user-bubble highlighting share this
@@ -79,6 +89,7 @@ data class MentionLookup(
     val roles: Map<String, MentionRoleRef> = emptyMap(),
     val exactFiles: Map<String, String> = emptyMap(),
     val uniqueFileBase: Map<String, String> = emptyMap(),
+    val images: Map<Int, MentionImageRef> = emptyMap(),
     val allowQuotedExtFallback: ((String) -> Boolean)? = null,
 ) {
     val isEmpty: Boolean
@@ -90,11 +101,510 @@ data class MentionLookup(
             roles.isEmpty() &&
             exactFiles.isEmpty() &&
             uniqueFileBase.isEmpty() &&
+            images.isEmpty() &&
             allowQuotedExtFallback == null
 
     companion object {
         val Empty: MentionLookup = MentionLookup()
     }
+}
+
+const val IMAGE_MENTION_PREFIX = "[Image #"
+
+/**
+ * Reports whether [text] could contain either an `@` mention or an inline
+ * `[Image #N]` attachment reference. Mirrors `pkg/protocol.TextMayContainMention`.
+ */
+fun textMayContainMention(text: String): Boolean =
+    text.contains('@') || text.contains(IMAGE_MENTION_PREFIX)
+
+/**
+ * Formats a 1-based attached-image ordinal as `[Image #N]`.
+ * Mirrors `pkg/protocol.FormatImageMentionToken`.
+ */
+fun formatImageMentionToken(index: Int): String =
+    if (index <= 0) "" else "[Image #$index]"
+
+/**
+ * Returns a list aligned with [attachments] where each entry holds the 1-based ordinal
+ * among image attachments (1, 2, ...), or 0 for non-image items.
+ * Mirrors `pkg/protocol.ImageAttachmentOrdinals`.
+ */
+fun imageAttachmentOrdinals(attachments: List<ContextAttachment>): List<Int> {
+    if (attachments.isEmpty()) return emptyList()
+    val out = ArrayList<Int>(attachments.size)
+    var next = 0
+    for (att in attachments) {
+        if (isImageContextAttachment(att)) {
+            next++
+            out.add(next)
+        } else {
+            out.add(0)
+        }
+    }
+    return out
+}
+
+/**
+ * Finds the 1-based image ordinal for [target] in [attachments], matching by reference
+ * equality first and falling back to same `kind`/`path`/`content`, or returning 0 if not
+ * found or not an image.
+ */
+fun imageAttachmentOrdinal(
+    attachments: List<ContextAttachment>,
+    target: ContextAttachment,
+): Int {
+    if (attachments.isEmpty() || !isImageContextAttachment(target)) return 0
+    var next = 0
+    var fallbackOrdinal = 0
+    for (att in attachments) {
+        if (!isImageContextAttachment(att)) continue
+        next++
+        if (att === target) {
+            return next
+        }
+        if (
+            fallbackOrdinal == 0 &&
+            att.kind.equals(target.kind, ignoreCase = true) &&
+            att.path == target.path &&
+            att.content == target.content
+        ) {
+            fallbackOrdinal = next
+        }
+    }
+    return fallbackOrdinal
+}
+
+/**
+ * Builds the 1-based [MentionImageRef] table for all image attachments in [attachments],
+ * preserving attachment order so `[Image #N]` maps 1:1 to the Nth image chip.
+ * Mirrors `pkg/protocol.BuildMentionImagesMap`.
+ */
+fun buildMentionImagesMap(attachments: List<ContextAttachment>): Map<Int, MentionImageRef> {
+    if (attachments.isEmpty()) return emptyMap()
+    val out = LinkedHashMap<Int, MentionImageRef>()
+    var next = 0
+    for (att in attachments) {
+        if (!isImageContextAttachment(att)) continue
+        next++
+        val p = att.path.trim()
+        val lbl = mentionPathDisplayBase(p).ifEmpty { p }
+        out[next] = MentionImageRef(
+            index = next,
+            path = p,
+            label = lbl,
+        )
+    }
+    return out
+}
+
+private data class ParsedImageMentionToken(
+    val ordinal: Int,
+    val end: Int,
+)
+
+private fun parseImageMentionTokenAt(text: String, start: Int): ParsedImageMentionToken? {
+    if (start < 0 || !text.startsWith(IMAGE_MENTION_PREFIX, startIndex = start)) {
+        return null
+    }
+    val numStart = start + IMAGE_MENTION_PREFIX.length
+    if (numStart >= text.length || text[numStart] !in '1'..'9') {
+        return null
+    }
+    var i = numStart
+    while (i < text.length && text[i] in '0'..'9' && i - numStart < 9) {
+        i++
+    }
+    if (i >= text.length || text[i] != ']') {
+        return null
+    }
+    val n = text.substring(numStart, i).toIntOrNull() ?: return null
+    if (n <= 0) return null
+    return ParsedImageMentionToken(ordinal = n, end = i + 1)
+}
+
+private fun isImageMentionNoLeadSpaceAfter(ch: Char): Boolean = when (ch) {
+    '(', '[', '{', '（', '【', '「', '『', '《', '"', '\'', '“', '‘' -> true
+    else -> false
+}
+
+private fun isImageMentionAbsorbTrailSpaceAfter(ch: Char): Boolean {
+    if (isImageMentionNoLeadSpaceAfter(ch)) return true
+    return when (ch) {
+        '、', '，', '。', '；', '：', '！', '？' -> true
+        else -> false
+    }
+}
+
+private fun isImageMentionNoTrailSpaceBefore(ch: Char): Boolean = when (ch) {
+    ')', ']', '}', ',', '.', ';', ':', '!', '?',
+    '，', '。', '、', '；', '：', '！', '？',
+    '）', '】', '」', '』', '》', '”', '’',
+    -> true
+    else -> false
+}
+
+private data class MentionFlexibleFenceLine(
+    val quoteDepth: Int,
+    val fenceChar: Char,
+    val fenceLen: Int,
+    val info: String,
+)
+
+private fun stripMentionBlockquotePrefix(line: String): Pair<Int, String> {
+    var depth = 0
+    var s = line
+    while (true) {
+        var i = 0
+        while (i < s.length && i < 3 && s[i] == ' ') {
+            i++
+        }
+        if (i < s.length && s[i] == '>') {
+            depth++
+            s = s.substring(i + 1)
+            if (s.isNotEmpty() && s[0] == ' ') {
+                s = s.substring(1)
+            } else if (s.isNotEmpty() && s[0] == '\t') {
+                s = "   " + s.substring(1)
+            }
+            continue
+        }
+        break
+    }
+    return depth to s
+}
+
+private fun parseMentionFlexibleFenceLine(line: String): MentionFlexibleFenceLine? {
+    val (quoteDepth, rest) = stripMentionBlockquotePrefix(line)
+    var i = 0
+    while (i < rest.length && (rest[i] == ' ' || rest[i] == '\t')) {
+        i++
+    }
+    if (i >= rest.length) return null
+    val ch = rest[i]
+    if (ch != '`' && ch != '~') return null
+    var j = i
+    while (j < rest.length && rest[j] == ch) {
+        j++
+    }
+    val n = j - i
+    if (n < 3) return null
+    val tail = rest.substring(j)
+    if (ch == '`' && tail.contains('`')) return null
+    return MentionFlexibleFenceLine(
+        quoteDepth = quoteDepth,
+        fenceChar = ch,
+        fenceLen = n,
+        info = tail.trim(),
+    )
+}
+
+private fun findClosingMentionBackticks(
+    text: String,
+    mask: BooleanArray,
+    fromIndex: Int,
+    tickCount: Int,
+): Int {
+    var pos = fromIndex
+    while (pos < text.length) {
+        if (mask[pos]) return -1
+        // Blank line ends the paragraph so an unclosed backtick cannot pair across paragraphs.
+        if (text[pos] == '\n') {
+            var j = pos + 1
+            while (j < text.length && (text[j] == ' ' || text[j] == '\t' || text[j] == '\r')) {
+                j++
+            }
+            if (j < text.length && text[j] == '\n') {
+                return -1
+            }
+        }
+        if (text[pos] == '`') {
+            var count = 0
+            while (pos + count < text.length && !mask[pos + count] && text[pos + count] == '`') {
+                count++
+            }
+            if (count == tickCount) {
+                return pos
+            }
+            pos += count
+            continue
+        }
+        pos++
+    }
+    return -1
+}
+
+/**
+ * Returns a per-char mask marking characters inside fenced code blocks (` ``` ` / `~~~`)
+ * and inline backtick code spans so code examples like `` `[Image #1]` `` or `` `@task` ``
+ * are never highlighted or mutated. Mirrors `pkg/protocol/mentions.go:computeMentionCodeMask`.
+ */
+private fun computeMentionCodeMask(text: String): BooleanArray? {
+    if (!text.contains('`') && !text.contains('~')) {
+        return null
+    }
+    val mask = BooleanArray(text.length)
+
+    // Pass 1: mask fenced code blocks (``` / ~~~), including inside blockquotes/lists.
+    var inFence = false
+    var fenceChar = '\u0000'
+    var fenceLen = 0
+    var fenceQuoteDepth = 0
+
+    var lineStart = 0
+    while (lineStart <= text.length) {
+        val nlIdx = text.indexOf('\n', startIndex = lineStart)
+        val lineEnd = if (nlIdx >= 0) nlIdx else text.length
+        val nextStart = if (nlIdx >= 0) lineEnd + 1 else text.length + 1
+        val line = text.substring(lineStart, lineEnd).removeSuffix("\r")
+
+        val (qDepth, _) = stripMentionBlockquotePrefix(line)
+        if (inFence && fenceQuoteDepth > 0 && qDepth < fenceQuoteDepth) {
+            inFence = false
+            fenceChar = '\u0000'
+            fenceLen = 0
+            fenceQuoteDepth = 0
+        }
+
+        val fence = parseMentionFlexibleFenceLine(line)
+        if (fence != null) {
+            if (!inFence) {
+                inFence = true
+                fenceChar = fence.fenceChar
+                fenceLen = fence.fenceLen
+                fenceQuoteDepth = fence.quoteDepth
+                for (k in lineStart until lineEnd) {
+                    mask[k] = true
+                }
+                lineStart = nextStart
+                continue
+            }
+            if (
+                fence.quoteDepth == fenceQuoteDepth &&
+                fence.fenceChar == fenceChar &&
+                fence.fenceLen >= fenceLen &&
+                fence.info.isEmpty()
+            ) {
+                for (k in lineStart until lineEnd) {
+                    mask[k] = true
+                }
+                inFence = false
+                fenceChar = '\u0000'
+                fenceLen = 0
+                fenceQuoteDepth = 0
+                lineStart = nextStart
+                continue
+            }
+        }
+
+        if (inFence) {
+            for (k in lineStart until lineEnd) {
+                mask[k] = true
+            }
+        }
+        lineStart = nextStart
+    }
+
+    // Pass 2: mask inline backtick code spans outside fenced code blocks,
+    // terminating span search at blank lines (paragraph boundaries) or fenced blocks.
+    var i = 0
+    while (i < text.length) {
+        if (mask[i]) {
+            i++
+            continue
+        }
+        if (text[i] == '\\' && i + 1 < text.length && text[i + 1] == '`') {
+            i += 2
+            continue
+        }
+        if (text[i] == '`') {
+            var ticks = 0
+            while (i + ticks < text.length && !mask[i + ticks] && text[i + ticks] == '`') {
+                ticks++
+            }
+            val closeIdx = findClosingMentionBackticks(text, mask, i + ticks, ticks)
+            if (closeIdx >= 0) {
+                for (k in i until closeIdx + ticks) {
+                    mask[k] = true
+                }
+                i = closeIdx + ticks
+                continue
+            }
+            i += ticks
+            continue
+        }
+        i++
+    }
+
+    return mask
+}
+
+/**
+ * Inserts one or more `[Image #N]` tokens into [value] at its selection with natural
+ * spacing, clearing IME composition and placing the cursor right after the inserted text.
+ * Mirrors `pkg/protocol.InsertImageMentionsAtRange`.
+ */
+fun insertImageMentionsAtSelection(
+    value: TextFieldValue,
+    ordinals: List<Int>,
+): TextFieldValue {
+    val text = value.text
+    val rawStart = value.selection.start.coerceIn(0, text.length)
+    val rawEnd = value.selection.end.coerceIn(0, text.length)
+    val start = minOf(rawStart, rawEnd)
+    val end = maxOf(rawStart, rawEnd)
+
+    val tokens = ordinals.mapNotNull { ord ->
+        formatImageMentionToken(ord).takeIf { it.isNotEmpty() }
+    }
+    if (tokens.isEmpty()) {
+        return value
+    }
+
+    val before = text.substring(0, start)
+    val after = text.substring(end)
+
+    val needsLead = before.isNotEmpty() &&
+        !before.last().isWhitespace() &&
+        !isImageMentionNoLeadSpaceAfter(before.last())
+
+    val needsTrail = if (after.isEmpty()) {
+        true
+    } else {
+        !after.first().isWhitespace() &&
+            !isImageMentionNoTrailSpaceBefore(after.first())
+    }
+
+    val insertion = buildString {
+        if (needsLead) append(' ')
+        tokens.forEachIndexed { idx, tok ->
+            if (idx > 0) append(' ')
+            append(tok)
+        }
+        if (needsTrail) append(' ')
+    }
+    val nextText = before + insertion + after
+    val nextCursor = start + insertion.length
+    return TextFieldValue(
+        text = nextText,
+        selection = TextRange(nextCursor),
+        composition = null,
+    )
+}
+
+/**
+ * Deletes all `[Image #<removedOrdinal>]` tokens outside fenced/inline code blocks
+ * (cleaning up redundant adjacent spaces) and shifts `[Image #k]` -> `[Image #(k-1)]`
+ * for every `k > removedOrdinal` so inline indices stay 1:1 with remaining image attachments.
+ * Mirrors `pkg/protocol.RemoveImageMentionAndRenumber`.
+ */
+fun removeImageMentionAndRenumber(
+    value: TextFieldValue,
+    removedOrdinal: Int,
+): TextFieldValue {
+    val text = value.text
+    if (text.isEmpty() || removedOrdinal <= 0 || !text.contains(IMAGE_MENTION_PREFIX)) {
+        return value
+    }
+
+    val cur = value.selection.end.coerceIn(0, text.length)
+    val codeMask = computeMentionCodeMask(text)
+    fun isInCode(idx: Int): Boolean =
+        codeMask != null && idx in codeMask.indices && codeMask[idx]
+
+    val out = StringBuilder(text.length)
+    var outCursor = -1
+
+    fun appendLiteral(segStart: Int, segEnd: Int) {
+        if (segEnd <= segStart) {
+            if (outCursor < 0 && cur == segStart) {
+                outCursor = out.length
+            }
+            return
+        }
+        if (outCursor < 0 && cur in segStart..segEnd) {
+            outCursor = out.length + (cur - segStart)
+        }
+        out.append(text, segStart, segEnd)
+    }
+
+    var pos = 0
+    while (pos < text.length) {
+        val tokStart = text.indexOf(IMAGE_MENTION_PREFIX, startIndex = pos)
+        if (tokStart < 0) {
+            appendLiteral(pos, text.length)
+            break
+        }
+        if (isInCode(tokStart)) {
+            val nextPos = tokStart + IMAGE_MENTION_PREFIX.length
+            appendLiteral(pos, nextPos)
+            pos = nextPos
+            continue
+        }
+        val parsed = parseImageMentionTokenAt(text, tokStart)
+        if (parsed == null || parsed.ordinal < removedOrdinal) {
+            val nextPos = tokStart + IMAGE_MENTION_PREFIX.length
+            appendLiteral(pos, nextPos)
+            pos = nextPos
+            continue
+        }
+
+        val ord = parsed.ordinal
+        val tokEnd = parsed.end
+
+        if (tokStart > pos) {
+            appendLiteral(pos, tokStart)
+        }
+
+        if (ord == removedOrdinal) {
+            val prevIsSpace = out.isNotEmpty() && out[out.length - 1] == ' '
+            val atLineStart = out.isEmpty() || out[out.length - 1] == '\n'
+            val prevAbsorbsTrailSpace = atLineStart ||
+                (!prevIsSpace && out.isNotEmpty() && isImageMentionAbsorbTrailSpaceAfter(out[out.length - 1]))
+
+            val nextIsSpace = tokEnd < text.length && text[tokEnd] == ' '
+            val atLineEnd = tokEnd == text.length || text[tokEnd] == '\n' || text[tokEnd] == '\r'
+            val nextAbsorbsLeadSpace = atLineEnd ||
+                (!nextIsSpace && tokEnd < text.length && isImageMentionNoTrailSpaceBefore(text[tokEnd]))
+
+            var delEnd = tokEnd
+            if ((prevIsSpace && nextIsSpace) || (prevAbsorbsTrailSpace && nextIsSpace)) {
+                delEnd++
+            } else if (nextAbsorbsLeadSpace && prevIsSpace) {
+                out.setLength(out.length - 1)
+                if (outCursor > out.length) {
+                    outCursor = out.length
+                }
+            }
+            if (outCursor < 0 && cur in tokStart..delEnd) {
+                outCursor = out.length
+            }
+            pos = delEnd
+            continue
+        }
+
+        // ord > removedOrdinal -> decrement by 1.
+        val rep = formatImageMentionToken(ord - 1)
+        val repStart = out.length
+        out.append(rep)
+        if (outCursor < 0 && cur in tokStart..tokEnd) {
+            outCursor = if (cur == tokStart) repStart else out.length
+        }
+        pos = tokEnd
+    }
+
+    if (outCursor < 0) {
+        outCursor = out.length
+    }
+    val res = out.toString()
+    if (res == text) {
+        return value
+    }
+    return TextFieldValue(
+        text = res,
+        selection = TextRange(outCursor.coerceIn(0, res.length)),
+        composition = null,
+    )
 }
 
 private val WHITESPACE_RUN_REGEX = Regex("""\s+""")
@@ -288,25 +798,67 @@ private data class UnquotedFileMatch(
 )
 
 /**
- * Resolves all `@[session]`, `@"file"`, `@role`, `@sessionID`, and `@file` mentions
- * in [text] against [lookup], returning non-overlapping spans sorted by `start` ascending.
- * Exact precedence mirrors `pkg/protocol/mentions.go:FindMentionSpans`:
- * bracketed sessions -> quoted files -> roles -> unbracketed session IDs -> unquoted files.
+ * Resolves all `[Image #N]`, `@[session]`, `@"file"`, `@role`, `@sessionID`, and `@file`
+ * mentions in [text] against [lookup], returning non-overlapping spans sorted by `start`
+ * ascending. Exact precedence mirrors `pkg/protocol/mentions.go:FindMentionSpans`:
+ * image mentions -> bracketed sessions -> quoted files -> roles -> unbracketed session IDs -> unquoted files.
  */
 fun findMentionSpans(text: String, lookup: MentionLookup): List<MentionSpan> {
-    if (text.isEmpty() || !text.contains('@') || lookup.isEmpty) {
+    val hasAt = text.contains('@')
+    val hasImages = lookup.images.isNotEmpty() && text.contains(IMAGE_MENTION_PREFIX)
+    if (text.isEmpty() || lookup.isEmpty || (!hasAt && !hasImages)) {
         return emptyList()
     }
+
+    val codeMask = computeMentionCodeMask(text)
+    fun isInCode(idx: Int): Boolean =
+        codeMask != null && idx in codeMask.indices && codeMask[idx]
 
     val remaining = text.toCharArray()
     fun maskRange(start: Int, end: Int) {
         val limit = end.coerceAtMost(remaining.size)
         for (i in start until limit) {
-            remaining[i] = ' '
+            if (remaining[i] != '\n' && remaining[i] != '\r') {
+                remaining[i] = ' '
+            }
         }
     }
 
     val spans = ArrayList<MentionSpan>()
+
+    // 0.5. Resolve `[Image #N]` inline references against attached images (1..N)
+    // outside fenced/inline code blocks and mask matched spans.
+    if (hasImages) {
+        var pos = 0
+        while (pos < text.length) {
+            val start = text.indexOf(IMAGE_MENTION_PREFIX, startIndex = pos)
+            if (start < 0) break
+            if (isInCode(start)) {
+                pos = start + IMAGE_MENTION_PREFIX.length
+                continue
+            }
+            val parsed = parseImageMentionTokenAt(text, start)
+            if (parsed == null) {
+                pos = start + IMAGE_MENTION_PREFIX.length
+                continue
+            }
+            val ref = lookup.images[parsed.ordinal]
+            if (ref != null) {
+                spans += MentionSpan(
+                    start = start,
+                    end = parsed.end,
+                    kind = MentionSpanKind.IMAGE,
+                    target = ref.path,
+                    label = ref.label,
+                )
+                maskRange(start, parsed.end)
+            }
+            pos = parsed.end
+        }
+        if (!hasAt) {
+            return spans
+        }
+    }
 
     fun addSession(start: Int, end: Int, ref: MentionSessionRef) {
         val id = ref.id.trim()
@@ -358,38 +910,50 @@ fun findMentionSpans(text: String, lookup: MentionLookup): List<MentionSpan> {
         while (pos < text.length) {
             val start = text.indexOf("@[", startIndex = pos)
             if (start < 0) break
+            if (isInCode(start)) {
+                pos = start + 2
+                continue
+            }
             if (start > 0 && !isBracketMentionPrefixBoundary(text[start - 1])) {
                 pos = start + 2
                 continue
             }
+            var searchEnd = text.length
+            for (k in start + 2 until text.length) {
+                if (text[k] == '\r' || text[k] == '\n') {
+                    searchEnd = k
+                    break
+                }
+            }
             val closeIdx = text.indexOf(']', startIndex = start + 2)
-            if (closeIdx < 0) break
+            if (closeIdx < 0 || closeIdx >= searchEnd) {
+                pos = start + 2
+                continue
+            }
             val end = closeIdx + 1
             val inner = text.substring(start + 2, closeIdx)
-            if (!inner.any { it == '\r' || it == '\n' }) {
-                val tok = text.substring(start, end)
-                val picked = lookup.pickedSessions[tok]?.takeIf { it.id.isNotBlank() }
-                val matchedRef = if (picked != null) {
-                    picked
-                } else {
-                    val innerSanLower = sanitizeSessionMentionLabel(inner).lowercase()
-                    val innerRawLower = inner.trim().lowercase()
-                    when {
-                        innerSanLower.isNotEmpty() && lookup.sessionByLabel[innerSanLower]?.id?.isNotBlank() == true ->
-                            lookup.sessionByLabel[innerSanLower]
-                        innerSanLower.isNotEmpty() && lookup.sessionByTitle[innerSanLower]?.id?.isNotBlank() == true ->
-                            lookup.sessionByTitle[innerSanLower]
-                        innerRawLower.isNotEmpty() && lookup.sessionByRawTitle[innerRawLower]?.id?.isNotBlank() == true ->
-                            lookup.sessionByRawTitle[innerRawLower]
-                        innerRawLower.isNotEmpty() && lookup.sessionById[innerRawLower]?.id?.isNotBlank() == true ->
-                            lookup.sessionById[innerRawLower]
-                        else -> null
-                    }
+            val tok = text.substring(start, end)
+            val picked = lookup.pickedSessions[tok]?.takeIf { it.id.isNotBlank() }
+            val matchedRef = if (picked != null) {
+                picked
+            } else {
+                val innerSanLower = sanitizeSessionMentionLabel(inner).lowercase()
+                val innerRawLower = inner.trim().lowercase()
+                when {
+                    innerSanLower.isNotEmpty() && lookup.sessionByLabel[innerSanLower]?.id?.isNotBlank() == true ->
+                        lookup.sessionByLabel[innerSanLower]
+                    innerSanLower.isNotEmpty() && lookup.sessionByTitle[innerSanLower]?.id?.isNotBlank() == true ->
+                        lookup.sessionByTitle[innerSanLower]
+                    innerRawLower.isNotEmpty() && lookup.sessionByRawTitle[innerRawLower]?.id?.isNotBlank() == true ->
+                        lookup.sessionByRawTitle[innerRawLower]
+                    innerRawLower.isNotEmpty() && lookup.sessionById[innerRawLower]?.id?.isNotBlank() == true ->
+                        lookup.sessionById[innerRawLower]
+                    else -> null
                 }
-                if (matchedRef != null) {
-                    addSession(start, end, matchedRef)
-                    maskRange(start, end)
-                }
+            }
+            if (matchedRef != null) {
+                addSession(start, end, matchedRef)
+                maskRange(start, end)
             }
             pos = end
         }
@@ -402,38 +966,60 @@ fun findMentionSpans(text: String, lookup: MentionLookup): List<MentionSpan> {
         while (pos < remStr.length) {
             val start = remStr.indexOf("@\"", startIndex = pos)
             if (start < 0) break
+            if (isInCode(start)) {
+                pos = start + 2
+                continue
+            }
             if (start > 0 && !isBracketMentionPrefixBoundary(remStr[start - 1])) {
                 pos = start + 2
                 continue
             }
-            val closeIdx = remStr.indexOf('"', startIndex = start + 2)
-            if (closeIdx < 0) break
-            val end = closeIdx + 1
-            val inner = remStr.substring(start + 2, closeIdx)
-            if (!inner.any { it == '\r' || it == '\n' }) {
-                val clean = normalizeMentionFilePath(inner)
-                val matched = if (clean.isNotEmpty()) {
-                    lookup.exactFiles[clean]
-                        ?: lookup.uniqueFileBase[clean]
-                        ?: if (
-                            lookup.allowQuotedExtFallback != null &&
-                            !clean.startsWith("../") &&
-                            clean != ".." &&
-                            lookup.allowQuotedExtFallback.invoke(pathBase(clean))
-                        ) {
-                            clean
-                        } else {
-                            ""
-                        }
-                } else {
-                    ""
-                }
-                if (matched.isNotEmpty()) {
-                    addFile(start, end, matched, 0)
-                    maskRange(start, end)
+            var searchEnd = remStr.length
+            for (k in start + 2 until remStr.length) {
+                if (remStr[k] == '\r' || remStr[k] == '\n') {
+                    searchEnd = k
+                    break
                 }
             }
+            val closeIdx = remStr.indexOf('"', startIndex = start + 2)
+            if (closeIdx < 0 || closeIdx >= searchEnd) {
+                pos = start + 2
+                continue
+            }
+            val end = closeIdx + 1
+            val inner = remStr.substring(start + 2, closeIdx)
+            val clean = normalizeMentionFilePath(inner)
+            val matched = if (clean.isNotEmpty()) {
+                lookup.exactFiles[clean]
+                    ?: lookup.uniqueFileBase[clean]
+                    ?: if (
+                        lookup.allowQuotedExtFallback != null &&
+                        !clean.startsWith("../") &&
+                        clean != ".." &&
+                        lookup.allowQuotedExtFallback.invoke(pathBase(clean))
+                    ) {
+                        clean
+                    } else {
+                        ""
+                    }
+            } else {
+                ""
+            }
+            if (matched.isNotEmpty()) {
+                addFile(start, end, matched, 0)
+                maskRange(start, end)
+            }
             pos = end
+        }
+    }
+
+    // Mask all fenced code blocks and inline backtick code spans before scanning
+    // unbracketed @role, @sessionID, and @file mentions.
+    if (codeMask != null) {
+        for (idx in codeMask.indices) {
+            if (codeMask[idx] && remaining[idx] != '\n' && remaining[idx] != '\r') {
+                remaining[idx] = ' '
+            }
         }
     }
 
@@ -618,6 +1204,7 @@ fun buildComposerMentionLookup(
     roles: List<ResolvedModelRole> = emptyList(),
     worktreeFiles: List<String> = emptyList(),
     modifiedFiles: Set<String> = emptySet(),
+    attachments: List<ContextAttachment> = emptyList(),
     currentSessionId: String? = null,
     projectId: String? = null,
     allowQuotedExtFallback: ((String) -> Boolean)? = null,
@@ -733,6 +1320,7 @@ fun buildComposerMentionLookup(
         roles = roleMap,
         exactFiles = exactFiles,
         uniqueFileBase = uniqueFileBase,
+        images = buildMentionImagesMap(attachments),
         allowQuotedExtFallback = allowQuotedExtFallback,
     )
 }
@@ -850,11 +1438,12 @@ fun buildBubbleMentionLookup(
         roles = roleMap,
         exactFiles = exactFiles,
         uniqueFileBase = uniqueFileBase,
+        images = buildMentionImagesMap(attachments),
     )
 }
 
 /**
- * Semantic accent color for each `@` mention category using theme tokens only.
+ * Semantic accent color for each mention category using theme tokens only.
  */
 fun mentionSpanColor(
     kind: MentionSpanKind,
@@ -864,6 +1453,7 @@ fun mentionSpanColor(
     MentionSpanKind.SESSION -> tokens.statusWorking
     MentionSpanKind.ROLE -> colors.accent
     MentionSpanKind.FILE -> tokens.colleague2
+    MentionSpanKind.IMAGE -> tokens.colleague4
 }
 
 private fun mentionSpanStyle(
@@ -871,12 +1461,14 @@ private fun mentionSpanStyle(
     sessionColor: Color,
     roleColor: Color,
     fileColor: Color,
+    imageColor: Color,
     surfaceBg: Color,
 ): SpanStyle {
     val fg = when (kind) {
         MentionSpanKind.SESSION -> sessionColor
         MentionSpanKind.ROLE -> roleColor
         MentionSpanKind.FILE -> fileColor
+        MentionSpanKind.IMAGE -> imageColor
     }
     return SpanStyle(
         color = fg,
@@ -887,7 +1479,7 @@ private fun mentionSpanStyle(
 }
 
 /**
- * Live composer [VisualTransformation] that styles resolved `@` mention tokens
+ * Live composer [VisualTransformation] that styles resolved `@` and `[Image #N]` mention tokens
  * while preserving [OffsetMapping.Identity] so cursor, selection, and IME stay glitch-free.
  */
 class MentionHighlightVisualTransformation(
@@ -896,11 +1488,12 @@ class MentionHighlightVisualTransformation(
     private val roleColor: Color,
     private val fileColor: Color,
     private val surfaceBg: Color,
+    private val imageColor: Color = fileColor,
 ) : VisualTransformation {
 
     override fun filter(text: AnnotatedString): TransformedText {
         val raw = text.text
-        if (raw.isEmpty() || !raw.contains('@') || lookup.isEmpty) {
+        if (raw.isEmpty() || !textMayContainMention(raw) || lookup.isEmpty) {
             return TransformedText(text, OffsetMapping.Identity)
         }
         val spans = findMentionSpans(raw, lookup)
@@ -916,6 +1509,7 @@ class MentionHighlightVisualTransformation(
                         sessionColor = sessionColor,
                         roleColor = roleColor,
                         fileColor = fileColor,
+                        imageColor = imageColor,
                         surfaceBg = surfaceBg,
                     ),
                     start = span.start,
@@ -933,6 +1527,7 @@ class MentionHighlightVisualTransformation(
             sessionColor == other.sessionColor &&
             roleColor == other.roleColor &&
             fileColor == other.fileColor &&
+            imageColor == other.imageColor &&
             surfaceBg == other.surfaceBg
     }
 
@@ -941,6 +1536,7 @@ class MentionHighlightVisualTransformation(
         result = 31 * result + sessionColor.hashCode()
         result = 31 * result + roleColor.hashCode()
         result = 31 * result + fileColor.hashCode()
+        result = 31 * result + imageColor.hashCode()
         result = 31 * result + surfaceBg.hashCode()
         return result
     }
@@ -948,7 +1544,7 @@ class MentionHighlightVisualTransformation(
 
 /**
  * Live composer [OutputTransformation] for `BasicTextField(state = ...)` that styles
- * resolved `@` mention tokens while preserving text indices and IME composition.
+ * resolved `@` and `[Image #N]` mention tokens while preserving text indices and IME composition.
  */
 class MentionHighlightOutputTransformation(
     private val lookup: MentionLookup,
@@ -956,29 +1552,37 @@ class MentionHighlightOutputTransformation(
     private val roleColor: Color,
     private val fileColor: Color,
     private val surfaceBg: Color,
+    private val imageColor: Color = fileColor,
 ) : OutputTransformation {
 
-    override fun TextFieldBuffer.transformOutput() {
-        val raw = asCharSequence().toString()
-        if (raw.isEmpty() || !raw.contains('@') || lookup.isEmpty) {
-            return
+    internal fun computeSpanStyles(raw: String): List<AnnotatedString.Range<SpanStyle>> {
+        if (raw.isEmpty() || !textMayContainMention(raw) || lookup.isEmpty) {
+            return emptyList()
         }
         val spans = findMentionSpans(raw, lookup)
         if (spans.isEmpty()) {
-            return
+            return emptyList()
         }
-        for (span in spans) {
-            addStyle(
-                mentionSpanStyle(
+        return spans.map { span ->
+            AnnotatedString.Range(
+                item = mentionSpanStyle(
                     kind = span.kind,
                     sessionColor = sessionColor,
                     roleColor = roleColor,
                     fileColor = fileColor,
+                    imageColor = imageColor,
                     surfaceBg = surfaceBg,
                 ),
-                span.start,
-                span.end,
+                start = span.start,
+                end = span.end,
             )
+        }
+    }
+
+    override fun TextFieldBuffer.transformOutput() {
+        val raw = asCharSequence().toString()
+        for (range in computeSpanStyles(raw)) {
+            addStyle(range.item, range.start, range.end)
         }
     }
 
@@ -989,6 +1593,7 @@ class MentionHighlightOutputTransformation(
             sessionColor == other.sessionColor &&
             roleColor == other.roleColor &&
             fileColor == other.fileColor &&
+            imageColor == other.imageColor &&
             surfaceBg == other.surfaceBg
     }
 
@@ -997,6 +1602,7 @@ class MentionHighlightOutputTransformation(
         result = 31 * result + sessionColor.hashCode()
         result = 31 * result + roleColor.hashCode()
         result = 31 * result + fileColor.hashCode()
+        result = 31 * result + imageColor.hashCode()
         result = 31 * result + surfaceBg.hashCode()
         return result
     }
@@ -1004,7 +1610,7 @@ class MentionHighlightOutputTransformation(
 
 /**
  * Builds the styled [AnnotatedString] for a user message bubble: applies scoped
- * `@` mention highlights first, then layers case-insensitive search match highlights on top.
+ * `@` and `[Image #N]` mention highlights first, then layers case-insensitive search match highlights on top.
  */
 fun buildUserBubbleAnnotatedText(
     text: String,
@@ -1017,6 +1623,7 @@ fun buildUserBubbleAnnotatedText(
     bubbleBg: Color,
     searchHighlightBg: Color,
     searchHighlightFg: Color,
+    imageColor: Color = fileColor,
 ): AnnotatedString {
     if (text.isEmpty()) return AnnotatedString("")
     val lookup = buildBubbleMentionLookup(attachments = attachments, annotations = annotations)
@@ -1034,6 +1641,7 @@ fun buildUserBubbleAnnotatedText(
                     sessionColor = sessionColor,
                     roleColor = roleColor,
                     fileColor = fileColor,
+                    imageColor = imageColor,
                     surfaceBg = bubbleBg,
                 ),
                 start = span.start,

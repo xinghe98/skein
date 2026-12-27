@@ -9,11 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
+	"github.com/xinghe98/skein/internal/vim"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
@@ -140,15 +142,24 @@ func (app *App) drainPendingOfficeResults() {
 	}
 	stagedAdded := 0
 	lastStagedName := ""
+	var stagedImageOrdinals []int
 	for _, st := range batch.stagedAttachments {
 		if st.err != "" {
 			app.showToastError(st.err)
 			continue
 		}
 		app.addComposerAttachment(st.att, st.info)
+		if protocol.IsImageContextAttachment(st.att) {
+			if ord := protocol.ImageAttachmentOrdinalByPath(app.composerAttachments, st.att.Path); ord > 0 {
+				stagedImageOrdinals = append(stagedImageOrdinals, ord)
+			}
+		}
 		stagedAdded++
 		lastStagedName = st.info.BaseName
 		composerChanged = true
+	}
+	if len(stagedImageOrdinals) > 0 {
+		app.insertComposerImageMentions(stagedImageOrdinals)
 	}
 	if stagedAdded == 1 {
 		app.showToastSuccess(app.msgs().ComposerAttachmentAddedToast(lastStagedName))
@@ -364,6 +375,7 @@ func (app *App) removeComposerAttachment(pathKey string) {
 	if pathKey == "" || len(app.composerAttachments) == 0 {
 		return
 	}
+	removedImageOrdinal := protocol.ImageAttachmentOrdinalByPath(app.composerAttachments, pathKey)
 	filtered := app.composerAttachments[:0]
 	for _, a := range app.composerAttachments {
 		if strings.TrimSpace(a.Path) == pathKey {
@@ -375,8 +387,12 @@ func (app *App) removeComposerAttachment(pathKey string) {
 	if app.composerAttachmentMeta != nil {
 		delete(app.composerAttachmentMeta, pathKey)
 	}
+	if removedImageOrdinal > 0 {
+		app.removeComposerImageMentionAndRenumber(removedImageOrdinal)
+	}
 	app.syncCurrentComposerDraftInMemory()
 	app.notifyComposer()
+	app.notifyOverlay()
 }
 
 func (app *App) clearComposerAttachments() {
@@ -707,6 +723,7 @@ func (app *App) handleDroppedLocalFiles(files []string) {
 	m := app.msgs()
 	addedCount := 0
 	lastAddedName := ""
+	var insertedImageOrdinals []int
 
 	for _, rawPath := range files {
 		localPath := strings.TrimSpace(rawPath)
@@ -764,6 +781,9 @@ func (app *App) handleDroppedLocalFiles(files []string) {
 				addedCount++
 				lastAddedName = chipBase
 			}
+			if ord := protocol.ImageAttachmentOrdinalByPath(app.composerAttachments, key); ord > 0 {
+				insertedImageOrdinals = append(insertedImageOrdinals, ord)
+			}
 			continue
 		}
 
@@ -772,20 +792,27 @@ func (app *App) handleDroppedLocalFiles(files []string) {
 			if stripped, ok := stripWorkspaceRootPrefix(cleanSlashPath(localPath), rootPath); ok && stripped != "" {
 				key, alreadyExact := app.allocateComposerAttachmentKey(stripped, "")
 				chipBase := path.Base(strings.ReplaceAll(key, "\\", "/"))
+				att := protocol.ContextAttachment{
+					Kind: protocol.ContextAttachmentFile,
+					Path: key,
+				}
 				if !alreadyExact {
-					app.addComposerAttachment(protocol.ContextAttachment{
-						Kind: protocol.ContextAttachmentFile,
-						Path: key,
-					}, composerAttachmentInfo{
+					app.addComposerAttachment(att, composerAttachmentInfo{
 						Key:       key,
 						BaseName:  chipBase,
 						RelPath:   key,
 						Category:  category,
 						SizeBytes: info.Size(),
 						Summary:   formatHumanBytes(info.Size()),
+						IsImage:   protocol.IsImageContextAttachment(att),
 					})
 					addedCount++
 					lastAddedName = chipBase
+				}
+				if protocol.IsImageContextAttachment(att) {
+					if ord := protocol.ImageAttachmentOrdinalByPath(app.composerAttachments, key); ord > 0 {
+						insertedImageOrdinals = append(insertedImageOrdinals, ord)
+					}
 				}
 				continue
 			}
@@ -856,21 +883,32 @@ func (app *App) handleDroppedLocalFiles(files []string) {
 		cleanRel := cleanSlashPath(localPath)
 		key, alreadyExact := app.allocateComposerAttachmentKey(cleanRel, "")
 		chipBase := path.Base(strings.ReplaceAll(key, "\\", "/"))
+		att := protocol.ContextAttachment{
+			Kind: protocol.ContextAttachmentFile,
+			Path: key,
+		}
 		if !alreadyExact {
-			app.addComposerAttachment(protocol.ContextAttachment{
-				Kind: protocol.ContextAttachmentFile,
-				Path: key,
-			}, composerAttachmentInfo{
+			app.addComposerAttachment(att, composerAttachmentInfo{
 				Key:       key,
 				BaseName:  chipBase,
 				RelPath:   key,
 				Category:  category,
 				SizeBytes: info.Size(),
 				Summary:   formatHumanBytes(info.Size()),
+				IsImage:   protocol.IsImageContextAttachment(att),
 			})
 			addedCount++
 			lastAddedName = chipBase
 		}
+		if protocol.IsImageContextAttachment(att) {
+			if ord := protocol.ImageAttachmentOrdinalByPath(app.composerAttachments, key); ord > 0 {
+				insertedImageOrdinals = append(insertedImageOrdinals, ord)
+			}
+		}
+	}
+
+	if len(insertedImageOrdinals) > 0 {
+		app.insertComposerImageMentions(insertedImageOrdinals)
 	}
 
 	if addedCount == 1 {
@@ -1034,6 +1072,7 @@ func (app *App) attachClipboardImages(images [][]byte) int {
 	m := app.msgs()
 	stamp := app.clockNow().Format("150405")
 	attached := 0
+	var insertedImageOrdinals []int
 	for _, raw := range images {
 		if len(raw) == 0 {
 			continue
@@ -1045,23 +1084,28 @@ func (app *App) attachClipboardImages(images [][]byte) int {
 		candidate := fmt.Sprintf("screenshot-%s.png", stamp)
 		dataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(raw)
 		name, alreadyExact := app.allocateComposerAttachmentKey(candidate, dataURI)
-		if alreadyExact {
-			continue
+		if !alreadyExact {
+			app.addComposerAttachment(protocol.ContextAttachment{
+				Kind:    protocol.ContextAttachmentFile,
+				Path:    name,
+				Content: dataURI,
+			}, composerAttachmentInfo{
+				Key:       name,
+				BaseName:  name,
+				RelPath:   name,
+				Category:  protocol.ArtifactCategoryImage,
+				SizeBytes: int64(len(raw)),
+				Summary:   formatHumanBytes(int64(len(raw))),
+				IsImage:   true,
+			})
+			attached++
 		}
-		app.addComposerAttachment(protocol.ContextAttachment{
-			Kind:    protocol.ContextAttachmentFile,
-			Path:    name,
-			Content: dataURI,
-		}, composerAttachmentInfo{
-			Key:       name,
-			BaseName:  name,
-			RelPath:   name,
-			Category:  protocol.ArtifactCategoryImage,
-			SizeBytes: int64(len(raw)),
-			Summary:   formatHumanBytes(int64(len(raw))),
-			IsImage:   true,
-		})
-		attached++
+		if ord := protocol.ImageAttachmentOrdinalByPath(app.composerAttachments, name); ord > 0 {
+			insertedImageOrdinals = append(insertedImageOrdinals, ord)
+		}
+	}
+	if len(insertedImageOrdinals) > 0 {
+		app.insertComposerImageMentions(insertedImageOrdinals)
 	}
 	if attached == 1 {
 		app.showToastSuccess(m.ComposerClipboardImagePastedToast())
@@ -1146,6 +1190,130 @@ func (app *App) pasteOfficeClipboardIntoComposer() {
 		return
 	}
 	app.pasteClipboardDataIntoComposer(nil, payload.HTML, payload.PlainText)
+}
+
+func clampComposerUTF8(s string, pos int) int {
+	if pos <= 0 {
+		return 0
+	}
+	if pos >= len(s) {
+		return len(s)
+	}
+	for pos > 0 && !utf8.RuneStart(s[pos]) {
+		pos--
+	}
+	return pos
+}
+
+func (app *App) insertComposerImageMentions(ordinals []int) {
+	if app == nil || len(ordinals) == 0 {
+		return
+	}
+	if app.composerCtrl == nil || app.composerCtrl.buf == nil {
+		nextText, _ := protocol.InsertImageMentionsAtRange(app.composerDraft, len(app.composerDraft), len(app.composerDraft), ordinals)
+		if nextText == app.composerDraft {
+			return
+		}
+		app.composerPromptHistory.Reset()
+		app.composerDraft = nextText
+		app.syncCurrentComposerDraftInMemory()
+		app.notifyComposer()
+		app.notifyOverlay()
+		return
+	}
+
+	ctrl := app.composerCtrl
+	ctrl.syncExternalDraft()
+	inLiveEditor := !app.vimEnabled || (app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert)
+	if inLiveEditor {
+		ctrl.syncFromEditorInInsert()
+	}
+
+	curText := ctrl.buf.Text()
+	var selStart, selEnd int
+	if inLiveEditor {
+		sel := ui.Untrack(ctrl.state.Selection)
+		selStart, selEnd = sel.Anchor, sel.Head
+	} else if vStart, vEnd, active := ctrl.buf.VisualSelectionRange(); active {
+		selStart, selEnd = vStart, vEnd
+	} else {
+		pos := ctrl.buf.Cursor()
+		selStart, selEnd = pos, pos
+	}
+
+	lo := clampComposerUTF8(curText, selStart)
+	hi := clampComposerUTF8(curText, selEnd)
+	if lo > hi {
+		lo, hi = hi, lo
+	}
+
+	nextText, nextCursor := protocol.InsertImageMentionsAtRange(curText, lo, hi, ordinals)
+	if nextText == curText {
+		return
+	}
+	insertion := nextText[lo : len(nextText)-(len(curText)-hi)]
+	ctrl.buf.ReplaceRange(lo, hi, insertion)
+	if ctrl.buf.Cursor() != nextCursor {
+		ctrl.buf.SetSelection(nextCursor, nextCursor)
+	}
+
+	app.composerPromptHistory.Reset()
+	app.composerDraft = ctrl.buf.Text()
+	ctrl.lastSyncedDraft = app.composerDraft
+	if app.vimEnabled && app.vim.Mode() == vim.ModeInsert {
+		app.vim.SetTokenPrefix(ctrl.buf.TokenPrefixAtCursor())
+	}
+	ctrl.syncVimToEditorState()
+	ctrl.state.Refresh()
+	app.syncCurrentComposerDraftInMemory()
+	app.syncComposerAutocompleteState()
+	app.notifyComposer()
+	app.notifyOverlay()
+}
+
+func (app *App) removeComposerImageMentionAndRenumber(removedOrdinal int) {
+	if app == nil || removedOrdinal <= 0 {
+		return
+	}
+	if app.composerCtrl == nil || app.composerCtrl.buf == nil {
+		nextText, _ := protocol.RemoveImageMentionAndRenumber(app.composerDraft, len(app.composerDraft), removedOrdinal)
+		if nextText == app.composerDraft {
+			return
+		}
+		app.composerPromptHistory.Reset()
+		app.composerDraft = nextText
+		return
+	}
+
+	ctrl := app.composerCtrl
+	ctrl.syncExternalDraft()
+	inLiveEditor := !app.vimEnabled || (app.vim.Context() == vim.CtxComposer && app.vim.Mode() == vim.ModeInsert)
+	if inLiveEditor {
+		ctrl.syncFromEditorInInsert()
+	}
+
+	curText := ctrl.buf.Text()
+	curPos := ctrl.buf.Cursor()
+	if inLiveEditor {
+		curPos = ctrl.state.Cursor()
+	}
+	nextText, nextCursor := protocol.RemoveImageMentionAndRenumber(curText, curPos, removedOrdinal)
+	if nextText == curText {
+		return
+	}
+
+	ctrl.buf.ReplaceRange(0, len(curText), nextText)
+	ctrl.buf.SetSelection(nextCursor, nextCursor)
+
+	app.composerPromptHistory.Reset()
+	app.composerDraft = ctrl.buf.Text()
+	ctrl.lastSyncedDraft = app.composerDraft
+	if app.vimEnabled && app.vim.Mode() == vim.ModeInsert {
+		app.vim.SetTokenPrefix(ctrl.buf.TokenPrefixAtCursor())
+	}
+	ctrl.syncVimToEditorState()
+	ctrl.state.Refresh()
+	app.syncComposerAutocompleteState()
 }
 
 func (app *App) insertTextIntoComposer(snippet string) {
@@ -1272,6 +1440,7 @@ func (app *App) renderComposerAttachmentChips() {
 			spec := app.currentTheme()
 			m := app.msgs()
 
+			imgOrdinals := protocol.ImageAttachmentOrdinals(app.composerAttachments)
 			ui.Row().Key("composer-attachment-chips").
 				Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(Space1)).
 				Children(func() {
@@ -1283,10 +1452,19 @@ func (app *App) renderComposerAttachmentChips() {
 						if baseName == "" {
 							baseName = path.Base(strings.ReplaceAll(key, "\\", "/"))
 						}
+						imgOrd := 0
+						if i < len(imgOrdinals) {
+							imgOrd = imgOrdinals[i]
+						}
 						badge := artifactCategoryBadge(info.Category, baseName)
 						tip := key
 						if info.Summary != "" {
 							tip += " · " + info.Summary
+						}
+						chipBorder := spec.Tokens.HairlineBorder
+						if imgOrd > 0 {
+							tip = fmt.Sprintf("#%d · %s", imgOrd, tip)
+							chipBorder = mentionColorForKind(spec, protocol.MentionKindImage).Alpha(mentionPillBorderAlpha)
 						}
 						ui.Row().Key(fmt.Sprintf("composer-att-chip-%d-%s", i, key)).
 							Tooltip(tip).
@@ -1297,20 +1475,41 @@ func (app *App) renderComposerAttachmentChips() {
 								s.Radius(RadiusMD),
 								s.Background(spec.Tokens.TrayBg),
 								s.BorderWidth(1),
-								s.BorderColor(spec.Tokens.HairlineBorder),
+								s.BorderColor(chipBorder),
 								s.MaxWidth(260),
 							).
 							Children(func() {
-								ui.Text(badge).Style(
-									s.FontSize(9.5),
-									s.FontWeight(s.Bold),
-									s.SingleLine(true),
-									s.NoShrink(true),
-									s.TextColor(s.Palette.Accent),
-									s.Background(s.Palette.Accent.Alpha(0.14)),
-									s.Padding(1, 4),
-									s.Radius(RadiusSM),
-								)
+								if imgOrd > 0 {
+									imgCol := mentionColorForKind(spec, protocol.MentionKindImage)
+									ui.Text(fmt.Sprintf("#%d", imgOrd)).Style(
+										s.FontSize(9.5),
+										s.FontWeight(s.Bold),
+										s.SingleLine(true),
+										s.NoShrink(true),
+										s.TextColor(imgCol),
+										s.Background(imgCol.Alpha(mentionPillBgAlpha)),
+										s.Padding(1, 4),
+										s.Radius(RadiusSM),
+									)
+									ui.Text(badge).Style(
+										s.FontSize(9.5),
+										s.FontWeight(s.Bold),
+										s.SingleLine(true),
+										s.NoShrink(true),
+										s.TextColor(s.Palette.TextMuted),
+									)
+								} else {
+									ui.Text(badge).Style(
+										s.FontSize(9.5),
+										s.FontWeight(s.Bold),
+										s.SingleLine(true),
+										s.NoShrink(true),
+										s.TextColor(s.Palette.Accent),
+										s.Background(s.Palette.Accent.Alpha(0.14)),
+										s.Padding(1, 4),
+										s.Radius(RadiusSM),
+									)
+								}
 								ui.Text(baseName).Style(
 									s.FontSize(11.5),
 									s.SingleLine(true),

@@ -200,33 +200,78 @@ private fun disambiguateAttachmentPath(
     }
 }
 
-internal fun mergeComposerUploadedAttachments(
+internal data class MergedUploadedAttachmentsResult(
+    val merged: List<ContextAttachment>,
+    val insertedImageOrdinals: List<Int>,
+)
+
+internal fun mergeComposerUploadedAttachmentsWithOrdinals(
     existing: List<ContextAttachment>,
     incoming: List<ContextAttachment>,
-): List<ContextAttachment> {
-    if (incoming.isEmpty()) return existing
+): MergedUploadedAttachmentsResult {
+    if (incoming.isEmpty()) {
+        return MergedUploadedAttachmentsResult(
+            merged = existing,
+            insertedImageOrdinals = emptyList(),
+        )
+    }
     val result = existing.toMutableList()
+    val insertedOrdinals = ArrayList<Int>()
+    var imageCount = existing.count { isImageContextAttachment(it) }
+
+    fun existingImageOrdinalFor(target: ContextAttachment): Int {
+        var next = 0
+        for (att in result) {
+            if (!isImageContextAttachment(att)) continue
+            next++
+            if (att === target) return next
+        }
+        return 0
+    }
+
     for (item in incoming) {
-        val exactDuplicate = result.any {
+        val isImg = isImageContextAttachment(item)
+        val exactDuplicate = result.firstOrNull {
             it.kind.equals(item.kind, ignoreCase = true) &&
                 it.path == item.path &&
                 it.content == item.content
         }
-        if (exactDuplicate) continue
+        if (exactDuplicate != null) {
+            if (isImg) {
+                val ord = existingImageOrdinalFor(exactDuplicate)
+                if (ord > 0) {
+                    insertedOrdinals.add(ord)
+                }
+            }
+            continue
+        }
 
         val samePathExists = result.any {
             it.kind.equals(item.kind, ignoreCase = true) &&
                 it.path == item.path
         }
-        if (samePathExists) {
+        val added = if (samePathExists) {
             val uniquePath = disambiguateAttachmentPath(item.path, result, item.kind)
-            result.add(item.copy(path = uniquePath))
+            item.copy(path = uniquePath)
         } else {
-            result.add(item)
+            item
+        }
+        result.add(added)
+        if (isImg) {
+            imageCount++
+            insertedOrdinals.add(imageCount)
         }
     }
-    return result
+    return MergedUploadedAttachmentsResult(
+        merged = result,
+        insertedImageOrdinals = insertedOrdinals,
+    )
 }
+
+internal fun mergeComposerUploadedAttachments(
+    existing: List<ContextAttachment>,
+    incoming: List<ContextAttachment>,
+): List<ContextAttachment> = mergeComposerUploadedAttachmentsWithOrdinals(existing, incoming).merged
 
 internal val IMAGE_INPUT_EXTENSIONS = setOf(
     "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "avif",

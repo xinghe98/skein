@@ -1,6 +1,9 @@
 package gui
 
 import (
+	"image/color"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -279,5 +282,172 @@ func TestBuildUserBubbleMentionSpansUnicodeCaseFoldSearchHighlight(t *testing.T)
 	}
 	if !foundSearch {
 		t.Fatalf("expected search highlight preserved for 'TokenMatch' after 'İ'; spans=%+v", spans)
+	}
+}
+
+func TestComposerImageMentionInsertionHighlightingRenumberingAndBubbleSpans(t *testing.T) {
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "zh-CN",
+	})
+	defer app.Close()
+
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active thread")
+	}
+	th.PendingApproval = nil
+	app.applyVimMode(false)
+
+	tt := ui.NewTester(app.View, 1440, 900)
+	tt.Frame()
+
+	ctrl := app.composerCtrl
+	if ctrl == nil {
+		t.Fatal("expected mounted composer controller")
+	}
+
+	// 1. Place cursor in the middle of CJK prose and paste clipboard image #1.
+	initial := "对比和下面这个"
+	mid := len("对比")
+	app.composerDraft = initial
+	app.syncComposerFromDraft()
+	ctrl.buf.SetSelection(mid, mid)
+	ctrl.syncSelectionToState()
+	tt.Frame()
+
+	png1 := makeTestPNGWithColor(t, color.RGBA{R: 220, G: 80, B: 60, A: 255})
+	png2 := makeTestPNGWithColor(t, color.RGBA{R: 60, G: 160, B: 220, A: 255})
+	app.clipboardPasteReader = func() clipboardPastePayload {
+		return clipboardPastePayload{Images: [][]byte{png1}}
+	}
+	tt.Key(ui.Cmd, ui.KeyV)
+	tt.Frame()
+
+	wantAfter1 := "对比 [Image #1] 和下面这个"
+	if app.ComposerDraft() != wantAfter1 {
+		t.Fatalf("after middle paste draft = %q, want %q", app.ComposerDraft(), wantAfter1)
+	}
+	if gotCur := ctrl.state.Cursor(); gotCur != len("对比 [Image #1] ") {
+		t.Fatalf("cursor after middle paste = %d, want %d", gotCur, len("对比 [Image #1] "))
+	}
+
+	// Verify top chip displays #1 badge alongside filename.
+	if !tt.HasText("#1") {
+		t.Fatalf("expected top image chip to display '#1' badge; texts=%v", tt.Texts())
+	}
+
+	// 2. Move cursor to end and drop/pick an image file -> inserts [Image #2] at end.
+	endPos := len(app.ComposerDraft())
+	ctrl.buf.SetSelection(endPos, endPos)
+	ctrl.syncSelectionToState()
+	tt.Frame()
+
+	imgPath := filepath.Join(t.TempDir(), "layout.png")
+	if err := os.WriteFile(imgPath, png2, 0o644); err != nil {
+		t.Fatalf("write layout.png: %v", err)
+	}
+	app.handleDroppedLocalFiles([]string{imgPath})
+	tt.Frame()
+
+	wantAfter2 := "对比 [Image #1] 和下面这个 [Image #2] "
+	if app.ComposerDraft() != wantAfter2 {
+		t.Fatalf("after drop image draft = %q, want %q", app.ComposerDraft(), wantAfter2)
+	}
+	if !tt.HasText("#1") || !tt.HasText("#2") {
+		t.Fatalf("expected '#1' and '#2' chip badges; texts=%v", tt.Texts())
+	}
+
+	// Verify live composer editor highlights both [Image #1] and [Image #2] with Colleague4 + TokenString.
+	spec := app.currentTheme()
+	wantBgCol := mentionColorForKind(spec, protocol.MentionKindImage).Alpha(mentionPillBgAlpha)
+	if len(ctrl.state.TextBackgrounds) != 2 {
+		t.Fatalf("expected 2 image mention TextBackgrounds, got %d: %+v", len(ctrl.state.TextBackgrounds), ctrl.state.TextBackgrounds)
+	}
+	for i, wantTok := range []string{"[Image #1]", "[Image #2]"} {
+		bg := ctrl.state.TextBackgrounds[i]
+		if gotTok := wantAfter2[bg.Start:bg.End]; gotTok != wantTok {
+			t.Errorf("TextBackground[%d] token = %q, want %q", i, gotTok, wantTok)
+		}
+		if bg.Color != wantBgCol {
+			t.Errorf("TextBackground[%d] color = %+v, want %+v", i, bg.Color, wantBgCol)
+		}
+	}
+	lang := ctrl.state.Buffer.Language()
+	if lang == nil || lang.Tokenizer == nil {
+		t.Fatal("expected mention syntax language attached for image-only composer text")
+	}
+	toks, _ := lang.Tokenizer.Tokenize(wantAfter2, 0, nil)
+	imgTokCount := 0
+	for _, tk := range toks {
+		if tk.Kind == syntax.TokenString {
+			imgTokCount++
+		}
+	}
+	if imgTokCount != 2 {
+		t.Fatalf("expected 2 syntax.TokenString tokens for [Image #1]/[Image #2], got %d (toks=%+v)", imgTokCount, toks)
+	}
+
+	// 3. Re-dropping exact same layout.png reuses ordinal #2 without duplicating attachment.
+	app.handleDroppedLocalFiles([]string{imgPath})
+	tt.Frame()
+	if len(app.composerAttachments) != 2 {
+		t.Fatalf("re-dropping exact same image must keep 2 attachments, got %d", len(app.composerAttachments))
+	}
+	if app.ComposerDraft() != "对比 [Image #1] 和下面这个 [Image #2] [Image #2] " {
+		t.Fatalf("re-dropping exact same image should insert [Image #2] ref, got %q", app.ComposerDraft())
+	}
+
+	// 4. Removing image #1 deletes [Image #1] cleanly and shifts [Image #2] -> [Image #1].
+	firstKey := app.composerAttachments[0].Path
+	app.removeComposerAttachment(firstKey)
+	tt.Frame()
+
+	if len(app.composerAttachments) != 1 {
+		t.Fatalf("expected 1 remaining attachment after removing #1, got %d", len(app.composerAttachments))
+	}
+	wantAfterRemove := "对比 和下面这个 [Image #1] [Image #1] "
+	if app.ComposerDraft() != wantAfterRemove {
+		t.Fatalf("after removing #1 draft = %q, want %q", app.ComposerDraft(), wantAfterRemove)
+	}
+	if !tt.HasText("#1") || tt.HasText("#2") {
+		t.Fatalf("expected only '#1' badge after removing first image; texts=%v", tt.Texts())
+	}
+
+	// 5. User bubble inline spans highlight staged .skein/inbox image references and ignore out-of-range #2.
+	stagedAtts := []protocol.ContextAttachment{
+		{Kind: protocol.ContextAttachmentFile, Path: ".skein/inbox/20261227-150405_layout.png"},
+	}
+	bubbleText := "请看 [Image #1] 布局，忽略 [Image #2] 和 `[Image #1]`"
+	spans, ok := buildUserBubbleMentionSpans(spec, bubbleText, stagedAtts, nil, "")
+	if !ok || len(spans) == 0 {
+		t.Fatalf("expected user bubble spans for [Image #1], ok=%v spans=%+v", ok, spans)
+	}
+	rebuilt := ""
+	imgSpanHits := 0
+	for _, sp := range spans {
+		rebuilt += sp.Text
+		if sp.Text == "[Image #1]" {
+			imgSpanHits++
+		}
+	}
+	if rebuilt != bubbleText {
+		t.Fatalf("rebuilt bubble text %q != %q", rebuilt, bubbleText)
+	}
+	if imgSpanHits != 1 {
+		t.Fatalf("expected exactly 1 highlighted [Image #1] span, got %d (spans=%+v)", imgSpanHits, spans)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("owned-scope signal writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("store writes: %v", sw)
 	}
 }

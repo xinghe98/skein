@@ -191,7 +191,7 @@ import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.IsoTimeParser
 import io.github.xinghe98.skein.platform.currentEpochMillis
 import io.github.xinghe98.skein.platform.isImageContextAttachment
-import io.github.xinghe98.skein.platform.mergeComposerUploadedAttachments
+import io.github.xinghe98.skein.platform.mergeComposerUploadedAttachmentsWithOrdinals
 import io.github.xinghe98.skein.platform.partitionUserBubbleAttachments
 import io.github.xinghe98.skein.platform.platformImagePasteReceiver
 import io.github.xinghe98.skein.platform.rememberPlatformAttachmentPicker
@@ -289,8 +289,12 @@ import io.github.xinghe98.skein.ui.components.UserBubbleImageAttachmentStrip
 import io.github.xinghe98.skein.ui.components.WhereWorktreeSheet
 import io.github.xinghe98.skein.ui.components.buildComposerMentionLookup
 import io.github.xinghe98.skein.ui.components.extractWorkspaceDirectories
+import io.github.xinghe98.skein.ui.components.imageAttachmentOrdinal
+import io.github.xinghe98.skein.ui.components.imageAttachmentOrdinals
+import io.github.xinghe98.skein.ui.components.insertImageMentionsAtSelection
 import io.github.xinghe98.skein.ui.components.isMentionDirPath
 import io.github.xinghe98.skein.ui.components.mentionPathDisplayBase
+import io.github.xinghe98.skein.ui.components.removeImageMentionAndRenumber
 import io.github.xinghe98.skein.ui.components.buildSearchHighlightedText
 import io.github.xinghe98.skein.ui.components.buildUserBubbleAnnotatedText
 import io.github.xinghe98.skein.ui.components.collectRecentPreviewArtifactPaths
@@ -3535,14 +3539,27 @@ fun ThreadWorkspaceScreen(
 
     fun appendPickedAttachments(pickedList: List<ContextAttachment>) {
         if (pickedList.isEmpty()) return
-        val merged = mergeComposerUploadedAttachments(
+        val mergeResult = mergeComposerUploadedAttachmentsWithOrdinals(
             existing = composerAttachments.toList(),
             incoming = pickedList,
         )
         composerAttachments.clear()
-        composerAttachments.addAll(merged)
+        composerAttachments.addAll(mergeResult.merged)
         attachmentError = null
-        syncComposerDraft(nextAttachments = composerAttachments.toList())
+        if (mergeResult.insertedImageOrdinals.isNotEmpty()) {
+            val updated = insertImageMentionsAtSelection(
+                value = composerValueState.value,
+                ordinals = mergeResult.insertedImageOrdinals,
+            )
+            composerValueState.value = updated
+            dismissedAutocompleteText = null
+            syncComposerDraft(
+                nextText = updated.text,
+                nextAttachments = composerAttachments.toList(),
+            )
+        } else {
+            syncComposerDraft(nextAttachments = composerAttachments.toList())
+        }
     }
 
     val attachmentPicker = rememberPlatformAttachmentPicker(
@@ -4611,6 +4628,7 @@ fun ThreadWorkspaceScreen(
                                 )
                             }
 
+                            val composerAttachmentsSnapshot = composerAttachments.toList()
                             val composerMentionLookup = remember(
                                 projectSessions,
                                 sid,
@@ -4618,12 +4636,14 @@ fun ThreadWorkspaceScreen(
                                 resolvedHostState?.roles,
                                 effectiveWorktreeFiles,
                                 modifiedFileSet,
+                                composerAttachmentsSnapshot,
                             ) {
                                 buildComposerMentionLookup(
                                     sessions = projectSessions,
                                     roles = resolvedHostState?.roles.orEmpty(),
                                     worktreeFiles = effectiveWorktreeFiles,
                                     modifiedFiles = modifiedFileSet,
+                                    attachments = composerAttachmentsSnapshot,
                                     currentSessionId = sid,
                                     projectId = resolvedProjectId,
                                 )
@@ -4917,8 +4937,23 @@ fun ThreadWorkspaceScreen(
                     }
                 },
                 onRemoveAttachment = { att ->
+                    val removedOrdinal = imageAttachmentOrdinal(composerAttachments.toList(), att)
                     composerAttachments.remove(att)
-                    actions.onUpdateDraftSession { d -> d.copy(attachments = composerAttachments.toList()) }
+                    if (removedOrdinal > 0) {
+                        val updated = removeImageMentionAndRenumber(
+                            value = composerValueState.value,
+                            removedOrdinal = removedOrdinal,
+                        )
+                        if (updated.text != composerValueState.value.text) {
+                            dismissedAutocompleteText = null
+                        }
+                        composerValueState.value = updated
+                        actions.onUpdateDraftSession { d ->
+                            d.copy(prompt = updated.text, attachments = composerAttachments.toList())
+                        }
+                    } else {
+                        actions.onUpdateDraftSession { d -> d.copy(attachments = composerAttachments.toList()) }
+                    }
                 },
                 onDismissAttachmentError = { attachmentError = null },
                 onPasteAttachments = ::appendPickedAttachments,
@@ -5500,9 +5535,16 @@ private fun ThreadComposerInputDock(
 ) {
     val composerValue = composerValueState.value
     val promptHistoryNav = remember(sid) { PromptHistoryNavigator() }
+    var lastHistoryRecalledText by remember(sid) { mutableStateOf<String?>(null) }
     val recentSentPrompts = remember(sid) { mutableStateListOf<String>() }
     val sessionPromptHistory = remember(timeline, recentSentPrompts.toList()) {
         collectSessionPromptHistory(timeline, recentSentPrompts.toList())
+    }
+    LaunchedEffect(composerValue.text) {
+        if (promptHistoryNav.isBrowsing && composerValue.text != lastHistoryRecalledText) {
+            promptHistoryNav.reset()
+            lastHistoryRecalledText = null
+        }
     }
     fun recordSentPrompt(prompt: String) {
         val trimmed = prompt.trim()
@@ -5654,6 +5696,7 @@ private fun ThreadComposerInputDock(
                 if (!res.handled) {
                     null
                 } else {
+                    lastHistoryRecalledText = if (promptHistoryNav.isBrowsing) res.text else null
                     composerValueState.value = TextFieldValue(
                         text = res.text,
                         selection = TextRange(res.text.length),
@@ -5676,6 +5719,7 @@ private fun ThreadComposerInputDock(
                 if (!res.handled) {
                     null
                 } else {
+                    lastHistoryRecalledText = if (promptHistoryNav.isBrowsing) res.text else null
                     composerValueState.value = TextFieldValue(
                         text = res.text,
                         selection = TextRange(res.text.length),
@@ -5691,6 +5735,7 @@ private fun ThreadComposerInputDock(
             val textChanged = next.text != composerValueState.value.text
             if (textChanged) {
                 promptHistoryNav.reset()
+                lastHistoryRecalledText = null
                 onDismissedAutocompleteChange(null)
             }
             composerValueState.value = next
@@ -5699,11 +5744,30 @@ private fun ThreadComposerInputDock(
             }
         },
         onRemoveAttachment = { att ->
+            val removedOrdinal = imageAttachmentOrdinal(composerAttachments.toList(), att)
             composerAttachments.remove(att)
-            syncComposerDraft(composerValueState.value.text, composerAttachments.toList())
+            if (removedOrdinal > 0) {
+                val updated = removeImageMentionAndRenumber(
+                    value = composerValueState.value,
+                    removedOrdinal = removedOrdinal,
+                )
+                if (updated.text != composerValueState.value.text) {
+                    promptHistoryNav.reset()
+                    lastHistoryRecalledText = null
+                    onDismissedAutocompleteChange(null)
+                }
+                composerValueState.value = updated
+                syncComposerDraft(updated.text, composerAttachments.toList())
+            } else {
+                syncComposerDraft(composerValueState.value.text, composerAttachments.toList())
+            }
         },
         onDismissAttachmentError = onClearAttachmentError,
-        onPasteAttachments = onAppendPickedAttachments,
+        onPasteAttachments = { picked ->
+            promptHistoryNav.reset()
+            lastHistoryRecalledText = null
+            onAppendPickedAttachments(picked)
+        },
         onAttachmentError = onSetAttachmentError,
         onOpenAttachSheet = onOpenAttachSheet,
         onSendOrSteer = {
@@ -6789,6 +6853,7 @@ private fun UserChatBubbleSurface(
                     tokens.statusWorking,
                     colors.accent,
                     tokens.colleague2,
+                    tokens.colleague4,
                     bubbleBg,
                     highlightBg,
                     colors.text,
@@ -6801,6 +6866,7 @@ private fun UserChatBubbleSurface(
                         sessionColor = tokens.statusWorking,
                         roleColor = colors.accent,
                         fileColor = tokens.colleague2,
+                        imageColor = tokens.colleague4,
                         bubbleBg = bubbleBg,
                         searchHighlightBg = highlightBg,
                         searchHighlightFg = colors.text,
@@ -8611,12 +8677,20 @@ private fun DraftWorkspaceContent(
                 )
             }
 
-            val draftMentionLookup = remember(projectSessions, projectId, roles, worktreeFiles) {
+            val draftAttachmentsSnapshot = attachments.toList()
+            val draftMentionLookup = remember(
+                projectSessions,
+                projectId,
+                roles,
+                worktreeFiles,
+                draftAttachmentsSnapshot,
+            ) {
                 buildComposerMentionLookup(
                     sessions = projectSessions,
                     roles = roles,
                     worktreeFiles = worktreeFiles,
                     modifiedFiles = emptySet(),
+                    attachments = draftAttachmentsSnapshot,
                     currentSessionId = null,
                     projectId = projectId,
                 )
@@ -9178,6 +9252,10 @@ private fun ExplicitFourVerbComposer(
                     enter = SkeinMotion.expandEnter(reducedMotion),
                     exit = SkeinMotion.collapseExit(reducedMotion),
                 ) {
+                    val attachmentsSnapshot = attachments.toList()
+                    val imageOrdinals = remember(attachmentsSnapshot) {
+                        imageAttachmentOrdinals(attachmentsSnapshot)
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -9186,7 +9264,7 @@ private fun ExplicitFourVerbComposer(
                         horizontalArrangement = Arrangement.spacedBy(SpaceTight),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        attachments.forEach { att ->
+                        attachmentsSnapshot.forEachIndexed { index, att ->
                             val isSession = att.kind.equals(ProtocolConstants.ATTACHMENT_SESSION, ignoreCase = true)
                             val isRole = att.kind.equals(ProtocolConstants.CONTEXT_ATTACHMENT_ROLE, ignoreCase = true)
                             val base = when {
@@ -9195,17 +9273,20 @@ private fun ExplicitFourVerbComposer(
                                 else -> mentionPathDisplayBase(att.path).ifBlank { att.path }
                             }
                             val isImg = !isSession && !isRole && isImageContextAttachment(att)
+                            val imgOrdinal = if (isImg) imageOrdinals.getOrElse(index) { 0 } else 0
                             val isUploadedFile = !isSession && !isRole && !isImg && att.content.isNotBlank()
                             val isFileMention = !isSession && !isRole && !isImg && !isUploadedFile
                             val chipContainerColor = when {
                                 isSession -> lerp(colors.composerBg, tokens.statusWorking, 0.12f)
                                 isRole -> lerp(colors.composerBg, colors.accent, 0.12f)
+                                isImg -> lerp(colors.composerBg, tokens.colleague4, 0.12f)
                                 isFileMention -> lerp(colors.composerBg, tokens.colleague2, 0.12f)
                                 else -> SkeinTheme.chipBg
                             }
                             val chipBorderColor = when {
                                 isSession -> tokens.statusWorking.copy(alpha = 0.35f)
                                 isRole -> colors.accent.copy(alpha = 0.35f)
+                                isImg -> tokens.colleague4.copy(alpha = 0.35f)
                                 isFileMention -> tokens.colleague2.copy(alpha = 0.35f)
                                 else -> tokens.hairlineBorder
                             }
@@ -9239,7 +9320,7 @@ private fun ExplicitFourVerbComposer(
                                         Icon(
                                             imageVector = Icons.Outlined.Image,
                                             contentDescription = null,
-                                            tint = colors.activeControlTint,
+                                            tint = tokens.colleague4,
                                             modifier = Modifier.size(12.dp),
                                         )
                                     } else if (isUploadedFile) {
@@ -9281,10 +9362,22 @@ private fun ExplicitFourVerbComposer(
                                     } else {
                                         0L
                                     }
+                                    if (isImg && imgOrdinal > 0) {
+                                        Text(
+                                            text = "#$imgOrdinal",
+                                            color = tokens.colleague4,
+                                            style = SkeinTypographyTokens.monoSmall.copy(
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            ),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
                                     if (extUpper.isNotEmpty()) {
                                         Text(
                                             text = extUpper,
-                                            color = colors.activeControlTint,
+                                            color = if (isImg) colors.textMuted else colors.activeControlTint,
                                             style = SkeinTypographyTokens.monoSmall.copy(
                                                 fontSize = 9.5.sp,
                                                 fontWeight = FontWeight.Bold,
@@ -9461,6 +9554,7 @@ private fun ExplicitFourVerbComposer(
                         tokens.statusWorking,
                         colors.accent,
                         tokens.colleague2,
+                        tokens.colleague4,
                         composerSurfaceBg,
                     ) {
                         if (mentionLookup.isEmpty) {
@@ -9471,6 +9565,7 @@ private fun ExplicitFourVerbComposer(
                                 sessionColor = tokens.statusWorking,
                                 roleColor = colors.accent,
                                 fileColor = tokens.colleague2,
+                                imageColor = tokens.colleague4,
                                 surfaceBg = composerSurfaceBg,
                             )
                         }

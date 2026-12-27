@@ -1974,6 +1974,7 @@ class ThreadWorkspaceParityTest {
             roleColor = mentionSpanColor(MentionSpanKind.ROLE, colors, tokens),
             fileColor = mentionSpanColor(MentionSpanKind.FILE, colors, tokens),
             surfaceBg = colors.composerBg,
+            imageColor = mentionSpanColor(MentionSpanKind.IMAGE, colors, tokens),
         )
         val ot2 = MentionHighlightOutputTransformation(
             lookup = lookupA,
@@ -1981,6 +1982,7 @@ class ThreadWorkspaceParityTest {
             roleColor = mentionSpanColor(MentionSpanKind.ROLE, colors, tokens),
             fileColor = mentionSpanColor(MentionSpanKind.FILE, colors, tokens),
             surfaceBg = colors.composerBg,
+            imageColor = mentionSpanColor(MentionSpanKind.IMAGE, colors, tokens),
         )
         val ot3 = MentionHighlightOutputTransformation(
             lookup = lookupB,
@@ -1988,10 +1990,20 @@ class ThreadWorkspaceParityTest {
             roleColor = mentionSpanColor(MentionSpanKind.ROLE, colors, tokens),
             fileColor = mentionSpanColor(MentionSpanKind.FILE, colors, tokens),
             surfaceBg = colors.composerBg,
+            imageColor = mentionSpanColor(MentionSpanKind.IMAGE, colors, tokens),
+        )
+        val ot4 = MentionHighlightOutputTransformation(
+            lookup = lookupA,
+            sessionColor = mentionSpanColor(MentionSpanKind.SESSION, colors, tokens),
+            roleColor = mentionSpanColor(MentionSpanKind.ROLE, colors, tokens),
+            fileColor = mentionSpanColor(MentionSpanKind.FILE, colors, tokens),
+            surfaceBg = colors.composerBg,
+            imageColor = mentionSpanColor(MentionSpanKind.FILE, colors, tokens),
         )
         assertEquals(ot1, ot2)
         assertEquals(ot1.hashCode(), ot2.hashCode())
         assertNotEquals(ot1, ot3)
+        assertNotEquals(ot1, ot4)
 
         // Verify new and updated mobile bilingual strings resolve cleanly
         assertEquals("Choose one or more photos", SkeinStringCatalog.resolve("en-US", SkeinStr.composer_upload_image_hint))
