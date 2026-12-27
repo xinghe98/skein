@@ -363,6 +363,7 @@ func (ctrl *vimEditorController) syncFromEditorInInsert() {
 			ctrl.buf.SetSelection(cur, cur)
 		}
 		if ctrl.app != nil {
+			ctrl.app.composerPromptHistory.Reset()
 			ctrl.app.composerDraft = ctrl.buf.Text()
 			ctrl.lastSyncedDraft = ctrl.app.composerDraft
 			ctrl.app.syncCurrentComposerDraftInMemory()
@@ -1089,6 +1090,7 @@ func (ctrl *vimEditorController) onComposerInput(now time.Time, ev editor.InputE
 	switch ev.Kind {
 	case editor.InputPointerDown:
 		ctrl.disarmDoubleCtrlC()
+		app.composerPromptHistory.MarkCursorMoved()
 		if ev.Button == 0 {
 			targetID := "composer"
 			if th := app.activeThread(); th != nil {
@@ -1161,6 +1163,7 @@ func (ctrl *vimEditorController) onComposerStandardInput(now time.Time, ev edito
 	switch ev.Kind {
 	case editor.InputPointerDown:
 		ctrl.disarmDoubleCtrlC()
+		app.composerPromptHistory.MarkCursorMoved()
 		if ev.Button == 0 {
 			app.closeComposerNonModalPopovers()
 			if app.timelineSearchOpen {
@@ -1182,6 +1185,10 @@ func (ctrl *vimEditorController) onComposerStandardInput(now time.Time, ev edito
 
 	case editor.InputCommand:
 		app.recordUserTyping(now)
+		switch ev.Text {
+		case "paste", "pasteAndMatchStyle", "cut", "undo", "redo", "deleteBackward", "deleteForward":
+			app.composerPromptHistory.Reset()
+		}
 		if ev.Text == "paste" || ev.Text == "pasteAndMatchStyle" {
 			if app.tryDirectPasteAttachmentsIntoComposer() {
 				return true
@@ -1210,8 +1217,15 @@ func (ctrl *vimEditorController) onComposerStandardInput(now time.Time, ev edito
 			if app.handleComposerAutocompleteKey(editorToUIInput(ev)) {
 				return true
 			}
+			if (ev.Key == ui.KeyUp || ev.Key == ui.KeyDown) && ev.Mods == 0 {
+				if ctrl.handleComposerPromptHistoryKey(ev) {
+					ctrl.disarmDoubleCtrlC()
+					return true
+				}
+			}
 		}
 		if isPrimaryPasteKeyEvent(ev.Key, ev.Mods) {
+			app.composerPromptHistory.Reset()
 			if app.tryDirectPasteAttachmentsIntoComposer() {
 				return true
 			}
@@ -1231,6 +1245,7 @@ func (ctrl *vimEditorController) onComposerStandardInput(now time.Time, ev edito
 				return true
 			}
 			if shift && !hasPrimaryMod && !altMod {
+				app.composerPromptHistory.Reset()
 				app.insertComposerNewline()
 				return true
 			}
@@ -1261,11 +1276,15 @@ func (ctrl *vimEditorController) onComposerStandardInput(now time.Time, ev edito
 			}
 			return true
 		}
+		ctrl.noteComposerHistoryKeyDown(ev)
 		return false
 
 	case editor.InputText:
 		app.recordUserTyping(now)
 		ctrl.disarmDoubleCtrlC()
+		if ev.Text != "" {
+			app.composerPromptHistory.Reset()
+		}
 		if app.vim.Context() != vim.CtxComposer || app.vim.Mode() != vim.ModeInsert {
 			app.vim.SetContext(vim.CtxComposer)
 			app.vim.SetMode(vim.ModeInsert)
@@ -1289,6 +1308,10 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.
 	switch ev.Kind {
 	case editor.InputCommand:
 		app.recordUserTyping(now)
+		switch ev.Text {
+		case "paste", "pasteAndMatchStyle", "cut", "undo", "redo", "deleteBackward", "deleteForward":
+			app.composerPromptHistory.Reset()
+		}
 		if ev.Text == "paste" || ev.Text == "pasteAndMatchStyle" {
 			if app.tryDirectPasteAttachmentsIntoComposer() {
 				return true
@@ -1314,15 +1337,23 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.
 
 		evKey, ok := app.buildVimKeyEventFromKeyDown(now, editorToUIInput(ev))
 		if !ok {
+			if (ev.Key == ui.KeyUp || ev.Key == ui.KeyDown) && ev.Mods == 0 {
+				if ctrl.handleComposerPromptHistoryKey(ev) {
+					ctrl.disarmDoubleCtrlC()
+					return true
+				}
+			}
 			if uiKeyName(ev.Key) != "" {
 				ctrl.disarmDoubleCtrlC()
 			}
+			ctrl.noteComposerHistoryKeyDown(ev)
 			return false
 		}
 
 		lenBefore := len(ctrl.buf.Text())
 		act, handled := app.vim.DispatchEvent(now, evKey)
 		if lit := app.vim.DrainAbortedInsertLiterals(); lit != "" {
+			app.composerPromptHistory.Reset()
 			ctrl.insertLiteral(lit)
 		}
 
@@ -1344,6 +1375,7 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.
 				return true
 
 			case vim.ActionComposerNewline:
+				app.composerPromptHistory.Reset()
 				if len(ctrl.buf.Text()) == lenBefore {
 					app.insertComposerNewline()
 				}
@@ -1356,6 +1388,13 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.
 			}
 		}
 
+		if (ev.Key == ui.KeyUp || ev.Key == ui.KeyDown) && ev.Mods == 0 {
+			if ctrl.handleComposerPromptHistoryKey(ev) {
+				ctrl.disarmDoubleCtrlC()
+				return true
+			}
+		}
+
 		if isComposerCtrlCKeyEvent(ev) {
 			return ctrl.handleComposerCtrlC(now, ev)
 		}
@@ -1364,6 +1403,7 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.
 		}
 
 		if isPrimaryPasteKeyEvent(ev.Key, ev.Mods) {
+			app.composerPromptHistory.Reset()
 			if app.tryDirectPasteAttachmentsIntoComposer() {
 				return true
 			}
@@ -1376,6 +1416,7 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.
 			switch ev.Key {
 			case ui.KeyW:
 				if ctrl.buf.DeleteWordBack() {
+					app.composerPromptHistory.Reset()
 					app.composerDraft = ctrl.buf.Text()
 					ctrl.lastSyncedDraft = app.composerDraft
 					app.vim.SetTokenPrefix(ctrl.buf.TokenPrefixAtCursor())
@@ -1386,6 +1427,7 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.
 				return true
 			case ui.KeyU:
 				if ctrl.buf.DeleteToLineStart() {
+					app.composerPromptHistory.Reset()
 					app.composerDraft = ctrl.buf.Text()
 					ctrl.lastSyncedDraft = app.composerDraft
 					app.vim.SetTokenPrefix(ctrl.buf.TokenPrefixAtCursor())
@@ -1396,6 +1438,7 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.
 				return true
 			}
 		}
+		ctrl.noteComposerHistoryKeyDown(ev)
 		return false
 
 	case editor.InputText:
@@ -1404,6 +1447,7 @@ func (ctrl *vimEditorController) onComposerInsertInput(now time.Time, ev editor.
 		if ev.Text == "" {
 			return false
 		}
+		app.composerPromptHistory.Reset()
 		if ctrl.dropNextSpaceText && ev.Text == " " {
 			ctrl.dropNextSpaceText = false
 			return true

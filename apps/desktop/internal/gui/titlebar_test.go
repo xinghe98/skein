@@ -405,3 +405,215 @@ func TestIntegratedTitleBarClearanceLayouts(t *testing.T) {
 		}
 	})
 }
+
+func TestIntegratedTitleBarDragAndDoubleClickAllPanes(t *testing.T) {
+	const winW = float32(1380)
+	const winH = float32(860)
+	winBar := ui.TitleBar{Height: 44, Right: 138, Bottom: 44}
+
+	app := New(Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+	})
+	t.Cleanup(app.Close)
+	app.sidebarOpen = true
+	app.rightPanelOpen = true
+	app.preferredRightPanelWidth = 560
+	app.rightPanelWidth = 560
+	app.rightPanelWidthSig.Set(560)
+	app.notifyShell()
+
+	tt := ui.NewTester(app.View, winW, winH)
+	tt.SetTitleBar(winBar)
+	tt.Frame()
+	m := app.msgs()
+
+	// 1. Left sidebar header empty drag region.
+	collapseBtn := requireTitleBarButton(t, tt, m.HeaderToggleSidebar())
+	sidebarDragPt := ui.Point{X: collapseBtn.Bounds.X - 24, Y: 22}
+	if !tt.DragRegionAt(sidebarDragPt) {
+		t.Fatalf("sidebar-header empty space at %+v should be a window drag region", sidebarDragPt)
+	}
+	dragsBefore := tt.WindowDrags()
+	doublesBefore := tt.TitleBarDoubleClicks()
+	tt.ClickAt(sidebarDragPt)
+	tt.ClickCount(sidebarDragPt, 2)
+	tt.Frame()
+	if tt.WindowDrags() != dragsBefore+1 || tt.TitleBarDoubleClicks() != doublesBefore+1 {
+		t.Fatalf("sidebar-header drag/dblclick counts: drags=%d(+%d) doubles=%d(+%d), want +1/+1",
+			tt.WindowDrags(), tt.WindowDrags()-dragsBefore, tt.TitleBarDoubleClicks(), tt.TitleBarDoubleClicks()-doublesBefore)
+	}
+
+	// 2. Center chat header empty drag region (between left title/badges and right-side header buttons).
+	cur := app.activeThread()
+	if cur == nil {
+		t.Fatal("expected active thread for chat-header drag test")
+	}
+	// Find the leftmost interactive button on the right half of chat-header (Y < 44, X inside center pane).
+	// Sidebar is ~248px, right panel is 520px -> center pane spans roughly [248, 860].
+	var centerLeftmostActionX float32 = winW
+	for _, acc := range tt.AccessAll() {
+		if acc.Role != ui.RoleButton || acc.Bounds.W <= 0 || acc.Bounds.Y >= integratedTitleBarH {
+			continue
+		}
+		if acc.Bounds.X > 360 && acc.Bounds.X < winW-520 {
+			if acc.Bounds.X < centerLeftmostActionX {
+				centerLeftmostActionX = acc.Bounds.X
+			}
+		}
+	}
+	if centerLeftmostActionX >= winW {
+		t.Fatalf("could not find right-side action buttons in chat-header; access=%+v", tt.AccessAll())
+	}
+	chatEmptyPt := ui.Point{X: centerLeftmostActionX - 24, Y: 22}
+	if !tt.DragRegionAt(chatEmptyPt) {
+		t.Fatalf("chat-header empty space at %+v should be a window drag region (leftmostActionX=%.1f)",
+			chatEmptyPt, centerLeftmostActionX)
+	}
+	dragsBefore = tt.WindowDrags()
+	doublesBefore = tt.TitleBarDoubleClicks()
+	tt.ClickAt(chatEmptyPt)
+	tt.ClickCount(chatEmptyPt, 2)
+	tt.Frame()
+	if tt.WindowDrags() != dragsBefore+1 || tt.TitleBarDoubleClicks() != doublesBefore+1 {
+		t.Fatalf("chat-header empty space drag/dblclick: drags=+%d doubles=+%d, want +1/+1",
+			tt.WindowDrags()-dragsBefore, tt.TitleBarDoubleClicks()-doublesBefore)
+	}
+	if app.titleEditActive {
+		t.Fatalf("double-clicking empty space in chat-header must maximize window, not enter title edit")
+	}
+
+	// 2b. Dragging directly on the thread title text moves the window, while
+	// double-clicking directly on the title text opens inline rename.
+	// Locate the header title inside chat-header (Y < 44, X > sidebar width).
+	// The project prefix sits at X ~= sidebarW + 14; place a point on the title text just right of it.
+	projPrefixRect, ok := tt.Find(cur.ProjectName + " /")
+	if !ok || projPrefixRect.Y >= integratedTitleBarH {
+		t.Fatalf("could not find project prefix %q in chat-header: rect=%+v ok=%v", cur.ProjectName+" /", projPrefixRect, ok)
+	}
+	titleCenter := ui.Point{X: projPrefixRect.X + projPrefixRect.W + 24, Y: 22}
+	if !tt.DragRegionAt(titleCenter) {
+		t.Fatalf("thread title text at %+v should participate in window drag (prefix=%+v)", titleCenter, projPrefixRect)
+	}
+	dragsBefore = tt.WindowDrags()
+	doublesBefore = tt.TitleBarDoubleClicks()
+	tt.ClickAt(titleCenter)
+	tt.Frame()
+	if tt.WindowDrags() != dragsBefore+1 {
+		t.Fatalf("pressing thread title text should start window drag, got +%d", tt.WindowDrags()-dragsBefore)
+	}
+	tt.ClickCount(titleCenter, 2)
+	tt.Frame()
+	if !app.titleEditActive {
+		t.Fatalf("double-clicking thread title text should enter inline rename")
+	}
+	if tt.TitleBarDoubleClicks() != doublesBefore {
+		t.Fatalf("double-clicking thread title text should rename instead of maximizing window")
+	}
+	// Cancel title edit cleanly with Escape.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if app.titleEditActive {
+		t.Fatalf("expected Escape to exit inline title edit")
+	}
+
+	// 2c. Also verify center chat-header drag works when right panel is closed (wide center header).
+	app.rightPanelOpen = false
+	app.notifyShell()
+	tt.Frame()
+	wideCenterDragPt := ui.Point{X: 700, Y: 22}
+	if !tt.DragRegionAt(wideCenterDragPt) {
+		t.Fatalf("wide chat-header empty space at %+v should be a window drag region", wideCenterDragPt)
+	}
+	dragsBefore = tt.WindowDrags()
+	doublesBefore = tt.TitleBarDoubleClicks()
+	tt.ClickAt(wideCenterDragPt)
+	tt.ClickCount(wideCenterDragPt, 2)
+	tt.Frame()
+	if tt.WindowDrags() != dragsBefore+1 || tt.TitleBarDoubleClicks() != doublesBefore+1 {
+		t.Fatalf("wide chat-header drag/dblclick: drags=+%d doubles=+%d, want +1/+1",
+			tt.WindowDrags()-dragsBefore, tt.TitleBarDoubleClicks()-doublesBefore)
+	}
+	app.rightPanelOpen = true
+	app.notifyShell()
+	tt.Frame()
+
+	// 3. Right review panel header empty drag region (between tabs and close button).
+	closeRightBtn := requireTitleBarButton(t, tt, m.RightClose())
+	rightDragPt := ui.Point{X: closeRightBtn.Bounds.X - 24, Y: 22}
+	if !tt.DragRegionAt(rightDragPt) {
+		t.Fatalf("right-panel-header empty space at %+v should be a window drag region (close=%+v)",
+			rightDragPt, closeRightBtn.Bounds)
+	}
+	dragsBefore = tt.WindowDrags()
+	doublesBefore = tt.TitleBarDoubleClicks()
+	tt.ClickAt(rightDragPt)
+	tt.ClickCount(rightDragPt, 2)
+	tt.Frame()
+	if tt.WindowDrags() != dragsBefore+1 || tt.TitleBarDoubleClicks() != doublesBefore+1 {
+		t.Fatalf("right-panel-header empty space drag/dblclick: drags=+%d doubles=+%d, want +1/+1",
+			tt.WindowDrags()-dragsBefore, tt.TitleBarDoubleClicks()-doublesBefore)
+	}
+	// Vertical margin above a tab button inside the 44px right-panel-header is also draggable.
+	rightTopMarginPt := ui.Point{X: closeRightBtn.Bounds.X - 80, Y: 4}
+	if !tt.DragRegionAt(rightTopMarginPt) {
+		t.Fatalf("right-panel-header top strip at %+v should be a window drag region", rightTopMarginPt)
+	}
+
+	// Clicking an actual button (close right panel) must click the button, NOT drag the window.
+	dragsBefore = tt.WindowDrags()
+	tt.ClickAt(closeRightBtn.Bounds.Center())
+	tt.Frame()
+	if app.rightPanelOpen {
+		t.Fatalf("clicking btn-close-right should close right panel")
+	}
+	if tt.WindowDrags() != dragsBefore {
+		t.Fatalf("clicking btn-close-right must not start window drag")
+	}
+
+	// 4. Settings view top bars (both nav column and content column).
+	app.openSettings(settingsPageGeneral)
+	tt.Frame()
+	settingsNavPt := ui.Point{X: 110, Y: 22}
+	settingsContentPt := ui.Point{X: 700, Y: 22}
+	for _, tc := range []struct {
+		name string
+		pt   ui.Point
+	}{
+		{"settings-nav-titlebar", settingsNavPt},
+		{"settings-content-titlebar", settingsContentPt},
+	} {
+		if !tt.DragRegionAt(tc.pt) {
+			t.Fatalf("%s at %+v should be a window drag region", tc.name, tc.pt)
+		}
+		dragsBefore = tt.WindowDrags()
+		doublesBefore = tt.TitleBarDoubleClicks()
+		tt.ClickAt(tc.pt)
+		tt.ClickCount(tc.pt, 2)
+		tt.Frame()
+		if tt.WindowDrags() != dragsBefore+1 || tt.TitleBarDoubleClicks() != doublesBefore+1 {
+			t.Fatalf("%s drag/dblclick: drags=+%d doubles=+%d, want +1/+1",
+				tc.name, tt.WindowDrags()-dragsBefore, tt.TitleBarDoubleClicks()-doublesBefore)
+		}
+	}
+
+	// 5. Usage Quotas drawer top 44px bar.
+	app.closeSettings()
+	app.openUsageQuotasDrawer()
+	tt.Frame()
+	drawerTitlePt := ui.Point{X: winW - 220, Y: 22}
+	if !tt.DragRegionAt(drawerTitlePt) {
+		t.Fatalf("usage-quotas-drawer-titlebar at %+v should be a window drag region", drawerTitlePt)
+	}
+	dragsBefore = tt.WindowDrags()
+	doublesBefore = tt.TitleBarDoubleClicks()
+	tt.ClickAt(drawerTitlePt)
+	tt.ClickCount(drawerTitlePt, 2)
+	tt.Frame()
+	if tt.WindowDrags() != dragsBefore+1 || tt.TitleBarDoubleClicks() != doublesBefore+1 {
+		t.Fatalf("usage-quotas-drawer-titlebar drag/dblclick: drags=+%d doubles=+%d, want +1/+1",
+			tt.WindowDrags()-dragsBefore, tt.TitleBarDoubleClicks()-doublesBefore)
+	}
+
+	assertZeroReactiveHygiene(t, tt, "integrated-titlebar-drag-all-panes")
+}

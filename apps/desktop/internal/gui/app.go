@@ -609,6 +609,8 @@ type App struct {
 	// Focus handles
 	modalRootHandle       ui.Element
 	composerHandle        ui.Element
+	composerPromptHistory client.PromptHistoryState
+	recentSentPrompts     map[string][]string
 	searchHandle          ui.Element
 	termHandle            ui.Element
 	titleWrapHandle       ui.Element
@@ -6070,6 +6072,7 @@ func (app *App) submitPrompt() {
 		}
 		atts := app.mergeComposerAttachments(nil, text)
 		app.clearActiveComposerDraft()
+		app.resetComposerPromptHistory()
 		if app.composerCtrl != nil {
 			app.composerCtrl.disarmDoubleCtrlC()
 		}
@@ -6096,7 +6099,9 @@ func (app *App) submitPrompt() {
 		return
 	}
 	atts := app.mergeComposerAttachments(th, text)
+	app.recordSentPromptHistory(th.ID, text)
 	app.clearActiveComposerDraft()
+	app.resetComposerPromptHistory()
 	if app.composerCtrl != nil {
 		app.composerCtrl.disarmDoubleCtrlC()
 	}
@@ -6146,7 +6151,9 @@ func (app *App) queuePrompt() {
 		text = app.msgs().ComposerDefaultAttachPrompt()
 	}
 	atts := app.mergeComposerAttachments(th, text)
+	app.recordSentPromptHistory(th.ID, text)
 	app.clearActiveComposerDraft()
+	app.resetComposerPromptHistory()
 	if app.composerCtrl != nil {
 		app.composerCtrl.disarmDoubleCtrlC()
 	}

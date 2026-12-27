@@ -148,6 +148,15 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -206,7 +215,9 @@ import io.github.xinghe98.skein.protocol.OptimisticMessage
 import io.github.xinghe98.skein.protocol.OutlineHeadingDto
 import io.github.xinghe98.skein.protocol.PeerMessage
 import io.github.xinghe98.skein.protocol.PeerPresence
+import io.github.xinghe98.skein.protocol.PromptHistoryNavigator
 import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.collectSessionPromptHistory
 import io.github.xinghe98.skein.protocol.ResolvedModelRole
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionErrorPayload
@@ -4709,6 +4720,7 @@ fun ThreadWorkspaceScreen(
                                 ThreadComposerInputDock(
                                     session = session,
                                     sid = sid,
+                                    timeline = timeline,
                                     resolvedProjectId = resolvedProjectId,
                                     hostName = hostName,
                                     hostPhase = resolvedHostState?.phase.orEmpty(),
@@ -5441,6 +5453,7 @@ fun ThreadWorkspaceScreen(
 private fun ThreadComposerInputDock(
     session: Session,
     sid: String,
+    timeline: SessionTimeline?,
     resolvedProjectId: String,
     hostName: String,
     hostPhase: String,
@@ -5486,6 +5499,20 @@ private fun ThreadComposerInputDock(
     onOpenModelSheet: () -> Unit,
 ) {
     val composerValue = composerValueState.value
+    val promptHistoryNav = remember(sid) { PromptHistoryNavigator() }
+    val recentSentPrompts = remember(sid) { mutableStateListOf<String>() }
+    val sessionPromptHistory = remember(timeline, recentSentPrompts.toList()) {
+        collectSessionPromptHistory(timeline, recentSentPrompts.toList())
+    }
+    fun recordSentPrompt(prompt: String) {
+        val trimmed = prompt.trim()
+        if (trimmed.isEmpty()) return
+        if (recentSentPrompts.lastOrNull() == trimmed) return
+        recentSentPrompts.add(trimmed)
+        if (recentSentPrompts.size > 64) {
+            recentSentPrompts.removeAt(0)
+        }
+    }
     val rawTrigger = remember(composerValue.text, composerValue.selection) {
         val cursor = if (composerValue.selection.collapsed) composerValue.selection.end else 0
         detectAutocompleteTrigger(composerValue.text, cursor)
@@ -5520,6 +5547,7 @@ private fun ThreadComposerInputDock(
                     ContextAttachment(kind = ProtocolConstants.ATTACHMENT_FILE, path = filePath),
                 )
             }
+            promptHistoryNav.reset()
             composerValueState.value = nextValue
             onDismissedAutocompleteChange(null)
             syncComposerDraft(nextValue.text, composerAttachments.toList())
@@ -5530,6 +5558,7 @@ private fun ThreadComposerInputDock(
                 activeTrigger = activeTrigger,
                 replacement = "/${cmd.name} ",
             ) ?: return@ComposerAutocompleteTray
+            promptHistoryNav.reset()
             composerValueState.value = nextValue
             onDismissedAutocompleteChange(null)
             syncComposerDraft(nextValue.text, composerAttachments.toList())
@@ -5558,6 +5587,7 @@ private fun ThreadComposerInputDock(
                     ),
                 )
             }
+            promptHistoryNav.reset()
             composerValueState.value = nextValue
             onDismissedAutocompleteChange(null)
             syncComposerDraft(nextValue.text, composerAttachments.toList())
@@ -5571,6 +5601,7 @@ private fun ThreadComposerInputDock(
                     activeTrigger = activeTrigger,
                     replacement = "@$canonical ",
                 ) ?: return@ComposerAutocompleteTray
+                promptHistoryNav.reset()
                 composerValueState.value = nextValue
                 onDismissedAutocompleteChange(null)
                 syncComposerDraft(nextValue.text, composerAttachments.toList())
@@ -5610,9 +5641,56 @@ private fun ThreadComposerInputDock(
         onComposerExpandedChange = onComposerExpandedChange,
         hasActiveSheet = hasActiveSheet,
         onTypingActivity = onRecordTyping,
+        onStepPromptHistoryUp = { currentText, selection ->
+            if (hasActiveSheet || activeTrigger.kind != AutocompleteKind.NONE) {
+                null
+            } else {
+                val res = promptHistoryNav.stepUp(
+                    entries = sessionPromptHistory,
+                    currentText = currentText,
+                    selStart = selection.start,
+                    selEnd = selection.end,
+                )
+                if (!res.handled) {
+                    null
+                } else {
+                    composerValueState.value = TextFieldValue(
+                        text = res.text,
+                        selection = TextRange(res.text.length),
+                    )
+                    onDismissedAutocompleteChange(res.text)
+                    syncComposerDraft(res.text, composerAttachments.toList())
+                    res.text
+                }
+            }
+        },
+        onStepPromptHistoryDown = { currentText, selection ->
+            if (hasActiveSheet || activeTrigger.kind != AutocompleteKind.NONE) {
+                null
+            } else {
+                val res = promptHistoryNav.stepDown(
+                    currentText = currentText,
+                    selStart = selection.start,
+                    selEnd = selection.end,
+                )
+                if (!res.handled) {
+                    null
+                } else {
+                    composerValueState.value = TextFieldValue(
+                        text = res.text,
+                        selection = TextRange(res.text.length),
+                    )
+                    onDismissedAutocompleteChange(res.text)
+                    syncComposerDraft(res.text, composerAttachments.toList())
+                    res.text
+                }
+            }
+        },
+        onPromptHistoryCursorMoved = { promptHistoryNav.markCursorMoved() },
         onValueChange = { next ->
             val textChanged = next.text != composerValueState.value.text
             if (textChanged) {
+                promptHistoryNav.reset()
                 onDismissedAutocompleteChange(null)
             }
             composerValueState.value = next
@@ -5637,6 +5715,8 @@ private fun ThreadComposerInputDock(
                     worktreeFiles = effectiveWorktreeFiles,
                     roles = roles,
                 )
+                recordSentPrompt(trimmed)
+                promptHistoryNav.reset()
                 onSubmitMessage(trimmed, atts)
                 composerValueState.value = TextFieldValue("")
                 composerAttachments.clear()
@@ -5653,6 +5733,8 @@ private fun ThreadComposerInputDock(
                     worktreeFiles = effectiveWorktreeFiles,
                     roles = roles,
                 )
+                recordSentPrompt(trimmed)
+                promptHistoryNav.reset()
                 onInterruptAndSend(trimmed, atts)
                 composerValueState.value = TextFieldValue("")
                 composerAttachments.clear()
@@ -5669,6 +5751,8 @@ private fun ThreadComposerInputDock(
                     worktreeFiles = effectiveWorktreeFiles,
                     roles = roles,
                 )
+                recordSentPrompt(trimmed)
+                promptHistoryNav.reset()
                 onQueueTurn(trimmed, atts)
                 composerValueState.value = TextFieldValue("")
                 composerAttachments.clear()
@@ -8741,6 +8825,9 @@ private fun ExplicitFourVerbComposer(
     onComposerExpandedChange: (Boolean) -> Unit = {},
     hasActiveSheet: Boolean = false,
     onTypingActivity: () -> Unit = {},
+    onStepPromptHistoryUp: (String, TextRange) -> String? = { _, _ -> null },
+    onStepPromptHistoryDown: (String, TextRange) -> String? = { _, _ -> null },
+    onPromptHistoryCursorMoved: () -> Unit = {},
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -9294,6 +9381,9 @@ private fun ExplicitFourVerbComposer(
                 val currentValue by rememberUpdatedState(value)
                 val currentOnValueChange by rememberUpdatedState(onValueChange)
                 val currentOnTypingActivity by rememberUpdatedState(onTypingActivity)
+                val currentOnStepPromptHistoryUp by rememberUpdatedState(onStepPromptHistoryUp)
+                val currentOnStepPromptHistoryDown by rememberUpdatedState(onStepPromptHistoryDown)
+                val currentOnPromptHistoryCursorMoved by rememberUpdatedState(onPromptHistoryCursorMoved)
                 var lastEmitted by remember { mutableStateOf<Pair<String, TextRange>?>(null) }
 
                 LaunchedEffect(textFieldState) {
@@ -9308,6 +9398,8 @@ private fun ExplicitFourVerbComposer(
                         if (text != cur.text || selection != cur.selection || composition != cur.composition) {
                             if (text != cur.text) {
                                 currentOnTypingActivity()
+                            } else if (selection != cur.selection) {
+                                currentOnPromptHistoryCursorMoved()
                             }
                             lastEmitted = text to selection
                             currentOnValueChange(
@@ -9389,6 +9481,65 @@ private fun ExplicitFourVerbComposer(
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(inputFocusRequester)
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (keyEvent.type != KeyEventType.KeyDown) {
+                                    return@onPreviewKeyEvent false
+                                }
+                                val noMods = !keyEvent.isShiftPressed &&
+                                    !keyEvent.isCtrlPressed &&
+                                    !keyEvent.isAltPressed &&
+                                    !keyEvent.isMetaPressed
+                                if (!noMods) {
+                                    return@onPreviewKeyEvent false
+                                }
+                                when (keyEvent.key) {
+                                    Key.DirectionUp -> {
+                                        val recalled = currentOnStepPromptHistoryUp(
+                                            textFieldState.text.toString(),
+                                            textFieldState.selection,
+                                        )
+                                        if (recalled != null) {
+                                            val end = TextRange(recalled.length)
+                                            lastEmitted = recalled to end
+                                            textFieldState.edit {
+                                                replace(0, length, recalled)
+                                                selection = end
+                                            }
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    Key.DirectionDown -> {
+                                        val recalled = currentOnStepPromptHistoryDown(
+                                            textFieldState.text.toString(),
+                                            textFieldState.selection,
+                                        )
+                                        if (recalled != null) {
+                                            val end = TextRange(recalled.length)
+                                            lastEmitted = recalled to end
+                                            textFieldState.edit {
+                                                replace(0, length, recalled)
+                                                selection = end
+                                            }
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    Key.DirectionLeft,
+                                    Key.DirectionRight,
+                                    Key.MoveHome,
+                                    Key.MoveEnd,
+                                    Key.PageUp,
+                                    Key.PageDown,
+                                    -> {
+                                        currentOnPromptHistoryCursorMoved()
+                                        false
+                                    }
+                                    else -> false
+                                }
+                            }
                             .onFocusChanged { focusState ->
                                 inputFocused = focusState.isFocused
                                 if (focusState.isFocused) {

@@ -336,26 +336,22 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 							draft := ensureString(&app.titleEditDraft)
 							titleBox := ui.Box().
 								Key("thread-title-"+k.threadID).
-								Ref(&app.titleWrapHandle).
-								Focusable().
-								TabStop(false).
-								Style(style.MinWidth(0), style.Grow(1), style.Align(style.Center)).
-								OnPointer(func(ev ui.PointerEvent) {
-									if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks == 2 {
-										if cur := app.activeThread(); cur != nil {
-											app.titleEditOrig = cur.Title
-											draft.Set(cur.Title)
-										}
-										app.titleEditActive = true
-										app.vim.SetMode(vim.ModeInsert)
-										app.vim.SetContext(vim.CtxChat)
-										app.notifyVim()
-										app.notifyShell()
+								DragWindow().
+								OnWindowDoubleClick(func() {
+									if cur := app.activeThread(); cur != nil {
+										app.titleEditOrig = cur.Title
+										draft.Set(cur.Title)
 									}
-								})
+									app.titleEditActive = true
+									app.vim.SetMode(vim.ModeInsert)
+									app.vim.SetContext(vim.CtxChat)
+									app.notifyVim()
+									app.notifyShell()
+								}).
+								Style(style.MinWidth(0), style.Align(style.Center))
 							titleBox.Children(func() {
 								ui.Text(draft).
-									Style(style.FontSize(13), style.FontWeight(style.Bold), style.SingleLine(true), style.MinWidth(0), style.Grow(1), style.TextColor(style.Palette.Text)).
+									Style(style.FontSize(13), style.FontWeight(style.Bold), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.Text)).
 									TruncateMiddle()
 							})
 						})
@@ -486,6 +482,7 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 							}).Style(
 								style.FontSize(11),
 								style.SingleLine(true),
+								style.NoShrink(true),
 								style.TextColor(style.Palette.Accent),
 								style.Background(style.Palette.Accent.Alpha(0.14)),
 								style.Padding(SpaceHair, SpaceTight),
@@ -519,7 +516,7 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 								}
 							}
 							return app.msgs().HeaderDraftThread()
-						}).Style(style.FontSize(13), style.FontWeight(style.Bold), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.Text), style.Grow(1)).
+						}).Style(style.FontSize(13), style.FontWeight(style.Bold), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.Text)).
 							TruncateMiddle()
 
 						ui.Show(func() bool {
@@ -536,6 +533,7 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 							}).Style(
 								style.FontSize(11),
 								style.SingleLine(true),
+								style.NoShrink(true),
 								style.TextColor(style.Palette.Accent),
 								style.Background(style.Palette.Accent.Alpha(0.14)),
 								style.Padding(SpaceHair, SpaceTight),

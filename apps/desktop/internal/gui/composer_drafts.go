@@ -249,6 +249,7 @@ func (app *App) applyComposerDraftEntry(entry composerDraftEntry, hasEntry bool)
 	if app.composerCtrl != nil {
 		app.composerCtrl.disarmDoubleCtrlC()
 	}
+	app.resetComposerPromptHistory()
 	app.resetComposerAutocompleteForContextSwitch()
 	if app.composerPickedFiles == nil {
 		app.composerPickedFiles = make(map[string]bool)
@@ -388,6 +389,7 @@ func (app *App) clearComposerInput() {
 		return
 	}
 	app.clearActiveComposerDraft()
+	app.resetComposerPromptHistory()
 	if app.composerCtrl != nil {
 		app.composerCtrl.disarmDoubleCtrlC()
 	}
@@ -414,6 +416,7 @@ func (app *App) discardSessionDraft(threadID string) {
 	app.ensureDraftMaps()
 	delete(app.sessionDrafts, threadID)
 	if !app.draftProjectMode && app.activeThreadID == threadID {
+		app.resetComposerPromptHistory()
 		if app.composerCtrl != nil {
 			app.composerCtrl.disarmDoubleCtrlC()
 		}
@@ -442,6 +445,7 @@ func (app *App) discardProjectNewDraft(projectID string) {
 	app.ensureDraftMaps()
 	delete(app.projectNewDrafts, projectID)
 	if app.draftProjectMode && app.currentDraftProjectID() == projectID {
+		app.resetComposerPromptHistory()
 		if app.composerCtrl != nil {
 			app.composerCtrl.disarmDoubleCtrlC()
 		}

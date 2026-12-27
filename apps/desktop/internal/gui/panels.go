@@ -93,7 +93,7 @@ func (app *App) renderRightPanel(_ ThemeSpec) {
 				}),
 			).DragWindow().
 			Children(func() {
-				ui.Row().Key("right-panel-tablist").Role(ui.RoleTabList).Style(s.Gap(Space1), s.Align(s.Center), s.MinWidth(0), s.Grow(1)).Children(func() {
+				ui.Row().Key("right-panel-tablist").Role(ui.RoleTabList).Style(s.Gap(Space1), s.Align(s.Center), s.MinWidth(0)).Children(func() {
 					ui.DynamicOn(func() string {
 						app.shellRev.Get()
 						app.sidebarRev.Get()
@@ -138,6 +138,7 @@ func (app *App) renderRightPanel(_ ThemeSpec) {
 						}
 					})
 				})
+				ui.Spacer()
 				ui.Button("✕").Key("btn-close-right").
 					Label(func() string {
 						app.shellRev.Get()

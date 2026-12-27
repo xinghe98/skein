@@ -1390,6 +1390,7 @@ func (app *App) renderUsageQuotasDrawer(_ ThemeSpec) {
 					s.Width(s.Fill),
 					s.NoShrink(true),
 				).
+				DragWindow().
 				AccessHidden(true)
 		})
 
