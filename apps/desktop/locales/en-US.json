@@ -3548,5 +3548,6 @@
   },
   "markdownCodeCopy": "Copy",
   "markdownCodeCopied": "Copied",
-  "markdownCodeCopyLabel": "Copy code"
+  "markdownCodeCopyLabel": "Copy code",
+  "commonCollapse": "Collapse"
 }

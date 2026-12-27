@@ -814,6 +814,7 @@ private fun CollabCardRowWithDrawer(
                         onLoadWorkspaceImage = onLoadWorkspaceImage,
                         imageCacheScopeKey = imageCacheScopeKey,
                         onOpenChildSession = onOpenChildSession,
+                        onCollapse = { onToggleItem(target.id) },
                     )
                 }
             }
@@ -867,6 +868,7 @@ internal fun ColleagueExpandedDrawerItem(
                 onLoadWorkspaceImage = onLoadWorkspaceImage,
                 imageCacheScopeKey = imageCacheScopeKey,
                 onOpenChildSession = onOpenChildSession,
+                onCollapse = onToggle,
             )
         }
     }
@@ -1662,6 +1664,7 @@ internal fun ColleagueLedgerDrawer(
     onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
     imageCacheScopeKey: String = "",
     onOpenChildSession: ((String) -> Unit)? = null,
+    onCollapse: (() -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -2323,7 +2326,7 @@ internal fun ColleagueLedgerDrawer(
                 }
             }
 
-            // 3. Quiet Footer: Progressive Raw Payload Disclosure (collapsed by default)
+            // 3. Quiet Footer: Progressive Raw Payload Disclosure + inline Collapse button
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2337,28 +2340,40 @@ internal fun ColleagueLedgerDrawer(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 44.dp)
-                    .clickable(role = Role.Button) { rawExpanded = !rawExpanded }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(SpaceTight),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.ExpandMore,
-                    contentDescription = null,
-                    tint = colors.textMuted,
+                Row(
                     modifier = Modifier
-                        .size(16.dp)
-                        .rotate(rawChevronDeg),
-                )
-                Text(
-                    text = skeinString(
-                        if (rawExpanded) SkeinStr.collab_raw_hide else SkeinStr.collab_raw_toggle,
-                    ),
-                    color = colors.textMuted,
-                    style = SkeinChatTypography.meta,
-                    fontWeight = FontWeight.Medium,
-                )
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 36.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(role = Role.Button) { rawExpanded = !rawExpanded }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ExpandMore,
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .rotate(rawChevronDeg),
+                    )
+                    Text(
+                        text = skeinString(
+                            if (rawExpanded) SkeinStr.collab_raw_hide else SkeinStr.collab_raw_toggle,
+                        ),
+                        color = colors.textMuted,
+                        style = SkeinChatTypography.meta,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                if (onCollapse != null && !rawExpanded) {
+                    SkeinInlineCollapseButton(onCollapse = onCollapse)
+                }
             }
 
             AnimatedVisibility(
@@ -2389,6 +2404,9 @@ internal fun ColleagueLedgerDrawer(
                         item = item,
                         railTint = phaseColor,
                     )
+                    if (onCollapse != null) {
+                        SkeinExpandedCollapseFooter(onCollapse = onCollapse)
+                    }
                 }
             }
         }
@@ -2511,6 +2529,7 @@ internal fun CollabFollowUpDetailPanel(
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
     onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
     imageCacheScopeKey: String = "",
+    onCollapse: (() -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -2608,28 +2627,40 @@ internal fun CollabFollowUpDetailPanel(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 44.dp)
-                        .clickable(role = Role.Button) { rawExpanded = !rawExpanded }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(SpaceTight),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ExpandMore,
-                        contentDescription = null,
-                        tint = colors.textMuted,
+                    Row(
                         modifier = Modifier
-                            .size(16.dp)
-                            .rotate(rawChevronDeg),
-                    )
-                    Text(
-                        text = skeinString(
-                            if (rawExpanded) SkeinStr.collab_raw_hide else SkeinStr.collab_raw_toggle,
-                        ),
-                        color = colors.textMuted,
-                        style = SkeinChatTypography.meta,
-                        fontWeight = FontWeight.Medium,
-                    )
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 36.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(role = Role.Button) { rawExpanded = !rawExpanded }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ExpandMore,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .rotate(rawChevronDeg),
+                        )
+                        Text(
+                            text = skeinString(
+                                if (rawExpanded) SkeinStr.collab_raw_hide else SkeinStr.collab_raw_toggle,
+                            ),
+                            color = colors.textMuted,
+                            style = SkeinChatTypography.meta,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    if (onCollapse != null && !rawExpanded) {
+                        SkeinInlineCollapseButton(onCollapse = onCollapse)
+                    }
                 }
 
                 AnimatedVisibility(
@@ -2637,7 +2668,12 @@ internal fun CollabFollowUpDetailPanel(
                     enter = SkeinMotion.expandEnter(reducedMotion),
                     exit = SkeinMotion.collapseExit(reducedMotion),
                 ) {
-                    ActivityItemDetailPanel(item = item, railTint = railTint)
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        ActivityItemDetailPanel(item = item, railTint = railTint)
+                        if (onCollapse != null) {
+                            SkeinExpandedCollapseFooter(onCollapse = onCollapse)
+                        }
+                    }
                 }
             }
         }

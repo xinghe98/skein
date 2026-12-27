@@ -230,7 +230,7 @@ func animateEnterPose(el ui.Element, from s.Transform, anim ui.Animation) ui.Ele
 	if c.Instant() {
 		return el
 	}
-	reduce := c.Preferences().ReduceMotion
+	reduce := ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
 	if reduce {
 		from = s.Transform{}
 	}
@@ -595,6 +595,192 @@ func drawDisclosureChevron(p *ui.Painter, r ui.Rect, col s.Color, strokeW float3
 	p.StrokePath(&path, max(float32(1.0), strokeW*0.95), col)
 }
 
+func drawCollapseUpChevron(p *ui.Painter, r ui.Rect, col s.Color, strokeW float32) {
+	if r.W < 4 || r.H < 4 {
+		return
+	}
+	col = resolvePainterColor(p, col)
+	cx := r.X + r.W*0.5
+	cy := r.Y + r.H*0.5
+	var path ui.Path
+	path.MoveTo(cx-3.2, cy+1.6).LineTo(cx, cy-1.8).LineTo(cx+3.2, cy+1.6)
+	p.StrokePath(&path, max(float32(1.0), strokeW*0.95), col)
+}
+
+// renderInlineCollapseButton renders a quiet borderless inline "⌃ Collapse / 收起"
+// text button suitable for right-aligned placement inside an existing footer row.
+func (app *App) renderInlineCollapseButton(key string, onCollapse func()) {
+	labelFn := func() string {
+		app.themeRev.Get()
+		return app.msgs().CommonCollapse()
+	}
+	btn := ui.ButtonBase().Key(key).
+		Role(ui.RoleButton).
+		Group().
+		Label(labelFn).
+		KeepFocus().
+		TabStop(false).
+		Style(
+			s.NoShrink(true),
+			s.Height(22),
+			s.Padding(0, SpaceTight),
+			s.Gap(Space1),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Radius(RadiusSM),
+			s.Cursor(s.CursorPointer),
+			transitionInteractiveColors().attr(),
+			s.Dynamic(func() s.Attr {
+				app.themeRev.Get()
+				spec := app.currentTheme()
+				return s.Of(
+					s.Hover(s.Background(s.Palette.SurfaceHover)),
+					s.Pressed(s.Background(spec.Tokens.MenuSelectedBg)),
+				)
+			}),
+		)
+	btn.OnClick(func() {
+		if onCollapse != nil {
+			onCollapse()
+		}
+	})
+	btn.Children(func() {
+		chev := ui.Box().
+			AccessHidden(true).
+			Style(s.Width(12), s.Height(12), s.NoShrink(true))
+		col := s.Palette.TextMuted
+		strokeW := GlyphStrokeDark
+		ui.Effect(func() {
+			app.themeRev.Get()
+			spec := app.currentTheme()
+			nextCol := s.Palette.TextMuted
+			if spec.UI != nil && spec.UI.TextMuted.IsSet() {
+				nextCol = spec.UI.TextMuted
+			}
+			nextStroke := GlyphStrokeWeight(spec.Dark)
+			if nextCol != col || nextStroke != strokeW {
+				col = nextCol
+				strokeW = nextStroke
+				chev.Repaint()
+			}
+		})
+		chev.Draw(func(p *ui.Painter, r ui.Rect) {
+			drawCollapseUpChevron(p, r, col, strokeW)
+		})
+		ui.Text(labelFn).
+			Style(
+				s.Font(platformChatFont()),
+				s.FontSize(chatBadgeFontSize),
+				s.FontWeight(s.Medium),
+				s.SingleLine(true),
+				s.TextColor(s.Palette.TextMuted),
+				s.GroupHover(s.TextColor(s.Palette.Text)),
+				s.GroupPressed(s.TextColor(s.Palette.Text)),
+			)
+	})
+}
+
+// renderExpandedCardCollapseFooter renders a quiet borderless bottom-of-card
+// "Collapse / 收起" text button strip so users can fold long expanded cards
+// directly from the bottom without scrolling back to the top header.
+func (app *App) renderExpandedCardCollapseFooter(
+	key string,
+	showTopDivider bool,
+	onCollapse func(),
+) {
+	labelFn := func() string {
+		app.themeRev.Get()
+		return app.msgs().CommonCollapse()
+	}
+
+	wrapperAttrs := []s.Attr{
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+	}
+	if showTopDivider {
+		wrapperAttrs = append(wrapperAttrs,
+			s.Margin(SpaceHair, 0, 0, 0),
+			s.Dynamic(func() s.Attr {
+				app.themeRev.Get()
+				return s.Of(
+					s.BorderWidth(1, 0, 0, 0),
+					s.BorderColor(app.currentTheme().Tokens.HairlineBorder),
+				)
+			}),
+		)
+	}
+
+	ui.Row().Key(key + "-wrap").
+		Style(wrapperAttrs...).
+		Children(func() {
+			btn := ui.ButtonBase().Key(key).
+				Role(ui.RoleButton).
+				Group().
+				Label(labelFn).
+				KeepFocus().
+				TabStop(false).
+				Style(
+					s.Width(s.Fill),
+					s.Height(22),
+					s.Padding(0, Space2),
+					s.Gap(Space1),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Radius(RadiusSM),
+					s.Cursor(s.CursorPointer),
+					transitionInteractiveColors().attr(),
+					s.Dynamic(func() s.Attr {
+						app.themeRev.Get()
+						spec := app.currentTheme()
+						return s.Of(
+							s.Hover(s.Background(s.Palette.SurfaceHover)),
+							s.Pressed(s.Background(spec.Tokens.MenuSelectedBg)),
+						)
+					}),
+				)
+			btn.OnClick(func() {
+				if onCollapse != nil {
+					onCollapse()
+				}
+			})
+			btn.Children(func() {
+				chev := ui.Box().
+					AccessHidden(true).
+					Style(s.Width(12), s.Height(12), s.NoShrink(true))
+				col := s.Palette.TextMuted
+				strokeW := GlyphStrokeDark
+				ui.Effect(func() {
+					app.themeRev.Get()
+					spec := app.currentTheme()
+					nextCol := s.Palette.TextMuted
+					if spec.UI != nil && spec.UI.TextMuted.IsSet() {
+						nextCol = spec.UI.TextMuted
+					}
+					nextStroke := GlyphStrokeWeight(spec.Dark)
+					if nextCol != col || nextStroke != strokeW {
+						col = nextCol
+						strokeW = nextStroke
+						chev.Repaint()
+					}
+				})
+				chev.Draw(func(p *ui.Painter, r ui.Rect) {
+					drawCollapseUpChevron(p, r, col, strokeW)
+				})
+				ui.Text(labelFn).
+					Style(
+						s.Font(platformChatFont()),
+						s.FontSize(chatBadgeFontSize),
+						s.FontWeight(s.Medium),
+						s.SingleLine(true),
+						s.TextColor(s.Palette.TextMuted),
+						s.GroupHover(s.TextColor(s.Palette.Text)),
+						s.GroupPressed(s.TextColor(s.Palette.Text)),
+					)
+			})
+		})
+}
+
 // shuttleSweepAnimation returns the restrained 340ms exponential-out
 // animation for Selvedge & Shuttle vector micro-motion settles.
 func shuttleSweepAnimation() ui.Animation {
@@ -609,7 +795,7 @@ func shuttleSweepAnimation() ui.Animation {
 // after MotionDurationShuttleSweep (340ms) and jumping immediately to 1 under OS
 // ReduceMotion, Instant, or disabled motion.
 func (app *App) bindShuttleMountSweep(c *ui.Context, el ui.Element, progressOut *float32) {
-	if c == nil || !app.motionEnabled || c.Instant() || c.Preferences().ReduceMotion {
+	if c == nil || !app.motionEnabled || c.Instant() || ui.Untrack(func() bool { return c.Preferences().ReduceMotion }) {
 		*progressOut = 1
 		return
 	}

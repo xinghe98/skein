@@ -1207,3 +1207,166 @@ func TestTimelineActivityTurnPendingAdoptionDetailHashExtraInputAndNonExpandable
 		t.Fatalf("expected extra JSON field 'timeout_ms' rendered in Input block alongside Command; texts=%v", tt.Texts())
 	}
 }
+
+func TestBorderlessActivityTextButtonAndBottomCollapseAcrossExpandedCards(t *testing.T) {
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active thread")
+	}
+	th.PendingApproval = nil
+	baseTS := time.Date(2026, 12, 27, 7, 15, 0, 0, time.UTC)
+
+	msg := &timelineMessage{
+		ID:          950,
+		MsgKey:      "msg-collapse-test",
+		TurnID:      "turn-collapse",
+		Role:        protocol.RoleAssistant,
+		Harness:     protocol.HarnessCodex,
+		ThoughtText: "Step 1: inspect architecture.\n\nStep 2: verify bottom collapse button.",
+		ThoughtSec:  "1.8",
+		ToolCalls: []client.ToolCallState{
+			{
+				ToolCallID: "tc-cmd-1",
+				Seq:        1,
+				TurnID:     "turn-collapse",
+				Name:       "bash",
+				Kind:       "execute",
+				Input:      json.RawMessage(`{"command":"echo ok"}`),
+				Output:     "ok-output-body",
+				Status:     "done",
+				Timestamp:  baseTS,
+				UpdatedAt:  baseTS.Add(1500 * time.Millisecond),
+			},
+			{
+				ToolCallID: "tc-sub-1",
+				Seq:        2,
+				TurnID:     "turn-collapse",
+				Name:       "invoke_subagent",
+				Kind:       "subagent",
+				Input:      json.RawMessage(`{"Role":"QA Helper","Prompt":"Verify collapse footer"}`),
+				Output:     "Subagent handoff body text",
+				Status:     "done",
+				Timestamp:  baseTS.Add(2 * time.Second),
+				UpdatedAt:  baseTS.Add(3 * time.Second),
+			},
+		},
+		Content: "All checks completed.",
+		Done:    true,
+	}
+	populateMessageActivity(msg)
+
+	peerMsg := &timelineMessage{
+		ID:     951,
+		MsgKey: "peer-collapse-test",
+		Role:   protocol.RoleSystem,
+		PeerCard: &timelinePeerCard{
+			MessageID:     "pm-951",
+			Kind:          "report",
+			FromSessionID: "sess-other",
+			FromTitle:     "Peer Worker",
+			FromHarness:   protocol.HarnessCodex,
+			ToSessionID:   th.ID,
+			ToTitle:       th.Title,
+			Body:          "Detailed peer report body paragraph for collapse testing.",
+			CreatedAt:     baseTS.Add(4 * time.Second),
+		},
+		Done: true,
+	}
+
+	th.Messages = []*timelineMessage{
+		{ID: 949, MsgKey: "u-collapse", Role: protocol.RoleUser, Content: "Check cards", Done: true},
+		msg,
+		peerMsg,
+	}
+	app.planSteps = nil
+	app.notifyAll()
+
+	tt := ui.NewTester(app.View, 1380, 900)
+
+	// 1. Borderless compact activity summary text button height matches assistantMetaRowH (22px).
+	summaryTitle := formatActivitySummaryText(app.msgs(), resolveMessageActivity(msg), msg.WorkLogFiles)
+	summaryRect, ok := tt.Find(summaryTitle)
+	if !ok {
+		t.Fatalf("expected activity summary text button %q; texts=%v", summaryTitle, tt.Texts())
+	}
+	if summaryRect.H > activitySummaryRowH {
+		t.Fatalf("activity summary text button height = %.1f, want <= %.1f", summaryRect.H, activitySummaryRowH)
+	}
+
+	// 2. Expand Activity Summary -> click bottom Collapse button -> collapses cleanly.
+	if err := tt.Click(summaryTitle); err != nil {
+		t.Fatalf("expand activity summary: %v", err)
+	}
+	if !app.isToolsExpanded(msg) {
+		t.Fatal("expected activity summary expanded")
+	}
+	if err := tt.Click("Collapse"); err != nil {
+		t.Fatalf("click bottom Collapse button on activity summary: %v", err)
+	}
+	if app.isToolsExpanded(msg) {
+		t.Fatal("expected bottom Collapse button to collapse activity summary")
+	}
+
+	// 3. Expand folded Subagent Colleague Ledger -> click bottom Collapse button -> collapses cleanly.
+	if err := tt.Click("QA Helper"); err != nil {
+		t.Fatalf("expand QA Helper colleague ledger: %v", err)
+	}
+	if !tt.HasText("Subagent handoff body text") {
+		t.Fatalf("expected colleague ledger body visible; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Collapse"); err != nil {
+		t.Fatalf("click bottom Collapse button on colleague ledger: %v", err)
+	}
+	if tt.HasText("Subagent handoff body text") {
+		t.Fatal("expected bottom Collapse button to collapse colleague ledger")
+	}
+
+	// 4. Expand Thinking block -> click bottom Collapse button -> collapses cleanly.
+	thoughtLabel := app.formatThoughtHeaderLabel(time.Now(), msg)
+	if err := tt.Click(thoughtLabel); err != nil {
+		t.Fatalf("expand thought body %q: %v", thoughtLabel, err)
+	}
+	if !msg.ThoughtOpen {
+		t.Fatal("expected thought body open")
+	}
+	if err := tt.Click("Collapse"); err != nil {
+		t.Fatalf("click bottom Collapse button on thought body: %v", err)
+	}
+	if msg.ThoughtOpen {
+		t.Fatal("expected bottom Collapse button to collapse thought body")
+	}
+
+	// 5. Expand PeerCard -> switch to zh-CN -> click bottom "收起" button -> collapses cleanly.
+	if app.peerCardExpanded == nil {
+		app.peerCardExpanded = make(map[string]bool)
+	}
+	app.peerCardExpanded[peerMsg.peerFoldKey()] = true
+	app.localeOverride = "zh-CN"
+	app.notifyAll()
+	tt.Frame()
+	if !app.isPeerCardExpanded(peerMsg) {
+		t.Fatal("expected peer card expanded")
+	}
+	if err := tt.Click("收起"); err != nil {
+		t.Fatalf("click zh-CN bottom 收起 button on peer card: %v", err)
+	}
+	if app.isPeerCardExpanded(peerMsg) {
+		t.Fatal("expected bottom 收起 button to collapse peer card")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("owned-scope signal writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("store writes: %v", sw)
+	}
+}

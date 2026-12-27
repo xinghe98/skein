@@ -1246,5 +1246,6 @@
   "image_zoom_out": "Zoom out",
   "markdown_image_open_external": "Open image link",
   "markdown_image_svg_preview_hint": "Vector image (.svg)",
-  "markdown_table_scroll_hint": "Swipe horizontally for more"
+  "markdown_table_scroll_hint": "Swipe horizontally for more",
+  "common_collapse": "Collapse"
 }

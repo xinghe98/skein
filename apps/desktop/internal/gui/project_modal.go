@@ -1814,17 +1814,19 @@ func (m_app *App) renderZeroProjectEmptyState(_ ThemeSpec) {
 				m_app.overlayRev.Get()
 				return m_app.isBootConnecting()
 			}, func() {
-				c := ui.Current()
-				animate := m_app.shouldAnimateThinkingIn(c)
-				reduceMotion := c != nil && c.Preferences().ReduceMotion
-				renderBootLoadingIndicator(
-					"boot-connecting-loader",
-					s.Palette.Accent,
-					s.Palette.TextMuted,
-					m_app.msgs().BootConnectingTitle(),
-					animate,
-					reduceMotion,
-				)
+				ui.Dynamic(func() {
+					c := ui.Current()
+					animate := m_app.shouldAnimateThinkingIn(c)
+					reduceMotion := c != nil && c.Preferences().ReduceMotion
+					renderBootLoadingIndicator(
+						"boot-connecting-loader",
+						s.Palette.Accent,
+						s.Palette.TextMuted,
+						m_app.msgs().BootConnectingTitle(),
+						animate,
+						reduceMotion,
+					)
+				})
 			}, func() {
 				ui.Column().Key("empty-landing-card").
 					Style(

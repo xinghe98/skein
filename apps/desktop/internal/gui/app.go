@@ -3146,8 +3146,12 @@ func (app *App) initDiffView() {
 	}
 	app.diffState.RenderHunkActions = func(bar ui.Element, a *editor.DiffHunkActions) {
 		c := ui.Current()
-		t := c.Theme()
-		bar.Style(style.Direction(style.Horizontal), style.Gap(t.Space(1)))
+		bar.Style(
+			style.Direction(style.Horizontal),
+			style.Dynamic(func() style.Attr {
+				return style.Gap(c.Theme().Space(1))
+			}),
+		)
 		bar.Children(func() {
 			ui.Button(func() string {
 				app.shellRev.Get()

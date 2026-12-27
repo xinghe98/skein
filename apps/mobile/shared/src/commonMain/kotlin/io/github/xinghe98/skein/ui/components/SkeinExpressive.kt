@@ -45,6 +45,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.HorizontalDivider
@@ -120,6 +121,8 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
+import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.ProjectIconBitmapCache
 import io.github.xinghe98.skein.ui.theme.EaseOutExpo
 import io.github.xinghe98.skein.ui.theme.SkeinColors
@@ -944,6 +947,107 @@ fun SkeinActionPill(
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * Quiet borderless inline "⌃ Collapse / 收起" text button for placement on the right edge
+ * of an existing footer row (e.g. alongside the raw-payload disclosure toggle on colleague drawers).
+ */
+@Composable
+fun SkeinInlineCollapseButton(
+    onCollapse: () -> Unit,
+    modifier: Modifier = Modifier,
+    label: String = skeinString(SkeinStr.common_collapse),
+) {
+    val colors = SkeinTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    Row(
+        modifier = modifier
+            .heightIn(min = 30.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .skeinPressScale(interactionSource, pressedScale = 0.96f)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onCollapse,
+            )
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.KeyboardArrowUp,
+            contentDescription = null,
+            tint = colors.textMuted,
+            modifier = Modifier.size(15.dp),
+        )
+        Text(
+            text = label,
+            color = colors.textMuted,
+            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+/**
+ * Quiet borderless bottom-of-card collapse strip (`⌃ 收起` / `⌃ Collapse`) so users can fold
+ * tall expanded timeline/review cards directly from the bottom without scrolling back up.
+ */
+@Composable
+fun SkeinExpandedCollapseFooter(
+    onCollapse: () -> Unit,
+    modifier: Modifier = Modifier,
+    showTopDivider: Boolean = true,
+    label: String = skeinString(SkeinStr.common_collapse),
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val interactionSource = remember { MutableInteractionSource() }
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (showTopDivider) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.5.dp)
+                    .background(tokens.hairlineBorder),
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 32.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .skeinPressScale(interactionSource, pressedScale = 0.98f)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onCollapse,
+                )
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.KeyboardArrowUp,
+                contentDescription = null,
+                tint = colors.textMuted,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = label,
+                color = colors.textMuted,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
     }
 }

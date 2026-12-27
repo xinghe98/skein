@@ -1245,7 +1245,10 @@ func (app *App) configureMarkdownOptions() {
 	app.syncMarkdownThemes()
 
 	mdExt := parser.Default | parser.ExtDollarMath
-	onLink := func(dest string) { app.handleMarkdownLink(dest) }
+	onLink := func(dest string) bool {
+		app.handleMarkdownLink(dest)
+		return true
+	}
 	codeLink := func(code string) (string, bool) { return app.resolveMarkdownCodeLink(code) }
 	linkMenu := func(m *ui.Menu, dest string) { app.buildMarkdownLinkMenu(m, dest) }
 	preview := func(dest string) func(tip ui.Element) { return app.buildMarkdownLinkPreview(dest) }

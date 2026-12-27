@@ -690,6 +690,21 @@ func (app *App) renderExpandedThoughtBody(spec ThemeSpec, threadID string, msgID
 				return app.msgs().TimelineThinkingWaiting()
 			}).Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.TextColor(s.Palette.TextMuted))
 		})
+
+		app.renderExpandedCardCollapseFooter(fmt.Sprintf("btn-thought-collapse-%d", msgID), true, func() {
+			_, curMsg := resolve()
+			if curMsg == nil || !curMsg.ThoughtOpen {
+				return
+			}
+			curMsg.ThoughtOpen = false
+			if curMsg.MsgKey != "" {
+				if app.thoughtExpanded == nil {
+					app.thoughtExpanded = make(map[string]bool)
+				}
+				app.thoughtExpanded[curMsg.MsgKey] = false
+			}
+			app.notifyTimeline()
+		})
 	})
 }
 

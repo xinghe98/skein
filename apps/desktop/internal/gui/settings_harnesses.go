@@ -1217,6 +1217,9 @@ func (app *App) renderHarnessManageRow(
 							ui.Text(displayLog).Key("harness-log-output-"+kindKey).
 								Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Text))
 						}
+						app.renderExpandedCardCollapseFooter("btn-harness-log-collapse-"+kindKey, true, func() {
+							app.toggleHarnessLogOpen(hostID, row)
+						})
 					})
 			}
 		})

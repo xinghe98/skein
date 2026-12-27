@@ -69,6 +69,7 @@ import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.BrandLogo
 import io.github.xinghe98.skein.ui.components.SkeinActionPill
+import io.github.xinghe98.skein.ui.components.SkeinExpandedCollapseFooter
 import io.github.xinghe98.skein.ui.components.SkeinIconTile
 import io.github.xinghe98.skein.ui.components.SkeinSectionHeader
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedGroup
@@ -747,6 +748,7 @@ private fun HarnessCardRow(
                             color = if (isFailed) tokens.statusFailed else colors.text,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        SkeinExpandedCollapseFooter(onCollapse = { logToggled = false })
                     }
                 }
             }

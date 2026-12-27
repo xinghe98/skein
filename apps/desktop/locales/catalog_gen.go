@@ -16717,3 +16717,13 @@ func MarkdownCodeCopyLabel() string { return In(i18n.Locale()).MarkdownCodeCopyL
 func (msgs Messages) MarkdownCodeCopyLabel() string {
 	return Catalog.Format(msgs.locale, "markdownCodeCopyLabel", nil)
 }
+
+// CommonCollapse says "Collapse"
+// in the language the app shows.
+func CommonCollapse() string { return In(i18n.Locale()).CommonCollapse() }
+
+// CommonCollapse says "Collapse"
+// in the language of msgs.
+func (msgs Messages) CommonCollapse() string {
+	return Catalog.Format(msgs.locale, "commonCollapse", nil)
+}

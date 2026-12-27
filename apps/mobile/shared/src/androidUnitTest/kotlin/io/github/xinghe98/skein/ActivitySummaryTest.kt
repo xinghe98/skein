@@ -1155,8 +1155,9 @@ class ActivitySummaryTest {
             ),
         )
 
-        // 4. Source contract: folded summary card renders live progress inline without mounting
-        //    height-shifting ActiveActivityCompactRow rows below, and uses compact card geometry.
+        // 4. Source contract: folded summary trigger renders live progress inline as a
+        //    borderless inline TextButton (no outer bordered card box) and exposes bottom
+        //    quick-collapse footers across all expandable cards.
         val cardSrc = locateRepoFile(
             "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/ActivitySummaryCard.kt",
         ).readText(Charsets.UTF_8)
@@ -1168,12 +1169,32 @@ class ActivitySummaryTest {
             "ActivitySummaryCard.kt must wire shared inlineActiveActivityPreview into folded header",
             cardSrc.contains("ActivitySummaryFallback.inlineActiveActivityPreview(summary)"),
         )
-        assertTrue(
-            "ActivitySummaryCard.kt must use accessible folded bar touch target (>= 44.dp) and RadiusXL (12.dp) shape",
-            (cardSrc.contains("RoundedCornerShape(RadiusXL)") || cardSrc.contains("RoundedCornerShape(12.dp)")) &&
-                (cardSrc.contains("defaultMinSize(minHeight = 44.dp)") || cardSrc.contains("defaultMinSize(minHeight = 48.dp)")) &&
-                cardSrc.contains("ActivitySummaryCompactBadge"),
+        assertFalse(
+            "ActivitySummaryCard.kt summary toggle must be borderless (no BorderStroke card frame)",
+            cardSrc.contains("BorderStroke("),
         )
+        assertTrue(
+            "ActivitySummaryCard.kt must preserve inline active/failed badge and bottom collapse footer",
+            cardSrc.contains("ActivitySummaryCompactBadge") &&
+                cardSrc.contains("SkeinExpandedCollapseFooter(onCollapse = onToggleExpanded)") &&
+                cardSrc.contains("SkeinExpandedCollapseFooter(onCollapse = onCollapse)"),
+        )
+
+        val expandedCardSources = listOf(
+            "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/SubagentCollabCards.kt",
+            "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt",
+            "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/PeerCard.kt",
+            "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/review/DiffReviewPane.kt",
+            "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/TelescopingTrays.kt",
+            "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsHarnessesSection.kt",
+        )
+        expandedCardSources.forEach { relPath ->
+            val src = locateRepoFile(relPath).readText(Charsets.UTF_8)
+            assertTrue(
+                "$relPath must expose SkeinExpandedCollapseFooter at the bottom of expanded cards",
+                src.contains("SkeinExpandedCollapseFooter("),
+            )
+        }
     }
 
     @Test

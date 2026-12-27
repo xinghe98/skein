@@ -1246,5 +1246,6 @@
   "image_zoom_out": "缩小",
   "markdown_image_open_external": "打开图片链接",
   "markdown_image_svg_preview_hint": "矢量图（.svg）",
-  "markdown_table_scroll_hint": "左右滑动查看更多"
+  "markdown_table_scroll_hint": "左右滑动查看更多",
+  "common_collapse": "收起"
 }

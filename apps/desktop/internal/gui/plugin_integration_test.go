@@ -125,7 +125,9 @@ end)
 	}
 	tt.Type("lua.keymap.")
 	for _, txt := range tt.Texts() {
-		if strings.HasPrefix(txt, "lua.keymap.") {
+		// MyGo's Tester.Texts() includes the TextInput's typed query ("lua.keymap."),
+		// while internal anonymous keymap actions have IDs of the form "lua.keymap.<n>".
+		if txt != "lua.keymap." && strings.HasPrefix(txt, "lua.keymap.") {
 			t.Fatalf("expected internal anonymous lua.keymap.* actions hidden from Picker, saw %q", txt)
 		}
 	}

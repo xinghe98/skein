@@ -165,6 +165,7 @@ enum class SkeinStringKey(val id: String) {
     COMMON_CANCEL("common_cancel"),
     COMMON_CLEAR("common_clear"),
     COMMON_CLOSE("common_close"),
+    COMMON_COLLAPSE("common_collapse"),
     COMMON_CONFIRM("common_confirm"),
     COMMON_COPIED("common_copied"),
     COMMON_COPY("common_copy"),
@@ -1425,6 +1426,7 @@ object SkeinStr {
     const val common_cancel: String = "common_cancel"
     const val common_clear: String = "common_clear"
     const val common_close: String = "common_close"
+    const val common_collapse: String = "common_collapse"
     const val common_confirm: String = "common_confirm"
     const val common_copied: String = "common_copied"
     const val common_copy: String = "common_copy"
@@ -2602,7 +2604,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1248) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1249) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2764,6 +2766,7 @@ object SkeinStringCatalog {
         put("common_cancel", "Cancel")
         put("common_clear", "Clear")
         put("common_close", "Close")
+        put("common_collapse", "Collapse")
         put("common_confirm", "Confirm")
         put("common_copied", "Copied")
         put("common_copy", "Copy")
@@ -3853,7 +3856,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1248) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1249) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -4015,6 +4018,7 @@ object SkeinStringCatalog {
         put("common_cancel", "取消")
         put("common_clear", "清空")
         put("common_close", "关闭")
+        put("common_collapse", "收起")
         put("common_confirm", "确认")
         put("common_copied", "已复制")
         put("common_copy", "复制")

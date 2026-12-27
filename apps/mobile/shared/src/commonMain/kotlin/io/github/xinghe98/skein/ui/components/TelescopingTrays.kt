@@ -1302,7 +1302,10 @@ private fun ApprovalTelescopingBanner(
                     enter = SkeinMotion.expandEnter(reducedMotion),
                     exit = SkeinMotion.collapseExit(reducedMotion),
                 ) {
-                    ApprovalInlineDetailsWell(approval = approval)
+                    ApprovalInlineDetailsWell(
+                        approval = approval,
+                        onCollapse = { detailsExpanded = false },
+                    )
                 }
             }
 
@@ -2050,6 +2053,7 @@ private fun QuestionMentionedArtifactsRow(
 internal fun ApprovalInlineDetailsWell(
     approval: ApprovalRequest,
     modifier: Modifier = Modifier,
+    onCollapse: (() -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -2161,6 +2165,9 @@ internal fun ApprovalInlineDetailsWell(
                     }
                 }
             }
+        }
+        if (onCollapse != null) {
+            SkeinExpandedCollapseFooter(onCollapse = onCollapse)
         }
     }
 }

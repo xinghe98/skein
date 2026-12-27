@@ -25,7 +25,7 @@ val resolvedVersionCode: Long =
 
 val resolvedVersionName: String =
     resolveGradleOrEnv("skein.versionName", "SKEIN_ANDROID_VERSION_NAME")
-        ?: "0.1.31"
+        ?: "0.1.32"
 
 val escapedVersionName: String = resolvedVersionName
     .replace("\\", "\\\\")
@@ -65,14 +65,14 @@ kotlin {
             implementation(compose.components.resources)
             implementation(compose.components.uiToolingPreview)
             implementation("org.jetbrains.compose.material:material-icons-extended:1.7.3")
-            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
-            implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
-            implementation("dev.chrisbanes.haze:haze:1.7.1")
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+            implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
+            implementation("dev.chrisbanes.haze:haze:1.7.2")
         }
 
         commonTest.dependencies {
             implementation(kotlin("test"))
-            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
         }
 
         androidMain {
@@ -80,15 +80,15 @@ kotlin {
                 kotlin.srcDir("src/androidGomobileStub/kotlin")
             }
             dependencies {
-                implementation("androidx.core:core-ktx:1.17.0")
-                implementation("androidx.appcompat:appcompat:1.7.0")
-                implementation("androidx.activity:activity-compose:1.10.1")
-                implementation("androidx.camera:camera-core:1.5.3")
-                implementation("androidx.camera:camera-camera2:1.5.3")
-                implementation("androidx.camera:camera-lifecycle:1.5.3")
-                implementation("androidx.camera:camera-view:1.5.3")
-                implementation("com.google.zxing:core:3.5.3")
-                implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+                implementation("androidx.core:core-ktx:1.18.0")
+                implementation("androidx.appcompat:appcompat:1.8.0")
+                implementation("androidx.activity:activity-compose:1.13.1")
+                implementation("androidx.camera:camera-core:1.7.0")
+                implementation("androidx.camera:camera-camera2:1.7.0")
+                implementation("androidx.camera:camera-lifecycle:1.7.0")
+                implementation("androidx.camera:camera-view:1.7.0")
+                implementation("com.google.zxing:core:3.6.0")
+                implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
                 if (hasGomobileAar) {
                     api(files(gomobileAar))
                 }
@@ -101,7 +101,7 @@ kotlin {
             }
             dependencies {
                 implementation("junit:junit:4.13.2")
-                implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+                implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
             }
         }
     }

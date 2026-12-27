@@ -55,7 +55,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -437,185 +441,181 @@ fun ActivitySummaryCard(
     )
     val headerInteraction = remember { MutableInteractionSource() }
     val subtleBorder = colors.text.copy(alpha = if (colors.isDark) 0.08f else 0.09f)
+    val railColor = colors.text.copy(alpha = if (colors.isDark) 0.14f else 0.16f)
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(SpaceTight),
     ) {
-        // 1. Single bordered outer card + flush 0.5dp hairlines & borderless tonal inset wells
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(RadiusXL),
-            color = SkeinTheme.cardBg,
-            border = BorderStroke(0.5.dp, subtleBorder),
+        // 1. Borderless inline TextButton trigger — minimal vertical footprint, zero card frame.
+        val leadActive = summary.items.lastOrNull {
+            it.active && it.category != ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT
+        } ?: summary.items.lastOrNull { it.active }
+        val hasActiveSummary = summary.activeCount > 0
+        val headerAnnotatedText = remember(
+            summaryText,
+            inlineActivePreview,
+            expanded,
+            hasActiveSummary,
+            colors.text,
+            colors.textMuted,
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 44.dp)
-                        .skeinPressScale(headerInteraction, pressedScale = 0.99f)
-                        .clickable(
-                            interactionSource = headerInteraction,
-                            indication = null,
-                            role = Role.Button,
-                            onClick = onToggleExpanded,
-                        )
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            buildAnnotatedString {
+                withStyle(
+                    SpanStyle(
+                        color = if (hasActiveSummary) colors.text else colors.textMuted,
+                        fontWeight = FontWeight.Medium,
+                    ),
                 ) {
-                    val leadActive = summary.items.lastOrNull {
-                        it.active && it.category != ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT
-                    } ?: summary.items.lastOrNull { it.active }
-                    val hasActiveSummary = summary.activeCount > 0
-                    val summaryBadgeBg by animateColorAsState(
-                        targetValue = if (hasActiveSummary) {
-                            tokens.statusWorking.copy(alpha = 0.14f)
-                        } else {
-                            colors.text.copy(alpha = 0.06f)
-                        },
-                        animationSpec = SkeinMotion.microEffectsSpec(reducedMotion),
-                        label = "activity-summary-badge-bg",
+                    append(summaryText)
+                }
+                if (!expanded && inlineActivePreview.isNotEmpty()) {
+                    withStyle(SpanStyle(color = colors.textMuted, fontWeight = FontWeight.Normal)) {
+                        append(" · ")
+                        append(inlineActivePreview)
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(RadiusSM))
+                .skeinPressScale(headerInteraction, pressedScale = 0.98f)
+                .clickable(
+                    interactionSource = headerInteraction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onToggleExpanded,
+                )
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            AnimatedContent(
+                targetState = hasActiveSummary,
+                transitionSpec = {
+                    if (reducedMotion) {
+                        fadeIn(snap()) togetherWith fadeOut(snap())
+                    } else {
+                        fadeIn(SkeinMotion.microEffectsSpec(false)) togetherWith
+                            fadeOut(SkeinMotion.exitFastEffectsSpec(false))
+                    }
+                },
+                label = "activity-summary-badge-icon",
+            ) { isActive ->
+                if (isActive) {
+                    ActivityCategoryLoader(
+                        category = leadActive?.category.orEmpty(),
+                        kind = leadActive?.kind.orEmpty(),
+                        name = leadActive?.name.orEmpty(),
+                        color = tokens.statusWorking,
+                        modifier = Modifier.size(13.dp),
                     )
-                    Box(
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(summaryBadgeBg),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AnimatedContent(
-                            targetState = hasActiveSummary,
-                            transitionSpec = {
-                                if (reducedMotion) {
-                                    fadeIn(snap()) togetherWith fadeOut(snap())
-                                } else {
-                                    fadeIn(SkeinMotion.microEffectsSpec(false)) togetherWith
-                                        fadeOut(SkeinMotion.exitFastEffectsSpec(false))
-                                }
-                            },
-                            label = "activity-summary-badge-icon",
-                        ) { isActive ->
-                            if (isActive) {
-                                ActivityCategoryLoader(
-                                    category = leadActive?.category.orEmpty(),
-                                    kind = leadActive?.kind.orEmpty(),
-                                    name = leadActive?.name.orEmpty(),
-                                    color = tokens.statusWorking,
-                                    modifier = Modifier.size(13.dp),
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Outlined.Build,
-                                    contentDescription = null,
-                                    tint = colors.textMuted,
-                                    modifier = Modifier.size(12.dp),
-                                )
-                            }
-                        }
-                    }
-                    val headerAnnotatedText = remember(
-                        summaryText,
-                        inlineActivePreview,
-                        expanded,
-                        colors.text,
-                        colors.textMuted,
-                    ) {
-                        buildAnnotatedString {
-                            withStyle(SpanStyle(color = colors.text, fontWeight = FontWeight.Medium)) {
-                                append(summaryText)
-                            }
-                            if (!expanded && inlineActivePreview.isNotEmpty()) {
-                                withStyle(SpanStyle(color = colors.textMuted, fontWeight = FontWeight.Normal)) {
-                                    append(" · ")
-                                    append(inlineActivePreview)
-                                }
-                            }
-                        }
-                    }
-                    Text(
-                        text = headerAnnotatedText,
-                        style = SkeinTheme.chatStyle(SkeinChatTypography.activitySubtitle).copy(
-                            fontWeight = FontWeight.Medium,
-                            fontFeatureSettings = "tnum",
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (!expanded && summary.activeCount > 0) {
-                        ActivitySummaryCompactBadge(
-                            label = skeinString(SkeinStr.timeline_activity_active_badge, summary.activeCount),
-                            accentColor = tokens.statusWorking,
-                        )
-                    }
-                    if (!expanded && summary.failedCount > 0) {
-                        ActivitySummaryCompactBadge(
-                            label = skeinString(SkeinStr.timeline_activity_failed_badge, summary.failedCount),
-                            accentColor = tokens.statusFailed,
-                        )
-                    }
+                } else {
                     Icon(
-                        imageVector = Icons.Outlined.ExpandMore,
-                        contentDescription = skeinString(
-                            if (expanded) SkeinStr.timeline_activity_collapse_cd else SkeinStr.timeline_activity_expand_cd,
-                        ),
+                        imageVector = Icons.Outlined.Build,
+                        contentDescription = null,
                         tint = colors.textMuted,
-                        modifier = Modifier
-                            .size(16.dp)
-                            .rotate(chevronRotation),
+                        modifier = Modifier.size(13.dp),
                     )
                 }
+            }
+            Text(
+                text = headerAnnotatedText,
+                style = SkeinTheme.chatStyle(SkeinChatTypography.activitySubtitle).copy(
+                    fontWeight = FontWeight.Medium,
+                    fontFeatureSettings = "tnum",
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (!expanded && summary.activeCount > 0) {
+                ActivitySummaryCompactBadge(
+                    label = skeinString(SkeinStr.timeline_activity_active_badge, summary.activeCount),
+                    accentColor = tokens.statusWorking,
+                )
+            }
+            if (!expanded && summary.failedCount > 0) {
+                ActivitySummaryCompactBadge(
+                    label = skeinString(SkeinStr.timeline_activity_failed_badge, summary.failedCount),
+                    accentColor = tokens.statusFailed,
+                )
+            }
+            Icon(
+                imageVector = Icons.Outlined.ExpandMore,
+                contentDescription = skeinString(
+                    if (expanded) SkeinStr.timeline_activity_collapse_cd else SkeinStr.timeline_activity_expand_cd,
+                ),
+                tint = colors.textMuted,
+                modifier = Modifier
+                    .size(15.dp)
+                    .rotate(chevronRotation),
+            )
+        }
 
-                AnimatedVisibility(
-                    visible = expanded && drawerItems.isNotEmpty(),
-                    enter = SkeinMotion.expandEnter(reducedMotion),
-                    exit = SkeinMotion.collapseExit(reducedMotion),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = Space1),
-                    ) {
-                        var subagentOrdinal = 0
-                        drawerItems.forEach { item ->
+        AnimatedVisibility(
+            visible = expanded && drawerItems.isNotEmpty(),
+            enter = SkeinMotion.expandEnter(reducedMotion),
+            exit = SkeinMotion.collapseExit(reducedMotion),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp)
+                    .drawBehind {
+                        val barW = 2.dp.toPx()
+                        drawRoundRect(
+                            color = railColor,
+                            topLeft = Offset(0f, 0f),
+                            size = Size(barW, size.height),
+                            cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                        )
+                    }
+                    .padding(start = 10.dp),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    var subagentOrdinal = 0
+                    drawerItems.forEachIndexed { idx, item ->
+                        if (idx > 0) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(0.5.dp)
                                     .background(subtleBorder),
                             )
-                            val isColleagueAssignment =
-                                item.category == ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT &&
-                                    item.collab?.kind != ProtocolConstants.COLLAB_KIND_FOLLOWUP
-                            if (isColleagueAssignment) {
-                                subagentOrdinal++
-                                ColleagueExpandedDrawerItem(
-                                    item = item,
-                                    fallbackOrdinal = subagentOrdinal,
-                                    turnActive = turnActive,
-                                    expanded = expandedItemIds[item.id] ?: false,
-                                    onToggle = { onToggleItem(item.id) },
-                                    linkContext = linkContext,
-                                    onLinkClick = onLinkClick,
-                                    onLoadWorkspaceImage = onLoadWorkspaceImage,
-                                    imageCacheScopeKey = imageCacheScopeKey,
-                                    onOpenChildSession = onOpenChildSession,
-                                )
-                            } else {
-                                ActivityDetailRow(
-                                    item = item,
-                                    expanded = expandedItemIds[item.id] ?: false,
-                                    onToggle = { onToggleItem(item.id) },
-                                    linkContext = linkContext,
-                                    onLinkClick = onLinkClick,
-                                    onLoadWorkspaceImage = onLoadWorkspaceImage,
-                                    imageCacheScopeKey = imageCacheScopeKey,
-                                )
-                            }
+                        }
+                        val isColleagueAssignment =
+                            item.category == ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT &&
+                                item.collab?.kind != ProtocolConstants.COLLAB_KIND_FOLLOWUP
+                        if (isColleagueAssignment) {
+                            subagentOrdinal++
+                            ColleagueExpandedDrawerItem(
+                                item = item,
+                                fallbackOrdinal = subagentOrdinal,
+                                turnActive = turnActive,
+                                expanded = expandedItemIds[item.id] ?: false,
+                                onToggle = { onToggleItem(item.id) },
+                                linkContext = linkContext,
+                                onLinkClick = onLinkClick,
+                                onLoadWorkspaceImage = onLoadWorkspaceImage,
+                                imageCacheScopeKey = imageCacheScopeKey,
+                                onOpenChildSession = onOpenChildSession,
+                            )
+                        } else {
+                            ActivityDetailRow(
+                                item = item,
+                                expanded = expandedItemIds[item.id] ?: false,
+                                onToggle = { onToggleItem(item.id) },
+                                linkContext = linkContext,
+                                onLinkClick = onLinkClick,
+                                onLoadWorkspaceImage = onLoadWorkspaceImage,
+                                imageCacheScopeKey = imageCacheScopeKey,
+                            )
                         }
                     }
+                    SkeinExpandedCollapseFooter(onCollapse = onToggleExpanded)
                 }
             }
         }
@@ -928,9 +928,14 @@ private fun ActivityDetailRow(
                     onLinkClick = onLinkClick,
                     onLoadWorkspaceImage = onLoadWorkspaceImage,
                     imageCacheScopeKey = imageCacheScopeKey,
+                    onCollapse = onToggle,
                 )
             } else {
-                ActivityItemDetailPanel(item = item, railTint = statusTint)
+                ActivityItemDetailPanel(
+                    item = item,
+                    railTint = statusTint,
+                    onCollapse = onToggle,
+                )
             }
         }
     }
@@ -940,6 +945,7 @@ private fun ActivityDetailRow(
 internal fun ActivityItemDetailPanel(
     item: ActivityItem,
     railTint: Color,
+    onCollapse: (() -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -1147,6 +1153,9 @@ internal fun ActivityItemDetailPanel(
                         )
                     }
                 }
+            }
+            if (onCollapse != null) {
+                SkeinExpandedCollapseFooter(onCollapse = onCollapse)
             }
         }
     }

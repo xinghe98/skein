@@ -3025,16 +3025,18 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 							ui.Spacer()
 						})
 						type optimisticPendingKey struct {
-							show     bool
-							themeRev uint64
+							show         bool
+							themeRev     uint64
+							reduceMotion bool
 						}
 						ui.DynamicOn(func() optimisticPendingKey {
 							app.timelineRev.Get()
 							_, curMsg := resolve()
 							show := !isVisualFn() && curMsg != nil && curMsg.IsOptimistic && !curMsg.DeliveryFailed
 							return optimisticPendingKey{
-								show:     show,
-								themeRev: app.themeRev.Get(),
+								show:         show,
+								themeRev:     app.themeRev.Get(),
+								reduceMotion: c != nil && c.Preferences().ReduceMotion,
 							}
 						}, func(k optimisticPendingKey) {
 							if !k.show {
@@ -3049,7 +3051,7 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 									app.timelineRev.Get()
 									return app.shouldAnimateThinkingIn(c)
 								},
-								c.Preferences().ReduceMotion,
+								k.reduceMotion,
 							)
 						})
 						bubbleCol := ui.Column().
@@ -4799,6 +4801,22 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 									})
 								})
 							})
+
+							ui.Show(func() bool {
+								return !isVisualFn()
+							}, func() {
+								app.renderExpandedCardCollapseFooter(fmt.Sprintf("btn-peer-collapse-%d", msgID), true, func() {
+									_, curMsg, _ := resolvePeer()
+									if curMsg == nil || app.peerCardExpanded == nil {
+										return
+									}
+									fk := curMsg.peerFoldKey()
+									if app.peerCardExpanded[fk] {
+										app.peerCardExpanded[fk] = false
+										app.notifyTimeline()
+									}
+								})
+							})
 						})
 				})
 
@@ -5872,6 +5890,15 @@ func (app *App) renderApprovalBanner(_ ThemeSpec, _ *threadItem, _ *protocol.App
 											Style(style.Font(platformCodeFont()), style.FontSize(11), style.TextColor(spec.UI.Text)).
 											Selectable()
 									}
+									app.renderExpandedCardCollapseFooter("btn-approval-details-collapse", true, func() {
+										if app.peekDetailsExpanded == nil {
+											return
+										}
+										if app.peekDetailsExpanded[dk.id] {
+											app.peekDetailsExpanded[dk.id] = false
+											app.notifyTimeline()
+										}
+									})
 								})
 							})
 					})

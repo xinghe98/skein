@@ -1522,5 +1522,6 @@
   "markdownLinkBlockedExecutable": "已阻止直接运行可执行文件：{path}",
   "markdownCodeCopy": "复制",
   "markdownCodeCopied": "已复制",
-  "markdownCodeCopyLabel": "复制代码"
+  "markdownCodeCopyLabel": "复制代码",
+  "commonCollapse": "收起"
 }

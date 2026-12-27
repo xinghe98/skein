@@ -1772,6 +1772,10 @@ fun PeerCard(
                             }
                         }
                     }
+
+                    if (isExpanded) {
+                        SkeinExpandedCollapseFooter(onCollapse = { updateExpanded(false) })
+                    }
                 }
                 effectiveReplies?.takeIf { it.count > 0 }?.let { replies ->
                     PeerRepliesReceipt(

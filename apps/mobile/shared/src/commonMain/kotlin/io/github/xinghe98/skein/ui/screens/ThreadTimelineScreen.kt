@@ -262,6 +262,7 @@ import io.github.xinghe98.skein.ui.components.SkeinBackButton
 import io.github.xinghe98.skein.ui.components.SkeinBottomGradientScrim
 import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
+import io.github.xinghe98.skein.ui.components.SkeinExpandedCollapseFooter
 import io.github.xinghe98.skein.ui.components.SkeinHarnessTile
 import io.github.xinghe98.skein.ui.components.SkeinMascot
 import io.github.xinghe98.skein.ui.components.SkeinMascotImage
@@ -7304,19 +7305,22 @@ private fun AssistantTurnCard(
                     color = SkeinTheme.cardBg,
                     border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                 ) {
-                    MarkdownText(
-                        markdown = thoughtMarkdown,
-                        linkContext = linkContext,
-                        onLinkClick = onLinkClick,
-                        compactMuted = true,
-                        onLoadWorkspaceImage = onLoadWorkspaceImage,
-                        imageCacheScopeKey = imageCacheScopeKey,
-                        formatTableTSV = formatTableTSV,
-                        isStreaming = anyThoughtStreaming,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                    )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        MarkdownText(
+                            markdown = thoughtMarkdown,
+                            linkContext = linkContext,
+                            onLinkClick = onLinkClick,
+                            compactMuted = true,
+                            onLoadWorkspaceImage = onLoadWorkspaceImage,
+                            imageCacheScopeKey = imageCacheScopeKey,
+                            formatTableTSV = formatTableTSV,
+                            isStreaming = anyThoughtStreaming,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        )
+                        SkeinExpandedCollapseFooter(onCollapse = onToggleThought)
+                    }
                 }
             }
         }

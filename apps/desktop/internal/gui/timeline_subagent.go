@@ -2157,8 +2157,16 @@ func (app *App) renderColleagueLedgerDrawer(
 							})
 						})
 
-					// 3. Quiet Footer: Progressive Raw Payload Disclosure (collapsed by default)
-					app.renderCollabRawFooter(spec, msg.ID, idx, sa, rawKey)
+					// 3. Quiet Footer: Progressive Raw Payload Disclosure + quick-collapse button
+					app.renderCollabRawFooter(spec, msg.ID, idx, sa, rawKey, fmt.Sprintf("btn-collab-ledger-collapse-%d-%s", msg.ID, sa.ID), func() {
+						if app.activityItemExpanded == nil {
+							return
+						}
+						if app.activityItemExpanded[detailKey] {
+							app.activityItemExpanded[detailKey] = false
+							app.notifyTimeline()
+						}
+					})
 				})
 		})
 }
@@ -2876,6 +2884,8 @@ func (app *App) renderCollabRawFooter(
 	msgID, idx int,
 	item client.ActivityItem,
 	rawKey string,
+	collapseKey string,
+	onCollapseDrawer func(),
 ) {
 	c := ui.Current()
 	rawOpenFn := func() bool {
@@ -2911,38 +2921,58 @@ func (app *App) renderCollabRawFooter(
 			s.BorderColor(spec.Tokens.HairlineBorder),
 		).
 		Children(func() {
-			toggleBtn := ui.ButtonBase().Key(fmt.Sprintf("btn-collab-raw-%d-%s", msgID, item.ID)).
-				Role(ui.RoleButton).
-				Expanded(rawOpenFn).
-				Label(rawToggleLabelFn).
-				KeepFocus().
-				TabStop(false).
+			ui.Row().
 				Style(
 					s.Width(s.Fill),
-					s.Padding(SpaceTight, Space3),
+					s.Padding(SpaceHair, Space2, SpaceHair, Space2),
+					s.Gap(Space1),
 					s.Align(s.Center),
-					s.Cursor(s.CursorPointer),
-					transitionInteractiveColors().attr(),
-					s.Hover(s.Background(s.Palette.SurfaceHover)),
-					s.Pressed(s.Background(spec.Tokens.MenuSelectedBg)),
-				)
-			toggleBtn.OnClick(func() {
-				if app.activityItemExpanded == nil {
-					app.activityItemExpanded = make(map[string]bool)
-				}
-				app.activityItemExpanded[rawKey] = !app.activityItemExpanded[rawKey]
-				app.notifyTimeline()
-			})
-			toggleBtn.Children(func() {
-				ui.Text(rawToggleLabelFn).
-					Style(
-						s.Font(platformChatFont()),
-						s.FontSize(chatBadgeFontSize),
-						s.FontWeight(s.Medium),
-						s.SingleLine(true),
-						s.TextColor(s.Palette.TextMuted),
-					)
-			})
+				).
+				Children(func() {
+					toggleBtn := ui.ButtonBase().Key(fmt.Sprintf("btn-collab-raw-%d-%s", msgID, item.ID)).
+						Role(ui.RoleButton).
+						Expanded(rawOpenFn).
+						Label(rawToggleLabelFn).
+						KeepFocus().
+						TabStop(false).
+						Style(
+							s.Grow(1),
+							s.MinWidth(0),
+							s.Height(22),
+							s.Padding(0, SpaceTight),
+							s.Align(s.Center),
+							s.Radius(RadiusSM),
+							s.Cursor(s.CursorPointer),
+							transitionInteractiveColors().attr(),
+							s.Hover(s.Background(s.Palette.SurfaceHover)),
+							s.Pressed(s.Background(spec.Tokens.MenuSelectedBg)),
+						)
+					toggleBtn.OnClick(func() {
+						if app.activityItemExpanded == nil {
+							app.activityItemExpanded = make(map[string]bool)
+						}
+						app.activityItemExpanded[rawKey] = !app.activityItemExpanded[rawKey]
+						app.notifyTimeline()
+					})
+					toggleBtn.Children(func() {
+						ui.Text(rawToggleLabelFn).
+							Style(
+								s.Font(platformChatFont()),
+								s.FontSize(chatBadgeFontSize),
+								s.FontWeight(s.Medium),
+								s.SingleLine(true),
+								s.TextColor(s.Palette.TextMuted),
+							)
+					})
+
+					if onCollapseDrawer != nil {
+						ui.Show(func() bool {
+							return !rawOpenFn()
+						}, func() {
+							app.renderInlineCollapseButton(collapseKey, onCollapseDrawer)
+						})
+					}
+				})
 
 			ui.Show(rawOpenFn, func() {
 				tonalWell := s.Of(
@@ -3085,6 +3115,10 @@ func (app *App) renderCollabRawFooter(
 									})
 							})
 						}
+
+						if onCollapseDrawer != nil {
+							app.renderExpandedCardCollapseFooter(collapseKey+"-raw", true, onCollapseDrawer)
+						}
 					})
 			})
 		})
@@ -3148,15 +3182,24 @@ func (app *App) renderUnlinkedFollowUpDrawer(msg *timelineMessage, foldKey strin
 	spec := app.currentTheme()
 	m := app.msgs()
 	col := item.Collab
+	detailKey := activityDetailKey(foldKey, item.ID)
+	collapseFollowUp := func() {
+		if app.activityItemExpanded == nil {
+			return
+		}
+		if app.activityItemExpanded[detailKey] {
+			app.activityItemExpanded[detailKey] = false
+			app.notifyTimeline()
+		}
+	}
 	if col == nil {
-		app.renderActivityDetailDrawer(spec, msg.ID, fmt.Sprintf("%d:%s", idx, item.ID), item)
+		app.renderActivityDetailDrawer(spec, msg.ID, fmt.Sprintf("%d:%s", idx, item.ID), item, collapseFollowUp)
 		return
 	}
 	leadCol := spec.UI.Accent
 	if !leadCol.IsSet() {
 		leadCol = s.Palette.Accent
 	}
-	detailKey := activityDetailKey(foldKey, item.ID)
 	rawKey := detailKey + "|raw"
 	copyTarget := fmt.Sprintf("collab-fu-copy-%d-%d", msg.ID, idx)
 	isCopiedFn := func() bool {
@@ -3239,6 +3282,6 @@ func (app *App) renderUnlinkedFollowUpDrawer(msg *timelineMessage, foldKey strin
 				}
 			})
 
-			app.renderCollabRawFooter(spec, msg.ID, idx, item, rawKey)
+			app.renderCollabRawFooter(spec, msg.ID, idx, item, rawKey, fmt.Sprintf("btn-collab-fu-collapse-%d-%d", msg.ID, idx), collapseFollowUp)
 		})
 }

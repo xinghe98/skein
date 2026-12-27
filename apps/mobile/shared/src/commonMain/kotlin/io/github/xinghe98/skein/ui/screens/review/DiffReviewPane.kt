@@ -85,6 +85,7 @@ import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.DiffStatsText
 import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
+import io.github.xinghe98.skein.ui.components.SkeinExpandedCollapseFooter
 import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
@@ -586,6 +587,8 @@ private fun DiffFileCard(
                             }
                         }
                     }
+
+                    SkeinExpandedCollapseFooter(onCollapse = onToggleExpanded)
                 }
             }
         }

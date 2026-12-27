@@ -2091,8 +2091,10 @@ func TestUsageQuotasLivePushIndependentLoadAndForceRefresh(t *testing.T) {
 	if tt.HasText("Subscription Quotas") || tt.HasText("Checking subscription quotas…") {
 		t.Fatalf("Usage page must not render inline quotas before opening drawer; texts=%v", tt.Texts())
 	}
-	if topBtn, ok := tt.AccessByRole(ui.RoleButton, "Refresh"); !ok || topBtn.Description != "Refresh" {
-		t.Fatalf("top Refresh button description when drawer closed = %q (ok=%v), want 'Refresh'", topBtn.Description, ok)
+	// When drawer is closed, the tooltip matches the button label ("Refresh"), so MyGo's
+	// HTML-AAM deduplication leaves Description empty (rather than "Refresh usage & quotas").
+	if topBtn, ok := tt.AccessByRole(ui.RoleButton, "Refresh"); !ok || topBtn.Description != "" {
+		t.Fatalf("top Refresh button description when drawer closed = %q (ok=%v), want empty (deduplicated from label 'Refresh')", topBtn.Description, ok)
 	}
 
 	// 2. Clicking top Refresh while drawer is closed refreshes usage.summary (RefreshPricing=true)
