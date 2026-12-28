@@ -256,6 +256,13 @@ jobs:
         if: steps.gate.outputs.should_run == 'true'
         uses: gradle/actions/setup-gradle@v6
 
+      - name: Cache Kotlin/Native toolchain (~/.konan)
+        if: steps.gate.outputs.should_run == 'true' && inputs.skip_cache != true
+        uses: actions/cache@v6
+        with:
+          path: ~/.konan
+          key: ios-konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/mobile/build.gradle.kts') }}
+
       - name: Cache SkeinShared.xcframework (KMP Compose UI)
         if: steps.gate.outputs.should_run == 'true' && inputs.skip_cache != true
         id: kmp_cache
@@ -271,35 +278,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
-          # Reclaim Go build caches and unneeded Android SDK to maximize swap/disk headroom for LLVM LTO.
-          go clean -cache >/dev/null 2>&1 || true
-          if [ -n "${ANDROID_HOME:-}" ] && [ -d "${ANDROID_HOME}" ]; then
-            rm -rf "${ANDROID_HOME}" || true
-          fi
           unset ANDROID_HOME ANDROID_SDK_ROOT
           df -h /
 
           MEM_GB="$(( $(sysctl -n hw.memsize) / 1024 / 1024 / 1024 ))"
           CPU_COUNT="$(sysctl -n hw.ncpu)"
-          # Keep the Gradle orchestrator JVM small so the separate Kotlin/Native
-          # compiler JVM + native LLVM LTO have ample RAM without hitting exit 137 (OOM).
-          GRADLE_XMX="1536m"
+          # Kotlin/Native compiler daemon runs in-process inside the single Gradle JVM
+          # (when kotlin.native.disableCompilerDaemon is not set). Size that single JVM
+          # generously while leaving ~6-7 GB free for native LLVM C++ LTO.
           if [ "${MEM_GB}" -ge 12 ]; then
-            KN_XMX="5120m"
+            GRADLE_XMX="7168m"
           else
-            KN_XMX="3584m"
+            GRADLE_XMX="5120m"
           fi
-          echo "Runner specs: ${CPU_COUNT} CPUs, ${MEM_GB} GB RAM -> Gradle -Xmx${GRADLE_XMX}, K/N -Xmx${KN_XMX}"
-          export GRADLE_OPTS="-Xmx${GRADLE_XMX} -Dfile.encoding=UTF-8"
+          echo "Runner specs: ${CPU_COUNT} CPUs, ${MEM_GB} GB RAM -> single in-process Gradle/KN JVM -Xmx${GRADLE_XMX}"
+          export GRADLE_OPTS="-Xmx${GRADLE_XMX} -XX:+UseG1GC -Dfile.encoding=UTF-8"
 
           cd apps/mobile
           chmod +x gradlew
           ./gradlew --no-daemon --max-workers=1 \
-            -Dorg.gradle.jvmargs="-Xmx${GRADLE_XMX} -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.jvmargs="-Xmx${GRADLE_XMX} -XX:+UseG1GC -Dfile.encoding=UTF-8" \
             -Dorg.gradle.caching=true \
-            -Dkotlin.daemon.jvmargs="-Xmx1536m" \
-            -Pkotlin.native.jvmArgs="-Xmx${KN_XMX} -XX:+UseG1GC" \
             :shared:linkReleaseFrameworkIosArm64 \
             :shared:syncIosComposeResources
 
