@@ -110,7 +110,7 @@ jobs:
 
       - name: Checkout repository
         if: steps.gate.outputs.should_run == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Select newest stable Xcode
         if: steps.gate.outputs.should_run == 'true'
@@ -202,15 +202,15 @@ jobs:
 
       - name: Setup Go
         if: steps.gate.outputs.should_run == 'true'
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Cache SkeinCore.xcframework (Go mobile bridge)
+      - name: Restore SkeinCore.xcframework cache (Go mobile bridge)
         if: steps.gate.outputs.should_run == 'true' && inputs.skip_cache != true
         id: go_cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v6
         with:
           path: apps/mobile/libs/SkeinCore.xcframework
           key: ios-skeincore-${{ runner.os }}-${{ steps.xcode.outputs.sdk }}-${{ hashFiles('go.mod', 'go.sum', 'pkg/mobile/**', 'pkg/protocol/**', 'internal/client/**', 'scripts/build-mobile-sdk.sh') }}
@@ -238,21 +238,28 @@ jobs:
           gomobile bind -target=ios -iosversion 16.2 -o apps/mobile/libs/SkeinCore.xcframework ./pkg/mobile
           du -sh apps/mobile/libs/SkeinCore.xcframework
 
+      - name: Save SkeinCore.xcframework cache
+        if: steps.gate.outputs.should_run == 'true' && inputs.skip_cache != true && steps.go_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: apps/mobile/libs/SkeinCore.xcframework
+          key: ios-skeincore-${{ runner.os }}-${{ steps.xcode.outputs.sdk }}-${{ hashFiles('go.mod', 'go.sum', 'pkg/mobile/**', 'pkg/protocol/**', 'internal/client/**', 'scripts/build-mobile-sdk.sh') }}
+
       - name: Setup JDK 17
         if: steps.gate.outputs.should_run == 'true'
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Setup Gradle
         if: steps.gate.outputs.should_run == 'true'
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Cache SkeinShared.xcframework (KMP Compose UI)
         if: steps.gate.outputs.should_run == 'true' && inputs.skip_cache != true
         id: kmp_cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             apps/mobile/shared/build/XCFrameworks/release/SkeinShared.xcframework
@@ -264,27 +271,35 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
+          # Reclaim Go build caches and unneeded Android SDK to maximize swap/disk headroom for LLVM LTO.
+          go clean -cache >/dev/null 2>&1 || true
+          if [ -n "${ANDROID_HOME:-}" ] && [ -d "${ANDROID_HOME}" ]; then
+            rm -rf "${ANDROID_HOME}" || true
+          fi
+          unset ANDROID_HOME ANDROID_SDK_ROOT
+          df -h /
+
           MEM_GB="$(( $(sysctl -n hw.memsize) / 1024 / 1024 / 1024 ))"
           CPU_COUNT="$(sysctl -n hw.ncpu)"
+          # Keep the Gradle orchestrator JVM small so the separate Kotlin/Native
+          # compiler JVM + native LLVM LTO have ample RAM without hitting exit 137 (OOM).
+          GRADLE_XMX="1536m"
           if [ "${MEM_GB}" -ge 12 ]; then
-            XMX="7168m"
+            KN_XMX="5120m"
           else
-            XMX="4608m"
+            KN_XMX="3584m"
           fi
-          if [ "${CPU_COUNT}" -ge 4 ]; then
-            WORKERS="3"
-          else
-            WORKERS="2"
-          fi
-          echo "Runner specs: ${CPU_COUNT} CPUs, ${MEM_GB} GB RAM -> Gradle -Xmx${XMX}, --max-workers=${WORKERS}"
-          export GRADLE_OPTS="-Xmx${XMX} -Dfile.encoding=UTF-8"
+          echo "Runner specs: ${CPU_COUNT} CPUs, ${MEM_GB} GB RAM -> Gradle -Xmx${GRADLE_XMX}, K/N -Xmx${KN_XMX}"
+          export GRADLE_OPTS="-Xmx${GRADLE_XMX} -Dfile.encoding=UTF-8"
 
           cd apps/mobile
           chmod +x gradlew
-          ./gradlew --no-daemon --max-workers="${WORKERS}" \
-            -Dorg.gradle.jvmargs="-Xmx${XMX} -Dfile.encoding=UTF-8" \
+          ./gradlew --no-daemon --max-workers=1 \
+            -Dorg.gradle.jvmargs="-Xmx${GRADLE_XMX} -Dfile.encoding=UTF-8" \
             -Dorg.gradle.caching=true \
-            -Pkotlin.native.disableCompilerDaemon=true \
+            -Dkotlin.daemon.jvmargs="-Xmx1536m" \
+            -Pkotlin.native.jvmArgs="-Xmx${KN_XMX} -XX:+UseG1GC" \
             :shared:linkReleaseFrameworkIosArm64 \
             :shared:syncIosComposeResources
 
