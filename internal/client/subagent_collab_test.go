@@ -706,3 +706,33 @@ func TestNativeSubagentEnrichmentInheritsParentHarnessAndModel(t *testing.T) {
 		t.Fatalf("expected ActivitySummary cache to refresh after model update, got %+v", c2)
 	}
 }
+
+func TestExtractCollabOutputStateUnicodeCaseExpansionNoPanicAndValidUTF8Bullets(t *testing.T) {
+	// U+0130 ('İ') expands from 2 UTF-8 bytes to 3 bytes under strings.ToLower();
+	// repeating it before the marker previously caused a slice bounds out of range panic.
+	prefix := strings.Repeat("İȺȾ", 20)
+	raw := prefix + "\nCreated the following subagent: {\"conversationId\":\"conv-unicode-1\"}\n• 检查崩溃日志与内存峰值\n- Verify recovery path\n"
+	cid, _, handoff, matched := extractCollabOutputState(raw, nil, time.Now().UTC())
+	if !matched {
+		t.Fatalf("expected matchedCreated=true")
+	}
+	if cid != "conv-unicode-1" {
+		t.Fatalf("conversationID = %q, want conv-unicode-1", cid)
+	}
+	if !utf8.ValidString(handoff) {
+		t.Fatalf("handoff contains invalid UTF-8: %q", handoff)
+	}
+
+	paras := extractSubstantiveParagraphs("• 第一条检查项\n* 第二条检查项\n- 第三条检查项")
+	if len(paras) != 3 {
+		t.Fatalf("expected 3 prose paragraphs, got %d: %+v", len(paras), paras)
+	}
+	for i, p := range paras {
+		if !utf8.ValidString(p) {
+			t.Fatalf("para[%d] invalid UTF-8: %q", i, p)
+		}
+	}
+	if paras[0] != "第一条检查项" {
+		t.Fatalf("para[0] = %q, want %q", paras[0], "第一条检查项")
+	}
+}

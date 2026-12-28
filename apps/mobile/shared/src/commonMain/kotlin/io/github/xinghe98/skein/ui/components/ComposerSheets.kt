@@ -100,6 +100,7 @@ import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.UiMessageSpec
 import io.github.xinghe98.skein.i18n.resolve
 import io.github.xinghe98.skein.i18n.skeinString
+import io.github.xinghe98.skein.platform.platformInteractiveSwipeBackEnabled
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -1313,12 +1314,25 @@ fun WhereWorktreeSheet(
                 }
                 val resolvedErrorText = localValidationErrKey?.let { skeinString(it) } ?: moveError?.resolve()
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                IosSwipeBackDismissBox(
+                    enabled = platformInteractiveSwipeBackEnabled && !isMovingWorktree,
+                    gestureKey = inCreateSubmenu,
+                    showBackdropScrim = false,
+                    modifier = Modifier.fillMaxWidth(),
+                    onBack = {
+                        if (!isMovingWorktree) {
+                            inCreateSubmenu = false
+                            localValidationErrKey = null
+                            onDismissMoveError()
+                        }
+                    },
                 ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1568,6 +1582,7 @@ fun WhereWorktreeSheet(
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))
+                    }
                 }
             }
         }

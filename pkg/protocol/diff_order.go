@@ -370,8 +370,12 @@ func OrderDiffFilesForWorkspace(files []DiffFileStat, mode string, kind Workspac
 		if magI != magJ {
 			return magI > magJ
 		}
-		if out[i].Stat.ModifiedAt != nil && out[j].Stat.ModifiedAt != nil &&
-			!out[i].Stat.ModifiedAt.Equal(*out[j].Stat.ModifiedAt) {
+		hasModI := out[i].Stat.ModifiedAt != nil
+		hasModJ := out[j].Stat.ModifiedAt != nil
+		if hasModI != hasModJ {
+			return hasModI
+		}
+		if hasModI && !out[i].Stat.ModifiedAt.Equal(*out[j].Stat.ModifiedAt) {
 			return out[i].Stat.ModifiedAt.After(*out[j].Stat.ModifiedAt)
 		}
 		if out[i].Stat.SizeBytes != out[j].Stat.SizeBytes {

@@ -356,10 +356,13 @@ import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import io.github.xinghe98.skein.ui.theme.skeinPressScale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.compose.ui.tooling.preview.Preview
+import kotlin.math.abs
 
 // -----------------------------------------------------------------------------
 // Pure Interleaved Timeline Model & Builder (Desktop 4-Invariant Parity)
@@ -1587,28 +1590,46 @@ internal fun buildInterleavedTimelineItems(
         }
     }
 
-    // Interleave PeerMessage cards chronologically: createdAt first, falling back to
-    // deliveredSeq only when timestamps are missing/equal, then original index.
+    // Interleave PeerMessage cards chronologically with a strict weak ordering
+    // (required by JVM TimSort when peerMessages.size >= 32): valid timestamps first
+    // in ascending order, then valid deliveredSeq in ascending order, then original index.
     val orderedPeers = if (timeline.peerMessages.size <= 1) {
         timeline.peerMessages
     } else {
-        timeline.peerMessages.withIndex()
-            .sortedWith(
-                Comparator<IndexedValue<PeerMessage>> { a, b ->
-                    val aTs = parseTimelineTimestampMs(a.value.createdAt)
-                    val bTs = parseTimelineTimestampMs(b.value.createdAt)
-                    if (aTs > 0L && bTs > 0L && aTs != bTs) {
-                        return@Comparator aTs.compareTo(bTs)
-                    }
-                    val aSeq = a.value.deliveredSeq
-                    val bSeq = b.value.deliveredSeq
-                    if (aSeq > 0L && bSeq > 0L && aSeq != bSeq) {
-                        return@Comparator aSeq.compareTo(bSeq)
-                    }
-                    a.index.compareTo(b.index)
-                },
+        data class SortablePeer(
+            val index: Int,
+            val message: PeerMessage,
+            val createdAtMs: Long,
+        )
+        timeline.peerMessages.mapIndexed { index, pm ->
+            SortablePeer(
+                index = index,
+                message = pm,
+                createdAtMs = parseTimelineTimestampMs(pm.createdAt),
             )
-            .map { it.value }
+        }.sortedWith(
+            Comparator { a, b ->
+                val aHasTs = a.createdAtMs > 0L
+                val bHasTs = b.createdAtMs > 0L
+                if (aHasTs != bHasTs) {
+                    return@Comparator if (aHasTs) -1 else 1
+                }
+                if (aHasTs && a.createdAtMs != b.createdAtMs) {
+                    return@Comparator a.createdAtMs.compareTo(b.createdAtMs)
+                }
+                val aSeq = a.message.deliveredSeq
+                val bSeq = b.message.deliveredSeq
+                val aHasSeq = aSeq > 0L
+                val bHasSeq = bSeq > 0L
+                if (aHasSeq != bHasSeq) {
+                    return@Comparator if (aHasSeq) -1 else 1
+                }
+                if (aHasSeq && aSeq != bSeq) {
+                    return@Comparator aSeq.compareTo(bSeq)
+                }
+                a.index.compareTo(b.index)
+            },
+        ).map { it.message }
     }
 
     val peerById = if (orderedPeers.isEmpty() && syntheticPeerEntries.isEmpty()) {
@@ -2182,8 +2203,14 @@ private fun rememberTimelineAutoScrollController(
         }
     }
 
+    fun resolvedBottomAnchorIndex(): Int {
+        val total = listState.layoutInfo.totalItemsCount
+        val maxIdx = if (total > 0) total - 1 else currentItemCount
+        return currentItemCount.coerceAtMost(maxIdx).coerceAtLeast(0)
+    }
+
     // 3) Continuous Agent Streaming Follow (immediate pre-frame scroll + post-layout catch-up eliminates 1-frame sawtooth bounce)
-    LaunchedEffect(sessionKey, isChatPaneActive, autoScrollSig, composerDockHeight) {
+    LaunchedEffect(sessionKey, isChatPaneActive, autoScrollSig) {
         if (hasInitialScrolled &&
             autoFollow &&
             !isSendAnimating &&
@@ -2192,9 +2219,7 @@ private fun rememberTimelineAutoScrollController(
             !isSearchActive &&
             currentItemCount > 0
         ) {
-            val preAnchorIdx = currentItemCount.coerceAtLeast(
-                (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0),
-            )
+            val preAnchorIdx = resolvedBottomAnchorIndex()
             val preAnchorVisible = listState.layoutInfo.visibleItemsInfo
                 .lastOrNull()?.key == TIMELINE_BOTTOM_ANCHOR_KEY
             if (listState.canScrollForward || !preAnchorVisible) {
@@ -2204,9 +2229,7 @@ private fun rememberTimelineAutoScrollController(
             if (!autoFollow || isSendAnimating || isJumpAnimating || !isChatPaneActive || isSearchActive || currentItemCount == 0) {
                 return@LaunchedEffect
             }
-            val anchorIdx = currentItemCount.coerceAtLeast(
-                (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0),
-            )
+            val anchorIdx = resolvedBottomAnchorIndex()
             val anchorVisibleNow = listState.layoutInfo.visibleItemsInfo
                 .lastOrNull()?.key == TIMELINE_BOTTOM_ANCHOR_KEY
             if (listState.canScrollForward || !anchorVisibleNow) {
@@ -2215,9 +2238,47 @@ private fun rememberTimelineAutoScrollController(
         }
     }
 
+    // 3b) Coalesced composer-dock height settle: reacts after dock/tray height animations settle
+    // instead of cancelling and re-invoking scrollToItem on every animation frame during turn completion.
+    val currentComposerDockHeight by rememberUpdatedState(composerDockHeight)
+    LaunchedEffect(sessionKey, isChatPaneActive) {
+        snapshotFlow { currentComposerDockHeight }
+            .distinctUntilChanged()
+            .collect {
+                if (!hasInitialScrolled ||
+                    !autoFollow ||
+                    isSendAnimating ||
+                    isJumpAnimating ||
+                    !isChatPaneActive ||
+                    currentIsSearchActive ||
+                    currentItemCount <= 0
+                ) {
+                    return@collect
+                }
+                withFrameNanos { }
+                if (!autoFollow ||
+                    isSendAnimating ||
+                    isJumpAnimating ||
+                    !currentIsChatPaneActive ||
+                    currentIsSearchActive ||
+                    currentItemCount <= 0 ||
+                    listState.isScrollInProgress
+                ) {
+                    return@collect
+                }
+                val anchorIdx = resolvedBottomAnchorIndex()
+                val anchorVisibleNow = listState.layoutInfo.visibleItemsInfo
+                    .lastOrNull()?.key == TIMELINE_BOTTOM_ANCHOR_KEY
+                if (listState.canScrollForward || !anchorVisibleNow) {
+                    listState.scrollToItem(anchorIdx)
+                }
+            }
+    }
+
     return remember(sessionKey, listState, controllerScope) {
         var pendingBottomGrowthPx = 0
         var bottomGrowthDrainScheduled = false
+        var bottomGrowthJob: Job? = null
         TimelineAutoScrollController(
             getAutoFollow = { autoFollow },
             nestedScrollConnection = nestedScrollConnection,
@@ -2240,31 +2301,32 @@ private fun rememberTimelineAutoScrollController(
                     pendingBottomGrowthPx += deltaPx
                     if (!bottomGrowthDrainScheduled) {
                         bottomGrowthDrainScheduled = true
-                        controllerScope.launch {
-                            bottomGrowthDrainScheduled = false
-                            val totalDelta = pendingBottomGrowthPx
-                            pendingBottomGrowthPx = 0
-                            if (totalDelta > 0 &&
-                                hasInitialScrolled &&
-                                autoFollow &&
-                                !isSendAnimating &&
-                                !isJumpAnimating &&
-                                currentIsChatPaneActive &&
-                                !currentIsSearchActive &&
-                                !listState.isScrollInProgress &&
-                                currentItemCount > 0
-                            ) {
-                                if (listState.canScrollForward) {
-                                    listState.dispatchRawDelta(totalDelta.toFloat())
+                        bottomGrowthJob?.cancel()
+                        bottomGrowthJob = controllerScope.launch {
+                            try {
+                                withFrameNanos { }
+                                val totalDelta = pendingBottomGrowthPx
+                                pendingBottomGrowthPx = 0
+                                bottomGrowthDrainScheduled = false
+                                if (totalDelta > 0 &&
+                                    hasInitialScrolled &&
+                                    autoFollow &&
+                                    !isSendAnimating &&
+                                    !isJumpAnimating &&
+                                    currentIsChatPaneActive &&
+                                    !currentIsSearchActive &&
+                                    !listState.isScrollInProgress &&
+                                    currentItemCount > 0
+                                ) {
+                                    val anchorIdx = resolvedBottomAnchorIndex()
+                                    val anchorVisible = listState.layoutInfo.visibleItemsInfo
+                                        .lastOrNull()?.key == TIMELINE_BOTTOM_ANCHOR_KEY
+                                    if (listState.canScrollForward || !anchorVisible) {
+                                        listState.scrollToItem(anchorIdx)
+                                    }
                                 }
-                                val anchorIdx = currentItemCount.coerceAtLeast(
-                                    (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0),
-                                )
-                                val anchorVisible = listState.layoutInfo.visibleItemsInfo
-                                    .lastOrNull()?.key == TIMELINE_BOTTOM_ANCHOR_KEY
-                                if (listState.canScrollForward || !anchorVisible) {
-                                    listState.scrollToItem(anchorIdx)
-                                }
+                            } finally {
+                                bottomGrowthDrainScheduled = false
                             }
                         }
                     }
@@ -2275,9 +2337,7 @@ private fun rememberTimelineAutoScrollController(
                 userScrollingTowardLatest = true
                 if (currentItemCount > 0) {
                     scope.launch {
-                        val anchorIdx = currentItemCount.coerceAtLeast(
-                            (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0),
-                        )
+                        val anchorIdx = resolvedBottomAnchorIndex()
                         if (currentReducedMotion) {
                             listState.scrollToItem(anchorIdx)
                         } else {
@@ -4661,7 +4721,12 @@ fun ThreadWorkspaceScreen(
                                                 .widthIn(max = SkeinTokens.ProseMaxWidth)
                                         },
                                     )
-                                    .onSizeChanged { composerDockHeight = with(density) { it.height.toDp() } }
+                                    .onSizeChanged {
+                                        val nextDp = with(density) { it.height.toDp() }
+                                        if (abs(nextDp.value - composerDockHeight.value) >= 1f) {
+                                            composerDockHeight = nextDp
+                                        }
+                                    }
                                     .imePadding()
                                     .navigationBarsPadding()
                                     .padding(bottom = 8.dp),

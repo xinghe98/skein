@@ -205,7 +205,7 @@ actual object PlatformBuildInfo {
         (NSBundle.mainBundle.infoDictionary?.get("CFBundleShortVersionString") as? String)
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
-            ?: "0.1.34"
+            ?: "0.1.35"
     actual val targetPlatform: String = ProtocolConstants.UPDATE_TARGET_IOS
     actual val hasNativeGoCore: Boolean
         get() = IosRuntimeBridgeHolder.delegate?.isLinked == true
@@ -314,30 +314,47 @@ actual fun PlatformBackHandler(
     enabled: Boolean,
     onBack: () -> Unit,
 ) {
-    // iOS navigation uses header back controls and native interactive swipe-back gestures.
+    // iOS navigation uses header back controls and in-app interactive edge swipe-back gestures.
 }
 
+actual val platformInteractiveSwipeBackEnabled: Boolean = true
+
 @OptIn(ExperimentalForeignApi::class)
-@Composable
-actual fun rememberPlatformReduceMotion(): Boolean {
-    var reduceMotion by remember {
-        mutableStateOf(UIAccessibilityIsReduceMotionEnabled())
-    }
-    DisposableEffect(Unit) {
-        reduceMotion = UIAccessibilityIsReduceMotionEnabled()
-        val observer = NSNotificationCenter.defaultCenter.addObserverForName(
+private object IosReduceMotionObserver {
+    private val lock = PlatformLock()
+    private val reducedMotionState = mutableStateOf(false)
+    private var initialized: Boolean = false
+
+    val isReduceMotionEnabled: Boolean
+        get() {
+            ensureInitialized()
+            return reducedMotionState.value
+        }
+
+    private fun ensureInitialized() {
+        if (initialized) return
+        val shouldRegister = lock.withLock {
+            if (initialized) {
+                false
+            } else {
+                initialized = true
+                true
+            }
+        }
+        if (!shouldRegister) return
+        reducedMotionState.value = UIAccessibilityIsReduceMotionEnabled()
+        NSNotificationCenter.defaultCenter.addObserverForName(
             UIAccessibilityReduceMotionStatusDidChangeNotification,
             `object` = null,
             queue = NSOperationQueue.mainQueue,
         ) { _ ->
-            reduceMotion = UIAccessibilityIsReduceMotionEnabled()
-        }
-        onDispose {
-            NSNotificationCenter.defaultCenter.removeObserver(observer)
+            reducedMotionState.value = UIAccessibilityIsReduceMotionEnabled()
         }
     }
-    return reduceMotion
 }
+
+@Composable
+actual fun rememberPlatformReduceMotion(): Boolean = IosReduceMotionObserver.isReduceMotionEnabled
 
 @OptIn(ExperimentalForeignApi::class)
 internal fun openIosAppSettings() {

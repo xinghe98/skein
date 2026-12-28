@@ -599,7 +599,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 return encodeVoid()
 
             case "ComputeLiveActivityStateJSON":
-                return encodeResult(try callGoString { bridge.computeLiveActivityStateJSON($0) })
+                return encodeRawStringResult(try callGoString { bridge.computeLiveActivityStateJSON($0) })
 
             case "ConnectHost":
                 try bridge.connectHost(stringArg(args, 0))
@@ -674,7 +674,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 return encodeVoid()
 
             case "DiffWorktreeJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.diffWorktreeJSON(
                             stringArg(args, 0),
@@ -789,7 +789,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "GroupedSessionsJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.groupedSessionsJSON(
                             stringArg(args, 0),
@@ -818,7 +818,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 return encodeVoid()
 
             case "HydrateSessionTimelineJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.hydrateSessionTimelineJSON(
                             stringArg(args, 0),
@@ -932,7 +932,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "ListSessionsJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.listSessionsJSON(
                             stringArg(args, 0),
@@ -943,7 +943,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "ListSessionsParamsJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.listSessionsParamsJSON(
                             stringArg(args, 0),
@@ -1360,7 +1360,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "SessionActivitySummaryJSON":
-                return encodeResult(try callGoString { try bridge.sessionActivitySummaryJSON(stringArg(args, 0), error: $0) })
+                return encodeRawStringResult(try callGoString { try bridge.sessionActivitySummaryJSON(stringArg(args, 0), error: $0) })
 
             case "SetLocale":
                 try bridge.setLocale(stringArg(args, 0))
@@ -1478,7 +1478,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "SnapshotJSON":
-                return encodeResult(try callGoString { bridge.snapshotJSON($0) })
+                return encodeRawStringResult(try callGoString { bridge.snapshotJSON($0) })
 
             case "StageWorkspaceAttachmentJSON":
                 return encodeResult(
@@ -1835,6 +1835,15 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
             return flag
         }
         return true
+    }
+
+    /// Fast-path prefix for large raw JSON string payloads (such as `SnapshotJSON`) so Swift
+    /// bypasses `JSONSerialization` double-escaping and Kotlin/Native bypasses intermediate
+    /// `JsonObject` DOM parsing, eliminating ~5x peak memory amplification on iOS Jetsam.
+    private static let rawStringOkPrefix = "\u{0001}"
+
+    private func encodeRawStringResult(_ value: String) -> String {
+        Self.rawStringOkPrefix + value
     }
 
     private func encodeVoid() -> String {

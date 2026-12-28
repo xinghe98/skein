@@ -663,6 +663,7 @@ data class SkeinUiState(
     val currentTab: MainTab = MainTab.SESSIONS,
     val detailRoute: DetailRoute? = null,
     val lastSettingsCategory: SettingsCategory = SettingsCategory.APPEARANCE,
+    val returnSettingsCategoryAfterPairing: SettingsCategory? = null,
     val hosts: List<HostState> = emptyList(),
     val projects: List<Project> = emptyList(),
     val sessions: List<Session> = emptyList(),
@@ -1367,7 +1368,6 @@ class SkeinAppViewModel(
     private var lastUsageRefreshAtMs: Long = 0L
     private var archivedSessionsRequestSeq = 0L
     private var projectBrowseRequestSeq = 0L
-    private var returnSettingsCategoryAfterPairing: SettingsCategory? = null
     private var draftSubmissionSeq = 0L
     private var updateCheckSeq = 0L
     private var updateDownloadSeq = 0L
@@ -1519,11 +1519,11 @@ class SkeinAppViewModel(
 
     fun selectTab(tab: MainTab) {
         cancelPendingUnreadDwell()
-        returnSettingsCategoryAfterPairing = null
         updateArchivingActiveDraft { cur, archivedNewDrafts ->
             cur.copy(
                 currentTab = tab,
                 detailRoute = null,
+                returnSettingsCategoryAfterPairing = null,
                 newSessionDrafts = archivedNewDrafts,
                 draftSession = null,
                 usageQuotasDrawerOpen = false,
@@ -1540,12 +1540,12 @@ class SkeinAppViewModel(
 
     fun openThread(sessionId: String) {
         cancelPendingUnreadDwell()
-        returnSettingsCategoryAfterPairing = null
         updateArchivingActiveDraft { cur, archivedNewDrafts ->
             cur.copy(
                 newSessionDrafts = archivedNewDrafts,
                 draftSession = null,
                 detailRoute = DetailRoute.ThreadTimeline(sessionId),
+                returnSettingsCategoryAfterPairing = null,
                 usageQuotasDrawerOpen = false,
             )
         }
@@ -1572,13 +1572,13 @@ class SkeinAppViewModel(
 
     fun openPairing() {
         cancelPendingUnreadDwell()
-        val currentSettingsCat = (_uiState.value.detailRoute as? DetailRoute.SettingsCategoryDetail)?.category
-        returnSettingsCategoryAfterPairing = currentSettingsCat
         updateArchivingActiveDraft { cur, archivedNewDrafts ->
+            val currentSettingsCat = (cur.detailRoute as? DetailRoute.SettingsCategoryDetail)?.category
             cur.copy(
                 newSessionDrafts = archivedNewDrafts,
                 draftSession = null,
                 detailRoute = DetailRoute.QrPairing,
+                returnSettingsCategoryAfterPairing = currentSettingsCat,
                 usageQuotasDrawerOpen = false,
             )
         }
@@ -1601,12 +1601,12 @@ class SkeinAppViewModel(
 
     fun openApprovals() {
         cancelPendingUnreadDwell()
-        returnSettingsCategoryAfterPairing = null
         updateArchivingActiveDraft { cur, archivedNewDrafts ->
             cur.copy(
                 newSessionDrafts = archivedNewDrafts,
                 draftSession = null,
                 detailRoute = DetailRoute.Approvals,
+                returnSettingsCategoryAfterPairing = null,
                 usageQuotasDrawerOpen = false,
             )
         }
@@ -1617,12 +1617,12 @@ class SkeinAppViewModel(
 
     fun openArchivedSessions() {
         cancelPendingUnreadDwell()
-        returnSettingsCategoryAfterPairing = null
         updateArchivingActiveDraft { cur, archivedNewDrafts ->
             cur.copy(
                 newSessionDrafts = archivedNewDrafts,
                 draftSession = null,
                 detailRoute = DetailRoute.ArchivedSessions,
+                returnSettingsCategoryAfterPairing = null,
                 usageQuotasDrawerOpen = false,
             )
         }
@@ -1633,11 +1633,11 @@ class SkeinAppViewModel(
 
     fun openSettingsCategory(category: SettingsCategory) {
         cancelPendingUnreadDwell()
-        returnSettingsCategoryAfterPairing = null
         updateArchivingActiveDraft { cur, archivedNewDrafts ->
             cur.copy(
                 currentTab = MainTab.SETTINGS,
                 lastSettingsCategory = category,
+                returnSettingsCategoryAfterPairing = null,
                 newSessionDrafts = archivedNewDrafts,
                 draftSession = null,
                 detailRoute = DetailRoute.SettingsCategoryDetail(category),
@@ -1993,11 +1993,10 @@ class SkeinAppViewModel(
         val currentState = _uiState.value
         val prevRoute = currentState.detailRoute
         val restoredSettingsCategory = if (prevRoute is DetailRoute.QrPairing) {
-            returnSettingsCategoryAfterPairing
+            currentState.returnSettingsCategoryAfterPairing
         } else {
             null
         }
-        returnSettingsCategoryAfterPairing = null
         val ephemeralParentRoute = if (prevRoute is DetailRoute.ThreadTimeline) {
             val closedSession = currentState.sessions.firstOrNull { it.id == prevRoute.sessionId }
             val parentId = closedSession?.parentSessionId?.trim().orEmpty()
@@ -2018,6 +2017,7 @@ class SkeinAppViewModel(
         updateArchivingActiveDraft { cur, archivedNewDrafts ->
             cur.copy(
                 detailRoute = nextRoute,
+                returnSettingsCategoryAfterPairing = null,
                 newSessionDrafts = archivedNewDrafts,
                 draftSession = null,
             )
@@ -2061,7 +2061,13 @@ class SkeinAppViewModel(
 
         val segments = pathPart.split('/').filter { it.isNotEmpty() }
         if (segments.isEmpty()) return
-        returnSettingsCategoryAfterPairing = null
+        _uiState.update { cur ->
+            if (cur.returnSettingsCategoryAfterPairing != null) {
+                cur.copy(returnSettingsCategoryAfterPairing = null)
+            } else {
+                cur
+            }
+        }
 
         when (segments[0].lowercase()) {
             "session", "sessions", "thread" -> {
@@ -3626,6 +3632,7 @@ class SkeinAppViewModel(
     fun setGroupMode(mode: SessionGroupMode) {
         val normalized = SidebarGroupingFallback.normalizeGroupMode(mode)
         preferences.setSessionGroupMode(normalized)
+        activeClient?.setPreferredSessionGrouping(normalized, _uiState.value.sortOrder)
         _uiState.update { cur ->
             val recomputed = computeGroupedSessions(normalized, cur.sortOrder, "", cur)
             val modeChanged = cur.groupMode != normalized
@@ -3659,6 +3666,7 @@ class SkeinAppViewModel(
 
     fun setSortOrder(order: SessionSortOrder) {
         preferences.setSessionSortOrder(order)
+        activeClient?.setPreferredSessionGrouping(_uiState.value.groupMode, order)
         _uiState.update { cur ->
             val recomputed = computeGroupedSessions(cur.groupMode, order, "", cur)
             cur.copy(
@@ -5031,7 +5039,6 @@ class SkeinAppViewModel(
         val baseAccess = state.defaultAccessMode.takeIf { it.isNotBlank() && it != ProtocolConstants.ACCESS_PLAN }
             ?: ProtocolConstants.ACCESS_FULL_AUTO
 
-        returnSettingsCategoryAfterPairing = null
         val targetKey = draftProjectStorageKey(resolvedProjectId)
         val freshDraft = DraftSessionState(
             hostId = resolvedHostId,
@@ -5072,6 +5079,7 @@ class SkeinAppViewModel(
                 currentTab = MainTab.SESSIONS,
                 newSessionProjectPickerOpen = false,
                 detailRoute = null,
+                returnSettingsCategoryAfterPairing = null,
                 usageQuotasDrawerOpen = false,
                 newSessionDrafts = archivedNewDrafts,
                 draftSession = nextDraft,
@@ -5092,7 +5100,6 @@ class SkeinAppViewModel(
     fun resumeNewSessionDraft(projectKey: String) {
         val key = projectKey.trim()
         if (key.isEmpty()) return
-        returnSettingsCategoryAfterPairing = null
         var resumedDraft: DraftSessionState? = null
         var draftsChanged = false
         _uiState.update { cur ->
@@ -5105,6 +5112,7 @@ class SkeinAppViewModel(
                 currentTab = MainTab.SESSIONS,
                 newSessionProjectPickerOpen = false,
                 detailRoute = null,
+                returnSettingsCategoryAfterPairing = null,
                 usageQuotasDrawerOpen = false,
                 newSessionDrafts = archived,
                 draftSession = nextDraft,
@@ -7753,6 +7761,10 @@ class SkeinAppViewModel(
         activeClient = client
 
         runCatching { client.setLocale(resolveEffectiveLocaleTag(_uiState.value.language.tag)) }
+        runCatching {
+            val cur = _uiState.value
+            client.setPreferredSessionGrouping(cur.groupMode, cur.sortOrder)
+        }
 
         val savedRecords = if (restorePersisted && !demoMode) {
             runCatching { tokenStore.getAllHosts() }.getOrDefault(emptyList())
@@ -8763,13 +8775,15 @@ class SkeinAppViewModel(
         prevHostPhaseById = currentHostPhases
         prevPeerAlertIds = currentPeerAlertIds
 
-        val liveSnap = activeClient?.computeLiveActivityState()
+        val liveSnap = bridgeState.liveActivitySnapshot
+            ?: activeClient?.computeLiveActivityState()
             ?: LocalPresenterRules.computeLiveActivityState(snap)
 
         val optKeys = mapLock.withLock { optimisticPeerPolicyKeys.toSet() }
         val curMode = _uiState.value.groupMode
         val curSort = _uiState.value.sortOrder
-        val computedGroups = SidebarGroupingFallback.sanitizeGroups(
+        val precomputedGroups = bridgeState.precomputedGroupedSessions[curMode to curSort]
+        val computedGroups = precomputedGroups ?: SidebarGroupingFallback.sanitizeGroups(
             runCatching {
                 activeClient?.groupedSessions(curMode, curSort, "")
             }.getOrNull() ?: SidebarGroupingFallback.groupSessions(snap, curMode, curSort, ""),
@@ -9060,11 +9074,12 @@ class SkeinAppViewModel(
             } else if (cur.groupMode == curMode && cur.sortOrder == curSort) {
                 computedGroups
             } else {
-                SidebarGroupingFallback.sanitizeGroups(
-                    runCatching {
-                        activeClient?.groupedSessions(cur.groupMode, cur.sortOrder, "")
-                    }.getOrNull() ?: SidebarGroupingFallback.groupSessions(snap, cur.groupMode, cur.sortOrder, ""),
-                )
+                bridgeState.precomputedGroupedSessions[cur.groupMode to cur.sortOrder]
+                    ?: SidebarGroupingFallback.sanitizeGroups(
+                        runCatching {
+                            activeClient?.groupedSessions(cur.groupMode, cur.sortOrder, "")
+                        }.getOrNull() ?: SidebarGroupingFallback.groupSessions(snap, cur.groupMode, cur.sortOrder, ""),
+                    )
             }
             val hadSnapshotQuotas = cur.hosts.any { it.usageQuotas != null }
             val projectedQuotas = projectUsageQuotasFromHosts(resolvedHosts, cur.usageHostFilter)
@@ -9095,6 +9110,27 @@ class SkeinAppViewModel(
             } else {
                 cur.peekIndex.coerceIn(0, nextNonDeferredCount - 1)
             }
+            val mergedDiffs = if (cur.diffs.isEmpty() || snap.diffs.isEmpty()) {
+                snap.diffs
+            } else {
+                LinkedHashMap<String, DiffUpdatedPayload>(snap.diffs.size).apply {
+                    for ((key, incoming) in snap.diffs) {
+                        if (incoming.patch.isEmpty() && incoming.files.isNotEmpty()) {
+                            val prev = cur.diffs[key]
+                            if (prev != null &&
+                                prev.patch.isNotEmpty() &&
+                                prev.totalAdditions == incoming.totalAdditions &&
+                                prev.totalDeletions == incoming.totalDeletions &&
+                                prev.files == incoming.files
+                            ) {
+                                put(key, incoming.copy(patch = prev.patch))
+                                continue
+                            }
+                        }
+                        put(key, incoming)
+                    }
+                }
+            }
             cur.copy(
                 hosts = resolvedHosts,
                 projects = snap.projects,
@@ -9109,7 +9145,7 @@ class SkeinAppViewModel(
                 sessionCommands = snap.sessionCommands,
                 timelines = mergedTimelines,
                 dismissedSessionErrorKeys = nextDismissedSessionErrorKeys,
-                diffs = snap.diffs,
+                diffs = mergedDiffs,
                 plans = snap.plans,
                 digests = bridgeState.digests,
                 approvals = allApprovals,

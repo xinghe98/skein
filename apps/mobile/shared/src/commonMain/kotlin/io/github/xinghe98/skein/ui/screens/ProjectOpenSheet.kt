@@ -73,6 +73,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
+import io.github.xinghe98.skein.platform.platformInteractiveSwipeBackEnabled
+import io.github.xinghe98.skein.ui.components.IosSwipeBackDismissBox
 import io.github.xinghe98.skein.protocol.HostState
 import io.github.xinghe98.skein.state.ProjectDirBrowserState
 import io.github.xinghe98.skein.state.SkeinUiActions
@@ -243,18 +245,26 @@ fun ProjectOpenSheet(
                     }
 
                     if (browser.visible) {
-                        ProjectDirBrowserContent(
-                            browser = browser,
-                            hostLabel = hostNames[browser.hostId] ?: browser.hostId,
-                            actions = actions,
-                            onSelectPath = { chosen ->
-                                rootPath = chosen
-                                showEmptyPathError = false
-                                actions.onCloseProjectDirBrowser()
-                            },
-                            onBackToForm = { actions.onCloseProjectDirBrowser() },
-                            onExplicitDismiss = onExplicitDismiss,
-                        )
+                        IosSwipeBackDismissBox(
+                            enabled = platformInteractiveSwipeBackEnabled,
+                            gestureKey = browser.visible,
+                            showBackdropScrim = false,
+                            modifier = Modifier.fillMaxWidth(),
+                            onBack = { actions.onCloseProjectDirBrowser() },
+                        ) {
+                            ProjectDirBrowserContent(
+                                browser = browser,
+                                hostLabel = hostNames[browser.hostId] ?: browser.hostId,
+                                actions = actions,
+                                onSelectPath = { chosen ->
+                                    rootPath = chosen
+                                    showEmptyPathError = false
+                                    actions.onCloseProjectDirBrowser()
+                                },
+                                onBackToForm = { actions.onCloseProjectDirBrowser() },
+                                onExplicitDismiss = onExplicitDismiss,
+                            )
+                        }
                     } else {
                         Column(
                             modifier = Modifier

@@ -147,3 +147,43 @@ func TestP2_5_HostScopedSuppressionNeverSwallowsOtherHostOrGeneralUpdates(t *tes
 		t.Fatalf("expected host-a progress tick PoolUpdatePhase to remain suppressed, got %+v", got)
 	}
 }
+
+func TestCompletionBurstEventsCoalesceIntoSingleSnapshotWhileApprovalsStayImmediate(t *testing.T) {
+	c := newSnapshotCoalescer(35 * time.Millisecond)
+	defer c.Close()
+
+	listener := &recordingSnapshotListener{}
+	c.SetListener(listener)
+
+	// Simulate the 4-event completion burst emitted by daemon orchestrator within a few ms.
+	c.OnEventForHost("host-1", protocol.EventMessageCompleted)
+	c.OnEventForHost("host-1", protocol.EventTurnCompleted)
+	c.OnEventForHost("host-1", protocol.EventSessionUpdated)
+	c.OnEventForHost("host-1", protocol.EventDiffUpdated)
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for len(listener.snapshot()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(70 * time.Millisecond)
+
+	got := listener.snapshot()
+	if len(got) != 1 || got[0].immediate {
+		t.Fatalf("expected 4 completion-burst events to coalesce into 1 non-immediate snapshot update, got %+v", got)
+	}
+
+	// Critical approval requests must still cancel the pending timer and flush immediately.
+	listener.reset()
+	c.OnEventForHost("host-1", protocol.EventTurnCompleted)
+	c.OnEventForHost("host-1", protocol.EventApprovalRequested)
+
+	deadline = time.Now().Add(500 * time.Millisecond)
+	for len(listener.snapshot()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(60 * time.Millisecond)
+	gotCrit := listener.snapshot()
+	if len(gotCrit) != 1 || !gotCrit[0].immediate {
+		t.Fatalf("expected approval.requested to flush immediately, got %+v", gotCrit)
+	}
+}

@@ -14,6 +14,7 @@ import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.protocol.HostInfo
 import io.github.xinghe98.skein.protocol.HostState
+import io.github.xinghe98.skein.protocol.LiveActivitySnapshotDto
 import io.github.xinghe98.skein.protocol.PairingBundle
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.PushDeviceRecordDto
@@ -22,6 +23,9 @@ import io.github.xinghe98.skein.protocol.PushStatusResultDto
 import io.github.xinghe98.skein.protocol.RegisterPushDeviceParamsDto
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionDigest
+import io.github.xinghe98.skein.protocol.SessionGroupMode
+import io.github.xinghe98.skein.protocol.SessionSortOrder
+import io.github.xinghe98.skein.protocol.SidebarGroup
 import io.github.xinghe98.skein.protocol.StateSnapshot
 import io.github.xinghe98.skein.security.InMemoryTokenStore
 import io.github.xinghe98.skein.security.StoredHostRecord
@@ -438,4 +442,112 @@ class IosParityContractTest {
         assertEquals("Open System Settings", skeinString("en-US", SkeinStr.settings_live_updates_open_ios_settings))
         assertEquals("前往系统设置", skeinString("zh-CN", SkeinStr.settings_live_updates_open_ios_settings))
     }
+
+    @Test
+    fun viewModelConsumesPrecomputedBridgeProjectionsWithoutMainThreadBridgeRoundTrips() =
+        runTest(UnconfinedTestDispatcher()) {
+            val liveHost = HostState(
+                host = HostInfo(id = "h1", name = "mac-studio", connected = true),
+                phase = ProtocolConstants.PHASE_LIVE,
+            )
+            val sess = Session(id = "s-1", hostId = "h1", projectId = "p-1", title = "Smooth push")
+            val precomputedLive = LiveActivitySnapshotDto(active = true, title = "Precomputed Island")
+            val precomputedGroups = listOf(
+                SidebarGroup(
+                    key = "project:p-1",
+                    label = "skein",
+                    sessionIds = listOf("s-1"),
+                ),
+            )
+            var syncLiveCalls = 0
+            var syncGroupCalls = 0
+            val preferredGroupings = mutableListOf<Pair<SessionGroupMode, SessionSortOrder>>()
+
+            val bridgeStateFlow = MutableStateFlow(
+                ClientBridgeState(
+                    snapshot = StateSnapshot(
+                        hosts = listOf(liveHost),
+                        sessions = mapOf(sess.id to sess),
+                    ),
+                    liveActivitySnapshot = precomputedLive,
+                    precomputedGroupedSessions = mapOf(
+                        (SessionGroupMode.PROJECTS to SessionSortOrder.UPDATED) to precomputedGroups,
+                    ),
+                ),
+            )
+
+            val client = object : SkeinMobileClient {
+                override val state: StateFlow<ClientBridgeState> = bridgeStateFlow.asStateFlow()
+                override val issuedTokens: Flow<IssuedTokenEvent> = MutableSharedFlow<IssuedTokenEvent>().asSharedFlow()
+                override val securityAlerts: Flow<SecurityAlertEvent> = MutableSharedFlow<SecurityAlertEvent>().asSharedFlow()
+
+                override fun setPreferredSessionGrouping(
+                    groupMode: SessionGroupMode,
+                    sortOrder: SessionSortOrder,
+                ) {
+                    preferredGroupings += groupMode to sortOrder
+                }
+
+                override fun computeLiveActivityState(): LiveActivitySnapshotDto {
+                    syncLiveCalls += 1
+                    return super.computeLiveActivityState()
+                }
+
+                override fun groupedSessions(
+                    groupMode: SessionGroupMode,
+                    sortOrder: SessionSortOrder,
+                    query: String,
+                ): List<SidebarGroup> {
+                    syncGroupCalls += 1
+                    return super.groupedSessions(groupMode, sortOrder, query)
+                }
+
+                override suspend fun restoreHosts(records: List<StoredHostRecord>) = Unit
+                override suspend fun registerAndConnectPairing(bundleJson: String): Result<HostInfo> =
+                    Result.failure(UnsupportedOperationException())
+                override suspend fun connectHost(hostId: String): Result<Unit> = Result.success(Unit)
+                override suspend fun disconnectHost(hostId: String): Result<Unit> = Result.success(Unit)
+                override suspend fun removeHost(hostId: String): Result<Unit> = Result.success(Unit)
+                override suspend fun refreshSnapshot(): Result<Unit> = Result.success(Unit)
+                override suspend fun fetchSessionDigest(hostId: String, sessionId: String): Result<SessionDigest> =
+                    Result.failure(UnsupportedOperationException())
+                override suspend fun startTurn(hostId: String, sessionId: String, prompt: String, clientMsgId: String): Result<String> =
+                    Result.success("m1")
+                override suspend fun steerTurn(hostId: String, sessionId: String, turnId: String, instruction: String, clientMsgId: String): Result<String> =
+                    Result.success("m2")
+                override suspend fun retryOptimistic(clientMsgId: String): Result<Unit> = Result.success(Unit)
+                override suspend fun dismissOptimistic(clientMsgId: String): Boolean = true
+                override suspend fun cancelTurn(hostId: String, sessionId: String, turnId: String): Result<Unit> = Result.success(Unit)
+                override suspend fun respondApproval(hostId: String, sessionId: String, approvalId: String, decision: String, note: String): Result<Unit> =
+                    Result.success(Unit)
+                override fun setLocale(localeTag: String) = Unit
+                override fun parsePairingPreview(rawJson: String): Result<PairingBundle> =
+                    Result.failure(UnsupportedOperationException())
+                override fun close() = Unit
+            }
+
+            val vm = SkeinAppViewModel(
+                tokenStore = InMemoryTokenStore(),
+                preferences = InMemoryAppPreferences(),
+                liveClientFactory = { client },
+                scope = this,
+            )
+
+            assertEquals(0, syncLiveCalls, "Expected zero main-thread computeLiveActivityState() calls when precomputed")
+            assertEquals(0, syncGroupCalls, "Expected zero main-thread groupedSessions() calls when precomputed")
+            assertEquals(precomputedLive, vm.uiState.value.liveActivitySnapshot)
+            assertEquals(precomputedGroups, vm.uiState.value.groupedSessions)
+            assertTrue(
+                preferredGroupings.contains(SessionGroupMode.PROJECTS to SessionSortOrder.UPDATED),
+                "Expected ViewModel to propagate initial grouping preference to client",
+            )
+
+            vm.setSortOrder(SessionSortOrder.CREATED)
+            assertEquals(
+                SessionGroupMode.PROJECTS to SessionSortOrder.CREATED,
+                preferredGroupings.last(),
+            )
+
+            vm.close()
+        }
 }

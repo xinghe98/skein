@@ -1741,7 +1741,7 @@ object LocalPresenterRules {
         return out
     }
 
-    private fun parsePeerTurnTriggerDto(content: String, steered: Boolean): PeerTurnTriggerDto? {
+    internal fun parsePeerTurnTriggerDto(content: String, steered: Boolean = false): PeerTurnTriggerDto? {
         val trimmed = content.trim()
         if (trimmed.isEmpty()) return null
         if (trimmed.startsWith("[skein peer overlap]")) {
@@ -1793,7 +1793,10 @@ object LocalPresenterRules {
         } else {
             val closeTag = "</skein_peer_message>"
             if (!trimmed.endsWith(closeTag)) return null
-            trimmed.substring(closeTagIdx + 1, trimmed.length - closeTag.length)
+            val bodyStart = closeTagIdx + 1
+            val bodyEnd = trimmed.length - closeTag.length
+            if (bodyStart > bodyEnd) return null
+            trimmed.substring(bodyStart, bodyEnd)
         }
         val artifacts = ArrayList<String>()
         var strippedReply = false

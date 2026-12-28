@@ -1647,9 +1647,9 @@ func extractSubstantiveParagraphs(text string) []string {
 			continue
 		}
 		// Strip leading list bullet so bulleted task items read cleanly as prose.
-		if strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") || strings.HasPrefix(line, "• ") {
+		if after, ok := cutListBulletPrefix(line); ok {
 			flush()
-			line = strings.TrimSpace(line[2:])
+			line = strings.TrimSpace(after)
 			if strings.HasPrefix(line, "**") {
 				line = strings.ReplaceAll(line, "**", "")
 			}
@@ -1709,8 +1709,10 @@ func extractCollabOutputState(
 	work := strings.ReplaceAll(strings.ReplaceAll(rawOut, "\r\n", "\n"), "\r", "\n")
 
 	// 1. Strip "Created the following subagent: { ... }" wrapper and capture conversationId.
+	// Use an ASCII case-insensitive scan directly against work's byte indices so Unicode
+	// case-folding expansions (e.g. U+0130 'İ') can never produce out-of-bounds slices.
 	const marker = "created the following subagent:"
-	if idx := strings.Index(strings.ToLower(work), marker); idx >= 0 {
+	if idx := indexFoldASCII(work, marker); idx >= 0 {
 		matchedCreated = true
 		afterMarker := idx + len(marker)
 		braceOffset := strings.IndexByte(work[afterMarker:], '{')
@@ -2013,4 +2015,53 @@ func firstNonZeroTime(a, b time.Time) time.Time {
 		return a
 	}
 	return b
+}
+
+func cutListBulletPrefix(line string) (string, bool) {
+	for _, prefix := range []string{"- ", "* ", "• "} {
+		if after, ok := strings.CutPrefix(line, prefix); ok {
+			return after, true
+		}
+	}
+	return line, false
+}
+
+// indexFoldASCII finds the first byte index of lowerASCII (which must contain
+// only lowercase ASCII bytes) inside s using ASCII case folding. Because it
+// operates directly on s's byte indices without strings.ToLower(), Unicode
+// case-folding expansions (such as U+0130 'İ') cannot shift offsets out of bounds.
+func indexFoldASCII(s, lowerASCII string) int {
+	n := len(lowerASCII)
+	if n == 0 {
+		return 0
+	}
+	if n > len(s) {
+		return -1
+	}
+	first := lowerASCII[0]
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		matched := true
+		for j := 1; j < n; j++ {
+			b := s[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != lowerASCII[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return i
+		}
+	}
+	return -1
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -82,6 +84,12 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 		errs = append(errs, fmt.Errorf("hydrate %s: %w", label, err))
 		errMu.Unlock()
 	}
+	recoverHydrate := func(label string) {
+		if r := recover(); r != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "client: panic in hydrate(%s): %v\n%s\n", label, r, debug.Stack())
+			recordCoreErr(label, fmt.Errorf("panic: %v", r))
+		}
+	}
 
 	// Phase 1: Hydrate projects and active (non-archived) sessions concurrently.
 	var (
@@ -91,6 +99,7 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 	phase1WG.Add(2)
 	go func() {
 		defer phase1WG.Done()
+		defer recoverHydrate("projects")
 		list, err := p.ListProjects(ctx, trimmedHostID)
 		if err != nil {
 			recordCoreErr("projects", err)
@@ -100,6 +109,7 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 	}()
 	go func() {
 		defer phase1WG.Done()
+		defer recoverHydrate("sessions")
 		if _, err := p.ListSessions(ctx, trimmedHostID, "", false); err != nil {
 			recordCoreErr("sessions", err)
 		}
@@ -118,24 +128,29 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 	phase2WG.Add(5)
 	go func() {
 		defer phase2WG.Done()
+		defer recoverHydrate("approvals")
 		if _, err := p.ListApprovals(ctx, trimmedHostID, ""); err != nil {
 			recordCoreErr("approvals", err)
 		}
 	}()
 	go func() {
 		defer phase2WG.Done()
+		defer recoverHydrate("peers")
 		p.RefreshHostPeers(ctx, trimmedHostID)
 	}()
 	go func() {
 		defer phase2WG.Done()
+		defer recoverHydrate("app-update")
 		_, _ = p.CheckAppUpdate(ctx, trimmedHostID, protocol.AppUpdateCheckParams{})
 	}()
 	go func() {
 		defer phase2WG.Done()
+		defer recoverHydrate("roles")
 		_, _ = p.ListRoles(ctx, trimmedHostID, false)
 	}()
 	go func() {
 		defer phase2WG.Done()
+		defer recoverHydrate("harness-upgrade")
 		_, _ = p.GetHarnessUpgradeStatus(ctx, trimmedHostID, "")
 	}()
 
@@ -152,6 +167,7 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 		go func(projectID string) {
 			defer phase2WG.Done()
 			defer func() { <-projSem }()
+			defer recoverHydrate("worktrees/" + projectID)
 
 			wts, err := p.ListWorktrees(ctx, trimmedHostID, projectID)
 			if err != nil {
@@ -224,6 +240,7 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 		go func(worktreeID string) {
 			defer phase3WG.Done()
 			defer func() { <-optSem }()
+			defer recoverHydrate("diff/" + worktreeID)
 			_, _ = p.DiffWorktree(ctx, trimmedHostID, worktreeID)
 		}(wtID)
 	}
@@ -240,6 +257,7 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 		go func(projectID string) {
 			defer phase3WG.Done()
 			defer func() { <-optSem }()
+			defer recoverHydrate("peer-messages/" + projectID)
 			_, _ = p.ListPeerMessages(ctx, trimmedHostID, protocol.PeerMessagesParams{
 				ProjectID: projectID,
 				Limit:     hydratePeerMessagesLimit,
@@ -254,6 +272,7 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 			go func(sessionID string) {
 				defer phase3WG.Done()
 				defer func() { <-timelineSem }()
+				defer recoverHydrate("timeline/" + sessionID)
 				_ = p.HydrateSessionTimeline(ctx, trimmedHostID, sessionID)
 			}(target.id)
 			continue

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -331,6 +333,17 @@ func (c *RPCConn) readLoop() {
 	readCtx := c.connCtx
 
 	var terminalErr error
+	defer func() {
+		if r := recover(); r != nil {
+			panicErr := fmt.Errorf("client: panic in rpc readLoop: %v", r)
+			_, _ = fmt.Fprintf(os.Stderr, "%v\n%s\n", panicErr, debug.Stack())
+			c.shutdown(panicErr, true)
+			<-c.notifyDone
+			if !c.userClosed.Load() && c.onDisconnect != nil {
+				c.dispatchDisconnect(c.connectionClosedError())
+			}
+		}
+	}()
 	for {
 		raw, err := c.stream.ReadFrame(readCtx)
 		if err != nil {
@@ -385,8 +398,17 @@ func (c *RPCConn) readLoop() {
 	<-c.notifyDone
 
 	if !c.userClosed.Load() && c.onDisconnect != nil {
-		c.onDisconnect(c.connectionClosedError())
+		c.dispatchDisconnect(c.connectionClosedError())
 	}
+}
+
+func (c *RPCConn) dispatchDisconnect(err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "client: panic in rpc onDisconnect: %v\n%s\n", r, debug.Stack())
+		}
+	}()
+	c.onDisconnect(err)
 }
 
 func (c *RPCConn) enqueueNotification(method string, params json.RawMessage) {
@@ -456,10 +478,19 @@ func (c *RPCConn) notifyWorker() {
 				continue
 			}
 			if c.onNotify != nil {
-				c.onNotify(item.method, item.params)
+				c.dispatchNotification(item.method, item.params)
 			}
 		}
 	}
+}
+
+func (c *RPCConn) dispatchNotification(method string, params json.RawMessage) {
+	defer func() {
+		if r := recover(); r != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "client: panic in rpc onNotify(%s): %v\n%s\n", method, r, debug.Stack())
+		}
+	}()
+	c.onNotify(method, params)
 }
 
 func decodePushedEvents(raw json.RawMessage) ([]protocol.EventEnvelope, error) {

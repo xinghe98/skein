@@ -83,6 +83,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.resolve
+import io.github.xinghe98.skein.platform.platformInteractiveSwipeBackEnabled
+import io.github.xinghe98.skein.ui.components.IosSwipeBackDismissBox
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.protocol.HarnessInfo
 import io.github.xinghe98.skein.protocol.HarnessRegistry
@@ -1505,81 +1507,89 @@ internal fun ModelRoleEditorSheet(
                         RoleModelPickerTarget.None,
                         -> ""
                     }
-                    RoleModelPickerPage(
-                        title = skeinString(
-                            if (activePage == RoleModelPickerTarget.Primary) {
-                                SkeinStr.settings_roles_pick_model
-                            } else {
-                                SkeinStr.settings_roles_pick_fallback
-                            },
-                        ),
-                        catalog = structuredHarnesses,
-                        boundHarness = boundHarness,
-                        boundModelId = boundModelId,
-                        selectedTab = pickerTab,
-                        lastHarnessTab = lastPickerHarnessTab,
-                        searchQuery = pickerSearchQuery,
-                        starredModels = starredModels,
-                        isRefreshingForHarness = isRefreshingModels,
-                        onSelectTab = { nextTab ->
-                            if (nextTab != ROLE_PICKER_TAB_STARRED) {
-                                lastPickerHarnessTab = nextTab
-                            }
-                            pickerTab = nextTab
-                            pickerSearchQuery = ""
-                        },
-                        onSearchQueryChanged = { pickerSearchQuery = it },
-                        onToggleStarredModel = onToggleStarredModel,
-                        onRefreshModels = { targetHarness ->
-                            autoRefreshedKeys.remove("${hostState.host.id}:$targetHarness")
-                            onRefreshModels(targetHarness, true)
-                        },
-                        onPickModel = { pickedHarness, pickedModel ->
-                            when (activePage) {
-                                RoleModelPickerTarget.Primary -> {
-                                    selectedHarness = pickedHarness.trim().lowercase()
-                                    selectedModel = pickedModel.id.trim()
-                                    selectedEffort = reconcileRoleEffort(selectedEffort, pickedModel)
-                                    validationError = null
-                                }
-
-                                RoleModelPickerTarget.FallbackAdd -> {
-                                    val candidate = ModelRoleTarget(
-                                        harness = pickedHarness,
-                                        model = pickedModel.id,
-                                        effort = "",
-                                    ).normalized()
-                                    if (fallbacks.none {
-                                            it.harness == candidate.harness &&
-                                                it.model.equals(candidate.model, ignoreCase = true)
-                                        }
-                                    ) {
-                                        fallbacks = (fallbacks + candidate)
-                                            .take(ProtocolConstants.MAX_ROLE_FALLBACKS)
-                                    }
-                                }
-
-                                is RoleModelPickerTarget.FallbackReplace -> {
-                                    val prevEffort = fallbacks.getOrNull(activePage.index)?.effort.orEmpty()
-                                    val updated = ModelRoleTarget(
-                                        harness = pickedHarness,
-                                        model = pickedModel.id,
-                                        effort = reconcileRoleEffort(prevEffort, pickedModel),
-                                    ).normalized()
-                                    fallbacks = fallbacks.toMutableList().also { list ->
-                                        if (activePage.index in list.indices) {
-                                            list[activePage.index] = updated
-                                        }
-                                    }
-                                }
-
-                                RoleModelPickerTarget.None -> Unit
-                            }
-                            pickerTarget = RoleModelPickerTarget.None
-                        },
+                    IosSwipeBackDismissBox(
+                        enabled = platformInteractiveSwipeBackEnabled,
+                        gestureKey = activePage,
+                        showBackdropScrim = false,
+                        modifier = Modifier.fillMaxWidth(),
                         onBack = { pickerTarget = RoleModelPickerTarget.None },
-                        onClose = onDismiss,
-                    )
+                    ) {
+                        RoleModelPickerPage(
+                            title = skeinString(
+                                if (activePage == RoleModelPickerTarget.Primary) {
+                                    SkeinStr.settings_roles_pick_model
+                                } else {
+                                    SkeinStr.settings_roles_pick_fallback
+                                },
+                            ),
+                            catalog = structuredHarnesses,
+                            boundHarness = boundHarness,
+                            boundModelId = boundModelId,
+                            selectedTab = pickerTab,
+                            lastHarnessTab = lastPickerHarnessTab,
+                            searchQuery = pickerSearchQuery,
+                            starredModels = starredModels,
+                            isRefreshingForHarness = isRefreshingModels,
+                            onSelectTab = { nextTab ->
+                                if (nextTab != ROLE_PICKER_TAB_STARRED) {
+                                    lastPickerHarnessTab = nextTab
+                                }
+                                pickerTab = nextTab
+                                pickerSearchQuery = ""
+                            },
+                            onSearchQueryChanged = { pickerSearchQuery = it },
+                            onToggleStarredModel = onToggleStarredModel,
+                            onRefreshModels = { targetHarness ->
+                                autoRefreshedKeys.remove("${hostState.host.id}:$targetHarness")
+                                onRefreshModels(targetHarness, true)
+                            },
+                            onPickModel = { pickedHarness, pickedModel ->
+                                when (activePage) {
+                                    RoleModelPickerTarget.Primary -> {
+                                        selectedHarness = pickedHarness.trim().lowercase()
+                                        selectedModel = pickedModel.id.trim()
+                                        selectedEffort = reconcileRoleEffort(selectedEffort, pickedModel)
+                                        validationError = null
+                                    }
+
+                                    RoleModelPickerTarget.FallbackAdd -> {
+                                        val candidate = ModelRoleTarget(
+                                            harness = pickedHarness,
+                                            model = pickedModel.id,
+                                            effort = "",
+                                        ).normalized()
+                                        if (fallbacks.none {
+                                                it.harness == candidate.harness &&
+                                                    it.model.equals(candidate.model, ignoreCase = true)
+                                            }
+                                        ) {
+                                            fallbacks = (fallbacks + candidate)
+                                                .take(ProtocolConstants.MAX_ROLE_FALLBACKS)
+                                        }
+                                    }
+
+                                    is RoleModelPickerTarget.FallbackReplace -> {
+                                        val prevEffort = fallbacks.getOrNull(activePage.index)?.effort.orEmpty()
+                                        val updated = ModelRoleTarget(
+                                            harness = pickedHarness,
+                                            model = pickedModel.id,
+                                            effort = reconcileRoleEffort(prevEffort, pickedModel),
+                                        ).normalized()
+                                        fallbacks = fallbacks.toMutableList().also { list ->
+                                            if (activePage.index in list.indices) {
+                                                list[activePage.index] = updated
+                                            }
+                                        }
+                                    }
+
+                                    RoleModelPickerTarget.None -> Unit
+                                }
+                                pickerTarget = RoleModelPickerTarget.None
+                            },
+                            onBack = { pickerTarget = RoleModelPickerTarget.None },
+                            onClose = onDismiss,
+                        )
+                    }
                 }
             }
         }

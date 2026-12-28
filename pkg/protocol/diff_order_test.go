@@ -2,7 +2,9 @@ package protocol_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/xinghe98/skein/pkg/protocol"
 )
@@ -219,5 +221,44 @@ func TestClassifyAndOrderDiffFilesForWorkspace(t *testing.T) {
 		if ordered[i].Stat.Path != wp {
 			t.Fatalf("ordered[%d].Stat.Path = %q, want %q (all=%+v)", i, ordered[i].Stat.Path, wp, ordered)
 		}
+	}
+}
+
+func TestOrderDiffFilesForWorkspaceStrictWeakOrderWithMixedModifiedAt(t *testing.T) {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	var input []protocol.DiffFileStat
+	for i := 0; i < 64; i++ {
+		var mod *time.Time
+		if i%3 != 0 {
+			ts := base.Add(time.Duration(64-i) * time.Minute)
+			mod = &ts
+		}
+		input = append(input, protocol.DiffFileStat{
+			Path:       fmt.Sprintf("docs/report-%02d.docx", i),
+			Status:     "M",
+			Binary:     true,
+			SizeBytes:  int64((i * 7919) % 10000),
+			ModifiedAt: mod,
+		})
+	}
+	ordered := protocol.OrderDiffFilesForWorkspace(input, protocol.DiffOrderSmart, protocol.WorkspaceKindFolder)
+	if len(ordered) != len(input) {
+		t.Fatalf("ordered len = %d, want %d", len(ordered), len(input))
+	}
+	// All files with ModifiedAt must precede files without ModifiedAt, and timestamps must be non-increasing.
+	seenNil := false
+	var prevMod *time.Time
+	for i, item := range ordered {
+		if item.Stat.ModifiedAt == nil {
+			seenNil = true
+			continue
+		}
+		if seenNil {
+			t.Fatalf("item[%d] (%s) has non-nil ModifiedAt after nil ModifiedAt", i, item.Stat.Path)
+		}
+		if prevMod != nil && item.Stat.ModifiedAt.After(*prevMod) {
+			t.Fatalf("item[%d] (%s) ModifiedAt %v is after previous %v", i, item.Stat.Path, item.Stat.ModifiedAt, prevMod)
+		}
+		prevMod = item.Stat.ModifiedAt
 	}
 }

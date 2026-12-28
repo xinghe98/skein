@@ -204,7 +204,7 @@ fun SidebarMascotIndicator(
             .size(size)
             .semantics { this.contentDescription = contentDescription },
     ) {
-        if (bitmap.width <= 0 || bitmap.height <= 0) return@Canvas
+        if (bitmap.width < SIDEBAR_MASCOT_FRAME_COUNT || bitmap.height <= 0) return@Canvas
         val elapsedMillis = elapsedState?.value?.toLong() ?: 0L
         val frameIdx = sidebarMascotFrameIndex(
             statusDot = statusDot,

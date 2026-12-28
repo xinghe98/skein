@@ -1244,7 +1244,7 @@ fun SessionsScreen(
                                             modifier = Modifier.size(13.dp),
                                         )
                                     },
-                                    modifier = Modifier.animateItem(),
+                                    modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
                                 )
                             }
                             if (pinnedExpanded) {
@@ -1286,7 +1286,7 @@ fun SessionsScreen(
                                     ),
                                     count = needsYouList.size,
                                     accentColor = if (hasError) tokens.statusFailed else tokens.statusApproval,
-                                    modifier = Modifier.animateItem(),
+                                    modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
                                     trailing = {
                                         TextButton(
                                             onClick = {
@@ -1346,7 +1346,7 @@ fun SessionsScreen(
                                     accentColor = tokens.statusWorking,
                                     collapsed = !workingExpanded,
                                     onToggle = { actions.onToggleGroupCollapsed("attention:working") },
-                                    modifier = Modifier.animateItem(),
+                                    modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
                                 )
                             }
                             if (workingExpanded) {
@@ -1389,7 +1389,7 @@ fun SessionsScreen(
                                     accentColor = colors.textMuted,
                                     collapsed = !readyExpanded,
                                     onToggle = { actions.onToggleGroupCollapsed("attention:ready") },
-                                    modifier = Modifier.animateItem(),
+                                    modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
                                 )
                             }
                             if (readyExpanded) {
@@ -1440,7 +1440,7 @@ fun SessionsScreen(
                                     accentColor = tokens.statusMuted,
                                     collapsed = !uiState.showArchivedSessions,
                                     onToggle = { actions.onSetShowArchivedSessions(!uiState.showArchivedSessions) },
-                                    modifier = Modifier.animateItem(),
+                                    modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
                                 )
                             }
                             if (uiState.showArchivedSessions) {
@@ -1607,7 +1607,7 @@ fun SessionsScreen(
                                     showTopDivider = partIdx > 0 || pinnedGroup != null,
                                     onToggle = { actions.onToggleGroupCollapsed(hostCollapseKey) },
                                     onOpenProject = { actions.onOpenProjectModalForHost(entry.hostId) },
-                                    modifier = Modifier.animateItem(),
+                                    modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
                                 )
                             }
 
@@ -1617,7 +1617,7 @@ fun SessionsScreen(
                                         val hostTitle = localizedHostScopeName(entry)
                                         Box(
                                             modifier = Modifier
-                                                .animateItem()
+                                                .animateItem(fadeInSpec = null, fadeOutSpec = null)
                                                 .fillMaxWidth()
                                                 .padding(horizontal = horizontalPad, vertical = 2.dp),
                                         ) {
@@ -1785,7 +1785,7 @@ fun SessionsScreen(
                                                 modifier = Modifier.size(13.dp),
                                             )
                                         },
-                                        modifier = Modifier.animateItem(),
+                                        modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
                                     )
                                 } else {
                                     when (effectiveGroupMode) {
@@ -1808,7 +1808,7 @@ fun SessionsScreen(
                                                 onToggle = { actions.onToggleGroupCollapsed(group.key) },
                                                 accentColor = dotColor,
                                                 statusDotColor = dotColor,
-                                                modifier = Modifier.animateItem(),
+                                                modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
                                             )
                                         }
 
@@ -1828,7 +1828,7 @@ fun SessionsScreen(
                                                         )
                                                     }
                                                 },
-                                                modifier = Modifier.animateItem(),
+                                                modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
                                             )
                                         }
                                     }
@@ -2134,7 +2134,7 @@ private fun LazyListScope.skeinNewSessionDraftSectionItems(
             title = skeinString(SkeinStr.sidebar_draft_section),
             count = drafts.size,
             accentColor = SkeinTheme.tokens.statusFailed,
-            modifier = Modifier.animateItem(),
+            modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
         )
     }
     itemsIndexed(drafts, key = { idx, entry -> "$keyPrefix:${entry.key.ifBlank { "idx-$idx" }}" }) { index, (projectKey, draft) ->
@@ -2146,7 +2146,7 @@ private fun LazyListScope.skeinNewSessionDraftSectionItems(
         val isSelectedDraft = selectedSessionId == null && activeDraftProjectKey == projectKey
         Box(
             modifier = Modifier
-                .animateItem()
+                .animateItem(fadeInSpec = null, fadeOutSpec = null)
                 .padding(horizontal = horizontalPad)
                 .skeinInsetGroupBorder(
                     index = index,
@@ -2247,7 +2247,7 @@ private fun LazyListScope.skeinProjectGroupItems(
                             modifier = Modifier.size(13.dp),
                         )
                     },
-                    modifier = Modifier.animateItem(),
+                    modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
                 )
             }
         } else if (registeredProject != null) {
@@ -2330,7 +2330,7 @@ private fun LazyListScope.skeinProjectGroupItems(
                     } else {
                         null
                     },
-                    modifier = Modifier.animateItem(),
+                    modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
                 )
             }
         } else {
@@ -2347,7 +2347,7 @@ private fun LazyListScope.skeinProjectGroupItems(
                     accentColor = colors.textMuted,
                     collapsed = isCollapsed,
                     onToggle = { actions.onToggleGroupCollapsed(group.key) },
-                    modifier = Modifier.animateItem(),
+                    modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
                 )
             }
         }
@@ -2358,7 +2358,7 @@ private fun LazyListScope.skeinProjectGroupItems(
                     val isSelectedDraft = selectedSessionId == null && activeDraftKey == projectDraftKey
                     Row(
                         modifier = Modifier
-                            .animateItem()
+                            .animateItem(fadeInSpec = null, fadeOutSpec = null)
                             .fillMaxWidth()
                             .padding(horizontal = horizontalPad)
                             .height(IntrinsicSize.Min),
@@ -2415,7 +2415,7 @@ private fun LazyListScope.skeinProjectGroupItems(
                     val tokens = SkeinTheme.tokens
                     Row(
                         modifier = Modifier
-                            .animateItem()
+                            .animateItem(fadeInSpec = null, fadeOutSpec = null)
                             .fillMaxWidth()
                             .padding(horizontal = horizontalPad)
                             .height(IntrinsicSize.Min),
@@ -2698,66 +2698,73 @@ private fun LazyListScope.skeinSessionBucketItems(
 
         if (treeConnected) {
             val parentStubColor = SkeinTheme.tokens.statusPlan.copy(alpha = 0.55f)
-            Row(
+            // Keep animateItem() on a plain wrapper Box outside IntrinsicSize.Min Row and
+            // disable fade-out GraphicsLayers so bucket key swaps under Haze never collide.
+            Box(
                 modifier = Modifier
-                    .animateItem()
-                    .fillMaxWidth()
-                    .padding(horizontal = horizontalPad)
-                    .height(IntrinsicSize.Min)
-                    .then(
-                        if (!treeMeta.nestedUnderParent && treeMeta.hasNestedChildren) {
-                            Modifier.drawWithContent {
-                                drawContent()
-                                val strokePx = 1.dp.toPx()
-                                val stubX = 24.dp.toPx() + 9.dp.toPx()
-                                val startY = 32.dp.toPx().coerceIn(0f, size.height)
-                                if (startY < size.height) {
-                                    drawLine(
-                                        color = parentStubColor,
-                                        start = Offset(stubX, startY),
-                                        end = Offset(stubX, size.height),
-                                        strokeWidth = strokePx,
-                                        cap = StrokeCap.Butt,
-                                    )
-                                }
-                            }
-                        } else {
-                            Modifier
-                        },
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
+                    .animateItem(fadeInSpec = null, fadeOutSpec = null)
+                    .fillMaxWidth(),
             ) {
-                if (treeMeta.nestedUnderParent) {
-                    SkeinNestedTreeConnector(
-                        showOuterRail = true,
-                        outerStemContinues = treeMeta.outerStemContinues,
-                        isLastSubChild = treeMeta.isLastBranch,
-                        elbowOffsetY = 16.dp,
-                        modifier = Modifier
-                            .width(42.dp)
-                            .fillMaxHeight(),
-                    )
-                } else {
-                    SkeinTreeConnector(
-                        isLast = treeMeta.isLastBranch,
-                        elbowOffsetY = 18.dp,
-                        modifier = Modifier
-                            .width(24.dp)
-                            .fillMaxHeight(),
-                    )
-                }
-                Box(
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .padding(vertical = 1.dp),
+                        .fillMaxWidth()
+                        .padding(horizontal = horizontalPad)
+                        .height(IntrinsicSize.Min)
+                        .then(
+                            if (!treeMeta.nestedUnderParent && treeMeta.hasNestedChildren) {
+                                Modifier.drawWithContent {
+                                    drawContent()
+                                    val strokePx = 1.dp.toPx()
+                                    val stubX = 24.dp.toPx() + 9.dp.toPx()
+                                    val startY = 32.dp.toPx().coerceIn(0f, size.height)
+                                    if (startY < size.height) {
+                                        drawLine(
+                                            color = parentStubColor,
+                                            start = Offset(stubX, startY),
+                                            end = Offset(stubX, size.height),
+                                            strokeWidth = strokePx,
+                                            cap = StrokeCap.Butt,
+                                        )
+                                    }
+                                }
+                            } else {
+                                Modifier
+                            },
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    rowContent()
+                    if (treeMeta.nestedUnderParent) {
+                        SkeinNestedTreeConnector(
+                            showOuterRail = true,
+                            outerStemContinues = treeMeta.outerStemContinues,
+                            isLastSubChild = treeMeta.isLastBranch,
+                            elbowOffsetY = 16.dp,
+                            modifier = Modifier
+                                .width(42.dp)
+                                .fillMaxHeight(),
+                        )
+                    } else {
+                        SkeinTreeConnector(
+                            isLast = treeMeta.isLastBranch,
+                            elbowOffsetY = 18.dp,
+                            modifier = Modifier
+                                .width(24.dp)
+                                .fillMaxHeight(),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = 1.dp),
+                    ) {
+                        rowContent()
+                    }
                 }
             }
         } else {
             Box(
                 modifier = Modifier
-                    .animateItem()
+                    .animateItem(fadeInSpec = null, fadeOutSpec = null)
                     .padding(horizontal = horizontalPad)
                     .skeinInsetGroupBorder(
                         index = index,

@@ -177,30 +177,33 @@ fun SkeinToastHost(
     }
     val entries = remember { mutableStateListOf<AnimatedToastEntry>() }
 
-    // Synchronize active toast list into animated entry slots so exit transitions play cleanly.
-    val activeById = remember(visibleSlice) { visibleSlice.associateBy { it.id } }
-    for (entry in entries) {
-        val updated = activeById[entry.item.id]
-        if (updated != null) {
-            if (entry.item != updated) {
-                entry.item = updated
+    // Synchronize active toast list into animated entry slots outside composition so
+    // BoxWithConstraints subcomposition never performs backwards SnapshotStateList writes.
+    LaunchedEffect(visibleSlice) {
+        val activeById = visibleSlice.associateBy { it.id }
+        for (entry in entries) {
+            val updated = activeById[entry.item.id]
+            if (updated != null) {
+                if (entry.item != updated) {
+                    entry.item = updated
+                }
+                if (!entry.visibleState.targetState) {
+                    entry.visibleState.targetState = true
+                }
+            } else if (entry.visibleState.targetState) {
+                entry.visibleState.targetState = false
             }
-            if (!entry.visibleState.targetState) {
-                entry.visibleState.targetState = true
-            }
-        } else if (entry.visibleState.targetState) {
-            entry.visibleState.targetState = false
         }
-    }
-    val existingIds = entries.mapTo(HashSet()) { it.item.id }
-    for (toast in visibleSlice) {
-        if (toast.id !in existingIds) {
-            entries.add(
-                AnimatedToastEntry(
-                    initialItem = toast,
-                    visibleState = MutableTransitionState(false).apply { targetState = true },
-                ),
-            )
+        val existingIds = entries.mapTo(HashSet()) { it.item.id }
+        for (toast in visibleSlice) {
+            if (toast.id !in existingIds) {
+                entries.add(
+                    AnimatedToastEntry(
+                        initialItem = toast,
+                        visibleState = MutableTransitionState(false).apply { targetState = true },
+                    ),
+                )
+            }
         }
     }
 

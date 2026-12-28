@@ -138,6 +138,23 @@ class GomobileBridgeClient(
     private val closed = AtomicBoolean(false)
     private val hydratingHosts = ConcurrentHashMap<String, Boolean>()
     private val hydratedHosts = ConcurrentHashMap<String, Boolean>()
+    private val groupingPrefLock = Any()
+    private var preferredGroupMode: SessionGroupMode = SessionGroupMode.PROJECTS
+    private var preferredSortOrder: SessionSortOrder = SessionSortOrder.UPDATED
+
+    override fun setPreferredSessionGrouping(
+        groupMode: SessionGroupMode,
+        sortOrder: SessionSortOrder,
+    ) {
+        val normalized = SidebarGroupingFallback.normalizeGroupMode(groupMode)
+        synchronized(groupingPrefLock) {
+            preferredGroupMode = normalized
+            preferredSortOrder = sortOrder
+        }
+    }
+
+    private fun currentPreferredGrouping(): Pair<SessionGroupMode, SessionSortOrder> =
+        synchronized(groupingPrefLock) { preferredGroupMode to preferredSortOrder }
 
     private val eventListener = object : EventListener {
         override fun onEventJSON(hostID: String, seq: Long, eventJSON: String) {
@@ -168,7 +185,11 @@ class GomobileBridgeClient(
                             hs
                         }
                     }
-                    cur.copy(snapshot = cur.snapshot.copy(hosts = hosts))
+                    cur.copy(
+                        snapshot = cur.snapshot.copy(hosts = hosts),
+                        liveActivitySnapshot = null,
+                        precomputedGroupedSessions = emptyMap(),
+                    )
                 }
             } catch (_: Throwable) {
             }
@@ -210,7 +231,11 @@ class GomobileBridgeClient(
                     } else {
                         cur.snapshot.hosts
                     }
-                    cur.copy(snapshot = cur.snapshot.copy(hosts = updatedList))
+                    cur.copy(
+                        snapshot = cur.snapshot.copy(hosts = updatedList),
+                        liveActivitySnapshot = null,
+                        precomputedGroupedSessions = emptyMap(),
+                    )
                 }
 
                 if (errCode == ProtocolConstants.ERR_CERT_FINGERPRINT_MISMATCH ||
@@ -464,6 +489,8 @@ class GomobileBridgeClient(
                         snapshot = cur.snapshot.copy(
                             hosts = cur.snapshot.hosts.filterNot { it.host.id == hostId },
                         ),
+                        liveActivitySnapshot = null,
+                        precomputedGroupedSessions = emptyMap(),
                     )
                 }
             }
@@ -1981,10 +2008,25 @@ class GomobileBridgeClient(
             )
         }
         val digests = buildDigestsFromSnapshot(snap)
+        val (prefMode, prefSort) = currentPreferredGrouping()
+        val liveActivity = runCatching {
+            val rawLive = bridge.computeLiveActivityStateJSON()
+            ProtocolJson.decodeFromString<LiveActivitySnapshotDto>(rawLive)
+        }.getOrElse { LocalPresenterRules.computeLiveActivityState(snap) }
+        val grouped = SidebarGroupingFallback.sanitizeGroups(
+            runCatching {
+                val rawGroups = bridge.groupedSessionsJSON(prefMode.wireValue, prefSort.wireValue, "")
+                ProtocolJson.decodeFromString<List<SidebarGroup>>(rawGroups)
+            }.getOrElse {
+                SidebarGroupingFallback.groupSessions(snap, prefMode, prefSort, "")
+            },
+        )
         _state.update { cur ->
             cur.copy(
                 snapshot = snap,
                 digests = digests,
+                liveActivitySnapshot = liveActivity,
+                precomputedGroupedSessions = mapOf((prefMode to prefSort) to grouped),
             )
         }
     }

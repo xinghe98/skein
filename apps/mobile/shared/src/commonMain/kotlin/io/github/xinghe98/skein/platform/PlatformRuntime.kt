@@ -69,6 +69,12 @@ expect fun PlatformBackHandler(
     onBack: () -> Unit,
 )
 
+/**
+ * Whether this platform relies on in-app interactive leading-edge swipe-back gestures
+ * (`true` on iOS; `false` on Android where OS gesture navigation drives [PlatformBackHandler]).
+ */
+expect val platformInteractiveSwipeBackEnabled: Boolean
+
 @Composable
 expect fun rememberPlatformReduceMotion(): Boolean
 

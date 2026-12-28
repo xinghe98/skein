@@ -337,7 +337,14 @@ func isCoalescedEventType(typ protocol.EventType) bool {
 	switch typ {
 	case protocol.EventMessageDelta,
 		protocol.EventThoughtDelta,
-		protocol.EventToolCallUpdated:
+		protocol.EventToolCallUpdated,
+		// Coalesce turn/session completion bursts (message.completed -> turn.completed ->
+		// session.updated -> diff.updated arrive back-to-back within a few ms) into a
+		// single 50ms trailing snapshot instead of 4-5 consecutive full JSON transfers.
+		protocol.EventMessageCompleted,
+		protocol.EventTurnCompleted,
+		protocol.EventSessionUpdated,
+		protocol.EventDiffUpdated:
 		return true
 	default:
 		return false

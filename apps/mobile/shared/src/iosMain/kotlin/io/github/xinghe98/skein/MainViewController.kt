@@ -2,11 +2,11 @@ package io.github.xinghe98.skein
 
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.window.ComposeUIViewController
 import io.github.xinghe98.skein.audio.SkeinSoundPlayer
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
@@ -29,6 +29,8 @@ import io.github.xinghe98.skein.ui.theme.skeinColorsFor
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
 import platform.UIKit.UIApplicationDidReceiveMemoryWarningNotification
@@ -118,6 +120,7 @@ fun updateSkeinLiveActivityStartToken(
     )
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 fun SkeinRootViewController(
     bridgeDelegate: IosNativeBridgeDelegate? = null,
     tokenStoreDriver: IosTokenStoreDriver? = null,
@@ -125,7 +128,11 @@ fun SkeinRootViewController(
     notificationDriver: IosNotificationDriver? = null,
     initialDeepLink: String? = null,
     appearanceCallback: IosAppearanceCallback? = null,
-): UIViewController = ComposeUIViewController {
+): UIViewController = ComposeUIViewController(
+    configure = {
+        parallelRendering = true
+    },
+) {
     val viewModel = remember(bridgeDelegate, tokenStoreDriver, liveActivityDriver, notificationDriver) {
         IosRuntimeBridgeHolder.delegate = bridgeDelegate
         IosNotificationDriverHolder.driver = notificationDriver
@@ -168,35 +175,42 @@ fun SkeinRootViewController(
         )
     }
 
-    val uiState by viewModel.uiState.collectAsState()
-    val isDarkTheme = skeinColorsFor(uiState.theme).isDark
     var notificationPrompted by remember(viewModel) { mutableStateOf(false) }
     var lastDispatchedInitialDeepLink by remember(viewModel) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(isDarkTheme, appearanceCallback) {
-        appearanceCallback?.onThemeDarkChanged(isDarkTheme)
+    LaunchedEffect(viewModel, appearanceCallback) {
+        val cb = appearanceCallback ?: return@LaunchedEffect
+        viewModel.uiState
+            .map { skeinColorsFor(it.theme).isDark }
+            .distinctUntilChanged()
+            .collect { isDark ->
+                cb.onThemeDarkChanged(isDark)
+            }
     }
 
-    LaunchedEffect(uiState.liveUpdatesEnabled, uiState.notificationPrefs.enabled, notificationDriver) {
-        if (!notificationPrompted &&
-            (uiState.liveUpdatesEnabled || uiState.notificationPrefs.enabled) &&
-            notificationDriver != null
-        ) {
-            notificationPrompted = true
-            runCatching {
-                notificationDriver.requestAuthorizationIfNotDetermined(
-                    object : IosNotificationAuthCallback {
-                        override fun onResult(granted: Boolean) {
-                            if (granted) {
-                                runCatching { viewModel.refreshPushStatus() }
-                            }
-                        }
-                    },
-                )
-            }.onFailure {
-                notificationPrompted = false
+    LaunchedEffect(viewModel, notificationDriver) {
+        val driver = notificationDriver ?: return@LaunchedEffect
+        viewModel.uiState
+            .map { it.liveUpdatesEnabled || it.notificationPrefs.enabled }
+            .distinctUntilChanged()
+            .collect { shouldPrompt ->
+                if (!notificationPrompted && shouldPrompt) {
+                    notificationPrompted = true
+                    runCatching {
+                        driver.requestAuthorizationIfNotDetermined(
+                            object : IosNotificationAuthCallback {
+                                override fun onResult(granted: Boolean) {
+                                    if (granted) {
+                                        runCatching { viewModel.refreshPushStatus() }
+                                    }
+                                }
+                            },
+                        )
+                    }.onFailure {
+                        notificationPrompted = false
+                    }
+                }
             }
-        }
     }
 
     DisposableEffect(Unit) {

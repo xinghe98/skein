@@ -243,9 +243,12 @@ class IosNotificationBridge(
     }
 }
 
+private const val RAW_STRING_OK_PREFIX = "\u0001"
+
 /**
  * iOS Go XCFramework client dispatching every `pkg/mobile.Bridge` call through Swift
- * [IosNativeBridgeDelegate.invoke] and unwrapping `{"ok":true,"result":...}` / `{"ok":false,"error":...}`.
+ * [IosNativeBridgeDelegate.invoke] and unwrapping `{"ok":true,"result":...}` / `{"ok":false,"error":...}`
+ * (or the zero-escape [RAW_STRING_OK_PREFIX] fast path for large raw JSON payloads).
  */
 class IosBridgeClient(
     private val delegate: IosNativeBridgeDelegate,
@@ -278,6 +281,23 @@ class IosBridgeClient(
     private val hydrateLock = PlatformLock()
     private val hydratingHosts = HashSet<String>()
     private val hydratedHosts = HashSet<String>()
+    private val groupingPrefLock = PlatformLock()
+    private var preferredGroupMode: SessionGroupMode = SessionGroupMode.PROJECTS
+    private var preferredSortOrder: SessionSortOrder = SessionSortOrder.UPDATED
+
+    override fun setPreferredSessionGrouping(
+        groupMode: SessionGroupMode,
+        sortOrder: SessionSortOrder,
+    ) {
+        val normalized = SidebarGroupingFallback.normalizeGroupMode(groupMode)
+        groupingPrefLock.withLock {
+            preferredGroupMode = normalized
+            preferredSortOrder = sortOrder
+        }
+    }
+
+    private fun currentPreferredGrouping(): Pair<SessionGroupMode, SessionSortOrder> =
+        groupingPrefLock.withLock { preferredGroupMode to preferredSortOrder }
 
     private fun isClosed(): Boolean = closeLock.withLock { closed }
 
@@ -303,7 +323,11 @@ class IosBridgeClient(
                         hs
                     }
                 }
-                cur.copy(snapshot = cur.snapshot.copy(hosts = hosts))
+                cur.copy(
+                    snapshot = cur.snapshot.copy(hosts = hosts),
+                    liveActivitySnapshot = null,
+                    precomputedGroupedSessions = emptyMap(),
+                )
             }
         }
 
@@ -341,7 +365,11 @@ class IosBridgeClient(
                         hs
                     }
                 }
-                cur.copy(snapshot = cur.snapshot.copy(hosts = updatedHosts))
+                cur.copy(
+                    snapshot = cur.snapshot.copy(hosts = updatedHosts),
+                    liveActivitySnapshot = null,
+                    precomputedGroupedSessions = emptyMap(),
+                )
             }
 
             if (errCode == ProtocolConstants.ERR_CERT_FINGERPRINT_MISMATCH ||
@@ -449,9 +477,8 @@ class IosBridgeClient(
         }
     }
 
-    private fun invokeRaw(method: String, vararg args: JsonElement): JsonElement? {
-        val argsJson = JsonArray(args.toList()).toString()
-        val envelope = ProtocolJson.parseToJsonElement(delegate.invoke(method, argsJson)) as? JsonObject
+    private fun parseEnvelopeResult(method: String, response: String): JsonElement? {
+        val envelope = ProtocolJson.parseToJsonElement(response) as? JsonObject
             ?: throw IllegalStateException("Invalid iOS bridge envelope in $method")
         val ok = (envelope["ok"] as? JsonPrimitive)?.booleanOrNull == true
         if (!ok) {
@@ -462,8 +489,18 @@ class IosBridgeClient(
         return envelope["result"]
     }
 
+    private fun invokeRaw(method: String, vararg args: JsonElement): JsonElement? {
+        val argsJson = JsonArray(args.toList()).toString()
+        return parseEnvelopeResult(method, delegate.invoke(method, argsJson))
+    }
+
     private fun invokeString(method: String, vararg args: JsonElement): String {
-        val res = invokeRaw(method, *args) ?: return ""
+        val argsJson = JsonArray(args.toList()).toString()
+        val response = delegate.invoke(method, argsJson)
+        if (response.startsWith(RAW_STRING_OK_PREFIX)) {
+            return response.substring(RAW_STRING_OK_PREFIX.length)
+        }
+        val res = parseEnvelopeResult(method, response) ?: return ""
         return if (res is JsonPrimitive && res.isString) res.content else res.toString()
     }
 
@@ -496,8 +533,30 @@ class IosBridgeClient(
                 },
             )
         }
+        val (prefMode, prefSort) = currentPreferredGrouping()
+        val liveActivity = runCatching {
+            ProtocolJson.decodeFromString<LiveActivitySnapshotDto>(invokeString("ComputeLiveActivityStateJSON"))
+        }.getOrElse { LocalPresenterRules.computeLiveActivityState(snap) }
+        val grouped = SidebarGroupingFallback.sanitizeGroups(
+            runCatching {
+                val groupedRaw = invokeString(
+                    "GroupedSessionsJSON",
+                    arg(prefMode.wireValue),
+                    arg(prefSort.wireValue),
+                    arg(""),
+                )
+                ProtocolJson.decodeFromString<List<SidebarGroup>>(groupedRaw)
+            }.getOrElse {
+                SidebarGroupingFallback.groupSessions(snap, prefMode, prefSort, "")
+            },
+        )
         _state.update { cur ->
-            cur.copy(snapshot = snap, digests = buildDigestsFromSnapshot(snap))
+            cur.copy(
+                snapshot = snap,
+                digests = buildDigestsFromSnapshot(snap),
+                liveActivitySnapshot = liveActivity,
+                precomputedGroupedSessions = mapOf((prefMode to prefSort) to grouped),
+            )
         }
     }
 
@@ -663,6 +722,8 @@ class IosBridgeClient(
                         snapshot = cur.snapshot.copy(
                             hosts = cur.snapshot.hosts.filterNot { it.host.id == hostId },
                         ),
+                        liveActivitySnapshot = null,
+                        precomputedGroupedSessions = emptyMap(),
                     )
                 }
             }

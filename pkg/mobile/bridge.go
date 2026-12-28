@@ -124,6 +124,7 @@ func NewBridge(listener EventListener) *Bridge {
 
 // SetPhaseListener installs or clears an optional PhaseEventListener on Bridge.
 func (b *Bridge) SetPhaseListener(listener PhaseEventListener) {
+	defer recoverSilent("Bridge.SetPhaseListener")
 	b.mu.Lock()
 	b.phaseListener = listener
 	b.mu.Unlock()
@@ -131,6 +132,7 @@ func (b *Bridge) SetPhaseListener(listener PhaseEventListener) {
 
 // SetTokenListener installs or clears an optional TokenListener on Bridge.
 func (b *Bridge) SetTokenListener(listener TokenListener) {
+	defer recoverSilent("Bridge.SetTokenListener")
 	b.mu.Lock()
 	b.tokenListener = listener
 	b.mu.Unlock()
@@ -138,6 +140,7 @@ func (b *Bridge) SetTokenListener(listener TokenListener) {
 
 // SetSyncProgressListener installs or clears an optional SyncProgressListener on Bridge.
 func (b *Bridge) SetSyncProgressListener(listener SyncProgressListener) {
+	defer recoverSilent("Bridge.SetSyncProgressListener")
 	b.mu.Lock()
 	b.syncListener = listener
 	b.mu.Unlock()
@@ -154,11 +157,13 @@ func (b *Bridge) SetEventStreamEnabled(enabled bool) {
 
 // SchemaVersion returns the wire protocol version compiled into this mobile SDK.
 func (b *Bridge) SchemaVersion() string {
+	defer recoverSilent("Bridge.SchemaVersion")
 	return protocol.SchemaVersion
 }
 
 // SetLocale updates the active BCP-47 locale tag ("zh-CN" or "en-US").
 func (b *Bridge) SetLocale(localeTag string) {
+	defer recoverSilent("Bridge.SetLocale")
 	b.mu.Lock()
 	b.locale = localeTag
 	b.mu.Unlock()
@@ -166,6 +171,7 @@ func (b *Bridge) SetLocale(localeTag string) {
 
 // Locale returns the currently configured BCP-47 locale tag.
 func (b *Bridge) Locale() string {
+	defer recoverSilent("Bridge.Locale")
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return b.locale
@@ -295,12 +301,14 @@ func (b *Bridge) ParsePairingPreviewJSON(pairingBundleJSON string) (_ string, er
 // PendingOneTimeCode returns the one-time pairing code retained from RegisterPairingJSON
 // for the given hostID so mobile clients can complete the subsequent auth.pair exchange.
 func (b *Bridge) PendingOneTimeCode(hostID string) string {
+	defer recoverSilent("Bridge.PendingOneTimeCode")
 	return b.pool.PendingOneTimeCode(hostID)
 }
 
 // PendingPairingExpiresAtUnixMs returns the UTC expiration timestamp in Unix milliseconds
 // for the pending pairing code of hostID, or 0 if unset.
 func (b *Bridge) PendingPairingExpiresAtUnixMs(hostID string) int64 {
+	defer recoverSilent("Bridge.PendingPairingExpiresAtUnixMs")
 	exp := b.pool.PendingPairingExpiresAt(hostID)
 	if exp.IsZero() {
 		return 0
@@ -422,14 +430,16 @@ func (b *Bridge) HydrateSessionTimelineJSON(hostID, sessionID string) (_ string,
 
 // ConnectHost connects hostID through the underlying Pool (handling pairing code exchange,
 // direct WSS -> E2EE Relay fallback with security gates, and after_seq catch-up).
-func (b *Bridge) ConnectHost(hostID string) error {
+func (b *Bridge) ConnectHost(hostID string) (err error) {
+	defer recoverErr(&err, "Bridge.ConnectHost")
 	ctx, cancel := b.rpcContextWithTimeout(connectHostRPCTimeout)
 	defer cancel()
 	return b.pool.ConnectHost(ctx, hostID)
 }
 
 // DisconnectHost closes the active connection for hostID without removing its registration.
-func (b *Bridge) DisconnectHost(hostID string) error {
+func (b *Bridge) DisconnectHost(hostID string) (err error) {
+	defer recoverErr(&err, "Bridge.DisconnectHost")
 	return b.pool.DisconnectHost(hostID)
 }
 
@@ -442,7 +452,8 @@ func (b *Bridge) ResumeConnections() {
 }
 
 // RemoveHost disconnects and removes hostID from the bridge pool.
-func (b *Bridge) RemoveHost(hostID string) error {
+func (b *Bridge) RemoveHost(hostID string) (err error) {
+	defer recoverErr(&err, "Bridge.RemoveHost")
 	b.mu.Lock()
 	delete(b.lastPhaseByHost, hostID)
 	delete(b.syncingHosts, hostID)
@@ -481,7 +492,8 @@ func (b *Bridge) ListHostsJSON() (_ string, err error) {
 }
 
 // ListProjectsJSON returns a JSON array of protocol.Project records tracked on hostID.
-func (b *Bridge) ListProjectsJSON(hostID string) (string, error) {
+func (b *Bridge) ListProjectsJSON(hostID string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ListProjectsJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	list, err := b.pool.ListProjects(ctx, hostID)
@@ -496,7 +508,8 @@ func (b *Bridge) ListProjectsJSON(hostID string) (string, error) {
 
 // OpenProjectJSON opens or registers a repository root path on hostID and returns
 // the serialized protocol.Project JSON.
-func (b *Bridge) OpenProjectJSON(hostID, rootPath string) (string, error) {
+func (b *Bridge) OpenProjectJSON(hostID, rootPath string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.OpenProjectJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	proj, err := b.pool.OpenProject(ctx, hostID, rootPath, "")
@@ -508,7 +521,8 @@ func (b *Bridge) OpenProjectJSON(hostID, rootPath string) (string, error) {
 
 // OpenProjectParamsJSON opens or registers a repository on hostID from a JSON object
 // (`{"root_path":"...","name":"..."}`) and returns the serialized protocol.Project JSON.
-func (b *Bridge) OpenProjectParamsJSON(hostID, paramsJSON string) (string, error) {
+func (b *Bridge) OpenProjectParamsJSON(hostID, paramsJSON string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.OpenProjectParamsJSON")
 	var p struct {
 		RootPath string `json:"root_path"`
 		Path     string `json:"path,omitempty"`
@@ -531,7 +545,8 @@ func (b *Bridge) OpenProjectParamsJSON(hostID, paramsJSON string) (string, error
 }
 
 // RemoveProject removes projectID from hostID.
-func (b *Bridge) RemoveProject(hostID, projectID string) error {
+func (b *Bridge) RemoveProject(hostID, projectID string) (err error) {
+	defer recoverErr(&err, "Bridge.RemoveProject")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	return b.pool.RemoveProject(ctx, hostID, projectID)
@@ -592,7 +607,8 @@ func (b *Bridge) BrowseProjectDirsJSON(hostID, paramsJSON string) (_ string, err
 }
 
 // ListBranchesJSON returns a JSON array of protocol.BranchRef entries for projectID on hostID.
-func (b *Bridge) ListBranchesJSON(hostID, projectID string) (string, error) {
+func (b *Bridge) ListBranchesJSON(hostID, projectID string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ListBranchesJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	list, err := b.pool.ListBranches(ctx, hostID, projectID)
@@ -607,7 +623,8 @@ func (b *Bridge) ListBranchesJSON(hostID, projectID string) (string, error) {
 
 // ListWorktreeFilesJSON returns the protocol.ListWorktreeFilesResult JSON for worktreeID
 // filtered by query/limit (for @ file-mention autocomplete).
-func (b *Bridge) ListWorktreeFilesJSON(hostID, worktreeID, query string, limit int) (string, error) {
+func (b *Bridge) ListWorktreeFilesJSON(hostID, worktreeID, query string, limit int) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ListWorktreeFilesJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	res, err := b.pool.ListWorktreeFiles(ctx, hostID, protocol.ListWorktreeFilesParams{
@@ -625,14 +642,16 @@ func (b *Bridge) ListWorktreeFilesJSON(hostID, worktreeID, query string, limit i
 }
 
 // ApplyHunk applies a unified patch hunk forward to worktreeID on hostID.
-func (b *Bridge) ApplyHunk(hostID, worktreeID, patch string) error {
+func (b *Bridge) ApplyHunk(hostID, worktreeID, patch string) (err error) {
+	defer recoverErr(&err, "Bridge.ApplyHunk")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	return b.pool.ApplyHunk(ctx, hostID, worktreeID, patch)
 }
 
 // RevertHunk reverse-applies (reverts) a unified patch hunk on worktreeID on hostID.
-func (b *Bridge) RevertHunk(hostID, worktreeID, patch string) error {
+func (b *Bridge) RevertHunk(hostID, worktreeID, patch string) (err error) {
+	defer recoverErr(&err, "Bridge.RevertHunk")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	return b.pool.RevertHunk(ctx, hostID, worktreeID, patch)
@@ -640,7 +659,8 @@ func (b *Bridge) RevertHunk(hostID, worktreeID, patch string) error {
 
 // ListWorktreesJSON returns a JSON array of protocol.WorktreeInfo records belonging
 // to projectID on hostID.
-func (b *Bridge) ListWorktreesJSON(hostID, projectID string) (string, error) {
+func (b *Bridge) ListWorktreesJSON(hostID, projectID string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ListWorktreesJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	list, err := b.pool.ListWorktrees(ctx, hostID, projectID)
@@ -655,7 +675,8 @@ func (b *Bridge) ListWorktreesJSON(hostID, projectID string) (string, error) {
 
 // CreateWorktreeJSON creates a new isolated Git worktree on hostID (allowing an empty
 // branch so skeind auto-generates skein/<hex>) and returns the serialized protocol.WorktreeInfo JSON.
-func (b *Bridge) CreateWorktreeJSON(hostID, projectID, branch, baseBranch string) (string, error) {
+func (b *Bridge) CreateWorktreeJSON(hostID, projectID, branch, baseBranch string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.CreateWorktreeJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	wt, err := b.pool.CreateWorktree(ctx, hostID, client.CreateWorktreeParams{
@@ -671,7 +692,8 @@ func (b *Bridge) CreateWorktreeJSON(hostID, projectID, branch, baseBranch string
 
 // DiffWorktreeJSON fetches the unified patch diff for worktreeID on hostID and returns
 // the serialized protocol.DiffUpdatedPayload JSON.
-func (b *Bridge) DiffWorktreeJSON(hostID, worktreeID string) (string, error) {
+func (b *Bridge) DiffWorktreeJSON(hostID, worktreeID string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.DiffWorktreeJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	diff, err := b.pool.DiffWorktree(ctx, hostID, worktreeID)
@@ -683,7 +705,8 @@ func (b *Bridge) DiffWorktreeJSON(hostID, worktreeID string) (string, error) {
 
 // MergeWorktreeJSON performs a linear squash or rebase+fast-forward merge on hostID
 // and returns the JSON merge result payload reported by skeind.
-func (b *Bridge) MergeWorktreeJSON(hostID, projectID, worktreeID, sourceBranch, targetBranch, strategy, commitMessage string) (string, error) {
+func (b *Bridge) MergeWorktreeJSON(hostID, projectID, worktreeID, sourceBranch, targetBranch, strategy, commitMessage string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.MergeWorktreeJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	raw, err := b.pool.MergeWorktreeRaw(ctx, hostID, client.MergeWorktreeParams{
@@ -701,14 +724,16 @@ func (b *Bridge) MergeWorktreeJSON(hostID, projectID, worktreeID, sourceBranch, 
 }
 
 // RemoveWorktree removes worktreeID on hostID (deleting its branch when force is true).
-func (b *Bridge) RemoveWorktree(hostID, projectID, worktreeID string, force bool) error {
+func (b *Bridge) RemoveWorktree(hostID, projectID, worktreeID string, force bool) (err error) {
+	defer recoverErr(&err, "Bridge.RemoveWorktree")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	return b.pool.RemoveWorktree(ctx, hostID, projectID, worktreeID, force)
 }
 
 // ListSessionsJSON returns a JSON array of protocol.Session records on hostID.
-func (b *Bridge) ListSessionsJSON(hostID, projectID string) (string, error) {
+func (b *Bridge) ListSessionsJSON(hostID, projectID string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ListSessionsJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	list, err := b.pool.ListSessions(ctx, hostID, projectID, false)
@@ -723,7 +748,8 @@ func (b *Bridge) ListSessionsJSON(hostID, projectID string) (string, error) {
 
 // ListSessionsParamsJSON lists sessions on hostID using JSON parameters
 // (`{"project_id":"...","include_archived":true}`) and returns a JSON array of protocol.Session.
-func (b *Bridge) ListSessionsParamsJSON(hostID, paramsJSON string) (string, error) {
+func (b *Bridge) ListSessionsParamsJSON(hostID, paramsJSON string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ListSessionsParamsJSON")
 	var p struct {
 		ProjectID       string `json:"project_id,omitempty"`
 		IncludeArchived bool   `json:"include_archived,omitempty"`
@@ -744,7 +770,8 @@ func (b *Bridge) ListSessionsParamsJSON(hostID, paramsJSON string) (string, erro
 }
 
 // GetSessionJSON fetches a single protocol.Session record by sessionID on hostID.
-func (b *Bridge) GetSessionJSON(hostID, sessionID string) (string, error) {
+func (b *Bridge) GetSessionJSON(hostID, sessionID string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.GetSessionJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	sess, err := b.pool.GetSession(ctx, hostID, sessionID)
@@ -757,7 +784,8 @@ func (b *Bridge) GetSessionJSON(hostID, sessionID string) (string, error) {
 // CreateSessionParamsJSON unmarshals a protocol.CreateSessionParams JSON payload
 // (supporting worktree_branch, base_branch, reasoning_effort, create_worktree, etc.)
 // and returns the created protocol.Session JSON.
-func (b *Bridge) CreateSessionParamsJSON(hostID, paramsJSON string) (string, error) {
+func (b *Bridge) CreateSessionParamsJSON(hostID, paramsJSON string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.CreateSessionParamsJSON")
 	var params protocol.CreateSessionParams
 	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
 		return "", err
@@ -779,7 +807,8 @@ func (b *Bridge) CreateSessionParamsJSON(hostID, paramsJSON string) (string, err
 // SetSessionHarnessParamsJSON unmarshals a protocol.SetSessionHarnessParams JSON payload
 // (`session_id`, `harness`, `model`, `reasoning_effort`), switches harness in-place,
 // and returns the updated protocol.Session JSON.
-func (b *Bridge) SetSessionHarnessParamsJSON(hostID, paramsJSON string) (string, error) {
+func (b *Bridge) SetSessionHarnessParamsJSON(hostID, paramsJSON string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.SetSessionHarnessParamsJSON")
 	var params protocol.SetSessionHarnessParams
 	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
 		return "", err
@@ -802,7 +831,8 @@ func (b *Bridge) SetSessionHarnessParamsJSON(hostID, paramsJSON string) (string,
 
 // SetSessionModelParamsJSON unmarshals `{"session_id","model","reasoning_effort"}`
 // and updates the active model and/or reasoning effort for the session on hostID.
-func (b *Bridge) SetSessionModelParamsJSON(hostID, paramsJSON string) error {
+func (b *Bridge) SetSessionModelParamsJSON(hostID, paramsJSON string) (err error) {
+	defer recoverErr(&err, "Bridge.SetSessionModelParamsJSON")
 	var p struct {
 		SessionID       string `json:"session_id"`
 		Model           string `json:"model,omitempty"`
@@ -818,7 +848,8 @@ func (b *Bridge) SetSessionModelParamsJSON(hostID, paramsJSON string) error {
 
 // ListSessionCommandsJSON fetches available agent slash commands and workspace skills
 // for sessionID on hostID and returns a JSON array of protocol.SlashCommand.
-func (b *Bridge) ListSessionCommandsJSON(hostID, sessionID string) (string, error) {
+func (b *Bridge) ListSessionCommandsJSON(hostID, sessionID string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ListSessionCommandsJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	list, err := b.pool.ListSessionCommands(ctx, hostID, sessionID)
@@ -833,7 +864,8 @@ func (b *Bridge) ListSessionCommandsJSON(hostID, sessionID string) (string, erro
 
 // RefreshHarnessModelsJSON triggers a live model catalog refresh on hostID for one
 // harness (or all harnesses when harness is empty) and returns a JSON array of protocol.HarnessInfo.
-func (b *Bridge) RefreshHarnessModelsJSON(hostID, harness string, force bool) (string, error) {
+func (b *Bridge) RefreshHarnessModelsJSON(hostID, harness string, force bool) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.RefreshHarnessModelsJSON")
 	ctx, cancel := b.rpcContextWithTimeout(refreshModelsRPCTimeout)
 	defer cancel()
 	list, err := b.pool.RefreshHarnessModels(ctx, hostID, protocol.HarnessKind(strings.TrimSpace(harness)), force)
@@ -938,7 +970,8 @@ func decodeRolesSetInput(rolesJSON string) (map[string]protocol.ModelRoleConfig,
 // GetUsageSummaryJSON fetches local Skein usage statistics from a specific host
 // (when hostID is non-empty) or aggregated across all connected hosts (when hostID is empty).
 // paramsJSON is an optional JSON-encoded protocol.UsageSummaryParams.
-func (b *Bridge) GetUsageSummaryJSON(hostID, paramsJSON string) (string, error) {
+func (b *Bridge) GetUsageSummaryJSON(hostID, paramsJSON string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.GetUsageSummaryJSON")
 	var params protocol.UsageSummaryParams
 	if trimmed := strings.TrimSpace(paramsJSON); trimmed != "" {
 		if err := json.Unmarshal([]byte(trimmed), &params); err != nil {
@@ -948,10 +981,7 @@ func (b *Bridge) GetUsageSummaryJSON(hostID, paramsJSON string) (string, error) 
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 
-	var (
-		res protocol.UsageSummaryResult
-		err error
-	)
+	var res protocol.UsageSummaryResult
 	if trimmedHostID := strings.TrimSpace(hostID); trimmedHostID == "" {
 		res, err = b.pool.GetAllHostsUsageSummary(ctx, params)
 	} else {
@@ -991,7 +1021,8 @@ func (b *Bridge) GetUsageQuotasJSON(hostID, paramsJSON string) (_ string, err er
 
 // CreateSessionJSON creates a new orchestrated agent session on hostID (optionally
 // creating an isolated worktree when createWorktree is true) and returns protocol.Session JSON.
-func (b *Bridge) CreateSessionJSON(hostID, projectID, worktreeID, title, harness, model, accessMode string, createWorktree bool) (string, error) {
+func (b *Bridge) CreateSessionJSON(hostID, projectID, worktreeID, title, harness, model, accessMode string, createWorktree bool) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.CreateSessionJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	sess, err := b.pool.CreateSession(ctx, hostID, protocol.CreateSessionParams{
@@ -1012,7 +1043,8 @@ func (b *Bridge) CreateSessionJSON(hostID, projectID, worktreeID, title, harness
 
 // SetSessionHarnessJSON switches sessionID's active harness in-place with portable
 // context handoff and returns the updated protocol.Session JSON.
-func (b *Bridge) SetSessionHarnessJSON(hostID, sessionID, harness, model string) (string, error) {
+func (b *Bridge) SetSessionHarnessJSON(hostID, sessionID, harness, model string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.SetSessionHarnessJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	sess, err := b.pool.SetSessionHarness(ctx, hostID, sessionID, protocol.HarnessKind(strings.TrimSpace(harness)), model)
@@ -1024,7 +1056,8 @@ func (b *Bridge) SetSessionHarnessJSON(hostID, sessionID, harness, model string)
 
 // MoveSessionWorktreeJSON moves an idle session to an existing or newly created worktree
 // and returns the updated protocol.Session JSON.
-func (b *Bridge) MoveSessionWorktreeJSON(hostID, sessionID, worktreeID, branch, baseBranch string, createWorktree bool) (string, error) {
+func (b *Bridge) MoveSessionWorktreeJSON(hostID, sessionID, worktreeID, branch, baseBranch string, createWorktree bool) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.MoveSessionWorktreeJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	sess, err := b.pool.MoveSessionWorktree(ctx, hostID, protocol.MoveSessionWorktreeParams{
@@ -1042,7 +1075,8 @@ func (b *Bridge) MoveSessionWorktreeJSON(hostID, sessionID, worktreeID, branch, 
 
 // PreviewSessionHandoffJSON requests a budgeted portable context handoff preview for
 // sessionID and returns the serialized protocol.ContextHandoffPacket JSON.
-func (b *Bridge) PreviewSessionHandoffJSON(hostID, sessionID, targetHarness string) (string, error) {
+func (b *Bridge) PreviewSessionHandoffJSON(hostID, sessionID, targetHarness string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.PreviewSessionHandoffJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	pkt, err := b.pool.PreviewSessionHandoff(ctx, hostID, protocol.HandoffPreviewParams{
@@ -1056,7 +1090,8 @@ func (b *Bridge) PreviewSessionHandoffJSON(hostID, sessionID, targetHarness stri
 }
 
 // RenameSessionJSON updates sessionID's display title on hostID and returns the updated protocol.Session JSON.
-func (b *Bridge) RenameSessionJSON(hostID, sessionID, title string) (string, error) {
+func (b *Bridge) RenameSessionJSON(hostID, sessionID, title string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.RenameSessionJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	sess, err := b.pool.RenameSession(ctx, hostID, sessionID, title)
@@ -1067,14 +1102,16 @@ func (b *Bridge) RenameSessionJSON(hostID, sessionID, title string) (string, err
 }
 
 // ArchiveSession archives or unarchives sessionID on hostID.
-func (b *Bridge) ArchiveSession(hostID, sessionID string, archived bool) error {
+func (b *Bridge) ArchiveSession(hostID, sessionID string, archived bool) (err error) {
+	defer recoverErr(&err, "Bridge.ArchiveSession")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	return b.pool.ArchiveSession(ctx, hostID, sessionID, archived)
 }
 
 // SleepSessionJSON hibernates sessionID's active harness subprocess on hostID and returns protocol.Session JSON.
-func (b *Bridge) SleepSessionJSON(hostID, sessionID string) (string, error) {
+func (b *Bridge) SleepSessionJSON(hostID, sessionID string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.SleepSessionJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	sess, err := b.pool.SleepSession(ctx, hostID, sessionID)
@@ -1086,7 +1123,8 @@ func (b *Bridge) SleepSessionJSON(hostID, sessionID string) (string, error) {
 
 // SetSessionStateParamsJSON unmarshals protocol.SetSessionStateParams JSON (`session_id`, `unread`, `muted`, `pinned`),
 // persists the preferences on hostID, and returns the updated protocol.Session JSON.
-func (b *Bridge) SetSessionStateParamsJSON(hostID, paramsJSON string) (string, error) {
+func (b *Bridge) SetSessionStateParamsJSON(hostID, paramsJSON string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.SetSessionStateParamsJSON")
 	var params protocol.SetSessionStateParams
 	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
 		return "", err
@@ -1101,28 +1139,32 @@ func (b *Bridge) SetSessionStateParamsJSON(hostID, paramsJSON string) (string, e
 }
 
 // DeleteSession permanently deletes sessionID on hostID.
-func (b *Bridge) DeleteSession(hostID, sessionID string) error {
+func (b *Bridge) DeleteSession(hostID, sessionID string) (err error) {
+	defer recoverErr(&err, "Bridge.DeleteSession")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	return b.pool.DeleteSession(ctx, hostID, sessionID)
 }
 
 // SetSessionModel switches the active model for sessionID on hostID.
-func (b *Bridge) SetSessionModel(hostID, sessionID, model string) error {
+func (b *Bridge) SetSessionModel(hostID, sessionID, model string) (err error) {
+	defer recoverErr(&err, "Bridge.SetSessionModel")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	return b.pool.SetSessionModel(ctx, hostID, sessionID, model)
 }
 
 // SetSessionAccessMode updates the autonomy AccessMode for sessionID on hostID.
-func (b *Bridge) SetSessionAccessMode(hostID, sessionID, mode string) error {
+func (b *Bridge) SetSessionAccessMode(hostID, sessionID, mode string) (err error) {
+	defer recoverErr(&err, "Bridge.SetSessionAccessMode")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	return b.pool.SetSessionAccessMode(ctx, hostID, sessionID, protocol.AccessMode(strings.TrimSpace(mode)))
 }
 
 // GetSessionDigestJSON fetches the compact protocol.SessionDigest JSON for sessionID.
-func (b *Bridge) GetSessionDigestJSON(hostID, sessionID string) (string, error) {
+func (b *Bridge) GetSessionDigestJSON(hostID, sessionID string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.GetSessionDigestJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	digest, err := b.pool.GetSessionDigest(ctx, hostID, sessionID)
@@ -1138,6 +1180,7 @@ func (b *Bridge) GetSessionDigestJSON(hostID, sessionID string) (string, error) 
 
 // IsSyncing reports whether hostID is currently replaying missed events (`syncing_seq`).
 func (b *Bridge) IsSyncing(hostID string) bool {
+	defer recoverSilent("Bridge.IsSyncing")
 	return b.pool.IsSyncing(hostID)
 }
 
@@ -1177,7 +1220,8 @@ func (b *Bridge) GroupedSessionsJSON(groupMode, sortOrder, query string) (_ stri
 
 // ListApprovalsJSON returns a JSON array of pending protocol.ApprovalRequest records
 // on hostID (optionally filtered by sessionID).
-func (b *Bridge) ListApprovalsJSON(hostID, sessionID string) (string, error) {
+func (b *Bridge) ListApprovalsJSON(hostID, sessionID string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ListApprovalsJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	list, err := b.pool.ListApprovals(ctx, hostID, sessionID)
@@ -1201,13 +1245,15 @@ func (b *Bridge) AllApprovalsJSON() (_ string, err error) {
 }
 
 // StartTurn starts a user turn on sessionID with optimistic client_msg_id reconciliation.
-func (b *Bridge) StartTurn(hostID, sessionID, prompt, clientMsgID string) error {
-	_, err := b.StartTurnWithID(hostID, sessionID, prompt, clientMsgID)
+func (b *Bridge) StartTurn(hostID, sessionID, prompt, clientMsgID string) (err error) {
+	defer recoverErr(&err, "Bridge.StartTurn")
+	_, err = b.StartTurnWithID(hostID, sessionID, prompt, clientMsgID)
 	return err
 }
 
 // StartTurnWithID starts a user turn and returns the resolved client_msg_id used for optimistic tracking.
-func (b *Bridge) StartTurnWithID(hostID, sessionID, prompt, clientMsgID string) (string, error) {
+func (b *Bridge) StartTurnWithID(hostID, sessionID, prompt, clientMsgID string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.StartTurnWithID")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	return b.pool.StartTurn(ctx, hostID, protocol.StartTurnParams{
@@ -1217,13 +1263,15 @@ func (b *Bridge) StartTurnWithID(hostID, sessionID, prompt, clientMsgID string) 
 }
 
 // SteerTurn injects mid-turn steering guidance on sessionID with optimistic client_msg_id reconciliation.
-func (b *Bridge) SteerTurn(hostID, sessionID, turnID, instruction, clientMsgID string) error {
-	_, err := b.SteerTurnWithID(hostID, sessionID, turnID, instruction, clientMsgID)
+func (b *Bridge) SteerTurn(hostID, sessionID, turnID, instruction, clientMsgID string) (err error) {
+	defer recoverErr(&err, "Bridge.SteerTurn")
+	_, err = b.SteerTurnWithID(hostID, sessionID, turnID, instruction, clientMsgID)
 	return err
 }
 
 // SteerTurnWithID injects mid-turn steering guidance and returns the resolved client_msg_id.
-func (b *Bridge) SteerTurnWithID(hostID, sessionID, turnID, instruction, clientMsgID string) (string, error) {
+func (b *Bridge) SteerTurnWithID(hostID, sessionID, turnID, instruction, clientMsgID string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.SteerTurnWithID")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	return b.pool.SteerTurn(ctx, hostID, protocol.SteerTurnParams{
@@ -1235,7 +1283,8 @@ func (b *Bridge) SteerTurnWithID(hostID, sessionID, turnID, instruction, clientM
 
 // StartTurnParamsJSON unmarshals `{"session_id","prompt","attachments","client_msg_id"}`,
 // starts a user turn with optimistic reconciliation, and returns the resolved client_msg_id.
-func (b *Bridge) StartTurnParamsJSON(hostID, paramsJSON string) (string, error) {
+func (b *Bridge) StartTurnParamsJSON(hostID, paramsJSON string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.StartTurnParamsJSON")
 	var p struct {
 		protocol.StartTurnParams
 		ClientMsgID string `json:"client_msg_id,omitempty"`
@@ -1250,7 +1299,8 @@ func (b *Bridge) StartTurnParamsJSON(hostID, paramsJSON string) (string, error) 
 
 // SteerTurnParamsJSON unmarshals `{"session_id","turn_id","instruction","annotations","client_msg_id"}`,
 // steers an active turn with optimistic reconciliation, and returns the resolved client_msg_id.
-func (b *Bridge) SteerTurnParamsJSON(hostID, paramsJSON string) (string, error) {
+func (b *Bridge) SteerTurnParamsJSON(hostID, paramsJSON string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.SteerTurnParamsJSON")
 	var p struct {
 		protocol.SteerTurnParams
 		ClientMsgID string `json:"client_msg_id,omitempty"`
@@ -1265,7 +1315,8 @@ func (b *Bridge) SteerTurnParamsJSON(hostID, paramsJSON string) (string, error) 
 
 // QueueTurnJSON unmarshals a protocol.QueueTurnParams JSON payload, enqueues a follow-up
 // prompt into the session's FIFO queue, and returns protocol.QueueTurnResult JSON.
-func (b *Bridge) QueueTurnJSON(hostID, paramsJSON string) (string, error) {
+func (b *Bridge) QueueTurnJSON(hostID, paramsJSON string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.QueueTurnJSON")
 	var params protocol.QueueTurnParams
 	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
 		return "", err
@@ -1280,7 +1331,8 @@ func (b *Bridge) QueueTurnJSON(hostID, paramsJSON string) (string, error) {
 }
 
 // DequeueTurn removes a queued follow-up prompt by queueID from sessionID on hostID.
-func (b *Bridge) DequeueTurn(hostID, sessionID, queueID string) error {
+func (b *Bridge) DequeueTurn(hostID, sessionID, queueID string) (err error) {
+	defer recoverErr(&err, "Bridge.DequeueTurn")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	return b.pool.DequeueTurn(ctx, hostID, sessionID, queueID)
@@ -1289,7 +1341,8 @@ func (b *Bridge) DequeueTurn(hostID, sessionID, queueID string) error {
 // SendMessageJSON unmarshals protocol.SendTurnParams JSON, atomically delivers the message
 // via `turn.send` (start/steer/queue/interrupt_queued with optimistic reconciliation), and
 // returns protocol.SendTurnResult JSON.
-func (b *Bridge) SendMessageJSON(hostID, paramsJSON string) (string, error) {
+func (b *Bridge) SendMessageJSON(hostID, paramsJSON string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.SendMessageJSON")
 	var params protocol.SendTurnParams
 	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
 		return "", err
@@ -1305,7 +1358,8 @@ func (b *Bridge) SendMessageJSON(hostID, paramsJSON string) (string, error) {
 
 // PromoteQueuedTurnJSON atomically promotes a queued turn (via steer, immediate start, or
 // interrupt-and-send) and returns protocol.SendTurnResult JSON.
-func (b *Bridge) PromoteQueuedTurnJSON(hostID, sessionID, queueID string, interrupt bool) (string, error) {
+func (b *Bridge) PromoteQueuedTurnJSON(hostID, sessionID, queueID string, interrupt bool) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.PromoteQueuedTurnJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	res, err := b.pool.PromoteQueuedTurn(ctx, hostID, sessionID, queueID, interrupt)
@@ -1317,7 +1371,8 @@ func (b *Bridge) PromoteQueuedTurnJSON(hostID, sessionID, queueID string, interr
 
 // UpdatePlanJSON unmarshals a protocol.UpdatePlanParams JSON payload and persists
 // human-edited plan steps on hostID.
-func (b *Bridge) UpdatePlanJSON(hostID, paramsJSON string) error {
+func (b *Bridge) UpdatePlanJSON(hostID, paramsJSON string) (err error) {
+	defer recoverErr(&err, "Bridge.UpdatePlanJSON")
 	var params protocol.UpdatePlanParams
 	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
 		return err
@@ -1328,7 +1383,8 @@ func (b *Bridge) UpdatePlanJSON(hostID, paramsJSON string) error {
 }
 
 // RetryOptimistic re-sends an unconfirmed or failed optimistic message using its original client_msg_id.
-func (b *Bridge) RetryOptimistic(clientMsgID string) error {
+func (b *Bridge) RetryOptimistic(clientMsgID string) (err error) {
+	defer recoverErr(&err, "Bridge.RetryOptimistic")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	return b.pool.RetryOptimistic(ctx, clientMsgID)
@@ -1336,11 +1392,13 @@ func (b *Bridge) RetryOptimistic(clientMsgID string) error {
 
 // DismissOptimistic removes a failed or unconfirmed optimistic message from projected timeline state.
 func (b *Bridge) DismissOptimistic(clientMsgID string) bool {
+	defer recoverSilent("Bridge.DismissOptimistic")
 	return b.pool.DismissOptimistic(clientMsgID)
 }
 
 // CancelTurn cancels an active turn on sessionID.
-func (b *Bridge) CancelTurn(hostID, sessionID, turnID string) error {
+func (b *Bridge) CancelTurn(hostID, sessionID, turnID string) (err error) {
+	defer recoverErr(&err, "Bridge.CancelTurn")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	return b.pool.CancelTurn(ctx, hostID, sessionID, turnID)
@@ -1348,7 +1406,8 @@ func (b *Bridge) CancelTurn(hostID, sessionID, turnID string) error {
 
 // SubmitAnnotationsJSON unmarshals a protocol.SubmitAnnotationsParams JSON payload
 // and submits inline Diff review annotations back into the session on hostID.
-func (b *Bridge) SubmitAnnotationsJSON(hostID, paramsJSON string) error {
+func (b *Bridge) SubmitAnnotationsJSON(hostID, paramsJSON string) (err error) {
+	defer recoverErr(&err, "Bridge.SubmitAnnotationsJSON")
 	var params protocol.SubmitAnnotationsParams
 	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
 		return err
@@ -1360,7 +1419,8 @@ func (b *Bridge) SubmitAnnotationsJSON(hostID, paramsJSON string) error {
 
 // ListMemoriesJSON returns a JSON array of backend-persisted protocol.MemoryRecord
 // entries for a project/session on hostID.
-func (b *Bridge) ListMemoriesJSON(hostID, projectID, sessionID, scope string) (string, error) {
+func (b *Bridge) ListMemoriesJSON(hostID, projectID, sessionID, scope string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ListMemoriesJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	list, err := b.pool.ListMemories(ctx, hostID, projectID, sessionID, scope)
@@ -1375,7 +1435,8 @@ func (b *Bridge) ListMemoriesJSON(hostID, projectID, sessionID, scope string) (s
 
 // UpsertMemoryJSON unmarshals a protocol.MemoryUpsertParams JSON payload and creates
 // or updates a structured memory record on hostID.
-func (b *Bridge) UpsertMemoryJSON(hostID, paramsJSON string) error {
+func (b *Bridge) UpsertMemoryJSON(hostID, paramsJSON string) (err error) {
+	defer recoverErr(&err, "Bridge.UpsertMemoryJSON")
 	var params protocol.MemoryUpsertParams
 	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
 		return err
@@ -1387,7 +1448,8 @@ func (b *Bridge) UpsertMemoryJSON(hostID, paramsJSON string) error {
 
 // GetPeerPolicyJSON fetches the effective protocol.PeerPolicy JSON for projectID
 // (or the host-level default when projectID is empty) on hostID.
-func (b *Bridge) GetPeerPolicyJSON(hostID, projectID string) (string, error) {
+func (b *Bridge) GetPeerPolicyJSON(hostID, projectID string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.GetPeerPolicyJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	policy, err := b.pool.GetPeerPolicy(ctx, hostID, projectID)
@@ -1399,20 +1461,22 @@ func (b *Bridge) GetPeerPolicyJSON(hostID, projectID string) (string, error) {
 
 // SetPeerPolicyJSON unmarshals a protocol.PeerPolicySetParams JSON payload and updates
 // the host-level or project-level peer collaboration policy on hostID.
-func (b *Bridge) SetPeerPolicyJSON(hostID, paramsJSON string) error {
+func (b *Bridge) SetPeerPolicyJSON(hostID, paramsJSON string) (err error) {
+	defer recoverErr(&err, "Bridge.SetPeerPolicyJSON")
 	var params protocol.PeerPolicySetParams
 	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
 		return err
 	}
 	ctx, cancel := b.rpcContext()
 	defer cancel()
-	_, err := b.pool.SetPeerPolicy(ctx, hostID, params)
+	_, err = b.pool.SetPeerPolicy(ctx, hostID, params)
 	return err
 }
 
 // ListPeersJSON fetches the protocol.PeerListResult JSON (sibling peer presences,
 // detected file overlaps, active claims, and policy) for projectID on hostID.
-func (b *Bridge) ListPeersJSON(hostID, projectID string) (string, error) {
+func (b *Bridge) ListPeersJSON(hostID, projectID string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ListPeersJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	res, err := b.pool.ListPeers(ctx, hostID, protocol.PeerListParams{
@@ -1429,7 +1493,8 @@ func (b *Bridge) ListPeersJSON(hostID, projectID string) (string, error) {
 }
 
 // ListPeerMessagesJSON fetches the protocol.PeerMessagesResult JSON for sessionID on hostID.
-func (b *Bridge) ListPeerMessagesJSON(hostID, sessionID string, limit int) (string, error) {
+func (b *Bridge) ListPeerMessagesJSON(hostID, sessionID string, limit int) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ListPeerMessagesJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	res, err := b.pool.ListPeerMessages(ctx, hostID, protocol.PeerMessagesParams{
@@ -1449,7 +1514,8 @@ func (b *Bridge) ListPeerMessagesJSON(hostID, sessionID string, limit int) (stri
 // ListPeerMessagesParamsJSON unmarshals a protocol.PeerMessagesParams JSON payload
 // (supporting project_id, session_id, unread_only, mark_read, message_ids, limit)
 // and returns the protocol.PeerMessagesResult JSON.
-func (b *Bridge) ListPeerMessagesParamsJSON(hostID, paramsJSON string) (string, error) {
+func (b *Bridge) ListPeerMessagesParamsJSON(hostID, paramsJSON string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ListPeerMessagesParamsJSON")
 	var params protocol.PeerMessagesParams
 	if err := json.Unmarshal([]byte(paramsJSON), &params); err != nil {
 		return "", err
@@ -1468,7 +1534,8 @@ func (b *Bridge) ListPeerMessagesParamsJSON(hostID, paramsJSON string) (string, 
 
 // RefreshHostPeers opportunistically refreshes host-level peer policy and per-project
 // peer presences/overlaps for hostID.
-func (b *Bridge) RefreshHostPeers(hostID string) error {
+func (b *Bridge) RefreshHostPeers(hostID string) (err error) {
+	defer recoverErr(&err, "Bridge.RefreshHostPeers")
 	trimmed := strings.TrimSpace(hostID)
 	if trimmed == "" {
 		return protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "host_id must not be empty", nil)
@@ -1483,7 +1550,8 @@ func (b *Bridge) RefreshHostPeers(hostID string) error {
 }
 
 // CreatePairInviteJSON requests a new 5-minute protocol.PairingBundle JSON from hostID.
-func (b *Bridge) CreatePairInviteJSON(hostID string) (string, error) {
+func (b *Bridge) CreatePairInviteJSON(hostID string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.CreatePairInviteJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	bundle, err := b.pool.CreatePairInvite(ctx, hostID)
@@ -1494,7 +1562,8 @@ func (b *Bridge) CreatePairInviteJSON(hostID string) (string, error) {
 }
 
 // ListPairedClientsJSON returns a JSON array of paired remote client credentials on hostID.
-func (b *Bridge) ListPairedClientsJSON(hostID string) (string, error) {
+func (b *Bridge) ListPairedClientsJSON(hostID string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.ListPairedClientsJSON")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	list, err := b.pool.ListPairedClients(ctx, hostID)
@@ -1508,7 +1577,8 @@ func (b *Bridge) ListPairedClientsJSON(hostID string) (string, error) {
 }
 
 // RevokePairedClient revokes a paired device credential by clientID on hostID.
-func (b *Bridge) RevokePairedClient(hostID, clientID string) error {
+func (b *Bridge) RevokePairedClient(hostID, clientID string) (err error) {
+	defer recoverErr(&err, "Bridge.RevokePairedClient")
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	return b.pool.RevokePairedClient(ctx, hostID, clientID)
@@ -1683,7 +1753,8 @@ func (b *Bridge) ComputeLiveActivityStateJSON() (_ string, err error) {
 }
 
 // RespondApproval submits an approval decision ("approve_once", "approve_session", or "deny").
-func (b *Bridge) RespondApproval(hostID, sessionID, approvalID, decision, note string) error {
+func (b *Bridge) RespondApproval(hostID, sessionID, approvalID, decision, note string) (err error) {
+	defer recoverErr(&err, "Bridge.RespondApproval")
 	dec := protocol.ApprovalDecision(strings.TrimSpace(decision))
 	switch dec {
 	case protocol.DecisionApproveOnce, protocol.DecisionApproveSession, protocol.DecisionDeny:
@@ -1707,7 +1778,8 @@ func (b *Bridge) RespondApproval(hostID, sessionID, approvalID, decision, note s
 
 // RespondQuestionJSON submits structured answers JSON (`[]protocol.QuestionAnswer`)
 // or cancellation to a pending interactive question prompt on hostID.
-func (b *Bridge) RespondQuestionJSON(hostID, sessionID, approvalID, answersJSON string, cancelled bool) error {
+func (b *Bridge) RespondQuestionJSON(hostID, sessionID, approvalID, answersJSON string, cancelled bool) (err error) {
+	defer recoverErr(&err, "Bridge.RespondQuestionJSON")
 	var answers []protocol.QuestionAnswer
 	if !cancelled && strings.TrimSpace(answersJSON) != "" {
 		if err := json.Unmarshal([]byte(answersJSON), &answers); err != nil {

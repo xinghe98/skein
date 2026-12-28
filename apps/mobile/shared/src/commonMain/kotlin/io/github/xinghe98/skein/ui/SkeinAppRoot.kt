@@ -10,9 +10,11 @@ import io.github.xinghe98.skein.i18n.LocalSkeinLocale
 import io.github.xinghe98.skein.i18n.resolveEffectiveLocaleTag
 import io.github.xinghe98.skein.platform.PlatformInstallResult
 import io.github.xinghe98.skein.platform.rememberPlatformAppUpdater
+import io.github.xinghe98.skein.platform.rememberPlatformReduceMotion
 import io.github.xinghe98.skein.state.SkeinAppViewModel
 import io.github.xinghe98.skein.state.toUiActions
 import io.github.xinghe98.skein.ui.screens.SkeinAppScaffold
+import io.github.xinghe98.skein.ui.theme.LocalSkeinReducedMotion
 import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
 
 /**
@@ -79,8 +81,12 @@ fun SkeinAppRoot(viewModel: SkeinAppViewModel) {
     val effectiveLocale = remember(uiState.language) {
         resolveEffectiveLocaleTag(uiState.language.tag)
     }
+    val reducedMotion = rememberPlatformReduceMotion()
 
-    CompositionLocalProvider(LocalSkeinLocale provides effectiveLocale) {
+    CompositionLocalProvider(
+        LocalSkeinLocale provides effectiveLocale,
+        LocalSkeinReducedMotion provides reducedMotion,
+    ) {
         SkeinThemeProvider(themeId = uiState.theme) {
             SkeinAppScaffold(
                 uiState = uiState,

@@ -98,6 +98,8 @@ class SkeinMotionTest {
             "navCapsuleLeadFloatSpring" to SkeinMotion.navCapsuleLeadFloatSpring(reducedMotion = false),
             "navCapsuleTrailFloatSpring" to SkeinMotion.navCapsuleTrailFloatSpring(reducedMotion = false),
             "navIconPopSpring" to SkeinMotion.navIconPopSpring(reducedMotion = false),
+            "navStackPushFloatSpring" to SkeinMotion.navStackPushFloatSpring(reducedMotion = false),
+            "navStackPopFloatSpring" to SkeinMotion.navStackPopFloatSpring(reducedMotion = false),
         )
         for ((name, spec) in floatSprings) {
             assertTrue(spec is SpringSpec<*>, "$name should be a SpringSpec")
@@ -123,6 +125,8 @@ class SkeinMotionTest {
             "fastSpatialFloatSpring" to SkeinMotion.fastSpatialFloatSpring(reducedMotion = false),
             "navCapsuleLeadFloatSpring" to SkeinMotion.navCapsuleLeadFloatSpring(reducedMotion = false),
             "navCapsuleTrailFloatSpring" to SkeinMotion.navCapsuleTrailFloatSpring(reducedMotion = false),
+            "navStackPushFloatSpring" to SkeinMotion.navStackPushFloatSpring(reducedMotion = false),
+            "navStackPopFloatSpring" to SkeinMotion.navStackPopFloatSpring(reducedMotion = false),
         )
         for ((name, spec) in floatSubpixelSprings) {
             val threshold = (spec as SpringSpec<Float>).visibilityThreshold
@@ -137,6 +141,13 @@ class SkeinMotionTest {
         assertTrue(
             lead.stiffness > trail.stiffness,
             "Floating nav lead stiffness (${lead.stiffness}) must exceed trail (${trail.stiffness}) for taut loom stretch",
+        )
+
+        val pushSpring = SkeinMotion.navStackPushFloatSpring(false) as SpringSpec<*>
+        val popSpring = SkeinMotion.navStackPopFloatSpring(false) as SpringSpec<*>
+        assertTrue(
+            popSpring.stiffness >= pushSpring.stiffness,
+            "Navigation stack pop stiffness (${popSpring.stiffness}) must be >= push (${pushSpring.stiffness}) so exit <= enter",
         )
     }
 
@@ -232,6 +243,8 @@ class SkeinMotionTest {
             "navCapsuleLeadFloatSpring" to SkeinMotion.navCapsuleLeadFloatSpring(true),
             "navCapsuleTrailFloatSpring" to SkeinMotion.navCapsuleTrailFloatSpring(true),
             "navIconPopSpring" to SkeinMotion.navIconPopSpring(true),
+            "navStackPushFloatSpring" to SkeinMotion.navStackPushFloatSpring(true),
+            "navStackPopFloatSpring" to SkeinMotion.navStackPopFloatSpring(true),
         )
         for ((name, spec) in reducedFloatSpecs) {
             assertTrue(spec is SnapSpec<*>, "$name(reducedMotion=true) must return SnapSpec")

@@ -14,8 +14,9 @@ settings:
     IPHONEOS_DEPLOYMENT_TARGET: "16.2"
     SUPPORTS_MACCATALYST: "NO"
     ENABLE_USER_SCRIPT_SANDBOXING: "NO"
-    MARKETING_VERSION: "0.1.34"
+    MARKETING_VERSION: "0.1.35"
     CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
     FRAMEWORK_SEARCH_PATHS:
       - "$(inherited)"
       - "$(PROJECT_DIR)/../libs"
@@ -41,6 +42,7 @@ targets:
       - path: SkeinApp
         excludes:
           - "Skein.entitlements"
+          - "Info.plist"
       - path: SkeinApp/Skein.entitlements
         buildPhase: none
       - path: SkeinLiveActivityWidget/SkeinAgentActivityAttributes.swift
@@ -49,14 +51,13 @@ targets:
       # (omitted from SkeinLiveActivityWidget under WidgetKit's 30 MB Jetsam cap).
       - path: ../../../design/fonts/ttf/GeistVF.ttf
         buildPhase: resources
-    info:
-      path: SkeinApp/Info.plist
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.xinghe98.skein
         PRODUCT_MODULE_NAME: SkeinApp
         DEVELOPMENT_LANGUAGE: en
         INFOPLIST_FILE: SkeinApp/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_ENTITLEMENTS: SkeinApp/Skein.entitlements
         SUPPORTS_LIVE_ACTIVITIES: YES
     dependencies:
@@ -108,8 +109,8 @@ targets:
     deploymentTarget: "16.2"
     sources:
       - path: SkeinLiveActivityWidget
-    info:
-      path: SkeinLiveActivityWidget/Info.plist
+        excludes:
+          - "Info.plist"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.xinghe98.skein.live-activity

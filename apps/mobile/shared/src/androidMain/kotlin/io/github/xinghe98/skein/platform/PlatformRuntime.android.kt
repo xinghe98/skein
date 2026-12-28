@@ -340,10 +340,14 @@ actual fun PlatformBackHandler(
     BackHandler(enabled = enabled, onBack = onBack)
 }
 
-@Composable
-actual fun rememberPlatformReduceMotion(): Boolean {
-    val context = LocalContext.current
-    fun readReduced(): Boolean = runCatching {
+actual val platformInteractiveSwipeBackEnabled: Boolean = false
+
+private object AndroidReduceMotionObserver {
+    private val lock = Any()
+    private val reducedMotionState = mutableStateOf(false)
+    private var registeredAppContext: Context? = null
+
+    private fun readReduced(context: Context): Boolean = runCatching {
         val scale = Settings.Global.getFloat(
             context.contentResolver,
             Settings.Global.ANIMATOR_DURATION_SCALE,
@@ -352,23 +356,38 @@ actual fun rememberPlatformReduceMotion(): Boolean {
         scale <= 0f
     }.getOrDefault(false)
 
-    var reduced by remember(context) { mutableStateOf(readReduced()) }
-
-    DisposableEffect(context) {
-        val resolver = context.contentResolver
-        val uri = Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE)
-        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
-            override fun onChange(selfChange: Boolean) {
-                reduced = readReduced()
+    fun observe(context: Context): Boolean {
+        val appContext = context.applicationContext ?: context
+        if (registeredAppContext !== appContext) {
+            val shouldRegister = synchronized(lock) {
+                if (registeredAppContext === appContext) {
+                    false
+                } else {
+                    registeredAppContext = appContext
+                    true
+                }
+            }
+            if (shouldRegister) {
+                reducedMotionState.value = readReduced(appContext)
+                runCatching {
+                    val resolver = appContext.contentResolver
+                    val uri = Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE)
+                    val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                        override fun onChange(selfChange: Boolean) {
+                            reducedMotionState.value = readReduced(appContext)
+                        }
+                    }
+                    resolver.registerContentObserver(uri, false, observer)
+                }
             }
         }
-        runCatching { resolver.registerContentObserver(uri, false, observer) }
-        onDispose {
-            runCatching { resolver.unregisterContentObserver(observer) }
-        }
+        return reducedMotionState.value
     }
-    return reduced
 }
+
+@Composable
+actual fun rememberPlatformReduceMotion(): Boolean =
+    AndroidReduceMotionObserver.observe(LocalContext.current)
 
 private const val PERMISSION_PREFS_NAME = "skein_permission_prefs"
 private const val KEY_POST_NOTIFICATIONS_REQUESTED = "post_notifications_requested"

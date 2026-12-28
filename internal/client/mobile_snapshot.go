@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -18,6 +19,13 @@ const (
 	mobileRecentFullActivityItems  = 60
 	mobileHistoricalOutputMaxRunes = 512
 	mobileHistoricalInputMaxRunes  = 512
+
+	// mobileInlineDiffPatchMaxBytes and mobileInlineDiffPatchTotalBudgetBytes keep large
+	// unified patches (up to 2 MiB per worktree) out of every routine SnapshotJSON payload
+	// when per-file diff stats (`Files`) are already present. Mobile Review panes lazily
+	// fetch full patches on demand via DiffWorktreeJSON.
+	mobileInlineDiffPatchMaxBytes         = 64 * 1024
+	mobileInlineDiffPatchTotalBudgetBytes = 256 * 1024
 
 	mobileHistoricalCollabBriefMaxRunes    = 1200
 	mobileHistoricalCollabHandoffMaxRunes  = 800
@@ -46,9 +54,16 @@ const (
 func CompactSnapshotForMobile(snap StateSnapshot) StateSnapshot {
 	out := snap
 
-	// 1. Deduplicate worktree-scoped diffs (N+1 copies -> 1 copy per unique worktree).
+	// 1. Deduplicate worktree-scoped diffs (N+1 copies -> 1 copy per unique worktree)
+	// and omit oversized inline patches when structured file stats are already present
+	// so session-completion bursts do not ship multi-megabyte patches on every SnapshotJSON.
 	if len(snap.Diffs) > 0 {
 		dedupDiffs := make(map[string]protocol.DiffUpdatedPayload, len(snap.Diffs))
+		type patchCandidate struct {
+			key  string
+			size int
+		}
+		var inlineCandidates []patchCandidate
 		for key, d := range snap.Diffs {
 			wtID := strings.TrimSpace(d.WorktreeID)
 			if wtID != "" && key != wtID {
@@ -59,7 +74,30 @@ func CompactSnapshotForMobile(snap StateSnapshot) StateSnapshot {
 					continue
 				}
 			}
+			if len(d.Files) > 0 && len(d.Patch) > mobileInlineDiffPatchMaxBytes {
+				d.Patch = ""
+			} else if len(d.Files) > 0 && len(d.Patch) > 0 {
+				inlineCandidates = append(inlineCandidates, patchCandidate{key: key, size: len(d.Patch)})
+			}
 			dedupDiffs[key] = d
+		}
+		if len(inlineCandidates) > 1 {
+			sort.Slice(inlineCandidates, func(i, j int) bool {
+				if inlineCandidates[i].size != inlineCandidates[j].size {
+					return inlineCandidates[i].size < inlineCandidates[j].size
+				}
+				return inlineCandidates[i].key < inlineCandidates[j].key
+			})
+			usedBytes := 0
+			for _, cand := range inlineCandidates {
+				if usedBytes+cand.size > mobileInlineDiffPatchTotalBudgetBytes {
+					d := dedupDiffs[cand.key]
+					d.Patch = ""
+					dedupDiffs[cand.key] = d
+					continue
+				}
+				usedBytes += cand.size
+			}
 		}
 		out.Diffs = dedupDiffs
 	}

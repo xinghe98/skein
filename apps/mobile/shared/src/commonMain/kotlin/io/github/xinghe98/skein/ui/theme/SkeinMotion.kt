@@ -3,6 +3,7 @@ package io.github.xinghe98.skein.ui.theme
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
@@ -21,16 +22,17 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.interaction.InteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -39,16 +41,27 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.invalidatePlacement
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.xinghe98.skein.platform.rememberPlatformReduceMotion
 import io.github.xinghe98.skein.protocol.ProtocolConstants
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
@@ -267,24 +280,52 @@ object SkeinMotion {
             )
         }
 
+    /** Zero-overshoot spring stiffness for compact navigation stack push/pop glides (pop >= push). */
+    const val NavStackPushStiffness: Float = 420f
+    const val NavStackPopStiffness: Float = 480f
+
+    fun navStackPushFloatSpring(
+        reducedMotion: Boolean,
+        visibilityThreshold: Float = 0.001f,
+    ): FiniteAnimationSpec<Float> =
+        if (reducedMotion) {
+            snap()
+        } else {
+            spring(
+                dampingRatio = SpringDampingTaut,
+                stiffness = NavStackPushStiffness,
+                visibilityThreshold = visibilityThreshold,
+            )
+        }
+
+    fun navStackPopFloatSpring(
+        reducedMotion: Boolean,
+        visibilityThreshold: Float = 0.001f,
+    ): FiniteAnimationSpec<Float> =
+        if (reducedMotion) {
+            snap()
+        } else {
+            spring(
+                dampingRatio = SpringDampingTaut,
+                stiffness = NavStackPopStiffness,
+                visibilityThreshold = visibilityThreshold,
+            )
+        }
+
     /**
-     * Smooth spatial push/pop transition for navigating between Home <-> Thread / Pairing.
-     * Uses horizontal depth parallax + subtle scale + fast exponential fade.
+     * Smooth spatial push/pop transition for navigating between routes inside AnimatedContent.
+     * Keeps the entering full-screen surface opaque (no full-screen alpha/scale offscreen saveLayer
+     * on Skiko/Metal) while gliding horizontally over a subtle parallax exit.
      */
     fun screenPushTransition(forward: Boolean, reducedMotion: Boolean): ContentTransform {
         if (reducedMotion) {
             return fadeIn(snap()) togetherWith fadeOut(snap())
         }
-        val enterOffset: (Int) -> Int = if (forward) { w -> w / 4 } else { w -> -w / 8 }
-        val exitOffset: (Int) -> Int = if (forward) { w -> -w / 8 } else { w -> w / 3 }
+        val enterOffset: (Int) -> Int = if (forward) { w -> w / 3 } else { w -> -w / 6 }
+        val exitOffset: (Int) -> Int = if (forward) { w -> -w / 6 } else { w -> w / 3 }
         val enter = slideInHorizontally(
-            animationSpec = tween(durationMillis = RouteEnterMs, easing = EaseOutExpo),
+            animationSpec = tween(durationMillis = RouteEnterMs, easing = EaseOutQuint),
             initialOffsetX = enterOffset,
-        ) + fadeIn(
-            animationSpec = tween(durationMillis = ModalMs, easing = EaseOutQuart),
-        ) + scaleIn(
-            animationSpec = tween(durationMillis = RouteEnterMs, easing = EaseOutExpo),
-            initialScale = 0.985f,
         )
         val exit = slideOutHorizontally(
             animationSpec = tween(durationMillis = RouteExitMs, easing = EaseOutQuart),
@@ -417,39 +458,182 @@ object SkeinMotion {
 fun effectiveDuration(ms: Int, reducedMotion: Boolean): Int =
     if (reducedMotion || ms <= 0) 0 else ms
 
+val LocalSkeinReducedMotion = compositionLocalOf<Boolean?> { null }
+
 @Composable
-fun rememberReducedMotion(): Boolean = rememberPlatformReduceMotion()
+fun rememberReducedMotion(): Boolean =
+    LocalSkeinReducedMotion.current ?: rememberPlatformReduceMotion()
 
 /**
  * Tactile press micro-scale (0.982f on press, zero-overshoot taut spring release).
+ * Implemented as a zero-subcomposition [ModifierNodeElement] that allocates neither an
+ * [Animatable] nor a graphics layer while idle, eliminating frame-1 navigation/scroll overhead.
  * Automatically no-ops when OS Reduced Motion is active.
  */
 fun Modifier.skeinPressScale(
     interactionSource: InteractionSource,
     pressedScale: Float = 0.982f,
-): Modifier = composed {
-    val reducedMotion = rememberReducedMotion()
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && !reducedMotion) pressedScale else 1f,
-        animationSpec = when {
-            reducedMotion -> snap()
-            pressed -> spring(
+): Modifier = this then SkeinPressScaleElement(
+    interactionSource = interactionSource,
+    pressedScale = pressedScale,
+)
+
+private data class SkeinPressScaleElement(
+    val interactionSource: InteractionSource,
+    val pressedScale: Float,
+) : ModifierNodeElement<SkeinPressScaleNode>() {
+    override fun create(): SkeinPressScaleNode =
+        SkeinPressScaleNode(interactionSource = interactionSource, pressedScale = pressedScale)
+
+    override fun update(node: SkeinPressScaleNode) {
+        node.updateParams(interactionSource = interactionSource, pressedScale = pressedScale)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "skeinPressScale"
+        properties["pressedScale"] = pressedScale
+    }
+}
+
+private class SkeinPressScaleNode(
+    private var interactionSource: InteractionSource,
+    private var pressedScale: Float,
+) : Modifier.Node(), LayoutModifierNode, CompositionLocalConsumerModifierNode {
+
+    private var collectJob: Job? = null
+    private var animateJob: Job? = null
+    private var scaleAnimatable: Animatable<Float, *>? = null
+    private var pressCount: Int = 0
+    // Plain fields + invalidatePlacement() avoid allocating SnapshotState per node and
+    // prevent illegal Compose snapshot writes during Modifier.Node.onDetach().
+    private var hasActiveScale: Boolean = false
+    private var currentScale: Float = 1f
+
+    override fun onAttach() {
+        pressCount = 0
+        hasActiveScale = false
+        currentScale = 1f
+        scaleAnimatable = null
+        startCollecting()
+    }
+
+    override fun onDetach() {
+        collectJob?.cancel()
+        collectJob = null
+        animateJob?.cancel()
+        animateJob = null
+        scaleAnimatable = null
+        pressCount = 0
+        hasActiveScale = false
+        currentScale = 1f
+    }
+
+    private fun updateScaleState(active: Boolean, scale: Float) {
+        if (hasActiveScale == active && currentScale == scale) return
+        hasActiveScale = active
+        currentScale = scale
+        if (isAttached) {
+            invalidatePlacement()
+        }
+    }
+
+    fun updateParams(interactionSource: InteractionSource, pressedScale: Float) {
+        val sourceChanged = this.interactionSource !== interactionSource
+        this.pressedScale = pressedScale
+        if (sourceChanged) {
+            this.interactionSource = interactionSource
+            pressCount = 0
+            if (isAttached) {
+                startCollecting()
+                animateToTarget(pressed = false)
+            }
+        }
+    }
+
+    private fun startCollecting() {
+        collectJob?.cancel()
+        val source = interactionSource
+        collectJob = coroutineScope.launch {
+            source.interactions.collect { interaction ->
+                when (interaction) {
+                    is PressInteraction.Press -> {
+                        pressCount += 1
+                        if (pressCount == 1) {
+                            animateToTarget(pressed = true)
+                        }
+                    }
+                    is PressInteraction.Release,
+                    is PressInteraction.Cancel,
+                    -> {
+                        if (pressCount > 0) {
+                            pressCount -= 1
+                        }
+                        if (pressCount == 0) {
+                            animateToTarget(pressed = false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun animateToTarget(pressed: Boolean) {
+        val reducedMotion = isAttached && (currentValueOf(LocalSkeinReducedMotion) == true)
+        if (reducedMotion) {
+            animateJob?.cancel()
+            animateJob = null
+            updateScaleState(active = false, scale = 1f)
+            return
+        }
+        val target = if (pressed) pressedScale else 1f
+        if (!pressed && !hasActiveScale && currentScale == 1f) {
+            return
+        }
+        updateScaleState(active = true, scale = currentScale)
+        val anim = scaleAnimatable ?: Animatable(currentScale).also { scaleAnimatable = it }
+        animateJob?.cancel()
+        val spec = if (pressed) {
+            spring(
                 dampingRatio = SkeinMotion.SpringDampingTaut,
                 stiffness = SkeinMotion.SpringStiffnessLead,
                 visibilityThreshold = 0.0005f,
             )
-            else -> spring(
+        } else {
+            spring(
                 dampingRatio = SkeinMotion.SpringDampingTaut,
                 stiffness = SkeinMotion.SpringStiffnessCrisp,
                 visibilityThreshold = 0.0005f,
             )
-        },
-        label = "skein-press-scale",
-    )
-    this.graphicsLayer {
-        scaleX = scale
-        scaleY = scale
+        }
+        animateJob = coroutineScope.launch {
+            try {
+                anim.animateTo(targetValue = target, animationSpec = spec) {
+                    updateScaleState(active = true, scale = value)
+                }
+                val stillActive = pressed || target != 1f
+                updateScaleState(active = stillActive, scale = target)
+            } catch (_: Throwable) {
+                // Cancelled by subsequent press/release or detach
+            }
+        }
+    }
+
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints,
+    ): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            if (!hasActiveScale) {
+                placeable.place(0, 0)
+            } else {
+                placeable.placeWithLayer(0, 0) {
+                    val s = currentScale
+                    scaleX = s
+                    scaleY = s
+                }
+            }
+        }
     }
 }
 

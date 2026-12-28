@@ -130,6 +130,25 @@ fun DiffReviewPane(
         ?: session?.worktreeId.orEmpty()
     val canMutateWorktree = hostId.isNotBlank() && worktreeId.isNotBlank()
 
+    // Large unified patches (> 64 KiB) are omitted from routine mobile SnapshotJSON payloads
+    // to prevent session-completion memory spikes; hydrate on demand when the Diff pane opens.
+    val needsOnDemandPatch = canMutateWorktree &&
+        diff != null &&
+        diff.patch.isEmpty() &&
+        (diff.files.any { !it.binary } || diff.totalAdditions > 0 || diff.totalDeletions > 0)
+    LaunchedEffect(
+        needsOnDemandPatch,
+        hostId,
+        worktreeId,
+        diff?.totalAdditions,
+        diff?.totalDeletions,
+        diff?.files?.size,
+    ) {
+        if (needsOnDemandPatch) {
+            actions.onRefreshDiff(hostId, worktreeId)
+        }
+    }
+
     val rawParsedFiles = remember(diff?.patch) {
         actions.parseUnifiedPatch(diff?.patch.orEmpty())
     }

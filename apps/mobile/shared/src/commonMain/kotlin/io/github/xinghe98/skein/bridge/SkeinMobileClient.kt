@@ -91,6 +91,8 @@ data class ClientBridgeState(
     val snapshot: StateSnapshot = StateSnapshot(),
     val digests: Map<String, SessionDigest> = emptyMap(),
     val schemaVersion: String = ProtocolConstants.SCHEMA_VERSION,
+    val liveActivitySnapshot: LiveActivitySnapshotDto? = null,
+    val precomputedGroupedSessions: Map<Pair<SessionGroupMode, SessionSortOrder>, List<SidebarGroup>> = emptyMap(),
 )
 
 /**
@@ -103,6 +105,15 @@ interface SkeinMobileClient {
     val securityAlerts: Flow<SecurityAlertEvent>
     val ptyOutput: Flow<PtyOutputEvent> get() = emptyFlow()
     val ptyClosed: Flow<PtyClosedEvent> get() = emptyFlow()
+
+    /**
+     * Hints the active sidebar grouping/sorting tuple so native bridge clients can precompute
+     * [ClientBridgeState.precomputedGroupedSessions] off the main UI thread during snapshot updates.
+     */
+    fun setPreferredSessionGrouping(
+        groupMode: SessionGroupMode,
+        sortOrder: SessionSortOrder,
+    ) = Unit
 
     suspend fun restoreHosts(records: List<StoredHostRecord>)
     suspend fun registerAndConnectPairing(bundleJson: String): Result<HostInfo>
@@ -1460,25 +1471,44 @@ object LocalProtocolRules {
         if (mode.trim().lowercase() == ProtocolConstants.DIFF_ORDER_ALPHA) {
             return list.sortedWith(compareBy<OrderedDiffFile> { it.stat.path }.thenBy { it.originalIdx })
         }
-        return list.sortedWith(
-            Comparator { a, b ->
-                val rankDiff = importanceRank(a.importance) - importanceRank(b.importance)
-                if (rankDiff != 0) return@Comparator rankDiff
-                val magDiff = (b.stat.additions + b.stat.deletions) - (a.stat.additions + a.stat.deletions)
-                if (magDiff != 0) return@Comparator magDiff
-                val modA = IsoTimeParser.parseEpochMillis(a.stat.modifiedAt)
-                val modB = IsoTimeParser.parseEpochMillis(b.stat.modifiedAt)
-                if (modA != null && modB != null && modA != modB) {
-                    return@Comparator modB.compareTo(modA)
-                }
-                if (a.stat.sizeBytes != b.stat.sizeBytes) {
-                    return@Comparator b.stat.sizeBytes.compareTo(a.stat.sizeBytes)
-                }
-                val pathDiff = a.stat.path.compareTo(b.stat.path)
-                if (pathDiff != 0) return@Comparator pathDiff
-                a.originalIdx - b.originalIdx
-            },
+        data class SortableDiffFile(
+            val item: OrderedDiffFile,
+            val rank: Int,
+            val magnitude: Int,
+            val modifiedAtMs: Long?,
         )
+        return list
+            .map { entry ->
+                SortableDiffFile(
+                    item = entry,
+                    rank = importanceRank(entry.importance),
+                    magnitude = entry.stat.additions + entry.stat.deletions,
+                    modifiedAtMs = IsoTimeParser.parseEpochMillis(entry.stat.modifiedAt),
+                )
+            }
+            .sortedWith(
+                Comparator { a, b ->
+                    val rankDiff = a.rank.compareTo(b.rank)
+                    if (rankDiff != 0) return@Comparator rankDiff
+                    val magDiff = b.magnitude.compareTo(a.magnitude)
+                    if (magDiff != 0) return@Comparator magDiff
+                    val aHasMod = a.modifiedAtMs != null
+                    val bHasMod = b.modifiedAtMs != null
+                    if (aHasMod != bHasMod) {
+                        return@Comparator if (aHasMod) -1 else 1
+                    }
+                    if (aHasMod && a.modifiedAtMs != b.modifiedAtMs) {
+                        return@Comparator b.modifiedAtMs!!.compareTo(a.modifiedAtMs!!)
+                    }
+                    if (a.item.stat.sizeBytes != b.item.stat.sizeBytes) {
+                        return@Comparator b.item.stat.sizeBytes.compareTo(a.item.stat.sizeBytes)
+                    }
+                    val pathDiff = a.item.stat.path.compareTo(b.item.stat.path)
+                    if (pathDiff != 0) return@Comparator pathDiff
+                    a.item.originalIdx.compareTo(b.item.originalIdx)
+                },
+            )
+            .map { it.item }
     }
 
     fun extractMarkdownTables(markdown: String): List<MarkdownTableDto> {

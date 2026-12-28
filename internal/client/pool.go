@@ -25,7 +25,7 @@ import (
 
 const (
 	defaultClientName         = "skein-client"
-	defaultClientVersion      = "0.1.34"
+	defaultClientVersion      = "0.1.35"
 	defaultWSSDialTimeout     = 4 * time.Second
 	defaultResumePingTimeout  = 2 * time.Second
 	defaultWSSCandidateStagger = 150 * time.Millisecond
@@ -825,11 +825,11 @@ func (p *Pool) SessionPanelState(sessionID, worktreeID string) (diff protocol.Di
 func (p *Pool) Hosts() []HostState {
 	p.mu.RLock()
 	hosts := p.collectHostStatesLocked()
-	p.mu.RUnlock()
 	out := make([]HostState, len(hosts))
 	for i, hs := range hosts {
 		out[i] = cloneHostState(hs)
 	}
+	p.mu.RUnlock()
 	return out
 }
 
@@ -3741,7 +3741,7 @@ func (p *Pool) OpenProject(ctx context.Context, hostID, rootPath, name string) (
 			p.proj.projectHosts[proj.ID] = trimmedHostID
 		}
 		if wrapped.Worktrees != nil {
-			p.proj.worktrees[proj.ID] = wrapped.Worktrees
+			p.proj.worktrees[proj.ID] = slices.Clone(wrapped.Worktrees)
 		}
 		p.mu.Unlock()
 		p.notifySubscribers()
@@ -3970,7 +3970,7 @@ func (p *Pool) ListWorktrees(ctx context.Context, hostID, projectID string) ([]p
 	}
 
 	p.mu.Lock()
-	p.proj.worktrees[projectID] = list
+	p.proj.worktrees[projectID] = slices.Clone(list)
 	p.mu.Unlock()
 	p.notifySubscribers()
 	p.syncBranchesBestEffort(ctx, hostID, projectID)
@@ -4002,7 +4002,7 @@ func (p *Pool) CreateWorktree(ctx context.Context, hostID string, params CreateW
 	}
 	if wt.ProjectID != "" && wt.ID != "" {
 		p.mu.Lock()
-		list := p.proj.worktrees[wt.ProjectID]
+		list := slices.Clone(p.proj.worktrees[wt.ProjectID])
 		replaced := false
 		for i := range list {
 			if list[i].ID == wt.ID {
@@ -4054,11 +4054,12 @@ func (p *Pool) DiffWorktree(ctx context.Context, hostID, worktreeID string) (pro
 	for projID, list := range p.proj.worktrees {
 		for i := range list {
 			if list[i].ID == worktreeID {
-				list[i].Additions = add
-				list[i].Deletions = del
-				list[i].ChangedFiles = len(diff.Files)
-				list[i].Dirty = dirty
-				p.proj.worktrees[projID] = list
+				updated := slices.Clone(list)
+				updated[i].Additions = add
+				updated[i].Deletions = del
+				updated[i].ChangedFiles = len(diff.Files)
+				updated[i].Dirty = dirty
+				p.proj.worktrees[projID] = updated
 				break
 			}
 		}
@@ -4133,7 +4134,10 @@ func (p *Pool) RemoveWorktree(ctx context.Context, hostID, projectID, worktreeID
 	if list, ok := p.proj.worktrees[projectID]; ok {
 		for i := range list {
 			if list[i].ID == worktreeID {
-				p.proj.worktrees[projectID] = append(list[:i], list[i+1:]...)
+				updated := make([]protocol.WorktreeInfo, 0, len(list)-1)
+				updated = append(updated, list[:i]...)
+				updated = append(updated, list[i+1:]...)
+				p.proj.worktrees[projectID] = updated
 				break
 			}
 		}

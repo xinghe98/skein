@@ -69,6 +69,7 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
@@ -1775,6 +1776,7 @@ fun SkeinFloatingNavBar(
     items: List<SkeinFloatingNavItem>,
     modifier: Modifier = Modifier,
     hazeState: HazeState? = null,
+    blurEnabled: Boolean = true,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     if (items.isEmpty()) return
@@ -1794,26 +1796,6 @@ fun SkeinFloatingNavBar(
     val density = LocalDensity.current
 
     val selectedIndex = items.indexOfFirst { it.selected }.coerceIn(0, items.lastIndex)
-    val lastSelectedIndex = remember { intArrayOf(selectedIndex) }
-    val movingForward = remember(selectedIndex) {
-        val forward = selectedIndex >= lastSelectedIndex[0]
-        lastSelectedIndex[0] = selectedIndex
-        forward
-    }
-    // The capsule edge facing the travel direction leads on a taut spring while the
-    // opposite edge trails, so the capsule stretches toward the target and settles with zero overshoot.
-    val leadSpec = SkeinMotion.navCapsuleLeadFloatSpring(reducedMotion)
-    val trailSpec = SkeinMotion.navCapsuleTrailFloatSpring(reducedMotion)
-    val startEdgeIndex by animateFloatAsState(
-        targetValue = selectedIndex.toFloat(),
-        animationSpec = if (movingForward) trailSpec else leadSpec,
-        label = "nav-tab-capsule-start",
-    )
-    val endEdgeIndex by animateFloatAsState(
-        targetValue = selectedIndex.toFloat(),
-        animationSpec = if (movingForward) leadSpec else trailSpec,
-        label = "nav-tab-capsule-end",
-    )
     val slotBounds = remember(items.size) { mutableStateMapOf<Int, Rect>() }
     val barShape = RoundedCornerShape(percent = 50)
     val capsuleShape = RoundedCornerShape(percent = 50)
@@ -1834,7 +1816,9 @@ fun SkeinFloatingNavBar(
                 .clip(barShape)
                 .then(
                     if (hazeState != null) {
-                        Modifier.hazeEffect(state = hazeState, style = glassHazeStyle)
+                        Modifier.hazeEffect(state = hazeState, style = glassHazeStyle) {
+                            this.blurEnabled = blurEnabled
+                        }
                     } else {
                         Modifier.background(navStyle.barFallbackSurface)
                     },
@@ -1865,40 +1849,14 @@ fun SkeinFloatingNavBar(
                     .fillMaxHeight(),
             ) {
                 val fallbackSlotPx = with(density) { (maxWidth / items.size).toPx() }
-                val capsuleInsetPx = with(density) { 1.dp.toPx() }
-                fun slotEdgePx(index: Float, leftEdge: Boolean): Float {
-                    val clamped = index.coerceIn(0f, items.lastIndex.toFloat())
-                    val lower = clamped.toInt()
-                    val upper = (lower + 1).coerceAtMost(items.lastIndex)
-                    val frac = clamped - lower
-                    val rectA = slotBounds[lower]
-                    val rectB = slotBounds[upper] ?: rectA
-                    if (rectA == null || rectB == null) {
-                        return fallbackSlotPx * (clamped + if (leftEdge) 0f else 1f)
-                    }
-                    val a = if (leftEdge) rectA.left else rectA.right
-                    val b = if (leftEdge) rectB.left else rectB.right
-                    return a + (b - a) * frac
-                }
-                val capsuleLeftPx = slotEdgePx(startEdgeIndex, leftEdge = true) + capsuleInsetPx
-                val capsuleWidthPx = (slotEdgePx(endEdgeIndex, leftEdge = false) - capsuleInsetPx - capsuleLeftPx)
-                    .coerceAtLeast(0f)
-
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset(capsuleLeftPx.roundToInt(), 0) }
-                        .width(with(density) { capsuleWidthPx.toDp() })
-                        .fillMaxHeight()
-                        .clip(capsuleShape)
-                        .background(navStyle.activeCapsuleGlassBg)
-                        .background(Brush.verticalGradient(listOf(navStyle.activeCapsuleSheen, Color.Transparent)))
-                        .border(
-                            width = 0.5.dp,
-                            brush = Brush.verticalGradient(
-                                listOf(navStyle.activeCapsuleBorderTop, navStyle.activeCapsuleBorder),
-                            ),
-                            shape = capsuleShape,
-                        ),
+                SkeinFloatingNavCapsule(
+                    selectedIndex = selectedIndex,
+                    itemCount = items.size,
+                    reducedMotion = reducedMotion,
+                    fallbackSlotPx = fallbackSlotPx,
+                    slotBounds = slotBounds,
+                    navStyle = navStyle,
+                    capsuleShape = capsuleShape,
                 )
 
                 Row(
@@ -2045,6 +2003,77 @@ fun SkeinFloatingNavBar(
 }
 
 /**
+ * Isolated elastic sliding capsule for [SkeinFloatingNavBar] so animating its two spring edges
+ * never triggers recomposition of the sibling tab buttons or vector glyphs.
+ */
+@Composable
+private fun SkeinFloatingNavCapsule(
+    selectedIndex: Int,
+    itemCount: Int,
+    reducedMotion: Boolean,
+    fallbackSlotPx: Float,
+    slotBounds: Map<Int, Rect>,
+    navStyle: SkeinNavTabStyle,
+    capsuleShape: Shape,
+) {
+    val density = LocalDensity.current
+    val lastIdx = (itemCount - 1).coerceAtLeast(0)
+    val lastSelectedIndex = remember { intArrayOf(selectedIndex) }
+    val movingForward = remember(selectedIndex) {
+        val forward = selectedIndex >= lastSelectedIndex[0]
+        lastSelectedIndex[0] = selectedIndex
+        forward
+    }
+    val leadSpec = SkeinMotion.navCapsuleLeadFloatSpring(reducedMotion)
+    val trailSpec = SkeinMotion.navCapsuleTrailFloatSpring(reducedMotion)
+    val startEdgeIndex by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = if (movingForward) trailSpec else leadSpec,
+        label = "nav-tab-capsule-start",
+    )
+    val endEdgeIndex by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = if (movingForward) leadSpec else trailSpec,
+        label = "nav-tab-capsule-end",
+    )
+    val capsuleInsetPx = with(density) { 1.dp.toPx() }
+    fun slotEdgePx(index: Float, leftEdge: Boolean): Float {
+        val clamped = index.coerceIn(0f, lastIdx.toFloat())
+        val lower = clamped.toInt()
+        val upper = (lower + 1).coerceAtMost(lastIdx)
+        val frac = clamped - lower
+        val rectA = slotBounds[lower]
+        val rectB = slotBounds[upper] ?: rectA
+        if (rectA == null || rectB == null) {
+            return fallbackSlotPx * (clamped + if (leftEdge) 0f else 1f)
+        }
+        val a = if (leftEdge) rectA.left else rectA.right
+        val b = if (leftEdge) rectB.left else rectB.right
+        return a + (b - a) * frac
+    }
+    val capsuleLeftPx = slotEdgePx(startEdgeIndex, leftEdge = true) + capsuleInsetPx
+    val capsuleWidthPx = (slotEdgePx(endEdgeIndex, leftEdge = false) - capsuleInsetPx - capsuleLeftPx)
+        .coerceAtLeast(0f)
+
+    Box(
+        modifier = Modifier
+            .offset { IntOffset(capsuleLeftPx.roundToInt(), 0) }
+            .width(with(density) { capsuleWidthPx.toDp() })
+            .fillMaxHeight()
+            .clip(capsuleShape)
+            .background(navStyle.activeCapsuleGlassBg)
+            .background(Brush.verticalGradient(listOf(navStyle.activeCapsuleSheen, Color.Transparent)))
+            .border(
+                width = 0.5.dp,
+                brush = Brush.verticalGradient(
+                    listOf(navStyle.activeCapsuleBorderTop, navStyle.activeCapsuleBorder),
+                ),
+                shape = capsuleShape,
+            ),
+    )
+}
+
+/**
  * Subtle inner top bevel highlight drawn just inside a frosted-glass pill so overhead light
  * catches the curved upper glass lip without washing out the lower half.
  */
@@ -2075,8 +2104,10 @@ private fun Modifier.skeinGlassInnerHighlight(topColor: Color): Modifier = drawB
  * Platform elevation shadows render beneath the whole outline and would muddy a frosted-glass
  * surface; clipping the interior out with [ClipOp.Difference] keeps the blurred glass pure.
  */
-private fun Modifier.skeinFloatingHalo(color: Color): Modifier = drawBehind {
-    if (color.alpha <= 0f || size.minDimension <= 0f) return@drawBehind
+private fun Modifier.skeinFloatingHalo(color: Color): Modifier = drawWithCache {
+    if (color.alpha <= 0f || size.minDimension <= 0f) {
+        return@drawWithCache onDrawBehind {}
+    }
     val radius = size.height / 2f
     val outline = Path().apply {
         addRoundRect(RoundRect(0f, 0f, size.width, size.height, CornerRadius(radius)))
@@ -2089,26 +2120,28 @@ private fun Modifier.skeinFloatingHalo(color: Color): Modifier = drawBehind {
     val contactSpreadPx = 3.5.dp.toPx()
     val contactDropPx = 1.75.dp.toPx()
     val contactColor = color.copy(alpha = (color.alpha * 0.34f) / contactLayers)
-    clipPath(outline, clipOp = ClipOp.Difference) {
-        for (i in 1..ambientLayers) {
-            val f = i / ambientLayers.toFloat()
-            val spread = maxSpreadPx * f
-            drawRoundRect(
-                color = ambientColor,
-                topLeft = Offset(-spread, -spread + maxDropPx * f),
-                size = Size(size.width + spread * 2f, size.height + spread * 2f),
-                cornerRadius = CornerRadius(radius + spread),
-            )
-        }
-        for (i in 1..contactLayers) {
-            val f = i / contactLayers.toFloat()
-            val spread = contactSpreadPx * f
-            drawRoundRect(
-                color = contactColor,
-                topLeft = Offset(-spread, -spread + contactDropPx * f),
-                size = Size(size.width + spread * 2f, size.height + spread * 2f),
-                cornerRadius = CornerRadius(radius + spread),
-            )
+    onDrawBehind {
+        clipPath(outline, clipOp = ClipOp.Difference) {
+            for (i in 1..ambientLayers) {
+                val f = i / ambientLayers.toFloat()
+                val spread = maxSpreadPx * f
+                drawRoundRect(
+                    color = ambientColor,
+                    topLeft = Offset(-spread, -spread + maxDropPx * f),
+                    size = Size(size.width + spread * 2f, size.height + spread * 2f),
+                    cornerRadius = CornerRadius(radius + spread),
+                )
+            }
+            for (i in 1..contactLayers) {
+                val f = i / contactLayers.toFloat()
+                val spread = contactSpreadPx * f
+                drawRoundRect(
+                    color = contactColor,
+                    topLeft = Offset(-spread, -spread + contactDropPx * f),
+                    size = Size(size.width + spread * 2f, size.height + spread * 2f),
+                    cornerRadius = CornerRadius(radius + spread),
+                )
+            }
         }
     }
 }

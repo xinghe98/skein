@@ -726,9 +726,12 @@ object MarkdownParser {
         return parseUncached(markdown)
     }
 
+    private const val MAX_MARKDOWN_NESTING_DEPTH = 12
+
     private fun parseUncached(
         markdown: String,
         inheritedLinkRefs: Map<String, String> = emptyMap(),
+        depth: Int = 0,
     ): List<MarkdownBlock> {
         if (markdown.isBlank()) return emptyList()
         val normalized = stripHtmlCommentsOutsideFences(markdown.replace("\r\n", "\n").replace("\r", "\n"))
@@ -1051,8 +1054,10 @@ object MarkdownParser {
                         }
                         val innerBlocks = if (bodyMarkdown.isEmpty()) {
                             emptyList()
+                        } else if (depth >= MAX_MARKDOWN_NESTING_DEPTH) {
+                            listOf(MarkdownBlock.Paragraph(resolveRefs(bodyMarkdown)))
                         } else {
-                            parseUncached(bodyMarkdown, linkRefs)
+                            parseUncached(bodyMarkdown, linkRefs, depth + 1)
                         }
                         blocks += MarkdownBlock.Details(
                             summary = resolveRefs(summaryText),
@@ -1133,8 +1138,11 @@ object MarkdownParser {
                 }
                 val innerBlocks = if (innerLines.isEmpty()) {
                     emptyList()
+                } else if (depth >= MAX_MARKDOWN_NESTING_DEPTH) {
+                    val flat = innerLines.joinToString("\n").trim()
+                    if (flat.isEmpty()) emptyList() else listOf(MarkdownBlock.Paragraph(resolveRefs(flat)))
                 } else {
-                    parseUncached(innerLines.joinToString("\n"), linkRefs)
+                    parseUncached(innerLines.joinToString("\n"), linkRefs, depth + 1)
                 }
                 blocks += MarkdownBlock.Blockquote(
                     alertKind = alertKind,
@@ -1587,10 +1595,12 @@ fun MarkdownText(
             emptyList()
         }
     }
-    if (galleryRefs.isEmpty() || onLoadWorkspaceImage == null) {
+    // Keep a single stable Column root regardless of galleryRefs so transitioning
+    // isStreaming: true -> false never tears down and recreates SelectionContainer subtrees.
+    Column(modifier = modifier) {
         MarkdownBlockList(
             blocks = blocks,
-            modifier = modifier,
+            modifier = Modifier.fillMaxWidth(),
             linkContext = linkContext,
             onLinkClick = onLinkClick,
             compactMuted = compactMuted,
@@ -1600,20 +1610,7 @@ fun MarkdownText(
             formatTableTSV = formatTableTSV,
             isStreaming = isStreaming,
         )
-    } else {
-        Column(modifier = modifier) {
-            MarkdownBlockList(
-                blocks = blocks,
-                modifier = Modifier.fillMaxWidth(),
-                linkContext = linkContext,
-                onLinkClick = onLinkClick,
-                compactMuted = compactMuted,
-                compactBody = compactBody,
-                onLoadWorkspaceImage = onLoadWorkspaceImage,
-                imageCacheScopeKey = imageCacheScopeKey,
-                formatTableTSV = formatTableTSV,
-                isStreaming = isStreaming,
-            )
+        if (galleryRefs.isNotEmpty() && onLoadWorkspaceImage != null) {
             MarkdownInlineImageGallery(
                 refs = galleryRefs,
                 linkContext = linkContext,
@@ -1626,7 +1623,9 @@ fun MarkdownText(
     }
 }
 
-private fun isScrollableOrStandaloneContainerBlock(block: MarkdownBlock): Boolean =
+private const val MAX_MARKDOWN_RENDER_NESTING_DEPTH = 12
+
+private fun isScrollableOrStandaloneContainerBlock(block: MarkdownBlock, depth: Int = 0): Boolean =
     when (block) {
         is MarkdownBlock.CodeBlock,
         is MarkdownBlock.Table,
@@ -1634,7 +1633,9 @@ private fun isScrollableOrStandaloneContainerBlock(block: MarkdownBlock): Boolea
         is MarkdownBlock.ImageGroup,
         is MarkdownBlock.Details,
         -> true
-        is MarkdownBlock.Blockquote -> block.blocks.any(::isScrollableOrStandaloneContainerBlock)
+        is MarkdownBlock.Blockquote ->
+            depth < MAX_MARKDOWN_RENDER_NESTING_DEPTH &&
+                block.blocks.any { isScrollableOrStandaloneContainerBlock(it, depth + 1) }
         else -> false
     }
 
@@ -1653,6 +1654,7 @@ private fun MarkdownBlockList(
     isStreaming: Boolean = false,
     insideSelectionContainer: Boolean = false,
     blockPathPrefix: String = "root",
+    nestingDepth: Int = 0,
 ) {
     val colors = SkeinTheme.colors
     val chatFont = SkeinTheme.chatFontFamily
@@ -1872,21 +1874,24 @@ private fun MarkdownBlockList(
             }
 
             is MarkdownBlock.Blockquote -> {
-                val indentStart = (block.indentLevel.coerceIn(0, 3) * 16).dp
-                MarkdownBlockquoteBlock(
-                    block = block,
-                    linkContext = linkContext,
-                    onLinkClick = onLinkClick,
-                    compactMuted = compactMuted,
-                    compactBody = compactBody,
-                    onLoadWorkspaceImage = onLoadWorkspaceImage,
-                    imageCacheScopeKey = imageCacheScopeKey,
-                    formatTableTSV = formatTableTSV,
-                    isStreaming = isStreaming,
-                    insideSelectionContainer = inSelection,
-                    blockPathPrefix = "$blockKey|q",
-                    modifier = if (indentStart > 0.dp) Modifier.padding(start = indentStart) else Modifier,
-                )
+                if (nestingDepth < MAX_MARKDOWN_RENDER_NESTING_DEPTH) {
+                    val indentStart = (block.indentLevel.coerceIn(0, 3) * 16).dp
+                    MarkdownBlockquoteBlock(
+                        block = block,
+                        linkContext = linkContext,
+                        onLinkClick = onLinkClick,
+                        compactMuted = compactMuted,
+                        compactBody = compactBody,
+                        onLoadWorkspaceImage = onLoadWorkspaceImage,
+                        imageCacheScopeKey = imageCacheScopeKey,
+                        formatTableTSV = formatTableTSV,
+                        isStreaming = isStreaming,
+                        insideSelectionContainer = inSelection,
+                        blockPathPrefix = "$blockKey|q",
+                        nestingDepth = nestingDepth + 1,
+                        modifier = if (indentStart > 0.dp) Modifier.padding(start = indentStart) else Modifier,
+                    )
+                }
             }
 
             is MarkdownBlock.HorizontalRule -> {
@@ -1947,19 +1952,22 @@ private fun MarkdownBlockList(
             }
 
             is MarkdownBlock.Details -> {
-                MarkdownDetailsBlock(
-                    block = block,
-                    blockKey = "$blockKey|details",
-                    linkContext = linkContext,
-                    onLinkClick = onLinkClick,
-                    compactMuted = compactMuted,
-                    compactBody = compactBody,
-                    onLoadWorkspaceImage = onLoadWorkspaceImage,
-                    imageCacheScopeKey = imageCacheScopeKey,
-                    formatTableTSV = formatTableTSV,
-                    isStreaming = isStreaming,
-                    insideSelectionContainer = inSelection,
-                )
+                if (nestingDepth < MAX_MARKDOWN_RENDER_NESTING_DEPTH) {
+                    MarkdownDetailsBlock(
+                        block = block,
+                        blockKey = "$blockKey|details",
+                        linkContext = linkContext,
+                        onLinkClick = onLinkClick,
+                        compactMuted = compactMuted,
+                        compactBody = compactBody,
+                        onLoadWorkspaceImage = onLoadWorkspaceImage,
+                        imageCacheScopeKey = imageCacheScopeKey,
+                        formatTableTSV = formatTableTSV,
+                        isStreaming = isStreaming,
+                        insideSelectionContainer = inSelection,
+                        nestingDepth = nestingDepth + 1,
+                    )
+                }
             }
 
             is MarkdownBlock.MathBlock -> {
@@ -2089,6 +2097,7 @@ private fun MarkdownDetailsBlock(
     formatTableTSV: ((MarkdownTableDto) -> String)?,
     isStreaming: Boolean,
     insideSelectionContainer: Boolean,
+    nestingDepth: Int = 1,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -2157,6 +2166,7 @@ private fun MarkdownDetailsBlock(
                     isStreaming = isStreaming,
                     insideSelectionContainer = insideSelectionContainer,
                     blockPathPrefix = "$blockKey|body",
+                    nestingDepth = nestingDepth,
                 )
             }
         }
@@ -2176,6 +2186,7 @@ private fun MarkdownBlockquoteBlock(
     isStreaming: Boolean = false,
     insideSelectionContainer: Boolean = false,
     blockPathPrefix: String = "quote",
+    nestingDepth: Int = 1,
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
@@ -2246,6 +2257,7 @@ private fun MarkdownBlockquoteBlock(
                         isStreaming = isStreaming,
                         insideSelectionContainer = insideSelectionContainer,
                         blockPathPrefix = blockPathPrefix,
+                        nestingDepth = nestingDepth,
                     )
                 }
             }
@@ -2286,6 +2298,7 @@ private fun MarkdownBlockquoteBlock(
                 isStreaming = isStreaming,
                 insideSelectionContainer = insideSelectionContainer,
                 blockPathPrefix = blockPathPrefix,
+                nestingDepth = nestingDepth,
             )
         }
     }

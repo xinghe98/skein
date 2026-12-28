@@ -2,12 +2,16 @@ package io.github.xinghe98.skein.ui.screens
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -57,19 +61,39 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.chrisbanes.haze.hazeSource
@@ -80,6 +104,7 @@ import io.github.xinghe98.skein.i18n.resolve
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.PlatformBackHandler
 import io.github.xinghe98.skein.platform.PlatformBuildInfo
+import io.github.xinghe98.skein.platform.platformInteractiveSwipeBackEnabled
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.state.AppUpdateUiState
 import io.github.xinghe98.skein.state.DetailRoute
@@ -89,6 +114,8 @@ import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.ApprovalPeekSheet
+import io.github.xinghe98.skein.ui.components.IosSwipeBackDefaults
+import io.github.xinghe98.skein.ui.components.IosSwipeBackDismissBox
 import io.github.xinghe98.skein.ui.components.LocalSkeinWindowHeightDp
 import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
@@ -99,6 +126,8 @@ import io.github.xinghe98.skein.ui.components.SkeinNavIconKind
 import io.github.xinghe98.skein.ui.components.SkeinNavTabGlyph
 import io.github.xinghe98.skein.ui.components.SkeinToastHost
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
+import io.github.xinghe98.skein.ui.components.computeSwipeBackProgressVelocity
+import io.github.xinghe98.skein.ui.components.iosEdgeSwipeBack
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.components.skeinNavTabStyle
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
@@ -115,17 +144,58 @@ import io.github.xinghe98.skein.ui.theme.Space2
 import io.github.xinghe98.skein.ui.theme.Space3
 import io.github.xinghe98.skein.ui.theme.Space4
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import org.jetbrains.compose.ui.tooling.preview.Preview
 
 private val ExpandedLayoutBreakpoint = 840.dp
 
-private sealed interface CompactRoute {
+internal sealed interface CompactRoute {
     data object MainTabs : CompactRoute
     data object QrPairing : CompactRoute
     data object Approvals : CompactRoute
     data object ArchivedSessions : CompactRoute
     data class SettingsDetail(val category: SettingsCategory) : CompactRoute
     data class Thread(val sessionId: String?) : CompactRoute
+}
+
+/**
+ * Predicts the exact previous [CompactRoute] that [SkeinUiActions.onCloseDetail] will land on,
+ * mirroring `SkeinAppViewModel.closeDetail()` so interactive iOS swipe-back always reveals the
+ * real underlying page (including Level-2 routes such as `QrPairing -> SettingsDetail(HOSTS)`
+ * and ephemeral subagent `Thread(childId) -> Thread(parentId)`).
+ */
+internal fun resolveCompactBackTargetRoute(
+    currentRoute: CompactRoute,
+    uiState: SkeinUiState,
+): CompactRoute? = when (currentRoute) {
+    CompactRoute.MainTabs -> null
+    CompactRoute.QrPairing ->
+        uiState.returnSettingsCategoryAfterPairing?.let { CompactRoute.SettingsDetail(it) }
+            ?: CompactRoute.MainTabs
+    is CompactRoute.Thread -> {
+        val sid = currentRoute.sessionId
+        if (sid != null) {
+            val closedSession = uiState.sessions.firstOrNull { it.id == sid }
+            val parentId = closedSession?.parentSessionId?.trim().orEmpty()
+            if (closedSession != null &&
+                closedSession.ephemeral &&
+                parentId.isNotEmpty() &&
+                uiState.sessions.any { it.id == parentId }
+            ) {
+                CompactRoute.Thread(parentId)
+            } else {
+                CompactRoute.MainTabs
+            }
+        } else {
+            CompactRoute.MainTabs
+        }
+    }
+    CompactRoute.Approvals,
+    CompactRoute.ArchivedSessions,
+    is CompactRoute.SettingsDetail,
+    -> CompactRoute.MainTabs
 }
 
 private enum class ExpandedRoute {
@@ -155,10 +225,11 @@ fun SkeinAppScaffold(
 
     val showUpdateBanner = uiState.appUpdate.shouldShowBanner &&
         uiState.securityAlert == null
-    var lastUpdateState by remember { mutableStateOf(uiState.appUpdate) }
+    val lastUpdateRef = remember { arrayOf(uiState.appUpdate) }
     if (showUpdateBanner) {
-        lastUpdateState = uiState.appUpdate
+        lastUpdateRef[0] = uiState.appUpdate
     }
+    val bannerUpdateState = lastUpdateRef[0]
 
     // Root canvas is always the pure page background; only ExpandedSkeinShell paints the grey
     // inset frame behind its white pane cards (desktop sidebar/canvas hierarchy).
@@ -226,7 +297,7 @@ fun SkeinAppScaffold(
                 ) + fadeOut(SkeinMotion.fastEffectsSpec(reducedMotion)),
             ) {
                 AppUpdateFloatingBanner(
-                    updateState = lastUpdateState,
+                    updateState = bannerUpdateState,
                     actions = actions,
                 )
             }
@@ -250,17 +321,35 @@ fun SkeinAppScaffold(
                 )
             }
 
-            // Global Quick Picker Search Overlay (smooth scale + fade transition)
+            // Global Quick Picker Search Overlay (smooth scale + fade transition; iOS edge swipe-back)
+            var quickPickerDismissedBySwipe by remember { mutableStateOf(false) }
+            LaunchedEffect(uiState.quickPickerOpen) {
+                if (uiState.quickPickerOpen) {
+                    quickPickerDismissedBySwipe = false
+                }
+            }
             AnimatedVisibility(
                 visible = uiState.quickPickerOpen,
                 modifier = Modifier.fillMaxSize(),
                 enter = SkeinMotion.modalOverlayEnter(reducedMotion),
-                exit = SkeinMotion.modalOverlayExit(reducedMotion),
+                exit = if (quickPickerDismissedBySwipe) {
+                    ExitTransition.None
+                } else {
+                    SkeinMotion.modalOverlayExit(reducedMotion)
+                },
             ) {
-                QuickPickerModal(
-                    uiState = uiState,
-                    actions = actions,
-                )
+                IosSwipeBackDismissBox(
+                    enabled = platformInteractiveSwipeBackEnabled && uiState.securityAlert == null,
+                    gestureKey = uiState.quickPickerOpen,
+                    modifier = Modifier.fillMaxSize(),
+                    onInteractiveDismissStart = { quickPickerDismissedBySwipe = true },
+                    onBack = actions.onCloseQuickPicker,
+                ) {
+                    QuickPickerModal(
+                        uiState = uiState,
+                        actions = actions,
+                    )
+                }
             }
         }
     }
@@ -320,13 +409,78 @@ fun SkeinAppScaffold(
 }
 
 @Composable
+private fun CompactDetailRouteContent(
+    route: CompactRoute,
+    uiState: SkeinUiState,
+    actions: SkeinUiActions,
+    onBack: () -> Unit,
+) {
+    when (route) {
+        CompactRoute.QrPairing -> {
+            PairingScreen(
+                draft = uiState.pairingDraft,
+                onBack = onBack,
+                onInputChanged = actions.onPairingInputChanged,
+                onQrScanned = actions.onQrScanned,
+                onClear = actions.onClearPairing,
+                onSubmitPair = actions.onSubmitPairing,
+            )
+        }
+
+        CompactRoute.Approvals -> {
+            ApprovalsScreen(
+                uiState = uiState,
+                actions = actions,
+                onBack = onBack,
+            )
+        }
+
+        CompactRoute.ArchivedSessions -> {
+            ArchivedSessionsScreen(
+                uiState = uiState,
+                actions = actions,
+                onBack = onBack,
+            )
+        }
+
+        is CompactRoute.SettingsDetail -> {
+            SettingsCategoryScreen(
+                category = route.category,
+                uiState = uiState,
+                actions = actions,
+                onBack = onBack,
+            )
+        }
+
+        is CompactRoute.Thread -> {
+            ThreadWorkspaceScreen(
+                sessionId = route.sessionId,
+                uiState = uiState,
+                actions = actions,
+                onBack = onBack,
+                showBackButton = true,
+                showReviewTabs = true,
+            )
+        }
+
+        CompactRoute.MainTabs -> Unit
+    }
+}
+
+@Composable
 private fun CompactPhoneShell(
     uiState: SkeinUiState,
     actions: SkeinUiActions,
     onCloseWorkspace: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val layoutDirection = LocalLayoutDirection.current
+    val dirSign = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
+    val coroutineScope = rememberCoroutineScope()
 
     val currentRoute: CompactRoute = when (val detail = uiState.detailRoute) {
         is DetailRoute.QrPairing -> CompactRoute.QrPairing
@@ -337,169 +491,469 @@ private fun CompactPhoneShell(
         null -> if (uiState.draftSession != null) CompactRoute.Thread(null) else CompactRoute.MainTabs
     }
     val inDetail = currentRoute !is CompactRoute.MainTabs
-    val navBackdropState = rememberHazeState(blurEnabled = true)
+
+    val latestUiState by rememberUpdatedState(uiState)
+    val latestCurrentRoute by rememberUpdatedState(currentRoute)
+    val latestInDetail by rememberUpdatedState(inDetail)
+    val latestReducedMotion by rememberUpdatedState(reducedMotion)
+    val latestOnCloseWorkspace by rememberUpdatedState(onCloseWorkspace)
+
+    // Single source of truth for Layer 0 (MainTabs / Level-1 underlay) <-> Layer 1 (Detail) progress:
+    // 0f = settled on previous layer, 1f = detail screen fully pushed.
+    val detailProgress = remember { Animatable(if (inDetail) 1f else 0f) }
+    var isInteractivePopDragging by remember { mutableStateOf(false) }
+    var isInteractivePopCommitting by remember { mutableStateOf(false) }
+    var interactiveUnderlayRoute by remember { mutableStateOf<CompactRoute?>(null) }
+    var suppressDetailTransitionTarget by remember { mutableStateOf<CompactRoute?>(null) }
+    var interactivePopSettleJob by remember { mutableStateOf<Job?>(null) }
+    var shellWidthPx by remember { mutableFloatStateOf(0f) }
+
+    var activeDetailRoute by remember { mutableStateOf<CompactRoute?>(if (inDetail) currentRoute else null) }
+    if (inDetail && activeDetailRoute != currentRoute && !isInteractivePopCommitting) {
+        activeDetailRoute = currentRoute
+    }
+    if (suppressDetailTransitionTarget != null && currentRoute != suppressDetailTransitionTarget) {
+        suppressDetailTransitionTarget = null
+    }
+
+    // Abort an active interactive drag cleanly if the route changes externally (e.g. remote session
+    // deletion or deep link navigation) so detailProgress never wedges.
+    LaunchedEffect(currentRoute) {
+        if (isInteractivePopDragging && !isInteractivePopCommitting) {
+            interactivePopSettleJob?.cancel()
+            interactivePopSettleJob = null
+            interactiveUnderlayRoute = null
+            isInteractivePopDragging = false
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            interactivePopSettleJob?.cancel()
+            interactivePopSettleJob = null
+        }
+    }
+
+    LaunchedEffect(inDetail, reducedMotion, isInteractivePopDragging) {
+        if (isInteractivePopDragging) return@LaunchedEffect
+        if (inDetail) {
+            if (reducedMotion) {
+                detailProgress.snapTo(1f)
+            } else {
+                if (detailProgress.value <= 0.001f) {
+                    // Warm Layer 1 offscreen for one clean frame so cold composition + Skia glyph
+                    // rasterization never eat into frame 1 of the spring push glide.
+                    withFrameNanos {}
+                }
+                detailProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = SkeinMotion.navStackPushFloatSpring(false),
+                )
+            }
+        } else {
+            if (reducedMotion) {
+                detailProgress.snapTo(0f)
+                activeDetailRoute = null
+            } else {
+                if (detailProgress.value > 0.001f) {
+                    detailProgress.animateTo(
+                        targetValue = 0f,
+                        animationSpec = SkeinMotion.navStackPopFloatSpring(false),
+                    )
+                } else {
+                    detailProgress.snapTo(0f)
+                }
+                activeDetailRoute = null
+            }
+        }
+    }
+
+    // Discrete milestone states derived outside composition hot paths so 120fps GPU layer
+    // translation never triggers per-frame recomposition of CompactPhoneShell or either page.
+    val isDetailTransitionActive by remember {
+        derivedStateOf {
+            val p = detailProgress.value
+            p > 0.001f && p < 0.999f
+        }
+    }
+    val isDetailFullyOpen by remember {
+        derivedStateOf { detailProgress.value >= 0.999f }
+    }
+    val shouldEnableNavBlur = !inDetail && !isDetailTransitionActive && !isInteractivePopDragging
+    val navBackdropState = rememberHazeState(blurEnabled = shouldEnableNavBlur)
+
+    // Keep Layer 0 (MainTabs) mounted and warm across push/pop so popping back never triggers
+    // cold recomposition of SessionsScreen/LazyColumn, while freezing non-structural updates
+    // during transition and full occlusion so background streaming never recomposes hidden tabs.
+    // Stored in a plain ref holder (not mutableStateOf) to avoid backwards snapshot writes
+    // during composition.
+    val frozenMainTabsRef = remember { arrayOf(uiState) }
+    val freezeMainTabs = inDetail || isDetailTransitionActive || isInteractivePopDragging
+    if (!freezeMainTabs ||
+        uiState.currentTab != frozenMainTabsRef[0].currentTab ||
+        uiState.theme != frozenMainTabsRef[0].theme ||
+        uiState.language != frozenMainTabsRef[0].language
+    ) {
+        frozenMainTabsRef[0] = uiState
+    }
+    val mainTabsUiState = if (freezeMainTabs) frozenMainTabsRef[0] else uiState
+    val dropScrimColor = tokens.dropScrim
+
+    val canInteractiveSwipeBack = platformInteractiveSwipeBackEnabled &&
+        inDetail &&
+        !isInteractivePopCommitting &&
+        uiState.securityAlert == null &&
+        !uiState.quickPickerOpen &&
+        uiState.activePty == null &&
+        !uiState.peekSheetOpen &&
+        !uiState.newSessionProjectPickerOpen &&
+        !uiState.projectOpenModalVisible
+
+    val swipeBackModifier = Modifier.iosEdgeSwipeBack(
+        enabled = canInteractiveSwipeBack,
+        gestureKey = currentRoute,
+        onDragStart = {
+            interactivePopSettleJob?.cancel()
+            interactivePopSettleJob = null
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+            val predictedBack = resolveCompactBackTargetRoute(
+                currentRoute = latestCurrentRoute,
+                uiState = latestUiState,
+            )
+            interactiveUnderlayRoute = predictedBack?.takeUnless { it is CompactRoute.MainTabs }
+            isInteractivePopDragging = true
+        },
+        onDragFraction = { fraction ->
+            val target = (1f - fraction).coerceIn(0f, 1f)
+            coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                detailProgress.snapTo(target)
+            }
+        },
+        onDragEnd = { commit, directedVel, containerWidthPx ->
+            val draggedRoute = latestCurrentRoute
+            val underlay = interactiveUnderlayRoute
+            val widthPx = if (containerWidthPx > 0f) containerWidthPx else shellWidthPx
+            val progressVel = computeSwipeBackProgressVelocity(directedVel, widthPx)
+            interactivePopSettleJob?.cancel()
+            interactivePopSettleJob = coroutineScope.launch {
+                if (commit) {
+                    isInteractivePopCommitting = true
+                    try {
+                        detailProgress.animateTo(
+                            targetValue = 0f,
+                            animationSpec = SkeinMotion.navStackPopFloatSpring(latestReducedMotion),
+                            initialVelocity = progressVel,
+                        )
+                        if (latestCurrentRoute == draggedRoute) {
+                            if (underlay != null) {
+                                // Level-2 -> Level-1 interactive pop: underlay is already resting
+                                // at 0px with full brightness, so promote it directly into Layer 1
+                                // without replaying a redundant push/pop animation.
+                                suppressDetailTransitionTarget = underlay
+                                activeDetailRoute = underlay
+                                detailProgress.snapTo(1f)
+                                interactiveUnderlayRoute = null
+                                latestOnCloseWorkspace()
+                            } else {
+                                activeDetailRoute = null
+                                latestOnCloseWorkspace()
+                            }
+                        }
+                    } finally {
+                        isInteractivePopCommitting = false
+                        interactiveUnderlayRoute = null
+                        isInteractivePopDragging = false
+                    }
+                } else {
+                    try {
+                        detailProgress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = SkeinMotion.navStackPushFloatSpring(latestReducedMotion),
+                            initialVelocity = progressVel,
+                        )
+                    } finally {
+                        interactiveUnderlayRoute = null
+                        isInteractivePopDragging = false
+                    }
+                }
+            }
+        },
+        onDragCancel = {
+            if (!isInteractivePopCommitting) {
+                interactivePopSettleJob?.cancel()
+                interactivePopSettleJob = coroutineScope.launch {
+                    try {
+                        val target = if (latestInDetail) 1f else 0f
+                        detailProgress.animateTo(
+                            targetValue = target,
+                            animationSpec = SkeinMotion.navStackPushFloatSpring(latestReducedMotion),
+                        )
+                    } finally {
+                        interactiveUnderlayRoute = null
+                        isInteractivePopDragging = false
+                    }
+                }
+            }
+        },
+    )
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.background),
+            .background(colors.background)
+            .onSizeChanged { shellWidthPx = it.width.toFloat() }
+            .then(swipeBackModifier),
     ) {
-        // Layer 1: Outer Navigation (MainTabs <-> Thread / QrPairing)
-        AnimatedContent(
-            targetState = currentRoute,
+        val hasDetailUnderlay = interactiveUnderlayRoute != null
+
+        // Layer 0 (Base Stack): Always-warm MainTabs + floating frosted nav pill.
+        // Moves as one GPU-translated parallax layer underneath Layer 1 during push/pop,
+        // skips drawing completely once fully occluded or superseded by a Level-1 detail underlay,
+        // and scopes hazeSource strictly to MainTabs.
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .hazeSource(state = navBackdropState)
-                .background(colors.background),
-            transitionSpec = {
-                val from = initialState
-                val to = targetState
-                val targetInDetail = to !is CompactRoute.MainTabs
-                val initialInDetail = from !is CompactRoute.MainTabs
-                when {
-                    targetInDetail != initialInDetail ->
-                        SkeinMotion.screenPushTransition(
-                            forward = targetInDetail,
-                            reducedMotion = reducedMotion,
-                        )
-                    from is CompactRoute.Thread &&
-                        to is CompactRoute.Thread &&
-                        from.sessionId == null &&
-                        to.sessionId != null ->
-                        SkeinMotion.tabSwitchTransition(
-                            direction = 0,
-                            reducedMotion = reducedMotion,
-                        )
-                    else ->
-                        SkeinMotion.screenPushTransition(
-                            forward = true,
-                            reducedMotion = reducedMotion,
-                        )
+                .graphicsLayer {
+                    val p = detailProgress.value
+                    translationX = if (!hasDetailUnderlay && p > 0.001f) {
+                        -size.width * IosSwipeBackDefaults.UnderlayParallaxFraction * p * dirSign
+                    } else {
+                        0f
+                    }
                 }
-            },
-            label = "compact-route",
-        ) { route ->
-            when (route) {
-                CompactRoute.QrPairing -> {
-                    PairingScreen(
-                        draft = uiState.pairingDraft,
-                        onBack = onCloseWorkspace,
-                        onInputChanged = actions.onPairingInputChanged,
-                        onQrScanned = actions.onQrScanned,
-                        onClear = actions.onClearPairing,
-                        onSubmitPair = actions.onSubmitPairing,
-                    )
-                }
-
-                CompactRoute.Approvals -> {
-                    ApprovalsScreen(
-                        uiState = uiState,
-                        actions = actions,
-                        onBack = onCloseWorkspace,
-                    )
-                }
-
-                CompactRoute.ArchivedSessions -> {
-                    ArchivedSessionsScreen(
-                        uiState = uiState,
-                        actions = actions,
-                        onBack = onCloseWorkspace,
-                    )
-                }
-
-                is CompactRoute.SettingsDetail -> {
-                    SettingsCategoryScreen(
-                        category = route.category,
-                        uiState = uiState,
-                        actions = actions,
-                        onBack = onCloseWorkspace,
-                    )
-                }
-
-                is CompactRoute.Thread -> {
-                    ThreadWorkspaceScreen(
-                        sessionId = route.sessionId,
-                        uiState = uiState,
-                        actions = actions,
-                        onBack = onCloseWorkspace,
-                        showBackButton = true,
-                        showReviewTabs = true,
-                    )
-                }
-
-                CompactRoute.MainTabs -> {
-                    // Layer 2: Inner Top-Level Tab Switcher (directional horizontal glide + crossfade)
-                    AnimatedContent(
-                        targetState = uiState.currentTab,
-                        modifier = Modifier.fillMaxSize(),
-                        transitionSpec = {
-                            SkeinMotion.tabSwitchTransition(
-                                direction = targetState.ordinal - initialState.ordinal,
-                                reducedMotion = reducedMotion,
-                            )
-                        },
-                        label = "compact-tab",
-                    ) { tab ->
-                        when (tab) {
-                            MainTab.HOSTS -> HostsScreen(uiState = uiState, actions = actions)
-                            MainTab.SESSIONS -> SessionsScreen(uiState = uiState, actions = actions)
-                            MainTab.USAGE -> UsageScreen(uiState = uiState, actions = actions)
-                            MainTab.SETTINGS -> SettingsScreen(uiState = uiState, actions = actions)
+                .drawWithContent {
+                    val p = detailProgress.value
+                    if (!hasDetailUnderlay && p < 0.999f) {
+                        drawContent()
+                        if (p > 0.001f) {
+                            drawRect(color = dropScrimColor.copy(alpha = (0.24f * p).coerceIn(0f, 0.24f)))
                         }
                     }
                 }
-            }
-        }
-
-        // Floating frosted-glass bottom tab pill
-        AnimatedVisibility(
-            visible = !inDetail,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth(),
-            enter = slideInVertically(
-                animationSpec = SkeinMotion.intOffsetSpatialSpec(reducedMotion),
-                initialOffsetY = { it },
-            ) + fadeIn(SkeinMotion.fastEffectsSpec(reducedMotion)),
-            exit = slideOutVertically(
-                animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
-                targetOffsetY = { it },
-            ) + fadeOut(SkeinMotion.fastEffectsSpec(reducedMotion)),
+                .pointerInput(inDetail, isInteractivePopDragging) {
+                    if (!inDetail && !isInteractivePopDragging) return@pointerInput
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            event.changes.forEach { it.consume() }
+                        }
+                    }
+                }
+                .then(
+                    if ((inDetail && isDetailFullyOpen) || hasDetailUnderlay) {
+                        Modifier.clearAndSetSemantics {}
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
+            // Top-Level Tab Switcher (hazeSource strictly scoped here, NEVER wrapping Detail routes)
+            AnimatedContent(
+                targetState = mainTabsUiState.currentTab,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .hazeSource(state = navBackdropState)
+                    .background(colors.background),
+                transitionSpec = {
+                    SkeinMotion.tabSwitchTransition(
+                        direction = targetState.ordinal - initialState.ordinal,
+                        reducedMotion = reducedMotion,
+                    )
+                },
+                label = "compact-tab",
+            ) { tab ->
+                when (tab) {
+                    MainTab.HOSTS -> HostsScreen(uiState = mainTabsUiState, actions = actions)
+                    MainTab.SESSIONS -> SessionsScreen(uiState = mainTabsUiState, actions = actions)
+                    MainTab.USAGE -> UsageScreen(uiState = mainTabsUiState, actions = actions)
+                    MainTab.SETTINGS -> SettingsScreen(uiState = mainTabsUiState, actions = actions)
+                }
+            }
+
+            // Floating frosted-glass bottom tab pill (lives inside Layer 0 so push/pop glides
+            // smoothly over it without real-time full-screen blur churn).
             SkeinFloatingNavBar(
                 hazeState = navBackdropState,
+                blurEnabled = shouldEnableNavBlur,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth(),
                 items = listOf(
                     SkeinFloatingNavItem(
                         label = skeinString(SkeinStr.nav_sessions),
                         icon = Icons.Outlined.Forum,
-                        selected = uiState.currentTab == MainTab.SESSIONS,
-                        badgeCount = uiState.approvals.size,
+                        selected = mainTabsUiState.currentTab == MainTab.SESSIONS,
+                        badgeCount = mainTabsUiState.approvals.size,
                         onClick = { actions.onSelectTab(MainTab.SESSIONS) },
                         iconKind = SkeinNavIconKind.SESSIONS,
                     ),
                     SkeinFloatingNavItem(
                         label = skeinString(SkeinStr.nav_hosts),
                         icon = Icons.Outlined.Dns,
-                        selected = uiState.currentTab == MainTab.HOSTS,
+                        selected = mainTabsUiState.currentTab == MainTab.HOSTS,
                         onClick = { actions.onSelectTab(MainTab.HOSTS) },
                         iconKind = SkeinNavIconKind.HOSTS,
                     ),
                     SkeinFloatingNavItem(
                         label = skeinString(SkeinStr.nav_usage),
                         icon = Icons.Outlined.BarChart,
-                        selected = uiState.currentTab == MainTab.USAGE,
+                        selected = mainTabsUiState.currentTab == MainTab.USAGE,
                         onClick = { actions.onSelectTab(MainTab.USAGE) },
                         iconKind = SkeinNavIconKind.USAGE,
                     ),
                     SkeinFloatingNavItem(
                         label = skeinString(SkeinStr.nav_settings),
                         icon = Icons.Outlined.Settings,
-                        selected = uiState.currentTab == MainTab.SETTINGS,
+                        selected = mainTabsUiState.currentTab == MainTab.SETTINGS,
                         onClick = { actions.onSelectTab(MainTab.SETTINGS) },
                         iconKind = SkeinNavIconKind.SETTINGS,
                     ),
                 ),
             )
+        }
+
+        // Layer 0.5 (Transient Level-1 Underlay): Mounted only while interactively dragging back
+        // from a Level-2 detail screen (e.g. QrPairing -> Settings Hosts, or ephemeral child -> parent)
+        // so the real previous detail screen glides in with -22% parallax and fading scrim.
+        val mountedUnderlay = interactiveUnderlayRoute
+        if (mountedUnderlay != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val p = detailProgress.value
+                        translationX = if (p > 0.001f) {
+                            -size.width * IosSwipeBackDefaults.UnderlayParallaxFraction * p * dirSign
+                        } else {
+                            0f
+                        }
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        val p = detailProgress.value
+                        if (p > 0.001f) {
+                            drawRect(color = dropScrimColor.copy(alpha = (0.24f * p).coerceIn(0f, 0.24f)))
+                        }
+                    }
+                    .background(colors.background)
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent(PointerEventPass.Initial)
+                                    .changes
+                                    .forEach { it.consume() }
+                            }
+                        }
+                    },
+            ) {
+                CompactDetailRouteContent(
+                    route = mountedUnderlay,
+                    uiState = uiState,
+                    actions = actions,
+                    onBack = onCloseWorkspace,
+                )
+            }
+        }
+
+        // Layer 1 (Detail Overlay Stack): Full-screen opaque GPU slide with zero offscreen alpha
+        // saveLayer, subtle leading-edge drop shadow during transition/drag, and clean disposal after pop.
+        val mountedDetailRoute = activeDetailRoute
+        if (mountedDetailRoute != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val p = detailProgress.value
+                        translationX = if (p < 0.999f) size.width * (1f - p) * dirSign else 0f
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        val p = detailProgress.value
+                        if (p > 0.001f && p < 0.999f) {
+                            val edgeShadowW = 14.dp.toPx()
+                            val shadowAlpha = (0.22f * p).coerceIn(0f, 0.22f)
+                            if (layoutDirection == LayoutDirection.Rtl) {
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(
+                                            dropScrimColor.copy(alpha = shadowAlpha),
+                                            Color.Transparent,
+                                        ),
+                                        startX = size.width,
+                                        endX = size.width + edgeShadowW,
+                                    ),
+                                    topLeft = Offset(size.width, 0f),
+                                    size = Size(edgeShadowW, size.height),
+                                )
+                            } else {
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            dropScrimColor.copy(alpha = shadowAlpha),
+                                        ),
+                                        startX = -edgeShadowW,
+                                        endX = 0f,
+                                    ),
+                                    topLeft = Offset(-edgeShadowW, 0f),
+                                    size = Size(edgeShadowW, size.height),
+                                )
+                            }
+                        }
+                    }
+                    .background(colors.background),
+            ) {
+                AnimatedContent(
+                    targetState = mountedDetailRoute,
+                    modifier = Modifier.fillMaxSize(),
+                    transitionSpec = {
+                        val from = initialState
+                        val to = targetState
+                        when {
+                            to == suppressDetailTransitionTarget ->
+                                EnterTransition.None togetherWith ExitTransition.None
+                            from is CompactRoute.Thread &&
+                                to is CompactRoute.Thread &&
+                                from.sessionId == null &&
+                                to.sessionId != null ->
+                                SkeinMotion.tabSwitchTransition(
+                                    direction = 0,
+                                    reducedMotion = reducedMotion,
+                                )
+                            else ->
+                                SkeinMotion.screenPushTransition(
+                                    forward = true,
+                                    reducedMotion = reducedMotion,
+                                )
+                        }
+                    },
+                    label = "compact-detail-route",
+                ) { route ->
+                    CompactDetailRouteContent(
+                        route = route,
+                        uiState = uiState,
+                        actions = actions,
+                        onBack = onCloseWorkspace,
+                    )
+                }
+
+                if (isInteractivePopCommitting) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        awaitPointerEvent(PointerEventPass.Initial)
+                                            .changes
+                                            .forEach { it.consume() }
+                                    }
+                                }
+                            },
+                    )
+                }
+            }
         }
     }
 }
@@ -749,6 +1203,20 @@ private fun ExpandedSkeinShell(
         }
 
         val framePad = if (inset) Space2 else 0.dp
+        val isExpandedPushedRoute = expandedRoute == ExpandedRoute.PAIRING ||
+            expandedRoute == ExpandedRoute.APPROVALS ||
+            expandedRoute == ExpandedRoute.ARCHIVED
+        var expandedPoppedBySwipe by remember { mutableStateOf(false) }
+        if (isExpandedPushedRoute) {
+            expandedPoppedBySwipe = false
+        }
+        val canExpandedSwipeBack = platformInteractiveSwipeBackEnabled &&
+            uiState.securityAlert == null &&
+            !uiState.quickPickerOpen &&
+            uiState.activePty == null &&
+            !uiState.peekSheetOpen &&
+            !uiState.newSessionProjectPickerOpen &&
+            !uiState.projectOpenModalVisible
 
         AnimatedContent(
             targetState = expandedRoute,
@@ -765,7 +1233,11 @@ private fun ExpandedSkeinShell(
                     initialState == ExpandedRoute.PAIRING ||
                         initialState == ExpandedRoute.APPROVALS ||
                         initialState == ExpandedRoute.ARCHIVED ->
-                        SkeinMotion.screenPushTransition(forward = false, reducedMotion = reducedMotion)
+                        if (expandedPoppedBySwipe) {
+                            fadeIn(SkeinMotion.microEffectsSpec(reducedMotion)) togetherWith ExitTransition.None
+                        } else {
+                            SkeinMotion.screenPushTransition(forward = false, reducedMotion = reducedMotion)
+                        }
                     else ->
                         SkeinMotion.tabSwitchTransition(
                             direction = targetState.ordinal - initialState.ordinal,
@@ -778,50 +1250,74 @@ private fun ExpandedSkeinShell(
             Row(modifier = Modifier.fillMaxSize()) {
                 when (route) {
                     ExpandedRoute.PAIRING -> {
-                        SkeinPaneFrame(
-                            insetCards = inset,
+                        IosSwipeBackDismissBox(
+                            enabled = canExpandedSwipeBack,
+                            gestureKey = route,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight(),
+                            onInteractiveDismissStart = { expandedPoppedBySwipe = true },
+                            onBack = onCloseWorkspace,
                         ) {
-                            PairingScreen(
-                                draft = uiState.pairingDraft,
-                                onBack = onCloseWorkspace,
-                                onInputChanged = actions.onPairingInputChanged,
-                                onQrScanned = actions.onQrScanned,
-                                onClear = actions.onClearPairing,
-                                onSubmitPair = actions.onSubmitPairing,
-                            )
+                            SkeinPaneFrame(
+                                insetCards = inset,
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                PairingScreen(
+                                    draft = uiState.pairingDraft,
+                                    onBack = onCloseWorkspace,
+                                    onInputChanged = actions.onPairingInputChanged,
+                                    onQrScanned = actions.onQrScanned,
+                                    onClear = actions.onClearPairing,
+                                    onSubmitPair = actions.onSubmitPairing,
+                                )
+                            }
                         }
                     }
 
                     ExpandedRoute.APPROVALS -> {
-                        SkeinPaneFrame(
-                            insetCards = inset,
+                        IosSwipeBackDismissBox(
+                            enabled = canExpandedSwipeBack,
+                            gestureKey = route,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight(),
+                            onInteractiveDismissStart = { expandedPoppedBySwipe = true },
+                            onBack = onCloseWorkspace,
                         ) {
-                            ApprovalsScreen(
-                                uiState = uiState,
-                                actions = actions,
-                                onBack = onCloseWorkspace,
-                            )
+                            SkeinPaneFrame(
+                                insetCards = inset,
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                ApprovalsScreen(
+                                    uiState = uiState,
+                                    actions = actions,
+                                    onBack = onCloseWorkspace,
+                                )
+                            }
                         }
                     }
 
                     ExpandedRoute.ARCHIVED -> {
-                        SkeinPaneFrame(
-                            insetCards = inset,
+                        IosSwipeBackDismissBox(
+                            enabled = canExpandedSwipeBack,
+                            gestureKey = route,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight(),
+                            onInteractiveDismissStart = { expandedPoppedBySwipe = true },
+                            onBack = onCloseWorkspace,
                         ) {
-                            ArchivedSessionsScreen(
-                                uiState = uiState,
-                                actions = actions,
-                                onBack = onCloseWorkspace,
-                            )
+                            SkeinPaneFrame(
+                                insetCards = inset,
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                ArchivedSessionsScreen(
+                                    uiState = uiState,
+                                    actions = actions,
+                                    onBack = onCloseWorkspace,
+                                )
+                            }
                         }
                     }
 
