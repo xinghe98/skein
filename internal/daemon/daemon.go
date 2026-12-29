@@ -187,7 +187,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	version := strings.TrimSpace(cfg.DaemonVersion)
 	if version == "" {
-		version = "0.1.39-wave2"
+		version = "0.1.40-wave2"
 	}
 
 	localToken := strings.TrimSpace(cfg.LocalToken)

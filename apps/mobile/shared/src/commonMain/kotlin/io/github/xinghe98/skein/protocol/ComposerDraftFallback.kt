@@ -8,6 +8,9 @@ import kotlinx.serialization.json.Json
 
 private const val DEFAULT_DRAFT_SNIPPET_MAX_CODE_POINTS = 120
 private const val DEFAULT_DRAFT_ATTACHMENT_MAX_CODE_POINTS = 48
+internal const val MAX_PERSISTED_DRAFT_ATTACHMENT_CONTENT_CHARS = 16_384
+internal const val MAX_PERSISTED_SESSION_DRAFTS = 24
+internal const val MAX_PERSISTED_NEW_SESSION_DRAFTS = 16
 
 private val DRAFT_IMAGE_EXTENSIONS = setOf(
     ".png",
@@ -18,6 +21,7 @@ private val DRAFT_IMAGE_EXTENSIONS = setOf(
     ".bmp",
     ".svg",
     ".heic",
+    ".heif",
     ".avif",
 )
 
@@ -129,8 +133,11 @@ fun normalizeComposerDraftText(
 
 private fun isDraftImageAttachment(att: ContextAttachment): Boolean {
     val kind = att.kind.trim().lowercase()
+    if (kind == ProtocolConstants.ATTACHMENT_SESSION || kind == ProtocolConstants.CONTEXT_ATTACHMENT_ROLE) {
+        return false
+    }
     if (kind == "image") return true
-    if (att.content.trim().startsWith("data:image/", ignoreCase = true)) return true
+    if (att.content.trimStart().startsWith("data:image/", ignoreCase = true)) return true
     val normalizedPath = att.path.trim().replace('\\', '/')
     val base = normalizedPath.substringAfterLast('/')
     val dotIdx = base.lastIndexOf('.')
@@ -174,12 +181,20 @@ fun formatComposerDraftSnippet(
 }
 
 /**
- * Strips large inline `data:` URI blobs (e.g. base64 images) before persisting drafts
- * into lightweight key-value preferences, preserving lightweight text and file-path attachments.
+ * Strips large inline payloads before persisting drafts into lightweight key-value preferences:
+ * - any `data:` URI blob,
+ * - any image attachment (including raw Base64 blobs without a `data:` prefix), and
+ * - any attachment content exceeding [MAX_PERSISTED_DRAFT_ATTACHMENT_CONTENT_CHARS].
+ * Preserves lightweight text snippets and file-path metadata.
  */
 fun sanitizeAttachmentsForDraftPersistence(attachments: List<ContextAttachment>): List<ContextAttachment> =
     attachments.map { att ->
-        if (att.content.trimStart().startsWith("data:", ignoreCase = true)) {
+        val shouldStripContent = att.content.isNotEmpty() && (
+            att.content.trimStart().startsWith("data:", ignoreCase = true) ||
+                isDraftImageAttachment(att) ||
+                att.content.length > MAX_PERSISTED_DRAFT_ATTACHMENT_CONTENT_CHARS
+            )
+        if (shouldStripContent) {
             att.copy(content = "")
         } else {
             att
@@ -187,24 +202,46 @@ fun sanitizeAttachmentsForDraftPersistence(attachments: List<ContextAttachment>)
     }
 
 fun encodeComposerDrafts(drafts: PersistedComposerDrafts): String {
-    val cleanSessionDrafts = LinkedHashMap<String, ComposerDraft>()
+    val dedupSessionDrafts = LinkedHashMap<String, ComposerDraft>()
     drafts.sessionDrafts.forEach { (sid, draft) ->
         val key = sid.trim()
         if (key.isNotEmpty() && hasComposerDraftContent(draft.text, draft.attachments)) {
-            cleanSessionDrafts[key] = draft.copy(
+            dedupSessionDrafts[key] = draft.copy(
                 attachments = sanitizeAttachmentsForDraftPersistence(draft.attachments),
             )
         }
     }
-    val cleanNewDrafts = LinkedHashMap<String, PersistedNewSessionDraft>()
+    val cleanSessionDrafts = if (dedupSessionDrafts.size > MAX_PERSISTED_SESSION_DRAFTS) {
+        LinkedHashMap<String, ComposerDraft>(MAX_PERSISTED_SESSION_DRAFTS).apply {
+            dedupSessionDrafts.entries
+                .sortedByDescending { it.value.updatedAtMs }
+                .take(MAX_PERSISTED_SESSION_DRAFTS)
+                .forEach { (k, v) -> put(k, v) }
+        }
+    } else {
+        dedupSessionDrafts
+    }
+
+    val dedupNewDrafts = LinkedHashMap<String, PersistedNewSessionDraft>()
     drafts.newSessionDrafts.forEach { (projectKey, draft) ->
         val key = projectKey.trim().ifEmpty { draftProjectStorageKey(draft.projectId) }
         if (hasComposerDraftContent(draft.prompt, draft.attachments)) {
-            cleanNewDrafts[key] = draft.copy(
+            dedupNewDrafts[key] = draft.copy(
                 attachments = sanitizeAttachmentsForDraftPersistence(draft.attachments),
             )
         }
     }
+    val cleanNewDrafts = if (dedupNewDrafts.size > MAX_PERSISTED_NEW_SESSION_DRAFTS) {
+        LinkedHashMap<String, PersistedNewSessionDraft>(MAX_PERSISTED_NEW_SESSION_DRAFTS).apply {
+            dedupNewDrafts.entries
+                .sortedByDescending { it.value.updatedAtMs }
+                .take(MAX_PERSISTED_NEW_SESSION_DRAFTS)
+                .forEach { (k, v) -> put(k, v) }
+        }
+    } else {
+        dedupNewDrafts
+    }
+
     if (cleanSessionDrafts.isEmpty() && cleanNewDrafts.isEmpty()) return ""
     return runCatching {
         ComposerDraftJson.encodeToString(
@@ -223,8 +260,14 @@ fun decodeComposerDrafts(raw: String): PersistedComposerDrafts {
     }.getOrDefault(PersistedComposerDrafts())
     val cleanSessionDrafts = decoded.sessionDrafts
         .filter { (sid, draft) -> sid.isNotBlank() && hasComposerDraftContent(draft.text, draft.attachments) }
+        .mapValues { (_, draft) ->
+            draft.copy(attachments = sanitizeAttachmentsForDraftPersistence(draft.attachments))
+        }
     val cleanNewDrafts = decoded.newSessionDrafts
         .filter { (_, draft) -> hasComposerDraftContent(draft.prompt, draft.attachments) }
+        .mapValues { (_, draft) ->
+            draft.copy(attachments = sanitizeAttachmentsForDraftPersistence(draft.attachments))
+        }
     return PersistedComposerDrafts(
         sessionDrafts = cleanSessionDrafts,
         newSessionDrafts = cleanNewDrafts,

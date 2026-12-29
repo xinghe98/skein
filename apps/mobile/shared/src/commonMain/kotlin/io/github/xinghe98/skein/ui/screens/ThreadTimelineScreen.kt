@@ -123,6 +123,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -340,6 +341,7 @@ import io.github.xinghe98.skein.ui.screens.review.WorkspaceArtifactPreviewModal
 import io.github.xinghe98.skein.ui.theme.ActivityCategoryLoader
 import io.github.xinghe98.skein.ui.theme.BraidedThinkingIndicator
 import io.github.xinghe98.skein.ui.theme.GentleEllipsisIndicator
+import io.github.xinghe98.skein.ui.theme.LocalSkeinAnimationsActive
 import io.github.xinghe98.skein.ui.theme.SkeinChatTypography
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
@@ -2391,8 +2393,48 @@ private enum class ActiveSessionModal {
     MEMORIES,
 }
 
+private const val MARKDOWN_OUTLINE_CACHE_MAX_CHARS: Int = 65_536
+private const val PATCH_STATS_FNV_OFFSET_BASIS: Int = -2128831035 // 0x811c9dc5
+private const val PATCH_STATS_FNV_PRIME: Int = 16777619          // 0x01000193
+
+internal data class PatchStatsCacheKey(
+    val length: Int,
+    val headTailHash: Int,
+    val fullHash: Int,
+)
+
+internal fun patchStatsCacheKeyOf(patch: String): PatchStatsCacheKey {
+    val len = patch.length
+    var full = PATCH_STATS_FNV_OFFSET_BASIS
+    for (i in 0 until len) {
+        full = (full xor patch[i].code) * PATCH_STATS_FNV_PRIME
+    }
+    return PatchStatsCacheKey(
+        length = len,
+        headTailHash = fastStringHash(patch),
+        fullHash = full,
+    )
+}
+
 private val markdownOutlineCache = BoundedLruCache<String, List<OutlineHeadingDto>>(128)
-private val unifiedPatchStatsCache = BoundedLruCache<String, List<DiffFileStat>>(32)
+private val unifiedPatchStatsCache = BoundedLruCache<PatchStatsCacheKey, List<DiffFileStat>>(32)
+
+internal fun getCachedUnifiedPatchStats(patch: String): List<DiffFileStat>? =
+    if (patch.isBlank()) emptyList() else unifiedPatchStatsCache.get(patchStatsCacheKeyOf(patch))
+
+internal fun putCachedUnifiedPatchStats(patch: String, stats: List<DiffFileStat>) {
+    if (patch.isBlank()) return
+    unifiedPatchStatsCache.put(patchStatsCacheKeyOf(patch), stats)
+}
+
+internal fun unifiedPatchStatsCacheSize(): Int = unifiedPatchStatsCache.size()
+
+internal fun clearThreadTimelineUiCaches() {
+    markdownOutlineCache.clear()
+    unifiedPatchStatsCache.clear()
+    approvalBoundaryCache.clear()
+    timelineProjectionCache.clear()
+}
 
 private data class ApprovalBoundaryCacheKey(
     val approvalId: String,
@@ -2505,7 +2547,7 @@ private data class TimelineProjectionCacheEntry(
     val items: List<TimelineDisplayItem>,
 )
 
-private val timelineProjectionCache = BoundedLruCache<String, TimelineProjectionCacheEntry>(8)
+private val timelineProjectionCache = BoundedLruCache<String, TimelineProjectionCacheEntry>(4)
 
 private fun hashStringSlice(s: String, start: Int, end: Int): Int {
     var h = 0
@@ -3161,6 +3203,28 @@ private data class ActiveOutlineState(
     val headings: List<OutlineHeadingDto>,
 )
 
+internal const val MAX_SAVEABLE_COMPOSER_CHARS: Int = 32_768
+
+internal fun boundedTextFieldValueSaver(
+    maxChars: Int = MAX_SAVEABLE_COMPOSER_CHARS,
+): Saver<TextFieldValue, Any> = listSaver(
+    save = { value ->
+        if (value.text.length <= maxChars) {
+            listOf(value.text, value.selection.start, value.selection.end)
+        } else {
+            // Omit oversized text (>32 KiB) from Android's 1 MB Binder savedInstanceState
+            // to prevent TransactionTooLargeException; ViewModel sessionDrafts retains full text in RAM.
+            listOf("", 0, 0)
+        }
+    },
+    restore = { saved ->
+        val text = (saved.getOrNull(0) as? String).orEmpty()
+        val start = ((saved.getOrNull(1) as? Int) ?: text.length).coerceIn(0, text.length)
+        val end = ((saved.getOrNull(2) as? Int) ?: start).coerceIn(0, text.length)
+        TextFieldValue(text = text, selection = TextRange(start, end))
+    },
+)
+
 @Stable
 internal class ThreadSessionUiState {
     val expandedThoughts = mutableStateMapOf<String, Boolean>()
@@ -3173,12 +3237,20 @@ internal class ThreadSessionUiState {
     val questionDrafts = mutableStateMapOf<String, QuestionDraftState>()
 
     companion object {
+        internal const val MAX_SAVED_BOOL_MAP_KEYS: Int = 64
+        internal const val MAX_SAVED_QUESTION_DRAFTS: Int = 16
+        internal const val MAX_SAVED_QUESTION_OTHER_CHARS: Int = 4_096
+
         private fun encodeBoolMap(map: Map<String, Boolean>): List<String> =
-            map.entries.filter { it.value }.map { it.key }
+            map.entries
+                .filter { it.value }
+                .map { it.key }
+                .takeLast(MAX_SAVED_BOOL_MAP_KEYS)
 
         private fun encodeQuestionDrafts(map: Map<String, QuestionDraftState>): List<Any> {
-            val out = ArrayList<Any>(map.size * 4)
-            map.forEach { (approvalId, draft) ->
+            val boundedEntries = map.entries.toList().takeLast(MAX_SAVED_QUESTION_DRAFTS)
+            val out = ArrayList<Any>(boundedEntries.size * 4)
+            boundedEntries.forEach { (approvalId, draft) ->
                 out.add(approvalId)
                 out.add(draft.stepIndex)
                 val selFlat = ArrayList<String>()
@@ -3193,7 +3265,7 @@ internal class ThreadSessionUiState {
                 draft.otherByQuestion.forEach { (qid, txt) ->
                     if (txt.isNotEmpty()) {
                         otherFlat.add(qid)
-                        otherFlat.add(txt)
+                        otherFlat.add(txt.take(MAX_SAVED_QUESTION_OTHER_CHARS))
                     }
                 }
                 out.add(otherFlat)
@@ -3380,16 +3452,20 @@ fun ThreadWorkspaceScreen(
     var inspectedFileLink by remember(session?.id) { mutableStateOf<ParsedFileLink?>(null) }
 
     val rawDiffPatchForStats = sessionDiff?.takeIf { it.files.isEmpty() }?.patch.orEmpty()
-    val cachedPatchStats = remember(rawDiffPatchForStats) {
-        if (rawDiffPatchForStats.isBlank()) emptyList() else unifiedPatchStatsCache.get(rawDiffPatchForStats)
+    val rawDiffPatchStatsKey = remember(rawDiffPatchForStats) {
+        if (rawDiffPatchForStats.isBlank()) null else patchStatsCacheKeyOf(rawDiffPatchForStats)
+    }
+    val cachedPatchStats = remember(rawDiffPatchStatsKey) {
+        if (rawDiffPatchStatsKey == null) emptyList() else unifiedPatchStatsCache.get(rawDiffPatchStatsKey)
     }
     val isDiffPaneActive = effectivePane == ThreadPane.DIFF
     val parsedPatchStats by produceState<List<DiffFileStat>>(
         initialValue = cachedPatchStats.orEmpty(),
-        key1 = rawDiffPatchForStats,
+        key1 = rawDiffPatchStatsKey,
         key2 = isDiffPaneActive,
     ) {
-        if (rawDiffPatchForStats.isBlank()) {
+        val patchKey = rawDiffPatchStatsKey
+        if (patchKey == null || rawDiffPatchForStats.isBlank()) {
             value = emptyList()
             return@produceState
         }
@@ -3413,7 +3489,7 @@ fun ThreadWorkspaceScreen(
                 }
             }.getOrDefault(emptyList())
         }
-        unifiedPatchStatsCache.put(rawDiffPatchForStats, parsed)
+        unifiedPatchStatsCache.put(patchKey, parsed)
         value = parsed
     }
 
@@ -3524,7 +3600,7 @@ fun ThreadWorkspaceScreen(
     val savedSessionDraft = if (session != null) uiState.sessionDrafts[session.id] else null
     val composerValueState = rememberSaveable(
         composerContextKey,
-        stateSaver = TextFieldValue.Saver,
+        stateSaver = boundedTextFieldValueSaver(),
     ) {
         val initialPrompt = if (session != null) {
             savedSessionDraft?.text.orEmpty()
@@ -3537,6 +3613,21 @@ fun ThreadWorkspaceScreen(
                 selection = TextRange(initialPrompt.length),
             ),
         )
+    }
+    LaunchedEffect(composerContextKey) {
+        if (composerValueState.value.text.isEmpty()) {
+            val ramText = if (session != null) {
+                savedSessionDraft?.text.orEmpty()
+            } else {
+                draft?.prompt.orEmpty()
+            }
+            if (ramText.length > MAX_SAVEABLE_COMPOSER_CHARS) {
+                composerValueState.value = TextFieldValue(
+                    text = ramText,
+                    selection = TextRange(ramText.length),
+                )
+            }
+        }
     }
     val composerAttachments = remember(composerContextKey) {
         mutableStateListOf<ContextAttachment>().apply {
@@ -4777,6 +4868,7 @@ fun ThreadWorkspaceScreen(
                                         actions.onRespondApproval(req, ProtocolConstants.DECISION_DENY)
                                     },
                                     onRespondQuestion = { req, answers, cancelled ->
+                                        threadUiState.questionDrafts.remove(req.approvalId)
                                         actions.onRespondQuestion(req, answers, cancelled)
                                     },
                                     linkContext = markdownLinkContext,
@@ -7140,6 +7232,7 @@ private fun AssistantThinkingStatusPill(
 
     val colors = SkeinTheme.colors
     val localeTag = LocalSkeinLocale.current
+    val animationsActive = LocalSkeinAnimationsActive.current
     val fallbackStartMs = remember(blockKey) { currentEpochMillis() }
     val effectiveThinkingStartMs = remember(blockKey, thinkingStartedAtMs, fallbackStartMs) {
         val now = currentEpochMillis()
@@ -7153,8 +7246,8 @@ private fun AssistantThinkingStatusPill(
     var liveElapsedMs by remember(blockKey, effectiveThinkingStartMs) {
         mutableStateOf((currentEpochMillis() - effectiveThinkingStartMs).coerceAtLeast(0L))
     }
-    LaunchedEffect(isThinkingActive, effectiveThinkingStartMs, reducedMotion) {
-        if (!isThinkingActive) return@LaunchedEffect
+    LaunchedEffect(isThinkingActive, effectiveThinkingStartMs, reducedMotion, animationsActive) {
+        if (!isThinkingActive || !animationsActive) return@LaunchedEffect
         while (true) {
             val elapsed = (currentEpochMillis() - effectiveThinkingStartMs).coerceAtLeast(0L)
             liveElapsedMs = elapsed
@@ -7615,11 +7708,14 @@ private fun AssistantTurnCard(
 
         // 3b. Office document export & outline action bar on completed assistant turns
         if (content.isNotBlank() && !block.isStreaming) {
-            val cachedOutline = remember(content, extractMarkdownOutline) {
+            val allowOutlineCache = content.length <= MARKDOWN_OUTLINE_CACHE_MAX_CHARS
+            val cachedOutline = remember(content, extractMarkdownOutline, allowOutlineCache) {
                 if (extractMarkdownOutline == null || !content.contains('#')) {
                     emptyList()
-                } else {
+                } else if (allowOutlineCache) {
                     markdownOutlineCache.get(content)
+                } else {
+                    null
                 }
             }
             val outlineHeadings by produceState(
@@ -7635,7 +7731,9 @@ private fun AssistantTurnCard(
                 val computed = withContext(Dispatchers.Default) {
                     runCatching { extractor(content) }.getOrDefault(emptyList())
                 }
-                markdownOutlineCache.put(content, computed)
+                if (allowOutlineCache) {
+                    markdownOutlineCache.put(content, computed)
+                }
                 value = computed
             }
             Row(
@@ -10154,7 +10252,7 @@ fun ThreadTimelineScreen(
     val expandedActivityItems = remember(sessionKey) { mutableStateMapOf<String, Boolean>() }
     var draftValue by rememberSaveable(
         sessionKey,
-        stateSaver = TextFieldValue.Saver,
+        stateSaver = boundedTextFieldValueSaver(),
     ) { mutableStateOf(TextFieldValue("")) }
     var dockHeight by remember(sessionKey) { mutableStateOf(132.dp) }
     val listState = key(sessionKey) { rememberLazyListState() }

@@ -561,7 +561,10 @@ class ComposerRoleMentionTest {
         assertTrue(timelineSrc.contains("extractRoleMentionAttachments"))
         assertTrue(timelineSrc.contains("mergeComposerMentionAttachments"))
         assertTrue(timelineSrc.contains("replaceAutocompleteTokenValue"))
-        assertTrue(timelineSrc.contains("stateSaver = TextFieldValue.Saver"))
+        assertTrue(
+            timelineSrc.contains("stateSaver = boundedTextFieldValueSaver()") ||
+                timelineSrc.contains("stateSaver = TextFieldValue.Saver"),
+        )
     }
 
     @Test

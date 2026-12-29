@@ -36,8 +36,20 @@ internal fun computeBitmapInSampleSize(
     return sampleSize
 }
 
-actual fun decodePngToImageBitmap(bytes: ByteArray): ImageBitmap? {
+actual fun decodePngToImageBitmap(bytes: ByteArray): ImageBitmap? =
+    decodeImageBitmapDownsampled(bytes, MAX_DECODE_DIMENSION_PX)
+
+actual fun decodeImageBitmapDownsampled(bytes: ByteArray, maxDimensionPx: Int): ImageBitmap? {
     if (bytes.isEmpty()) return null
+    val effectiveMaxDim = if (maxDimensionPx <= 0) {
+        MAX_DECODE_DIMENSION_PX
+    } else {
+        maxDimensionPx.coerceIn(1, MAX_DECODE_DIMENSION_PX)
+    }
+    val effectiveMaxBytes = minOf(
+        MAX_DECODE_BYTES,
+        effectiveMaxDim.toLong() * effectiveMaxDim.toLong() * ARGB_8888_BYTES_PER_PIXEL,
+    ).coerceAtLeast(ARGB_8888_BYTES_PER_PIXEL)
     return try {
         val bounds = BitmapFactory.Options().apply {
             inJustDecodeBounds = true
@@ -50,6 +62,8 @@ actual fun decodePngToImageBitmap(bytes: ByteArray): ImageBitmap? {
         val sampleSize = computeBitmapInSampleSize(
             outWidth = bounds.outWidth,
             outHeight = bounds.outHeight,
+            maxDimensionPx = effectiveMaxDim,
+            maxBytes = effectiveMaxBytes,
         )
         val decodeOptions = BitmapFactory.Options().apply {
             inSampleSize = sampleSize
@@ -59,9 +73,9 @@ actual fun decodePngToImageBitmap(bytes: ByteArray): ImageBitmap? {
             ?: return null
 
         val longest = max(decoded.width, decoded.height)
-        if (longest > MAX_DECODE_DIMENSION_PX || decoded.byteCount.toLong() > MAX_DECODE_BYTES) {
-            val scaleByDim = if (longest > MAX_DECODE_DIMENSION_PX) {
-                MAX_DECODE_DIMENSION_PX.toDouble() / longest.toDouble()
+        if (longest > effectiveMaxDim || decoded.byteCount.toLong() > effectiveMaxBytes) {
+            val scaleByDim = if (longest > effectiveMaxDim) {
+                effectiveMaxDim.toDouble() / longest.toDouble()
             } else {
                 1.0
             }

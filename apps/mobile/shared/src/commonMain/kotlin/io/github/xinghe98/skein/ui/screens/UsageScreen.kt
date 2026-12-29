@@ -129,6 +129,7 @@ import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.resolveModelBrand
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.theme.BraidedThinkingIndicator
+import io.github.xinghe98.skein.ui.theme.LocalSkeinAnimationsActive
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
@@ -701,13 +702,14 @@ fun UsageScreen(
     val quotaPartition = remember(visibleQuotaEntries) {
         partitionUsageQuotaEntries(visibleQuotaEntries)
     }
+    val animationsActive = LocalSkeinAnimationsActive.current
     val quotasRefreshing = uiState.usageQuotasLoading || uiState.usageQuotas?.refreshing == true
     var quotaNowEpochMs by remember { mutableStateOf(currentEpochMillis()) }
     LaunchedEffect(uiState.usageQuotas) {
         quotaNowEpochMs = currentEpochMillis()
     }
-    LaunchedEffect(uiState.usageQuotasDrawerOpen) {
-        if (!uiState.usageQuotasDrawerOpen) return@LaunchedEffect
+    LaunchedEffect(uiState.usageQuotasDrawerOpen, animationsActive) {
+        if (!uiState.usageQuotasDrawerOpen || !animationsActive) return@LaunchedEffect
         quotaNowEpochMs = currentEpochMillis()
         while (true) {
             delay(30_000L)

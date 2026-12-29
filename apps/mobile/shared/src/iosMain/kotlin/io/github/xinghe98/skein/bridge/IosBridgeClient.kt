@@ -2065,6 +2065,14 @@ class IosBridgeClient(
             bundle
         }
 
+    override fun trimMemory() {
+        if (isClosed()) return
+        clientScope.launch {
+            if (isClosed()) return@launch
+            runCatching { invokeUnit("TrimMemory") }
+        }
+    }
+
     override fun close() {
         val shouldClose = closeLock.withLock {
             if (closed) {
@@ -2079,8 +2087,13 @@ class IosBridgeClient(
         snapshotSignals.close()
         pushedSnapshotPayloads.close()
         clientScope.cancel()
-        CoroutineScope(SupervisorJob() + ioDispatcher + scopeExceptionHandler).launch {
-            runCatching { invokeUnit("Close") }
+        val closeJob = SupervisorJob()
+        CoroutineScope(closeJob + ioDispatcher + scopeExceptionHandler).launch {
+            try {
+                runCatching { invokeUnit("Close") }
+            } finally {
+                closeJob.cancel()
+            }
         }
     }
 }

@@ -429,7 +429,12 @@ func (p *Pool) hydrateSessionTimelineLeader(ctx context.Context, trimmedHostID, 
 		if ctx.Err() != nil {
 			flushDeferredSort()
 			if anyChanged {
-				p.notifySubscribers()
+				if archivedHistoryOnly {
+					p.mu.Lock()
+					p.proj.recordArchivedTimelineAccess(trimmedSID, trimmedHostID)
+					p.mu.Unlock()
+				}
+				p.notifyHostHydrationAware(trimmedHostID)
 			}
 			return ctx.Err()
 		}
@@ -445,7 +450,12 @@ func (p *Pool) hydrateSessionTimelineLeader(ctx context.Context, trimmedHostID, 
 		if callErr != nil {
 			flushDeferredSort()
 			if anyChanged {
-				p.notifySubscribers()
+				if archivedHistoryOnly {
+					p.mu.Lock()
+					p.proj.recordArchivedTimelineAccess(trimmedSID, trimmedHostID)
+					p.mu.Unlock()
+				}
+				p.notifyHostHydrationAware(trimmedHostID)
 			}
 			if isMethodNotFound(callErr) {
 				return nil
@@ -488,6 +498,7 @@ func (p *Pool) hydrateSessionTimelineLeader(ctx context.Context, trimmedHostID, 
 			if archivedHistoryOnly {
 				tl := p.proj.ensureTimeline(trimmedSID)
 				p.proj.clearTimelineStreamingForSession(trimmedSID, tl)
+				p.proj.recordArchivedTimelineAccess(trimmedSID, trimmedHostID)
 				p.proj.bumpSessionRev(trimmedSID)
 				anyChanged = true
 			} else if sess, ok := p.proj.sessions[trimmedSID]; ok && sess.Status != protocol.SessionRunning {
@@ -512,7 +523,7 @@ func (p *Pool) hydrateSessionTimelineLeader(ctx context.Context, trimmedHostID, 
 	}
 
 	if anyChanged {
-		p.notifySubscribers()
+		p.notifyHostHydrationAware(trimmedHostID)
 	}
 	return nil
 }

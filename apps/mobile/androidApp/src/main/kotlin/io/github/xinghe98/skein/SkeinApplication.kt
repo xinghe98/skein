@@ -37,6 +37,7 @@ import io.github.xinghe98.skein.state.AppLanguage
 import io.github.xinghe98.skein.state.AppPreferences
 import io.github.xinghe98.skein.state.SharedPreferencesAppPreferences
 import io.github.xinghe98.skein.state.SkeinAppViewModel
+import io.github.xinghe98.skein.ui.clearAllMobileUiCaches
 
 class SkeinApplication : Application() {
     lateinit var tokenStore: TokenStore
@@ -185,19 +186,27 @@ class SkeinApplication : Application() {
         when {
             level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
                 level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
-                WorkspaceImageBitmapCache.clear()
-                ProjectIconBitmapCache.clear()
+                runCatching { clearAllMobileUiCaches() }
+                if (::appViewModel.isInitialized) {
+                    appViewModel.onMemoryPressure(severe = true)
+                }
             }
             level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> {
                 WorkspaceImageBitmapCache.trimToMaxBytes(16L * 1024L * 1024L)
+                ProjectIconBitmapCache.trimToMaxBytes(4L * 1024L * 1024L)
+                if (::appViewModel.isInitialized) {
+                    appViewModel.onMemoryPressure(severe = false)
+                }
             }
         }
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
-        WorkspaceImageBitmapCache.clear()
-        ProjectIconBitmapCache.clear()
+        runCatching { clearAllMobileUiCaches() }
+        if (::appViewModel.isInitialized) {
+            appViewModel.onMemoryPressure(severe = true)
+        }
     }
 
     private fun triggerNetworkResumeDebounced() {

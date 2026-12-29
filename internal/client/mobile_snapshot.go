@@ -32,6 +32,7 @@ const (
 	mobileHistoricalCollabFollowUpMaxRunes = 280
 	mobileHistoricalCollabUpdateMaxRunes   = 200
 	mobileHistoricalCollabSubTaskMaxRunes  = 200
+	mobileCoveredWorkLogSummaryMaxRunes    = 200
 
 	maxProjectedCollabToolInputBytes = 24 * 1024
 )
@@ -53,10 +54,14 @@ const (
 //     session-mention titles).
 func CompactSnapshotForMobile(snap StateSnapshot) StateSnapshot {
 	out := snap
+	// Mobile fetches workspace file lists on demand via ListWorktreeFilesJSON and
+	// maintains an LRU cache in SkeinAppViewModel rather than receiving megabytes
+	// of repeated file lists on every SnapshotJSON transfer.
+	out.WorktreeFiles = nil
 
 	// 1. Deduplicate worktree-scoped diffs (N+1 copies -> 1 copy per unique worktree)
-	// and omit oversized inline patches when structured file stats are already present
-	// so session-completion bursts do not ship multi-megabyte patches on every SnapshotJSON.
+	// and omit oversized inline patches so session-completion bursts do not ship
+	// multi-megabyte patches on every SnapshotJSON.
 	if len(snap.Diffs) > 0 {
 		dedupDiffs := make(map[string]protocol.DiffUpdatedPayload, len(snap.Diffs))
 		type patchCandidate struct {
@@ -75,6 +80,8 @@ func CompactSnapshotForMobile(snap StateSnapshot) StateSnapshot {
 				}
 			}
 			if len(d.Files) > 0 && len(d.Patch) > mobileInlineDiffPatchMaxBytes {
+				d.Patch = ""
+			} else if len(d.Files) == 0 && len(d.Patch) > mobileInlineDiffPatchTotalBudgetBytes {
 				d.Patch = ""
 			} else if len(d.Files) > 0 && len(d.Patch) > 0 {
 				inlineCandidates = append(inlineCandidates, patchCandidate{key: key, size: len(d.Patch)})
@@ -216,6 +223,44 @@ func compactTimelineForMobile(tl *SessionTimeline) *SessionTimeline {
 			tcs[i] = tc
 		}
 		cp.ToolCalls = tcs
+	}
+
+	if len(tl.WorkLog) > 0 && (len(coveredByTurnID) > 0 || len(coveredUnkeyed) > 0) {
+		wls := make([]protocol.WorkLogPayload, len(tl.WorkLog))
+		for i, wl := range tl.WorkLog {
+			id := strings.TrimSpace(wl.EntryID)
+			if id == "" {
+				id = fmt.Sprintf("wl-%d", i)
+			}
+			wlTurn := strings.TrimSpace(wl.TurnID)
+			covered := false
+			if wlTurn != "" {
+				covered = coveredByTurnID[wlTurn+"\x00"+id] || coveredUnkeyed[id]
+			} else if id != "" {
+				covered = coveredUnkeyed[id]
+				if !covered {
+					for k := range coveredByTurnID {
+						if strings.HasSuffix(k, "\x00"+id) {
+							covered = true
+							break
+						}
+					}
+				}
+			}
+			if covered {
+				if wl.Summary != "" && utf8.RuneCountInString(wl.Summary) > mobileCoveredWorkLogSummaryMaxRunes {
+					wl.Summary = truncateMarkdownSafeRunes(strings.TrimRight(wl.Summary, "\r\n"), mobileCoveredWorkLogSummaryMaxRunes)
+				}
+				if wl.Subagent != nil {
+					subCopy := cloneSubagentRunMeta(wl.Subagent)
+					subCopy.Prompt = ""
+					subCopy.FinalReply = ""
+					wl.Subagent = subCopy
+				}
+			}
+			wls[i] = wl
+		}
+		cp.WorkLog = wls
 	}
 
 	return &cp

@@ -1970,8 +1970,17 @@ class GomobileBridgeClient(
             bundle
         }
 
+    override fun trimMemory() {
+        if (closed.get()) return
+        clientScope.launch(ioDispatcher) {
+            if (closed.get()) return@launch
+            runCatching { bridge.trimMemory() }
+        }
+    }
+
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        runCatching { bridge.setEventListener(null) }
         runCatching { bridge.setSnapshotListener(null) }
         runCatching { bridge.setPhaseListener(null) }
         runCatching { bridge.setPTYListener(null) }
@@ -1979,8 +1988,13 @@ class GomobileBridgeClient(
         runCatching { bridge.setTokenListener(null) }
         snapshotSignals.close()
         clientScope.cancel()
-        CoroutineScope(SupervisorJob() + ioDispatcher + scopeExceptionHandler).launch {
-            runCatching { bridge.close() }
+        val closeJob = SupervisorJob()
+        CoroutineScope(closeJob + ioDispatcher + scopeExceptionHandler).launch {
+            try {
+                runCatching { bridge.close() }
+            } finally {
+                closeJob.cancel()
+            }
         }
     }
 

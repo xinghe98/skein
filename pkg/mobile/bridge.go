@@ -14,6 +14,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +25,22 @@ import (
 	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
+
+func init() {
+	initMobileMemoryPolicy()
+}
+
+func initMobileMemoryPolicy() {
+	if runtime.GOOS != "android" && runtime.GOOS != "ios" {
+		return
+	}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(96 << 20)
+	}
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(50)
+	}
+}
 
 const (
 	defaultMobileRPCTimeout = 30 * time.Second
@@ -120,6 +139,24 @@ func NewBridge(listener EventListener) *Bridge {
 	})
 	b.unsubPool = b.pool.SubscribeWithSource(b.coalescer.OnPoolUpdatedForSource)
 	return b
+}
+
+// SetEventListener replaces or clears the EventListener on Bridge.
+func (b *Bridge) SetEventListener(listener EventListener) {
+	defer recoverSilent("Bridge.SetEventListener")
+	b.mu.Lock()
+	b.listener = listener
+	b.mu.Unlock()
+}
+
+// TrimMemory evicts non-essential mobile caches (archived timelines, activity summary
+// caches, idle delta buffers) and returns unused Go heap pages to the OS.
+func (b *Bridge) TrimMemory() {
+	defer recoverSilent("Bridge.TrimMemory")
+	if b.pool != nil {
+		b.pool.TrimMobileMemory()
+	}
+	debug.FreeOSMemory()
 }
 
 // SetPhaseListener installs or clears an optional PhaseEventListener on Bridge.
@@ -1804,6 +1841,16 @@ func (b *Bridge) Close() (err error) {
 	for _, st := range b.pool.Hosts() {
 		_ = b.pool.RemoveHost(st.Host.ID)
 	}
+	b.mu.Lock()
+	b.listener = nil
+	b.phaseListener = nil
+	b.tokenListener = nil
+	b.syncListener = nil
+	b.ptyListener = nil
+	clear(b.lastPhaseByHost)
+	clear(b.syncingHosts)
+	b.mu.Unlock()
+	b.coalescer.SetListener(nil)
 	b.coalescer.Close()
 	return err
 }

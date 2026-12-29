@@ -144,6 +144,7 @@ func (b *Bridge) lookupPTY(ptyID string) (*client.PTYConn, bool) {
 func (b *Bridge) readPTYLoop(ptyID string, ptyConn *client.PTYConn) {
 	defer b.ptyWG.Done()
 	defer recoverSilent("Bridge.readPTYLoop")
+	defer func() { _ = ptyConn.Close() }()
 
 	buf := make([]byte, ptyReadBufferSize)
 	var errMsg string
@@ -174,6 +175,8 @@ func (b *Bridge) readPTYLoop(ptyID string, ptyConn *client.PTYConn) {
 		delete(b.ptys, ptyID)
 	}
 	b.ptyMu.Unlock()
+
+	_ = ptyConn.Close()
 
 	b.mu.RLock()
 	listener := b.ptyListener

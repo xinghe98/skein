@@ -1,5 +1,11 @@
 package io.github.xinghe98.skein
 
+import androidx.compose.runtime.saveable.SaverScope
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import io.github.xinghe98.skein.platform.WorkspaceImageBitmapCache
+import io.github.xinghe98.skein.protocol.DiffFileStat
 import io.github.xinghe98.skein.protocol.OptimisticMessage
 import io.github.xinghe98.skein.protocol.PeerMessage
 import io.github.xinghe98.skein.protocol.PlanStep
@@ -7,20 +13,47 @@ import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.SessionTimeline
 import io.github.xinghe98.skein.protocol.ThoughtBlock
 import io.github.xinghe98.skein.protocol.TimelineMessage
+import io.github.xinghe98.skein.state.SkeinThemeId
+import io.github.xinghe98.skein.ui.clearAllMobileUiCaches
 import io.github.xinghe98.skein.ui.components.AutocompleteKind
 import io.github.xinghe98.skein.ui.components.AutocompleteTrigger
+import io.github.xinghe98.skein.ui.components.CODE_LINE_HIGHLIGHT_CACHE_MAX_LINE_CHARS
+import io.github.xinghe98.skein.ui.components.INLINE_MARKDOWN_CACHE_MAX_INPUT_CHARS
+import io.github.xinghe98.skein.ui.components.MarkdownLinkContext
+import io.github.xinghe98.skein.ui.components.MarkdownLinkTarget
+import io.github.xinghe98.skein.ui.components.MarkdownParser
+import io.github.xinghe98.skein.ui.components.QuestionDraftState
+import io.github.xinghe98.skein.ui.components.buildInlineMarkdownAnnotated
 import io.github.xinghe98.skein.ui.components.buildUniqueLazyKeys
+import io.github.xinghe98.skein.ui.components.clearCodeHighlightCache
+import io.github.xinghe98.skein.ui.components.clearInlineMarkdownCache
+import io.github.xinghe98.skein.ui.components.codeHighlightCacheSize
+import io.github.xinghe98.skein.ui.components.highlightMarkdownCodeLine
+import io.github.xinghe98.skein.ui.components.inlineMarkdownCacheSize
+import io.github.xinghe98.skein.ui.mobileUiCacheClearEpoch
+import io.github.xinghe98.skein.ui.screens.MAX_SAVEABLE_COMPOSER_CHARS
 import io.github.xinghe98.skein.ui.screens.TIMELINE_BOTTOM_ANCHOR_KEY
+import io.github.xinghe98.skein.ui.screens.ThreadSessionUiState
 import io.github.xinghe98.skein.ui.screens.TimelineDisplayItem
+import io.github.xinghe98.skein.ui.screens.boundedTextFieldValueSaver
 import io.github.xinghe98.skein.ui.screens.buildInterleavedTimelineItems
+import io.github.xinghe98.skein.ui.screens.clearThreadTimelineUiCaches
 import io.github.xinghe98.skein.ui.screens.computeCacheHitPercent
 import io.github.xinghe98.skein.ui.screens.ensureUniqueTimelineDisplayKeys
+import io.github.xinghe98.skein.ui.screens.getCachedUnifiedPatchStats
+import io.github.xinghe98.skein.ui.screens.patchStatsCacheKeyOf
 import io.github.xinghe98.skein.ui.screens.pty.AnsiScreenBuffer
+import io.github.xinghe98.skein.ui.screens.putCachedUnifiedPatchStats
 import io.github.xinghe98.skein.ui.screens.replaceAutocompleteToken
 import io.github.xinghe98.skein.ui.screens.review.EditablePlanRowsState
+import io.github.xinghe98.skein.ui.screens.unifiedPatchStatsCacheSize
+import io.github.xinghe98.skein.ui.theme.markdownPaletteFor
+import io.github.xinghe98.skein.ui.theme.skeinColorsFor
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -220,5 +253,181 @@ class ComposeUiCrashHardeningTest {
         assertEquals(0, computeCacheHitPercent(Double.NEGATIVE_INFINITY))
         assertEquals(0, computeCacheHitPercent(Double.POSITIVE_INFINITY))
         assertEquals(42, computeCacheHitPercent(0.424))
+    }
+
+    @Test
+    fun inlineLinkedMarkdownCacheSharesPureDataEntryWithoutPinningCallersAndRespectsInputCaps() {
+        clearInlineMarkdownCache()
+        MarkdownParser.clearParseCache()
+        clearCodeHighlightCache()
+        val colors = skeinColorsFor(SkeinThemeId.SKEIN_DARK)
+        val palette = markdownPaletteFor(colors)
+
+        val linkedText = "Inspect [Skein](https://example.com/skein) and `src/App.kt:12`"
+        val ctx1 = MarkdownLinkContext(
+            worktreeRootPath = "/repo",
+            worktreeFiles = listOf("src/App.kt", "src/Other.kt"),
+        )
+        val clickedFirst = mutableListOf<MarkdownLinkTarget>()
+        val clickedSecond = mutableListOf<MarkdownLinkTarget>()
+
+        val firstAnn = buildInlineMarkdownAnnotated(linkedText, colors, ctx1, clickedFirst::add)
+        assertEquals(1, inlineMarkdownCacheSize())
+
+        // Second caller with distinct lambda MUST hit the same closure-free cache entry (size stays 1)
+        val secondAnn = buildInlineMarkdownAnnotated(linkedText, colors, ctx1, clickedSecond::add)
+        assertEquals(
+            1,
+            inlineMarkdownCacheSize(),
+            "inlineLinkedMarkdownCache must not key by or retain onLinkClick closures",
+        )
+
+        firstAnn.getLinkAnnotations(0, firstAnn.length).forEach { range ->
+            val clickable = range.item as LinkAnnotation.Clickable
+            clickable.linkInteractionListener?.onClick(clickable)
+        }
+        secondAnn.getLinkAnnotations(0, secondAnn.length).forEach { range ->
+            val clickable = range.item as LinkAnnotation.Clickable
+            clickable.linkInteractionListener?.onClick(clickable)
+        }
+        assertEquals(2, clickedFirst.size)
+        assertEquals(2, clickedSecond.size)
+        assertEquals(clickedFirst, clickedSecond)
+
+        // Changing worktreeFiles content produces a distinct InlineLinkContextKey fingerprint
+        val ctx2 = MarkdownLinkContext(
+            worktreeRootPath = "/repo",
+            worktreeFiles = listOf("src/App.kt", "src/Changed.kt"),
+        )
+        buildInlineMarkdownAnnotated(linkedText, colors, ctx2, clickedSecond::add)
+        assertEquals(2, inlineMarkdownCacheSize())
+
+        // Oversized inputs (>64 KiB markdown, >4096-char code line) bypass global caches
+        clearInlineMarkdownCache()
+        MarkdownParser.clearParseCache()
+        clearCodeHighlightCache()
+        val hugeMarkdown = "word ".repeat((INLINE_MARKDOWN_CACHE_MAX_INPUT_CHARS / 5) + 10)
+        assertTrue(hugeMarkdown.length > INLINE_MARKDOWN_CACHE_MAX_INPUT_CHARS)
+        val parsedHuge = MarkdownParser.parse(hugeMarkdown)
+        assertTrue(parsedHuge.isNotEmpty())
+        assertEquals(0, MarkdownParser.parseCacheSize(), "Oversized markdown must bypass MarkdownParser.parseCache")
+
+        val hugeInline = buildInlineMarkdownAnnotated(hugeMarkdown, colors)
+        assertEquals(hugeMarkdown.length, hugeInline.length)
+        assertEquals(0, inlineMarkdownCacheSize(), "Oversized inline markdown must bypass inline cache")
+
+        val hugeCodeLine = "val x = " + "a".repeat(CODE_LINE_HIGHLIGHT_CACHE_MAX_LINE_CHARS + 32)
+        val highlightedHuge = highlightMarkdownCodeLine(hugeCodeLine, "kotlin", palette)
+        assertEquals(hugeCodeLine, highlightedHuge.text)
+        assertEquals(0, codeHighlightCacheSize(), "Oversized code line must bypass codeLineHighlightCache")
+    }
+
+    @Test
+    fun clearAllMobileUiCachesEvictsAllCachesAndIncrementsEpoch() {
+        val colors = skeinColorsFor(SkeinThemeId.SKEIN_DARK)
+        val palette = markdownPaletteFor(colors)
+
+        MarkdownParser.parse("## Heading\n\nParagraph")
+        buildInlineMarkdownAnnotated("Plain **bold** text", colors)
+        buildInlineMarkdownAnnotated("See [Docs](https://example.com)", colors)
+        highlightMarkdownCodeLine("fun main() = Unit", "kotlin", palette)
+        putCachedUnifiedPatchStats(
+            "diff --git a/a.kt b/a.kt\n+hello\n",
+            listOf(DiffFileStat(path = "a.kt", additions = 1)),
+        )
+        WorkspaceImageBitmapCache.putSizedEntryForTest("trim-key", width = 128, height = 128)
+
+        assertTrue(MarkdownParser.parseCacheSize() > 0)
+        assertTrue(inlineMarkdownCacheSize() > 0)
+        assertTrue(codeHighlightCacheSize() > 0)
+        assertTrue(unifiedPatchStatsCacheSize() > 0)
+        assertTrue(WorkspaceImageBitmapCache.sizeForTest() > 0)
+
+        val epochBefore = mobileUiCacheClearEpoch.value
+        clearAllMobileUiCaches()
+
+        assertEquals(0, MarkdownParser.parseCacheSize())
+        assertEquals(0, inlineMarkdownCacheSize())
+        assertEquals(0, codeHighlightCacheSize())
+        assertEquals(0, unifiedPatchStatsCacheSize())
+        assertEquals(0, WorkspaceImageBitmapCache.sizeForTest())
+        assertEquals(epochBefore + 1L, mobileUiCacheClearEpoch.value)
+    }
+
+    @Test
+    fun threadSessionUiStateSaverAndBoundedTextFieldValueSaverPreventBinderOverflow() {
+        val saveScope = SaverScope { true }
+        val uiState = ThreadSessionUiState()
+        for (i in 0 until 120) {
+            uiState.expandedThoughts["th-$i"] = true
+            uiState.expandedTools["tool-$i"] = true
+            uiState.expandedActivityItems["act-$i"] = true
+            uiState.expandedPeerKeys["peer-$i"] = true
+            uiState.expandedTurnMetrics["metrics-$i"] = true
+            uiState.diffCollapsedFiles["file-$i.kt"] = true
+        }
+        val oversizedOther = "Z".repeat(ThreadSessionUiState.MAX_SAVED_QUESTION_OTHER_CHARS + 2_000)
+        for (i in 0 until 25) {
+            uiState.questionDrafts["appr-$i"] = QuestionDraftState(
+                initialStepIndex = i,
+                initialSelected = mapOf("q1" to setOf("opt-a")),
+                initialOther = mapOf("q1" to oversizedOther),
+            )
+        }
+
+        val savedState = with(ThreadSessionUiState.Saver) { saveScope.save(uiState) }
+        assertNotNull(savedState)
+        val restoredState = ThreadSessionUiState.Saver.restore(savedState)
+        assertNotNull(restoredState)
+
+        assertTrue(restoredState.expandedThoughts.size <= ThreadSessionUiState.MAX_SAVED_BOOL_MAP_KEYS)
+        assertTrue(restoredState.expandedTools.size <= ThreadSessionUiState.MAX_SAVED_BOOL_MAP_KEYS)
+        assertTrue(restoredState.expandedActivityItems.size <= ThreadSessionUiState.MAX_SAVED_BOOL_MAP_KEYS)
+        assertTrue(restoredState.expandedPeerKeys.size <= ThreadSessionUiState.MAX_SAVED_BOOL_MAP_KEYS)
+        assertTrue(restoredState.expandedTurnMetrics.size <= ThreadSessionUiState.MAX_SAVED_BOOL_MAP_KEYS)
+        assertTrue(restoredState.diffCollapsedFiles.size <= ThreadSessionUiState.MAX_SAVED_BOOL_MAP_KEYS)
+        assertEquals(ThreadSessionUiState.MAX_SAVED_QUESTION_DRAFTS, restoredState.questionDrafts.size)
+        restoredState.questionDrafts.values.forEach { draft ->
+            val savedOther = draft.otherByQuestion["q1"].orEmpty()
+            assertEquals(ThreadSessionUiState.MAX_SAVED_QUESTION_OTHER_CHARS, savedOther.length)
+        }
+
+        // boundedTextFieldValueSaver preserves normal drafts and omits >32 KiB pastes safely
+        val textSaver = boundedTextFieldValueSaver()
+        val normalValue = TextFieldValue(text = "Check logs/build.txt", selection = TextRange(6, 10))
+        val savedNormal = with(textSaver) { saveScope.save(normalValue) }
+        assertNotNull(savedNormal)
+        val restoredNormal = textSaver.restore(savedNormal)
+        assertEquals(normalValue, restoredNormal)
+
+        val hugePaste = "X".repeat(MAX_SAVEABLE_COMPOSER_CHARS + 10_000)
+        val hugeValue = TextFieldValue(text = hugePaste, selection = TextRange(hugePaste.length))
+        val savedHuge = with(textSaver) { saveScope.save(hugeValue) }
+        assertNotNull(savedHuge)
+        val restoredHuge = textSaver.restore(savedHuge)
+        assertEquals(TextFieldValue(""), restoredHuge)
+    }
+
+    @Test
+    fun unifiedPatchStatsCacheKeysByLightweightFingerprintInsteadOfRawPatchString() {
+        clearThreadTimelineUiCaches()
+        val prefix = "+line\n".repeat(12_000)
+        val suffix = "-line\n".repeat(12_000)
+        val patchA = "${prefix}MID_A\n$suffix"
+        val patchB = "${prefix}MID_B\n$suffix"
+
+        val keyA = patchStatsCacheKeyOf(patchA)
+        val keyB = patchStatsCacheKeyOf(patchB)
+        assertEquals(patchA.length, keyA.length)
+        assertNotEquals(keyA, keyB, "Mid-patch byte difference must yield a distinct PatchStatsCacheKey")
+
+        val statsA = listOf(DiffFileStat(path = "a.kt", additions = 12_000, deletions = 12_000))
+        putCachedUnifiedPatchStats(patchA, statsA)
+        assertEquals(1, unifiedPatchStatsCacheSize())
+        assertEquals(statsA, getCachedUnifiedPatchStats(patchA))
+        assertNull(getCachedUnifiedPatchStats(patchB))
+
+        clearThreadTimelineUiCaches()
+        assertEquals(0, unifiedPatchStatsCacheSize())
     }
 }

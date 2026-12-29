@@ -1,7 +1,6 @@
 package transport
 
 import (
-	"bytes"
 	"context"
 	"crypto/cipher"
 	"crypto/ecdh"
@@ -867,7 +866,7 @@ func (s *relayStream) ReadFrame(ctx context.Context) ([]byte, error) {
 	if len(plaintext) == 0 {
 		return []byte{}, nil
 	}
-	return bytes.Clone(plaintext), nil
+	return plaintext, nil
 }
 
 func closeRawFrameConnNow(raw RawFrameConn) error {

@@ -460,6 +460,8 @@ fun effectiveDuration(ms: Int, reducedMotion: Boolean): Int =
 
 val LocalSkeinReducedMotion = compositionLocalOf<Boolean?> { null }
 
+val LocalSkeinAnimationsActive = compositionLocalOf { true }
+
 @Composable
 fun rememberReducedMotion(): Boolean =
     LocalSkeinReducedMotion.current ?: rememberPlatformReduceMotion()
@@ -649,14 +651,19 @@ fun BraidedThinkingIndicator(
     strokeWidthDp: Float = SkeinTheme.tokens.glyphStroke,
 ) {
     val reducedMotion = rememberReducedMotion()
+    val animationsActive = LocalSkeinAnimationsActive.current
     val muted = mutedColor
     val glyphStroke = strokeWidthDp
+    val strandPath = remember { Path() }
 
     var phase by remember { mutableFloatStateOf(SkeinMotion.ThinkingStaticPhase) }
 
-    LaunchedEffect(reducedMotion) {
+    LaunchedEffect(reducedMotion, animationsActive) {
         if (reducedMotion) {
             phase = SkeinMotion.ThinkingStaticPhase
+            return@LaunchedEffect
+        }
+        if (!animationsActive) {
             return@LaunchedEffect
         }
         val startMark = TimeSource.Monotonic.markNow()
@@ -694,7 +701,7 @@ fun BraidedThinkingIndicator(
 
         val amp = size.height * 0.26f
         val samples = 13
-        val strandPath = Path()
+        strandPath.reset()
         for (i in 0 until samples) {
             val u = i.toDouble() / (samples - 1)
             val env = sin(u * PI)
@@ -743,11 +750,15 @@ fun GentleEllipsisIndicator(
     contentDescription: String? = null,
 ) {
     val reducedMotion = rememberReducedMotion()
+    val animationsActive = LocalSkeinAnimationsActive.current
     var phase by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(reducedMotion) {
+    LaunchedEffect(reducedMotion, animationsActive) {
         if (reducedMotion) {
             phase = 0f
+            return@LaunchedEffect
+        }
+        if (!animationsActive) {
             return@LaunchedEffect
         }
         val startMark = TimeSource.Monotonic.markNow()
@@ -896,11 +907,15 @@ fun ActivityCategoryLoader(
         classifyActivityLoaderKind(category = category, kind = kind, name = name)
     }
     val reducedMotion = rememberReducedMotion()
+    val animationsActive = LocalSkeinAnimationsActive.current
     var phase by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(reducedMotion, loaderKind) {
+    LaunchedEffect(reducedMotion, loaderKind, animationsActive) {
         if (reducedMotion) {
             phase = 0f
+            return@LaunchedEffect
+        }
+        if (!animationsActive) {
             return@LaunchedEffect
         }
         val startMark = TimeSource.Monotonic.markNow()

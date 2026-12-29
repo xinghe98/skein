@@ -913,6 +913,7 @@ interface SkeinMobileClient {
 
     fun setLocale(localeTag: String)
     fun parsePairingPreview(rawJson: String): Result<PairingBundle>
+    fun trimMemory() = Unit
     fun close()
 }
 

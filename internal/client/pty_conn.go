@@ -36,10 +36,11 @@ type ptyRPCDataFrame struct {
 // Resize(cols, rows uint16) error so it plugs directly into MyGo terminal.Options.Conn
 // with zero GUI package imports.
 type PTYConn struct {
-	ptyID   string
-	rpcConn *RPCConn
-	wsConn  *websocket.Conn
-	onClose func()
+	ptyID            string
+	rpcConn          *RPCConn
+	wsConn           *websocket.Conn
+	cleanupTransport func()
+	onClose          func()
 
 	readMu  sync.Mutex
 	readBuf []byte
@@ -62,16 +63,18 @@ func newPTYConn(
 	ptyID string,
 	rpcConn *RPCConn,
 	wsConn *websocket.Conn,
+	cleanupTransport func(),
 	onClose func(),
 ) *PTYConn {
 	c := &PTYConn{
-		ptyID:   ptyID,
-		rpcConn: rpcConn,
-		wsConn:  wsConn,
-		onClose: onClose,
-		chunkCh: make(chan []byte, 128),
-		closed:  make(chan struct{}),
-		eofCh:   make(chan struct{}),
+		ptyID:            ptyID,
+		rpcConn:          rpcConn,
+		wsConn:           wsConn,
+		cleanupTransport: cleanupTransport,
+		onClose:          onClose,
+		chunkCh:          make(chan []byte, 128),
+		closed:           make(chan struct{}),
+		eofCh:            make(chan struct{}),
 	}
 	if wsConn != nil {
 		go c.wsReadLoop()
@@ -208,6 +211,9 @@ func (c *PTYConn) Close() error {
 				_ = c.wsConn.CloseNow()
 			}
 		}
+		if c.cleanupTransport != nil {
+			c.cleanupTransport()
+		}
 		if c.rpcConn != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			if err := c.rpcConn.Call(ctx, protocol.MethodPTYClose, map[string]any{"pty_id": c.ptyID}, nil); err != nil {
@@ -222,9 +228,15 @@ func (c *PTYConn) Close() error {
 
 func (c *PTYConn) wsReadLoop() {
 	ctx, cancel := context.WithCancel(context.Background())
+	loopDone := make(chan struct{})
+	defer cancel()
+	defer close(loopDone)
 	go func() {
-		<-c.closed
-		cancel()
+		select {
+		case <-c.closed:
+			cancel()
+		case <-loopDone:
+		}
 	}()
 
 	for {
@@ -241,12 +253,30 @@ func (c *PTYConn) deliverOutput(data []byte) {
 	if len(data) == 0 {
 		return
 	}
+	select {
+	case <-c.closed:
+		return
+	default:
+	}
 	copied := make([]byte, len(data))
 	copy(copied, data)
 	select {
 	case <-c.closed:
 		return
 	case c.chunkCh <- copied:
+		return
+	default:
+	}
+	// Never block RPCConn.notifyWorker indefinitely when chunkCh is full:
+	// evict the oldest queued chunk and retry non-blocking.
+	select {
+	case <-c.chunkCh:
+	default:
+	}
+	select {
+	case <-c.closed:
+	case c.chunkCh <- copied:
+	default:
 	}
 }
 
@@ -272,10 +302,10 @@ func dialPTYWebSocket(
 	activeMode protocol.TransportMode,
 	token string,
 	wsPath string,
-) (*websocket.Conn, error) {
+) (*websocket.Conn, func(), error) {
 	targetURL, err := resolvePTYWSURL(host.Address, activeMode, wsPath)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	hdr := make(http.Header)
@@ -283,7 +313,6 @@ func dialPTYWebSocket(
 		hdr.Set("Authorization", "Bearer "+strings.TrimSpace(token))
 	}
 
-	var httpClient *http.Client
 	if strings.HasPrefix(strings.ToLower(targetURL), "wss://") {
 		expectedPin := strings.TrimSpace(host.CertFingerprintSHA256)
 		normPin, pinOK := parseSHA256Pin(expectedPin)
@@ -313,31 +342,37 @@ func dialPTYWebSocket(
 				return nil
 			},
 		}
-		httpClient = &http.Client{
-			Transport: &http.Transport{TLSClientConfig: tlsCfg},
+		tr := &http.Transport{
+			TLSClientConfig:     tlsCfg,
+			DisableKeepAlives:   true,
+			TLSHandshakeTimeout: 10 * time.Second,
+		}
+		httpClient := &http.Client{
+			Transport: tr,
 		}
 		conn, _, dialErr := websocket.Dial(ctx, targetURL, &websocket.DialOptions{
 			HTTPClient: httpClient,
 			HTTPHeader: hdr,
 		})
 		if dialErr != nil {
+			tr.CloseIdleConnections()
 			if pinErr != nil {
-				return nil, pinErr
+				return nil, nil, pinErr
 			}
-			return nil, fmt.Errorf("client: dial pty wss %s: %w", targetURL, dialErr)
+			return nil, nil, fmt.Errorf("client: dial pty wss %s: %w", targetURL, dialErr)
 		}
 		conn.SetReadLimit(16 << 20)
-		return conn, nil
+		return conn, tr.CloseIdleConnections, nil
 	}
 
 	conn, _, err := websocket.Dial(ctx, targetURL, &websocket.DialOptions{
 		HTTPHeader: hdr,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("client: dial pty ws %s: %w", targetURL, err)
+		return nil, nil, fmt.Errorf("client: dial pty ws %s: %w", targetURL, err)
 	}
 	conn.SetReadLimit(16 << 20)
-	return conn, nil
+	return conn, nil, nil
 }
 
 func resolvePTYWSURL(baseAddr string, activeMode protocol.TransportMode, wsPath string) (string, error) {

@@ -231,6 +231,7 @@ import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.components.skeinSegmentShape
 import io.github.xinghe98.skein.ui.theme.BraidedThinkingIndicator
+import io.github.xinghe98.skein.ui.theme.LocalSkeinAnimationsActive
 import io.github.xinghe98.skein.ui.theme.RadiusMD
 import io.github.xinghe98.skein.ui.theme.RadiusSM
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
@@ -900,8 +901,17 @@ fun SessionsScreen(
         }
     }
 
+    val animationsActive = LocalSkeinAnimationsActive.current
     val sessionAgeClock = remember { SessionAgeClockState(currentEpochMillis()) }
-    LaunchedEffect(allUnarchived, uiState.digests, approvalsBySession, uiState.timelines, activeSubagentsByParent) {
+    LaunchedEffect(
+        animationsActive,
+        allUnarchived,
+        uiState.digests,
+        approvalsBySession,
+        uiState.timelines,
+        activeSubagentsByParent,
+    ) {
+        if (!animationsActive) return@LaunchedEffect
         sessionAgeClock.nowEpochMs = currentEpochMillis()
         while (true) {
             val now = currentEpochMillis()

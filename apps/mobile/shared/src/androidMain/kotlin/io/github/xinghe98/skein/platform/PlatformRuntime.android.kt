@@ -149,8 +149,7 @@ private fun readAndroidCanRequestPackageInstalls(context: Context): Boolean =
 actual fun rememberPlatformAppUpdater(
     onInstallPermissionRefreshed: (Boolean) -> Unit,
 ): PlatformAppUpdater {
-    val context = LocalContext.current
-    val appContext = context.applicationContext
+    val appContext = LocalContext.current.applicationContext
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentOnPermissionRefreshed by rememberUpdatedState(onInstallPermissionRefreshed)
 
@@ -166,7 +165,7 @@ actual fun rememberPlatformAppUpdater(
         }
     }
 
-    return remember(context, appContext) {
+    return remember(appContext) {
         val cachedSigningCertSha256 = readAndroidSigningCertSha256(appContext)
         object : PlatformAppUpdater {
             override val canSelfInstall: Boolean = true
@@ -221,16 +220,13 @@ actual fun rememberPlatformAppUpdater(
                         "${appContext.packageName}.fileprovider",
                         file,
                     )
-                    val isActivityContext = context is android.app.Activity
                     val installIntent = Intent(Intent.ACTION_VIEW).apply {
                         setDataAndType(uri, "application/vnd.android.package-archive")
                         clipData = ClipData.newRawUri(file.name, uri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        if (!isActivityContext) {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
-                    context.startActivity(installIntent)
+                    appContext.startActivity(installIntent)
                     PlatformInstallResult.Launched
                 }.getOrElse { err ->
                     PlatformInstallResult.Failed(
@@ -247,13 +243,10 @@ actual fun rememberPlatformAppUpdater(
                     trimmed.startsWith("https://", ignoreCase = true) ||
                         trimmed.startsWith("http://", ignoreCase = true),
                 ) { "Unsupported update URL scheme" }
-                val isActivityContext = context is android.app.Activity
                 val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
-                    if (!isActivityContext) {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                context.startActivity(viewIntent)
+                appContext.startActivity(viewIntent)
             }
         }
     }
@@ -700,9 +693,8 @@ actual fun createPlatformLiveClient(): SkeinMobileClient = GomobileBridgeClient(
 
 @Composable
 actual fun rememberPlatformFileSharer(): PlatformFileSharer {
-    val context = LocalContext.current
-    val appContext = context.applicationContext
-    return remember(context, appContext) {
+    val appContext = LocalContext.current.applicationContext
+    return remember(appContext) {
         object : PlatformFileSharer {
             override fun openOrShareFile(
                 fileName: String,
@@ -720,8 +712,6 @@ actual fun rememberPlatformFileSharer(): PlatformFileSharer {
                     "${appContext.packageName}.fileprovider",
                     targetFile,
                 )
-                val launchContext = context
-                val isActivityContext = launchContext is android.app.Activity
 
                 fun launchShareChooser() {
                     val sendIntent = Intent(Intent.ACTION_SEND).apply {
@@ -732,12 +722,10 @@ actual fun rememberPlatformFileSharer(): PlatformFileSharer {
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                     val chooser = Intent.createChooser(sendIntent, safeName).apply {
-                        if (!isActivityContext) {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
-                    launchContext.startActivity(chooser)
+                    appContext.startActivity(chooser)
                 }
 
                 if (!shareOnly) {
@@ -745,12 +733,10 @@ actual fun rememberPlatformFileSharer(): PlatformFileSharer {
                         setDataAndType(uri, resolvedMime)
                         clipData = ClipData.newRawUri(safeName, uri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        if (!isActivityContext) {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     try {
-                        launchContext.startActivity(viewIntent)
+                        appContext.startActivity(viewIntent)
                     } catch (_: ActivityNotFoundException) {
                         launchShareChooser()
                     } catch (_: SecurityException) {

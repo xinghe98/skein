@@ -17,7 +17,10 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-const defaultRPCWriteTimeout = 30 * time.Second
+const (
+	defaultRPCWriteTimeout = 30 * time.Second
+	maxNotifyBufLen        = 8192
+)
 
 type inboundRPCFrame struct {
 	JSONRPC string             `json:"jsonrpc"`
@@ -417,6 +420,20 @@ func (c *RPCConn) enqueueNotification(method string, params json.RawMessage) {
 	}
 	c.notifyMu.Lock()
 	if !c.notifyStop {
+		if len(c.notifyBuf) >= maxNotifyBufLen {
+			dropIdx := -1
+			for i := range c.notifyBuf {
+				if c.notifyBuf[i].fence == nil {
+					dropIdx = i
+					break
+				}
+			}
+			if dropIdx >= 0 {
+				copy(c.notifyBuf[dropIdx:], c.notifyBuf[dropIdx+1:])
+				c.notifyBuf[len(c.notifyBuf)-1] = queuedNotification{}
+				c.notifyBuf = c.notifyBuf[:len(c.notifyBuf)-1]
+			}
+		}
 		c.notifyBuf = append(c.notifyBuf, queuedNotification{
 			method: method,
 			params: params,

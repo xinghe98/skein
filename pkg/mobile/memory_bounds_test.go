@@ -1,6 +1,7 @@
 package mobile_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -211,4 +212,293 @@ func TestMobileBridgeEventStreamDisableAndSyncingProgressSuppression(t *testing.
 		}()
 	}
 	wg.Wait()
+}
+
+func TestBridgeTrimMemorySetEventListenerCloseAndHydrationCoalescing(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	var (
+		subMu     sync.Mutex
+		subStr    transport.Stream
+		writeMu   sync.Mutex
+		ptyClosed atomic.Bool
+	)
+	writeFrame := func(ctx context.Context, s transport.Stream, payload []byte) {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = s.WriteFrame(ctx, payload)
+	}
+	pushNotif := func(method string, params any) {
+		subMu.Lock()
+		s := subStr
+		subMu.Unlock()
+		if s == nil {
+			return
+		}
+		n, _ := protocol.NewNotification(method, params)
+		b, _ := json.Marshal(n)
+		writeFrame(context.Background(), s, b)
+	}
+
+	projects := []protocol.Project{
+		{ID: "proj-1", HostID: "host-trim", Name: "P1"},
+		{ID: "proj-2", HostID: "host-trim", Name: "P2"},
+		{ID: "proj-3", HostID: "host-trim", Name: "P3"},
+	}
+	activeSessions := []protocol.Session{
+		{ID: "sess-active-1", HostID: "host-trim", ProjectID: "proj-1", WorktreeID: "wt-1", Status: protocol.SessionIdle, LastSeq: 5},
+		{ID: "sess-active-2", HostID: "host-trim", ProjectID: "proj-2", WorktreeID: "wt-2", Status: protocol.SessionIdle, LastSeq: 5},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		stream := transport.NewWSStream(ws, protocol.TransportLocal, nil)
+		defer stream.Close()
+		ctx := r.Context()
+		for {
+			raw, err := stream.ReadFrame(ctx)
+			if err != nil {
+				return
+			}
+			var req protocol.Request
+			if err := json.Unmarshal(raw, &req); err != nil || req.ID == nil {
+				continue
+			}
+			var resp *protocol.Response
+			switch req.Method {
+			case protocol.MethodAuthHandshake:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.AuthHandshakeResponse{
+					HostID: "host-trim", HostName: "trim-box", DaemonVersion: "0.2.0",
+					SchemaVersion: protocol.SchemaVersion, CurrentSeq: 5, ZeroTelemetry: true,
+				})
+			case protocol.MethodEventsSubscribe:
+				subMu.Lock()
+				subStr = stream
+				subMu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			case protocol.MethodProjectList:
+				resp, _ = protocol.NewResponse(*req.ID, projects)
+			case protocol.MethodSessionList:
+				resp, _ = protocol.NewResponse(*req.ID, activeSessions)
+			case protocol.MethodSessionGet:
+				var p struct {
+					SessionID string `json:"session_id"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				resp, _ = protocol.NewResponse(*req.ID, protocol.Session{
+					ID: p.SessionID, HostID: "host-trim", ProjectID: "proj-1",
+					Archived: strings.HasPrefix(p.SessionID, "arch-"), Status: protocol.SessionStopped,
+				})
+			case protocol.MethodWorktreeList:
+				var p struct {
+					ProjectID string `json:"project_id"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				resp, _ = protocol.NewResponse(*req.ID, []protocol.WorktreeInfo{
+					{ID: "wt-" + p.ProjectID + "-a", ProjectID: p.ProjectID, Branch: "main", IsMain: true},
+					{ID: "wt-" + p.ProjectID + "-b", ProjectID: p.ProjectID, Branch: "feat"},
+				})
+			case protocol.MethodWorktreeBranches:
+				resp, _ = protocol.NewResponse(*req.ID, []protocol.BranchRef{{Name: "main", Current: true}})
+			case protocol.MethodWorktreeDiff:
+				var p struct {
+					WorktreeID string `json:"worktree_id"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				resp, _ = protocol.NewResponse(*req.ID, protocol.DiffUpdatedPayload{
+					WorktreeID: p.WorktreeID, Patch: "+ok\n",
+					Files: []protocol.DiffFileStat{{Path: "a.go", Additions: 1}}, TotalAdditions: 1,
+				})
+			case protocol.MethodApprovalList:
+				resp, _ = protocol.NewResponse(*req.ID, []protocol.ApprovalRequest{})
+			case protocol.MethodRolesList:
+				resp, _ = protocol.NewResponse(*req.ID, []protocol.ResolvedModelRole{})
+			case protocol.MethodPeerPolicyGet:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.PeerPolicyGetResult{Policy: protocol.DefaultPeerPolicy()})
+			case protocol.MethodPeerList:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.PeerListResult{})
+			case protocol.MethodPeerMessages:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.PeerMessagesResult{})
+			case protocol.MethodEventsReplay:
+				var p protocol.ReplayEventsParams
+				_ = json.Unmarshal(req.Params, &p)
+				if p.SessionID == "" {
+					resp, _ = protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{CurrentSeq: 5})
+				} else {
+					ev, _ := protocol.NewEventEnvelope(1, 1, p.SessionID, "t1", now, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+						MessageID: "m-" + p.SessionID, Role: protocol.RoleAssistant, Content: "Msg " + p.SessionID,
+					})
+					resp, _ = protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{
+						Events: []protocol.EventEnvelope{*ev}, CurrentSeq: 5, HasMore: false,
+					})
+				}
+			case protocol.MethodPTYOpen:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.PTYOpenResult{PTYID: "pty-nat-1"})
+			case protocol.MethodPTYClose:
+				ptyClosed.Store(true)
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			default:
+				resp = protocol.NewErrorResponse(*req.ID, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, req.Method, nil))
+			}
+			out, _ := json.Marshal(resp)
+			writeFrame(ctx, stream, out)
+		}
+	}))
+	defer srv.Close()
+
+	listener1 := &captureListener{}
+	listener2 := &captureListener{}
+	snapListener := &captureSnapshotListener{}
+	ptyListener := newCapturePTYListener()
+
+	bridge := mobile.NewBridge(listener1)
+	bridge.SetPhaseListener(listener1)
+	bridge.SetSyncProgressListener(listener1)
+	bridge.SetSnapshotListener(snapListener)
+	bridge.SetPTYListener(ptyListener)
+
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+	hostBytes, _ := json.Marshal(protocol.HostInfo{
+		ID: "host-trim", Name: "trim-box", Mode: protocol.TransportLocal, Address: wsAddr,
+	})
+	if err := bridge.AddLocalOrSSHHostJSON(string(hostBytes), "tok"); err != nil {
+		t.Fatalf("AddLocalOrSSHHostJSON: %v", err)
+	}
+	if err := bridge.ConnectHost("host-trim"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	// 1. HydrateHostWorkspace coalesces ~25 sub-RPC notifications instead of flooding SnapshotListener.
+	time.Sleep(70 * time.Millisecond)
+	snapListener.reset()
+	if err := bridge.HydrateHostWorkspace("host-trim"); err != nil {
+		t.Fatalf("HydrateHostWorkspace: %v", err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	hydUpdates := snapListener.snapshot()
+	if len(hydUpdates) == 0 {
+		t.Fatal("expected SnapshotListener to fire on HydrateHostWorkspace completion")
+	}
+	if len(hydUpdates) > 8 {
+		t.Fatalf("expected HydrateHostWorkspace sub-RPCs coalesced (<=8 updates), got %d updates", len(hydUpdates))
+	}
+	if !hydUpdates[len(hydUpdates)-1].Immediate {
+		t.Fatalf("expected final HydrateHostWorkspace completion flush to be immediate, got %+v", hydUpdates)
+	}
+
+	// 2. Hydrate an archived session, then call TrimMemory() -> archived timeline evicted, active preserved.
+	if err := bridge.HydrateSessionTimeline("host-trim", "arch-1"); err != nil {
+		t.Fatalf("HydrateSessionTimeline(arch-1): %v", err)
+	}
+	snapBeforeTrimJSON, err := bridge.SnapshotJSON()
+	if err != nil {
+		t.Fatalf("SnapshotJSON(before trim): %v", err)
+	}
+	var snapBefore client.StateSnapshot
+	if err := json.Unmarshal([]byte(snapBeforeTrimJSON), &snapBefore); err != nil {
+		t.Fatalf("unmarshal snapBefore: %v", err)
+	}
+	if _, ok := snapBefore.Timelines["arch-1"]; !ok {
+		t.Fatal("expected arch-1 timeline present before TrimMemory")
+	}
+	if snapBefore.WorktreeFiles != nil {
+		t.Fatalf("expected mobile SnapshotJSON to omit WorktreeFiles, got %+v", snapBefore.WorktreeFiles)
+	}
+
+	bridge.TrimMemory()
+	snapAfterTrimJSON, err := bridge.SnapshotJSON()
+	if err != nil {
+		t.Fatalf("SnapshotJSON(after trim): %v", err)
+	}
+	var snapAfter client.StateSnapshot
+	if err := json.Unmarshal([]byte(snapAfterTrimJSON), &snapAfter); err != nil {
+		t.Fatalf("unmarshal snapAfter: %v", err)
+	}
+	if _, ok := snapAfter.Timelines["arch-1"]; ok {
+		t.Fatal("expected TrimMemory to evict archived-only timeline arch-1")
+	}
+	if _, ok := snapAfter.Timelines["sess-active-1"]; !ok {
+		t.Fatal("expected TrimMemory to preserve active session timeline sess-active-1")
+	}
+
+	// 3. SetEventListener(nil) clears listener1; SetEventListener(listener2) routes events to listener2.
+	bridge.SetEventStreamEnabled(true)
+	listener1.mu.Lock()
+	beforeClearCount := len(listener1.events)
+	listener1.mu.Unlock()
+
+	bridge.SetEventListener(nil)
+	ev6, _ := protocol.NewEventEnvelope(6, 6, "sess-active-1", "t2", now, protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+		MessageID: "m-live", Role: protocol.RoleAssistant, Delta: "ignored",
+	})
+	pushNotif(protocol.NotifyEvent, ev6)
+	time.Sleep(60 * time.Millisecond)
+
+	listener1.mu.Lock()
+	afterClearCount := len(listener1.events)
+	listener1.mu.Unlock()
+	if afterClearCount != beforeClearCount {
+		t.Fatalf("expected cleared listener1 to receive 0 new events, got %d", afterClearCount-beforeClearCount)
+	}
+
+	bridge.SetEventListener(listener2)
+	ev7, _ := protocol.NewEventEnvelope(7, 7, "sess-active-1", "t2", now, protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+		MessageID: "m-live", Role: protocol.RoleAssistant, Delta: "delivered",
+	})
+	pushNotif(protocol.NotifyEvent, ev7)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		listener2.mu.Lock()
+		n := len(listener2.events)
+		listener2.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	listener2.mu.Lock()
+	l2Count := len(listener2.events)
+	listener2.mu.Unlock()
+	if l2Count == 0 {
+		t.Fatal("expected replacement listener2 to receive live event after SetEventListener")
+	}
+
+	// 4. Natural PTY exit closes PTYConn and invokes MethodPTYClose on daemon.
+	if _, err := bridge.OpenPTYJSON("host-trim", `{"cols":80,"rows":24}`); err != nil {
+		t.Fatalf("OpenPTYJSON: %v", err)
+	}
+	pushNotif(protocol.NotifyPTYExit, map[string]any{"pty_id": "pty-nat-1", "exit_code": 0})
+	select {
+	case closedID := <-ptyListener.exitCh:
+		if closedID != "pty-nat-1" {
+			t.Fatalf("OnPTYClosed = %q, want pty-nat-1", closedID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for OnPTYClosed on natural pty.exit")
+	}
+	if !ptyClosed.Load() {
+		t.Fatal("expected readPTYLoop to close PTYConn and invoke MethodPTYClose on natural exit")
+	}
+
+	// 5. Bridge.Close() cleanly releases all listeners & host projections without panic.
+	if err := bridge.Close(); err != nil {
+		t.Fatalf("Bridge.Close: %v", err)
+	}
+	closedSnapJSON, err := bridge.SnapshotJSON()
+	if err != nil {
+		t.Fatalf("SnapshotJSON(after Close): %v", err)
+	}
+	var closedSnap client.StateSnapshot
+	if err := json.Unmarshal([]byte(closedSnapJSON), &closedSnap); err != nil {
+		t.Fatalf("unmarshal closedSnap: %v", err)
+	}
+	if len(closedSnap.Hosts) != 0 || len(closedSnap.Sessions) != 0 || len(closedSnap.Timelines) != 0 {
+		t.Fatalf("expected Bridge.Close to evict all hosts/sessions/timelines, got hosts=%d sessions=%d timelines=%d",
+			len(closedSnap.Hosts), len(closedSnap.Sessions), len(closedSnap.Timelines))
+	}
+	// Defensive post-close calls must not panic.
+	bridge.SetEventListener(nil)
+	bridge.TrimMemory()
 }

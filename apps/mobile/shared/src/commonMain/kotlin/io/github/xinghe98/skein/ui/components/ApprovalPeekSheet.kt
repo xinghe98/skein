@@ -66,6 +66,7 @@ import io.github.xinghe98.skein.protocol.formatElapsedCompact
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.screens.review.WorkspaceArtifactPreviewModal
+import io.github.xinghe98.skein.ui.theme.LocalSkeinAnimationsActive
 import io.github.xinghe98.skein.ui.theme.RadiusLG
 import io.github.xinghe98.skein.ui.theme.RadiusMD
 import io.github.xinghe98.skein.ui.theme.RadiusSM
@@ -263,8 +264,11 @@ fun ApprovalPeekSheet(
         }
     }
 
+    val animationsActive = LocalSkeinAnimationsActive.current
     var nowMs by remember(current.approvalId) { mutableLongStateOf(currentEpochMillis()) }
-    LaunchedEffect(current.approvalId) {
+    LaunchedEffect(current.approvalId, animationsActive) {
+        if (!animationsActive) return@LaunchedEffect
+        nowMs = currentEpochMillis()
         while (true) {
             delay(5_000L)
             nowMs = currentEpochMillis()
@@ -435,8 +439,14 @@ fun ApprovalPeekSheet(
                         isSyncing = isSyncing,
                         syncProgressLabel = uiState.syncProgressLabelArg,
                         syncProgress = syncProgress,
-                        onSubmit = { answers -> actions.onRespondQuestion(current, answers, false) },
-                        onCancel = { actions.onRespondQuestion(current, emptyList(), true) },
+                        onSubmit = { answers ->
+                            questionDrafts?.remove(current.approvalId)
+                            actions.onRespondQuestion(current, answers, false)
+                        },
+                        onCancel = {
+                            questionDrafts?.remove(current.approvalId)
+                            actions.onRespondQuestion(current, emptyList(), true)
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         linkContext = reqLinkContext,
                         onLinkClick = reqOnLinkClick,

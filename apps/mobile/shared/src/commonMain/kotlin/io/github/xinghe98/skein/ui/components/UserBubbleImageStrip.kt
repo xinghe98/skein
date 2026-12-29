@@ -26,6 +26,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,11 +42,13 @@ import androidx.compose.ui.unit.dp
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.WorkspaceImageBitmapCache
+import io.github.xinghe98.skein.platform.decodeImageBitmapDownsampled
 import io.github.xinghe98.skein.platform.decodeInlineAttachmentImageBytes
-import io.github.xinghe98.skein.platform.decodePngToImageBitmap
 import io.github.xinghe98.skein.platform.inlineContentImageCacheKey
 import io.github.xinghe98.skein.platform.optimisticImageCacheKey
 import io.github.xinghe98.skein.protocol.ContextAttachment
+import io.github.xinghe98.skein.ui.mobileUiCacheClearEpoch
+import io.github.xinghe98.skein.ui.theme.LocalSkeinAnimationsActive
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -60,11 +63,23 @@ internal fun resolveUserBubbleImageFetchPath(
     return resolveWorkspaceImageFetchPath(rawPath, linkContext)
 }
 
+private const val USER_BUBBLE_SINGLE_THUMB_MAX_DIM_PX = 768
+private const val USER_BUBBLE_STRIP_THUMB_MAX_DIM_PX = 512
+private const val USER_BUBBLE_ZOOM_FULL_MAX_DIM_PX = 2048
+
 private enum class UserBubbleImageLoadState {
     LOADING,
     READY,
     UNAVAILABLE,
 }
+
+private data class ZoomedUserBubbleTarget(
+    val initialBitmap: ImageBitmap,
+    val title: String,
+    val attachment: ContextAttachment,
+    val fetchPath: String?,
+    val fullResKey: String,
+)
 
 /**
  * Renders inline image attachment thumbnails inside a sent or optimistic user message bubble.
@@ -83,7 +98,8 @@ internal fun UserBubbleImageAttachmentStrip(
 ) {
     if (imageAttachments.isEmpty()) return
 
-    var zoomedImage by remember { mutableStateOf<Pair<ImageBitmap, String>?>(null) }
+    val cacheEpoch by mobileUiCacheClearEpoch.collectAsState()
+    var zoomedTarget by remember(cacheEpoch) { mutableStateOf<ZoomedUserBubbleTarget?>(null) }
 
     if (imageAttachments.size == 1) {
         UserBubbleImageTile(
@@ -94,7 +110,7 @@ internal fun UserBubbleImageAttachmentStrip(
             worktreeId = worktreeId,
             linkContext = linkContext,
             onLoadWorkspaceImage = onLoadWorkspaceImage,
-            onZoom = { bmp, title -> zoomedImage = bmp to title },
+            onZoom = { target -> zoomedTarget = target },
             modifier = modifier,
         )
     } else {
@@ -112,17 +128,79 @@ internal fun UserBubbleImageAttachmentStrip(
                     worktreeId = worktreeId,
                     linkContext = linkContext,
                     onLoadWorkspaceImage = onLoadWorkspaceImage,
-                    onZoom = { bmp, title -> zoomedImage = bmp to title },
+                    onZoom = { target -> zoomedTarget = target },
                 )
             }
         }
     }
 
-    zoomedImage?.let { (bmp, title) ->
+    zoomedTarget?.let { target ->
+        var fullResBitmap by remember(target, cacheEpoch) {
+            mutableStateOf<ImageBitmap?>(
+                target.fullResKey.takeIf { it.isNotEmpty() }?.let(WorkspaceImageBitmapCache::get),
+            )
+        }
+        LaunchedEffect(target, cacheEpoch, onLoadWorkspaceImage) {
+            if (fullResBitmap != null) return@LaunchedEffect
+            val cachedFull = target.fullResKey.takeIf { it.isNotEmpty() }?.let(WorkspaceImageBitmapCache::get)
+            if (cachedFull != null) {
+                fullResBitmap = cachedFull
+                return@LaunchedEffect
+            }
+            if (target.attachment.content.isNotBlank()) {
+                val decoded = try {
+                    withContext(Dispatchers.Default) {
+                        val bytes = decodeInlineAttachmentImageBytes(target.attachment.content)
+                            ?: return@withContext null
+                        val bmp = decodeImageBitmapDownsampled(bytes, USER_BUBBLE_ZOOM_FULL_MAX_DIM_PX)
+                            ?: return@withContext null
+                        if (target.fullResKey.isNotEmpty()) {
+                            WorkspaceImageBitmapCache.putDecoded(target.fullResKey, bmp)
+                        }
+                        bmp
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+                if (decoded != null) {
+                    fullResBitmap = decoded
+                    return@LaunchedEffect
+                }
+            }
+            if (!target.fetchPath.isNullOrBlank() && onLoadWorkspaceImage != null) {
+                val fetched = try {
+                    val bytes = onLoadWorkspaceImage(target.fetchPath)
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        withContext(Dispatchers.Default) {
+                            if (target.fullResKey.isNotEmpty()) {
+                                WorkspaceImageBitmapCache.putAndDecode(
+                                    target.fullResKey,
+                                    bytes,
+                                    maxDimensionPx = USER_BUBBLE_ZOOM_FULL_MAX_DIM_PX,
+                                )
+                            } else {
+                                decodeImageBitmapDownsampled(bytes, USER_BUBBLE_ZOOM_FULL_MAX_DIM_PX)
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+                if (fetched != null) {
+                    fullResBitmap = fetched
+                }
+            }
+        }
         MarkdownZoomImageDialog(
-            bitmap = bmp,
-            title = title,
-            onDismiss = { zoomedImage = null },
+            bitmap = fullResBitmap ?: target.initialBitmap,
+            title = target.title,
+            onDismiss = { zoomedTarget = null },
         )
     }
 }
@@ -136,11 +214,15 @@ private fun UserBubbleImageTile(
     worktreeId: String,
     linkContext: MarkdownLinkContext,
     onLoadWorkspaceImage: (suspend (String) -> ByteArray?)?,
-    onZoom: (ImageBitmap, String) -> Unit,
+    onZoom: (ZoomedUserBubbleTarget) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val cacheEpoch by mobileUiCacheClearEpoch.collectAsState()
+    val isUiActive = LocalSkeinAnimationsActive.current
+    val thumbMaxDim = if (isSingle) USER_BUBBLE_SINGLE_THUMB_MAX_DIM_PX else USER_BUBBLE_STRIP_THUMB_MAX_DIM_PX
+    val thumbSuffix = if (isSingle) "|thumb768" else "|thumb512"
     val rawPath = attachment.path.trim()
     val displayName = remember(rawPath) {
         rawPath.substringAfterLast('/').substringAfterLast('\\').ifBlank { rawPath }
@@ -186,17 +268,33 @@ private fun UserBubbleImageTile(
             ""
         }
     }
+    val wsThumbKey = remember(wsKey, thumbSuffix) { if (wsKey.isNotEmpty()) "$wsKey$thumbSuffix" else "" }
+    val rawWsThumbKey = remember(rawWsKey, thumbSuffix) { if (rawWsKey.isNotEmpty()) "$rawWsKey$thumbSuffix" else "" }
+    val optThumbKey = remember(optKey, thumbSuffix) { if (optKey.isNotEmpty()) "$optKey$thumbSuffix" else "" }
+    val fetchOptThumbKey = remember(fetchOptKey, thumbSuffix) { if (fetchOptKey.isNotEmpty()) "$fetchOptKey$thumbSuffix" else "" }
+    val inlineThumbKey = remember(inlineKey, thumbSuffix) { if (inlineKey.isNotEmpty()) "$inlineKey$thumbSuffix" else "" }
+    val fullResKey = wsKey.ifEmpty { rawWsKey.ifEmpty { optKey.ifEmpty { inlineKey } } }
 
-    val initialCached = remember(wsKey, rawWsKey, optKey, fetchOptKey, inlineKey) {
-        wsKey.takeIf { it.isNotEmpty() }?.let(WorkspaceImageBitmapCache::get)
+    fun lookupCachedThumbnail(): ImageBitmap? =
+        wsThumbKey.takeIf { it.isNotEmpty() }?.let(WorkspaceImageBitmapCache::get)
+            ?: rawWsThumbKey.takeIf { it.isNotEmpty() }?.let(WorkspaceImageBitmapCache::get)
+            ?: optThumbKey.takeIf { it.isNotEmpty() }?.let(WorkspaceImageBitmapCache::get)
+            ?: fetchOptThumbKey.takeIf { it.isNotEmpty() }?.let(WorkspaceImageBitmapCache::get)
+            ?: inlineThumbKey.takeIf { it.isNotEmpty() }?.let(WorkspaceImageBitmapCache::get)
+            ?: wsKey.takeIf { it.isNotEmpty() }?.let(WorkspaceImageBitmapCache::get)
             ?: rawWsKey.takeIf { it.isNotEmpty() }?.let(WorkspaceImageBitmapCache::get)
             ?: optKey.takeIf { it.isNotEmpty() }?.let(WorkspaceImageBitmapCache::get)
             ?: fetchOptKey.takeIf { it.isNotEmpty() }?.let(WorkspaceImageBitmapCache::get)
             ?: inlineKey.takeIf { it.isNotEmpty() }?.let(WorkspaceImageBitmapCache::get)
+
+    val initialCached = remember(wsThumbKey, rawWsThumbKey, optThumbKey, fetchOptThumbKey, inlineThumbKey, cacheEpoch) {
+        lookupCachedThumbnail()
     }
 
-    var bitmap by remember(wsKey, rawWsKey, optKey, fetchOptKey, inlineKey) { mutableStateOf(initialCached) }
-    var loadState by remember(wsKey, rawWsKey, optKey, fetchOptKey, inlineKey) {
+    var bitmap by remember(wsThumbKey, rawWsThumbKey, optThumbKey, fetchOptThumbKey, inlineThumbKey, cacheEpoch) {
+        mutableStateOf(initialCached)
+    }
+    var loadState by remember(wsThumbKey, rawWsThumbKey, optThumbKey, fetchOptThumbKey, inlineThumbKey, cacheEpoch) {
         mutableStateOf(
             when {
                 initialCached != null -> UserBubbleImageLoadState.READY
@@ -207,17 +305,27 @@ private fun UserBubbleImageTile(
         )
     }
 
-    LaunchedEffect(wsKey, rawWsKey, optKey, fetchOptKey, inlineKey, attachment.content, fetchPath, onLoadWorkspaceImage) {
+    LaunchedEffect(
+        wsThumbKey,
+        rawWsThumbKey,
+        optThumbKey,
+        fetchOptThumbKey,
+        inlineThumbKey,
+        attachment.content,
+        fetchPath,
+        onLoadWorkspaceImage,
+        cacheEpoch,
+        isUiActive,
+    ) {
         if (bitmap != null) {
             loadState = UserBubbleImageLoadState.READY
             return@LaunchedEffect
         }
+        if (!isUiActive) {
+            return@LaunchedEffect
+        }
 
-        val fromCache = wsKey.takeIf { it.isNotEmpty() }?.let(WorkspaceImageBitmapCache::get)
-            ?: rawWsKey.takeIf { it.isNotEmpty() }?.let(WorkspaceImageBitmapCache::get)
-            ?: optKey.takeIf { it.isNotEmpty() }?.let(WorkspaceImageBitmapCache::get)
-            ?: fetchOptKey.takeIf { it.isNotEmpty() }?.let(WorkspaceImageBitmapCache::get)
-            ?: inlineKey.takeIf { it.isNotEmpty() }?.let(WorkspaceImageBitmapCache::get)
+        val fromCache = lookupCachedThumbnail()
         if (fromCache != null) {
             bitmap = fromCache
             loadState = UserBubbleImageLoadState.READY
@@ -228,16 +336,16 @@ private fun UserBubbleImageTile(
             val inlineDecoded = try {
                 withContext(Dispatchers.Default) {
                     val bytes = decodeInlineAttachmentImageBytes(attachment.content) ?: return@withContext null
-                    val decoded = decodePngToImageBitmap(bytes) ?: return@withContext null
-                    val primaryKey = wsKey.ifEmpty { optKey.ifEmpty { inlineKey } }
+                    val decoded = decodeImageBitmapDownsampled(bytes, thumbMaxDim) ?: return@withContext null
+                    val primaryKey = wsThumbKey.ifEmpty { optThumbKey.ifEmpty { inlineThumbKey } }
                     if (primaryKey.isNotEmpty()) {
                         WorkspaceImageBitmapCache.putDecoded(primaryKey, decoded)
                     }
-                    if (optKey.isNotEmpty() && optKey != primaryKey) {
-                        WorkspaceImageBitmapCache.putDecoded(optKey, decoded)
+                    if (optThumbKey.isNotEmpty() && optThumbKey != primaryKey) {
+                        WorkspaceImageBitmapCache.putDecoded(optThumbKey, decoded)
                     }
-                    if (inlineKey.isNotEmpty() && inlineKey != primaryKey && inlineKey != optKey) {
-                        WorkspaceImageBitmapCache.putDecoded(inlineKey, decoded)
+                    if (inlineThumbKey.isNotEmpty() && inlineThumbKey != primaryKey && inlineThumbKey != optThumbKey) {
+                        WorkspaceImageBitmapCache.putDecoded(inlineThumbKey, decoded)
                     }
                     decoded
                 }
@@ -259,7 +367,11 @@ private fun UserBubbleImageTile(
                 val bytes = onLoadWorkspaceImage(fetchPath)
                 if (bytes != null && bytes.isNotEmpty()) {
                     withContext(Dispatchers.Default) {
-                        WorkspaceImageBitmapCache.putAndDecode(wsKey, bytes)
+                        WorkspaceImageBitmapCache.putAndDecode(
+                            wsThumbKey,
+                            bytes,
+                            maxDimensionPx = thumbMaxDim,
+                        )
                     }
                 } else {
                     null
@@ -310,7 +422,17 @@ private fun UserBubbleImageTile(
                 modifier = modifier
                     .then(sizeMod)
                     .clip(tileShape)
-                    .clickable(role = Role.Button) { onZoom(loadedBmp, resolvedTitle) },
+                    .clickable(role = Role.Button) {
+                        onZoom(
+                            ZoomedUserBubbleTarget(
+                                initialBitmap = loadedBmp,
+                                title = resolvedTitle,
+                                attachment = attachment,
+                                fetchPath = fetchPath,
+                                fullResKey = fullResKey,
+                            ),
+                        )
+                    },
                 shape = tileShape,
                 color = tokens.trayBg,
                 border = BorderStroke(0.5.dp, tokens.hairlineBorder),

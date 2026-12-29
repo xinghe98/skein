@@ -55,11 +55,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,7 +90,6 @@ import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -100,11 +101,13 @@ import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.PlatformLock
 import io.github.xinghe98.skein.platform.WorkspaceImageBitmapCache
+import io.github.xinghe98.skein.platform.decodeImageBitmapDownsampled
 import io.github.xinghe98.skein.platform.decodeInlineAttachmentImageBytes
-import io.github.xinghe98.skein.platform.decodePngToImageBitmap
 import io.github.xinghe98.skein.platform.inlineContentImageCacheKey
 import io.github.xinghe98.skein.platform.rememberPlatformClipboard
 import io.github.xinghe98.skein.protocol.MarkdownTableDto
+import io.github.xinghe98.skein.ui.mobileUiCacheClearEpoch
+import io.github.xinghe98.skein.ui.theme.LocalSkeinAnimationsActive
 import io.github.xinghe98.skein.ui.theme.SkeinChatTypography
 import io.github.xinghe98.skein.ui.theme.SkeinColors
 import io.github.xinghe98.skein.ui.theme.SkeinMarkdownPalette
@@ -704,6 +707,7 @@ private val NAMED_HTML_ENTITIES = mapOf(
  */
 object MarkdownParser {
     internal const val PARSE_CACHE_MAX_ENTRIES: Int = 160
+    internal const val PARSE_CACHE_MAX_INPUT_CHARS: Int = 65_536
     private val parseCache = BoundedLruCache<String, List<MarkdownBlock>>(PARSE_CACHE_MAX_ENTRIES)
 
     internal fun parseCacheSize(): Int = parseCache.size()
@@ -711,6 +715,9 @@ object MarkdownParser {
 
     fun parse(markdown: String): List<MarkdownBlock> {
         if (markdown.isBlank()) return emptyList()
+        if (markdown.length > PARSE_CACHE_MAX_INPUT_CHARS) {
+            return parseUncached(markdown)
+        }
         parseCache.get(markdown)?.let { return it }
         val parsed = parseUncached(markdown)
         parseCache.put(markdown, parsed)
@@ -1659,6 +1666,10 @@ private fun MarkdownBlockList(
     val colors = SkeinTheme.colors
     val chatFont = SkeinTheme.chatFontFamily
     val mdPalette = remember(colors) { markdownPaletteFor(colors) }
+    val latestOnLinkClick by rememberUpdatedState(onLinkClick)
+    val stableOnLinkClick: (MarkdownLinkTarget) -> Unit = remember {
+        { target -> latestOnLinkClick(target) }
+    }
     val compactScale = compactMuted || compactBody
     val baseTextColor = baseTextColorOverride ?: if (compactMuted) colors.textMuted else colors.text
     val bodyStyle = (when {
@@ -1744,12 +1755,12 @@ private fun MarkdownBlockList(
                     compactMuted -> SkeinChatTypography.thoughtInlineCodeSize
                     else -> SkeinChatTypography.headingInlineCodeSize(block.level)
                 }
-                val annotated = remember(block.text, colors, linkContext, headingColor, headingInlineCodeSize, compactMuted, isStreaming, onLinkClick) {
+                val annotated = remember(block.text, colors, linkContext, headingColor, headingInlineCodeSize, compactMuted, isStreaming, stableOnLinkClick) {
                     buildInlineMarkdownAnnotated(
                         input = block.text,
                         colors = colors,
                         linkContext = linkContext,
-                        onLinkClick = onLinkClick,
+                        onLinkClick = stableOnLinkClick,
                         baseTextColor = headingColor,
                         inlineCodeFontSize = headingInlineCodeSize,
                         isMutedThought = compactMuted,
@@ -1781,12 +1792,12 @@ private fun MarkdownBlockList(
             }
 
             is MarkdownBlock.Paragraph -> {
-                val annotated = remember(block.text, colors, linkContext, baseTextColor, inlineCodeSize, compactMuted, isStreaming, onLinkClick) {
+                val annotated = remember(block.text, colors, linkContext, baseTextColor, inlineCodeSize, compactMuted, isStreaming, stableOnLinkClick) {
                     buildInlineMarkdownAnnotated(
                         input = block.text,
                         colors = colors,
                         linkContext = linkContext,
-                        onLinkClick = onLinkClick,
+                        onLinkClick = stableOnLinkClick,
                         baseTextColor = baseTextColor,
                         inlineCodeFontSize = inlineCodeSize,
                         isMutedThought = compactMuted,
@@ -1803,12 +1814,12 @@ private fun MarkdownBlockList(
             is MarkdownBlock.BulletItem -> {
                 val indentStart = (block.indentLevel.coerceIn(0, 3) * 16).dp
                 val itemTextColor = if (block.checked == true) colors.textMuted else baseTextColor
-                val annotated = remember(block.text, colors, linkContext, itemTextColor, inlineCodeSize, compactMuted, isStreaming, onLinkClick) {
+                val annotated = remember(block.text, colors, linkContext, itemTextColor, inlineCodeSize, compactMuted, isStreaming, stableOnLinkClick) {
                     buildInlineMarkdownAnnotated(
                         input = block.text,
                         colors = colors,
                         linkContext = linkContext,
-                        onLinkClick = onLinkClick,
+                        onLinkClick = stableOnLinkClick,
                         baseTextColor = itemTextColor,
                         inlineCodeFontSize = inlineCodeSize,
                         isMutedThought = compactMuted,
@@ -1879,7 +1890,7 @@ private fun MarkdownBlockList(
                     MarkdownBlockquoteBlock(
                         block = block,
                         linkContext = linkContext,
-                        onLinkClick = onLinkClick,
+                        onLinkClick = stableOnLinkClick,
                         compactMuted = compactMuted,
                         compactBody = compactBody,
                         onLoadWorkspaceImage = onLoadWorkspaceImage,
@@ -1908,7 +1919,7 @@ private fun MarkdownBlockList(
                 MarkdownImageBlock(
                     block = block,
                     linkContext = linkContext,
-                    onLinkClick = onLinkClick,
+                    onLinkClick = stableOnLinkClick,
                     onLoadWorkspaceImage = onLoadWorkspaceImage,
                     imageCacheScopeKey = imageCacheScopeKey,
                 )
@@ -1918,7 +1929,7 @@ private fun MarkdownBlockList(
                 MarkdownImageGroupBlock(
                     block = block,
                     linkContext = linkContext,
-                    onLinkClick = onLinkClick,
+                    onLinkClick = stableOnLinkClick,
                     onLoadWorkspaceImage = onLoadWorkspaceImage,
                     imageCacheScopeKey = imageCacheScopeKey,
                 )
@@ -1930,7 +1941,7 @@ private fun MarkdownBlockList(
                     block = block,
                     blockKey = "$blockKey|table",
                     linkContext = linkContext,
-                    onLinkClick = onLinkClick,
+                    onLinkClick = stableOnLinkClick,
                     compactMuted = compactMuted,
                     compactBody = compactBody,
                     formatTableTSV = formatTableTSV,
@@ -1957,7 +1968,7 @@ private fun MarkdownBlockList(
                         block = block,
                         blockKey = "$blockKey|details",
                         linkContext = linkContext,
-                        onLinkClick = onLinkClick,
+                        onLinkClick = stableOnLinkClick,
                         compactMuted = compactMuted,
                         compactBody = compactBody,
                         onLoadWorkspaceImage = onLoadWorkspaceImage,
@@ -2000,12 +2011,12 @@ private fun MarkdownBlockList(
                         modifier = Modifier.padding(vertical = 4.dp),
                     )
                     block.items.forEach { (fnId, fnText) ->
-                        val fnAnnotated = remember(fnText, colors, linkContext, inlineCodeSize, isStreaming, onLinkClick) {
+                        val fnAnnotated = remember(fnText, colors, linkContext, inlineCodeSize, isStreaming, stableOnLinkClick) {
                             buildInlineMarkdownAnnotated(
                                 input = fnText,
                                 colors = colors,
                                 linkContext = linkContext,
-                                onLinkClick = onLinkClick,
+                                onLinkClick = stableOnLinkClick,
                                 baseTextColor = colors.textMuted,
                                 inlineCodeFontSize = SkeinChatTypography.thoughtInlineCodeSize,
                                 isMutedThought = true,
@@ -2334,8 +2345,12 @@ private fun resolveAlertVisual(kind: MarkdownAlertKind, colors: SkeinColors): Al
 }
 
 private const val IMAGE_GALLERY_INITIAL_VISIBLE_CAP = 8
-private const val IMAGE_GALLERY_MAX_PREFETCH = 24
+private const val IMAGE_GALLERY_MAX_PREFETCH = 8
+private const val IMAGE_GALLERY_MAX_EXPANDED_CAP = 24
 private const val IMAGE_GALLERY_FETCH_BATCH_SIZE = 4
+private const val IMAGE_GALLERY_THUMB_MAX_DIM_PX = 512
+private const val IMAGE_BLOCK_SINGLE_THUMB_MAX_DIM_PX = 768
+private const val IMAGE_ZOOM_FULL_MAX_DIM_PX = 2048
 
 private enum class MarkdownImageLoadState {
     LOADING,
@@ -2421,6 +2436,7 @@ private data class ResolvedGalleryEntry(
     val ref: MarkdownImageRef,
     val fetchPath: String?,
     val cacheKey: String,
+    val thumbCacheKey: String,
     val entryKey: String,
 )
 
@@ -2433,36 +2449,48 @@ private fun MarkdownInlineImageGallery(
     compactMuted: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val entries = remember(refs, linkContext, imageCacheScopeKey) {
-        refs.take(IMAGE_GALLERY_MAX_PREFETCH).mapIndexed { idx, ref ->
+    val cacheEpoch by mobileUiCacheClearEpoch.collectAsState()
+    val isUiActive = LocalSkeinAnimationsActive.current
+    val allEntries = remember(refs, linkContext, imageCacheScopeKey) {
+        refs.take(IMAGE_GALLERY_MAX_EXPANDED_CAP).mapIndexed { idx, ref ->
             val fetchPath = resolveWorkspaceImageFetchPath(ref.rawUrl, linkContext)
             val cacheKey = if (fetchPath != null) "$imageCacheScopeKey|$fetchPath" else ""
+            val thumbCacheKey = if (cacheKey.isNotEmpty()) "$cacheKey|thumb512" else ""
             val entryKey = if (cacheKey.isNotEmpty()) "$idx|$cacheKey" else "$idx|${ref.normalizedPath}"
             ResolvedGalleryEntry(
                 ref = ref,
                 fetchPath = fetchPath,
                 cacheKey = cacheKey,
+                thumbCacheKey = thumbCacheKey,
                 entryKey = entryKey,
             )
         }
     }
+    var showAll by remember(allEntries) { mutableStateOf(false) }
+    val entriesToFetch = remember(allEntries, showAll) {
+        if (showAll || allEntries.size <= IMAGE_GALLERY_MAX_PREFETCH) {
+            allEntries
+        } else {
+            allEntries.take(IMAGE_GALLERY_MAX_PREFETCH)
+        }
+    }
 
-    val bitmaps = remember(entries) {
+    val bitmaps = remember(allEntries, cacheEpoch) {
         mutableStateMapOf<String, ImageBitmap?>().apply {
-            entries.forEach { entry ->
-                if (entry.cacheKey.isNotEmpty()) {
-                    WorkspaceImageBitmapCache.get(entry.cacheKey)?.let { bmp ->
+            allEntries.forEach { entry ->
+                if (entry.thumbCacheKey.isNotEmpty()) {
+                    WorkspaceImageBitmapCache.get(entry.thumbCacheKey)?.let { bmp ->
                         put(entry.entryKey, bmp)
                     }
                 }
             }
         }
     }
-    val settled = remember(entries) {
+    val settled = remember(allEntries, cacheEpoch) {
         mutableStateMapOf<String, Boolean>().apply {
-            entries.forEach { entry ->
+            allEntries.forEach { entry ->
                 when {
-                    entry.cacheKey.isNotEmpty() && WorkspaceImageBitmapCache.get(entry.cacheKey) != null ->
+                    entry.thumbCacheKey.isNotEmpty() && WorkspaceImageBitmapCache.get(entry.thumbCacheKey) != null ->
                         put(entry.entryKey, true)
                     entry.fetchPath == null ->
                         put(entry.entryKey, true)
@@ -2471,10 +2499,11 @@ private fun MarkdownInlineImageGallery(
         }
     }
 
-    LaunchedEffect(entries, onLoadWorkspaceImage) {
-        val pending = entries.filter { entry ->
+    LaunchedEffect(entriesToFetch, onLoadWorkspaceImage, cacheEpoch, isUiActive) {
+        if (!isUiActive) return@LaunchedEffect
+        val pending = entriesToFetch.filter { entry ->
             entry.fetchPath != null &&
-                entry.cacheKey.isNotEmpty() &&
+                entry.thumbCacheKey.isNotEmpty() &&
                 bitmaps[entry.entryKey] == null &&
                 settled[entry.entryKey] != true
         }
@@ -2487,7 +2516,11 @@ private fun MarkdownInlineImageGallery(
                             val bytes = onLoadWorkspaceImage(entry.fetchPath!!)
                             if (bytes != null && bytes.isNotEmpty()) {
                                 withContext(Dispatchers.Default) {
-                                    WorkspaceImageBitmapCache.putAndDecode(entry.cacheKey, bytes)
+                                    WorkspaceImageBitmapCache.putAndDecode(
+                                        entry.thumbCacheKey,
+                                        bytes,
+                                        maxDimensionPx = IMAGE_GALLERY_THUMB_MAX_DIM_PX,
+                                    )
                                 }
                             } else {
                                 null
@@ -2507,20 +2540,45 @@ private fun MarkdownInlineImageGallery(
         }
     }
 
+    fun fullResLoaderFor(entry: ResolvedGalleryEntry): (suspend () -> ImageBitmap?)? {
+        val fetchPath = entry.fetchPath ?: return null
+        if (entry.cacheKey.isEmpty()) return null
+        return {
+            WorkspaceImageBitmapCache.get(entry.cacheKey) ?: run {
+                val bytes = onLoadWorkspaceImage(fetchPath)
+                if (bytes != null && bytes.isNotEmpty()) {
+                    withContext(Dispatchers.Default) {
+                        WorkspaceImageBitmapCache.putAndDecode(
+                            entry.cacheKey,
+                            bytes,
+                            maxDimensionPx = IMAGE_ZOOM_FULL_MAX_DIM_PX,
+                        )
+                    }
+                } else {
+                    null
+                }
+            }
+        }
+    }
+
     // Only render explicit inline images and successfully loaded implicit images so missing/deleted
     // mentions produce zero broken boxes, zero half-empty grid rows, and zero phantom spacing.
-    val displayEntries = entries.filter { entry ->
+    val displayEntries = entriesToFetch.filter { entry ->
         entry.ref.explicit || bitmaps[entry.entryKey] != null
     }
     if (displayEntries.isEmpty()) return
 
-    var showAll by remember(entries) { mutableStateOf(false) }
     val visibleEntries = if (showAll || displayEntries.size <= IMAGE_GALLERY_INITIAL_VISIBLE_CAP) {
         displayEntries
     } else {
         displayEntries.take(IMAGE_GALLERY_INITIAL_VISIBLE_CAP)
     }
-    val remaining = (displayEntries.size - visibleEntries.size).coerceAtLeast(0)
+    val unexpandedExtraCount = if (!showAll) {
+        (allEntries.size - IMAGE_GALLERY_MAX_PREFETCH).coerceAtLeast(0)
+    } else {
+        0
+    }
+    val remaining = (displayEntries.size - visibleEntries.size).coerceAtLeast(0) + unexpandedExtraCount
 
     Column(
         modifier = modifier.padding(top = if (compactMuted) 8.dp else 10.dp),
@@ -2540,6 +2598,7 @@ private fun MarkdownInlineImageGallery(
                 bitmap = bmp,
                 loadState = state,
                 compact = false,
+                onLoadFullRes = fullResLoaderFor(entry),
             )
         } else {
             visibleEntries.chunked(2).forEach { rowPair ->
@@ -2557,6 +2616,7 @@ private fun MarkdownInlineImageGallery(
                         bitmap = bmp,
                         loadState = state,
                         compact = false,
+                        onLoadFullRes = fullResLoaderFor(entry),
                     )
                 } else {
                     Row(
@@ -2576,6 +2636,7 @@ private fun MarkdownInlineImageGallery(
                                 bitmap = bmp,
                                 loadState = state,
                                 compact = true,
+                                onLoadFullRes = fullResLoaderFor(entry),
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -2692,6 +2753,10 @@ private fun MarkdownImageBlock(
         return
     }
 
+    val cacheEpoch by mobileUiCacheClearEpoch.collectAsState()
+    val isUiActive = LocalSkeinAnimationsActive.current
+    val thumbMaxDim = if (compact) IMAGE_GALLERY_THUMB_MAX_DIM_PX else IMAGE_BLOCK_SINGLE_THUMB_MAX_DIM_PX
+    val thumbSuffix = if (compact) "|thumb512" else "|thumb768"
     val cacheKey = remember(imageCacheScopeKey, fetchPath, rawUrl, isDataImageUri) {
         when {
             isDataImageUri -> inlineContentImageCacheKey("md-data", rawUrl)
@@ -2699,10 +2764,13 @@ private fun MarkdownImageBlock(
             else -> ""
         }
     }
-    var bitmap by remember(cacheKey) {
-        mutableStateOf<ImageBitmap?>(if (cacheKey.isNotEmpty()) WorkspaceImageBitmapCache.get(cacheKey) else null)
+    val thumbCacheKey = remember(cacheKey, thumbSuffix) {
+        if (cacheKey.isNotEmpty()) "$cacheKey$thumbSuffix" else ""
     }
-    var loadState by remember(cacheKey, fetchPath, isDataImageUri, onLoadWorkspaceImage) {
+    var bitmap by remember(thumbCacheKey, cacheEpoch) {
+        mutableStateOf<ImageBitmap?>(if (thumbCacheKey.isNotEmpty()) WorkspaceImageBitmapCache.get(thumbCacheKey) else null)
+    }
+    var loadState by remember(thumbCacheKey, fetchPath, isDataImageUri, onLoadWorkspaceImage, cacheEpoch) {
         mutableStateOf(
             when {
                 bitmap != null -> MarkdownImageLoadState.LOADED
@@ -2713,9 +2781,12 @@ private fun MarkdownImageBlock(
         )
     }
 
-    LaunchedEffect(cacheKey, fetchPath, isDataImageUri, rawUrl, onLoadWorkspaceImage) {
+    LaunchedEffect(thumbCacheKey, fetchPath, isDataImageUri, rawUrl, onLoadWorkspaceImage, cacheEpoch, isUiActive) {
         if (bitmap != null) {
             loadState = MarkdownImageLoadState.LOADED
+            return@LaunchedEffect
+        }
+        if (!isUiActive) {
             return@LaunchedEffect
         }
         if (isDataImageUri) {
@@ -2723,9 +2794,9 @@ private fun MarkdownImageBlock(
             val decoded = try {
                 withContext(Dispatchers.Default) {
                     val bytes = decodeInlineAttachmentImageBytes(rawUrl) ?: return@withContext null
-                    val bmp = decodePngToImageBitmap(bytes) ?: return@withContext null
-                    if (cacheKey.isNotEmpty()) {
-                        WorkspaceImageBitmapCache.putDecoded(cacheKey, bmp)
+                    val bmp = decodeImageBitmapDownsampled(bytes, thumbMaxDim) ?: return@withContext null
+                    if (thumbCacheKey.isNotEmpty()) {
+                        WorkspaceImageBitmapCache.putDecoded(thumbCacheKey, bmp)
                     }
                     bmp
                 }
@@ -2747,7 +2818,11 @@ private fun MarkdownImageBlock(
             val bytes = onLoadWorkspaceImage(fetchPath)
             if (bytes != null && bytes.isNotEmpty()) {
                 withContext(Dispatchers.Default) {
-                    WorkspaceImageBitmapCache.putAndDecode(cacheKey, bytes)
+                    WorkspaceImageBitmapCache.putAndDecode(
+                        thumbCacheKey,
+                        bytes,
+                        maxDimensionPx = thumbMaxDim,
+                    )
                 }
             } else {
                 null
@@ -2765,12 +2840,54 @@ private fun MarkdownImageBlock(
         return
     }
 
+    val loadFullRes: (suspend () -> ImageBitmap?)? = remember(
+        cacheKey,
+        isDataImageUri,
+        rawUrl,
+        fetchPath,
+        onLoadWorkspaceImage,
+    ) {
+        when {
+            cacheKey.isEmpty() -> null
+            isDataImageUri -> {
+                {
+                    WorkspaceImageBitmapCache.get(cacheKey) ?: withContext(Dispatchers.Default) {
+                        val bytes = decodeInlineAttachmentImageBytes(rawUrl) ?: return@withContext null
+                        val bmp = decodeImageBitmapDownsampled(bytes, IMAGE_ZOOM_FULL_MAX_DIM_PX)
+                            ?: return@withContext null
+                        WorkspaceImageBitmapCache.putDecoded(cacheKey, bmp)
+                    }
+                }
+            }
+            fetchPath != null && onLoadWorkspaceImage != null -> {
+                {
+                    WorkspaceImageBitmapCache.get(cacheKey) ?: run {
+                        val bytes = onLoadWorkspaceImage(fetchPath)
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            withContext(Dispatchers.Default) {
+                                WorkspaceImageBitmapCache.putAndDecode(
+                                    cacheKey,
+                                    bytes,
+                                    maxDimensionPx = IMAGE_ZOOM_FULL_MAX_DIM_PX,
+                                )
+                            }
+                        } else {
+                            null
+                        }
+                    }
+                }
+            }
+            else -> null
+        }
+    }
+
     MarkdownImageSurfaceCard(
         caption = caption,
         displayPath = displayPath,
         bitmap = bitmap,
         loadState = loadState,
         compact = compact,
+        onLoadFullRes = loadFullRes,
         modifier = modifier,
     )
 }
@@ -2855,11 +2972,30 @@ private fun MarkdownImageSurfaceCard(
     bitmap: ImageBitmap?,
     loadState: MarkdownImageLoadState,
     compact: Boolean,
+    onLoadFullRes: (suspend () -> ImageBitmap?)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
-    var expanded by remember(displayPath, bitmap) { mutableStateOf(false) }
+    val cacheEpoch by mobileUiCacheClearEpoch.collectAsState()
+    var expanded by remember(displayPath, bitmap, cacheEpoch) { mutableStateOf(false) }
+    var fullResBitmap by remember(displayPath, bitmap, cacheEpoch) { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(expanded, onLoadFullRes, cacheEpoch) {
+        if (!expanded) {
+            fullResBitmap = null
+            return@LaunchedEffect
+        }
+        if (onLoadFullRes != null && fullResBitmap == null) {
+            fullResBitmap = try {
+                onLoadFullRes()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -3002,7 +3138,7 @@ private fun MarkdownImageSurfaceCard(
 
     if (expanded && bitmap != null) {
         MarkdownZoomImageDialog(
-            bitmap = bitmap,
+            bitmap = fullResBitmap ?: bitmap,
             title = caption.ifBlank { skeinString(SkeinStr.image_preview_title) },
             onDismiss = { expanded = false },
         )
@@ -3946,8 +4082,12 @@ private data class HighlightedLineResult(
 )
 
 private const val CODE_LINE_HIGHLIGHT_CACHE_MAX_ENTRIES: Int = 512
+internal const val CODE_LINE_HIGHLIGHT_CACHE_MAX_LINE_CHARS: Int = 4_096
 private val codeLineHighlightCache =
     BoundedLruCache<HighlightedLineCacheKey, HighlightedLineResult>(CODE_LINE_HIGHLIGHT_CACHE_MAX_ENTRIES)
+
+internal fun clearCodeHighlightCache() = codeLineHighlightCache.clear()
+internal fun codeHighlightCacheSize(): Int = codeLineHighlightCache.size()
 
 private fun CodeHighlightLang.supportsTripleDoubleQuotes(): Boolean =
     this == CodeHighlightLang.PYTHON ||
@@ -3990,8 +4130,14 @@ private fun highlightMarkdownCodeLineStateful(
     startState: CodeHighlightState,
 ): HighlightedLineResult {
     if (line.isEmpty()) return HighlightedLineResult(AnnotatedString(""), startState)
-    val cacheKey = HighlightedLineCacheKey(line, lang, palette, startState)
-    codeLineHighlightCache.get(cacheKey)?.let { return it }
+    val cacheKey = if (line.length <= CODE_LINE_HIGHLIGHT_CACHE_MAX_LINE_CHARS) {
+        HighlightedLineCacheKey(line, lang, palette, startState)
+    } else {
+        null
+    }
+    if (cacheKey != null) {
+        codeLineHighlightCache.get(cacheKey)?.let { return it }
+    }
 
     // Keep comments upright (parity with desktop: crisp CJK comments with zero synthetic oblique slant).
     val commentStyle = SpanStyle(color = palette.syntaxComment)
@@ -4201,7 +4347,9 @@ private fun highlightMarkdownCodeLineStateful(
     }
 
     val result = HighlightedLineResult(annotated, state)
-    codeLineHighlightCache.put(cacheKey, result)
+    if (cacheKey != null) {
+        codeLineHighlightCache.put(cacheKey, result)
+    }
     return result
 }
 
@@ -4542,15 +4690,28 @@ private val C_LIKE_PRIMITIVE_TYPES = setOf(
 // Recursive Inline Markdown Parser (Links, File Refs, Code, Bold/Italic/Strike)
 // -----------------------------------------------------------------------------
 
+private data class CachedInlineLink(
+    val start: Int,
+    val end: Int,
+    val tag: String,
+    val target: MarkdownLinkTarget,
+    val styles: TextLinkStyles,
+)
+
+private data class CachedLinkedInline(
+    val baseAnnotated: AnnotatedString,
+    val links: List<CachedInlineLink>,
+)
+
 private data class InlineStyleEnv(
     val colors: SkeinColors,
     val mdPalette: SkeinMarkdownPalette,
     val linkContext: MarkdownLinkContext,
-    val onLinkClick: (MarkdownLinkTarget) -> Unit,
     val baseTextColor: Color,
     val inlineCodeFontSize: TextUnit,
     val isMutedThought: Boolean,
     val linkRefs: Map<String, String> = emptyMap(),
+    val collectedLinks: MutableList<CachedInlineLink> = ArrayList(2),
 )
 
 private data class ParsedLinkSyntax(
@@ -4559,35 +4720,57 @@ private data class ParsedLinkSyntax(
     val nextIndex: Int,
 )
 
+private data class InlineLinkContextKey(
+    val worktreeRootPath: String,
+    val projectRootPath: String,
+    val diffFilesCount: Int,
+    val diffFilesHash: Long,
+    val worktreeFilesCount: Int,
+    val worktreeFilesHash: Long,
+)
+
+private fun inlineLinkContextKeyOf(context: MarkdownLinkContext): InlineLinkContextKey {
+    var diffHash = 1125899906842597L
+    for (stat in context.diffFiles) {
+        diffHash = diffHash * 31L + stat.path.hashCode()
+        diffHash = diffHash * 31L + stat.oldPath.hashCode()
+        diffHash = diffHash * 31L + stat.status.hashCode()
+        diffHash = diffHash * 31L + stat.additions
+        diffHash = diffHash * 31L + stat.deletions
+        diffHash = diffHash * 31L + if (stat.binary) 1 else 0
+    }
+    var wtHash = 1125899906842597L
+    for (path in context.worktreeFiles) {
+        wtHash = wtHash * 31L + path.hashCode()
+    }
+    return InlineLinkContextKey(
+        worktreeRootPath = context.worktreeRootPath,
+        projectRootPath = context.projectRootPath,
+        diffFilesCount = context.diffFiles.size,
+        diffFilesHash = diffHash,
+        worktreeFilesCount = context.worktreeFiles.size,
+        worktreeFilesHash = wtHash,
+    )
+}
+
 private data class InlineMarkdownCacheKey(
     val input: String,
     val colors: SkeinColors,
-    val linkContext: MarkdownLinkContext,
+    val linkContextKey: InlineLinkContextKey,
     val baseTextColor: Color,
     val inlineCodeFontSize: TextUnit,
     val isMutedThought: Boolean,
     val linkRefs: Map<String, String>,
 )
 
-private class InlineLinkedCacheKey(
-    val base: InlineMarkdownCacheKey,
-    val onLinkClick: (MarkdownLinkTarget) -> Unit,
-) {
-    override fun equals(other: Any?): Boolean =
-        this === other || (other is InlineLinkedCacheKey && base == other.base && onLinkClick === other.onLinkClick)
-
-    // Hash strictly by immutable `base`: bound function references on mutable receivers
-    // (e.g. `mutableList::add`) have unstable hashCodes and value-based equality.
-    override fun hashCode(): Int = base.hashCode()
-}
-
 internal const val INLINE_PLAIN_CACHE_MAX_ENTRIES: Int = 256
 internal const val INLINE_LINKED_CACHE_MAX_ENTRIES: Int = 64
+internal const val INLINE_MARKDOWN_CACHE_MAX_INPUT_CHARS: Int = 65_536
 
 private val inlinePlainMarkdownCache =
     BoundedLruCache<InlineMarkdownCacheKey, AnnotatedString>(INLINE_PLAIN_CACHE_MAX_ENTRIES)
 private val inlineLinkedMarkdownCache =
-    BoundedLruCache<InlineLinkedCacheKey, AnnotatedString>(INLINE_LINKED_CACHE_MAX_ENTRIES)
+    BoundedLruCache<InlineMarkdownCacheKey, CachedLinkedInline>(INLINE_LINKED_CACHE_MAX_ENTRIES)
 
 internal fun inlineMarkdownCacheSize(): Int =
     inlinePlainMarkdownCache.size() + inlineLinkedMarkdownCache.size()
@@ -4595,6 +4778,24 @@ internal fun inlineMarkdownCacheSize(): Int =
 internal fun clearInlineMarkdownCache() {
     inlinePlainMarkdownCache.clear()
     inlineLinkedMarkdownCache.clear()
+}
+
+private fun materializeLinkedAnnotated(
+    cached: CachedLinkedInline,
+    onLinkClick: (MarkdownLinkTarget) -> Unit,
+): AnnotatedString = buildAnnotatedString {
+    append(cached.baseAnnotated)
+    for (link in cached.links) {
+        addLink(
+            LinkAnnotation.Clickable(
+                tag = link.tag,
+                styles = link.styles,
+                linkInteractionListener = { onLinkClick(link.target) },
+            ),
+            link.start,
+            link.end,
+        )
+    }
 }
 
 internal fun buildInlineMarkdownAnnotated(
@@ -4609,11 +4810,14 @@ internal fun buildInlineMarkdownAnnotated(
     bypassCache: Boolean = false,
 ): AnnotatedString {
     if (input.isEmpty()) return AnnotatedString("")
-    val baseKey = if (!bypassCache) {
+    val allowCache = !bypassCache &&
+        input.length <= INLINE_MARKDOWN_CACHE_MAX_INPUT_CHARS &&
+        linkRefs.size <= 64
+    val baseKey = if (allowCache) {
         InlineMarkdownCacheKey(
             input = input,
             colors = colors,
-            linkContext = linkContext,
+            linkContextKey = inlineLinkContextKeyOf(linkContext),
             baseTextColor = baseTextColor,
             inlineCodeFontSize = inlineCodeFontSize,
             isMutedThought = isMutedThought,
@@ -4624,31 +4828,39 @@ internal fun buildInlineMarkdownAnnotated(
     }
     if (baseKey != null) {
         inlinePlainMarkdownCache.get(baseKey)?.let { return it }
-        val linkedKey = InlineLinkedCacheKey(base = baseKey, onLinkClick = onLinkClick)
-        inlineLinkedMarkdownCache.get(linkedKey)?.let { return it }
+        inlineLinkedMarkdownCache.get(baseKey)?.let { cached ->
+            return materializeLinkedAnnotated(cached, onLinkClick)
+        }
     }
 
-    val built = buildAnnotatedString {
+    val collectedLinks = ArrayList<CachedInlineLink>(2)
+    val baseAnnotated = buildAnnotatedString {
         val env = InlineStyleEnv(
             colors = colors,
             mdPalette = markdownPaletteFor(colors),
             linkContext = linkContext,
-            onLinkClick = onLinkClick,
             baseTextColor = baseTextColor,
             inlineCodeFontSize = inlineCodeFontSize,
             isMutedThought = isMutedThought,
             linkRefs = linkRefs,
+            collectedLinks = collectedLinks,
         )
         appendInlineMarkdown(input = input, env = env, insideLink = false, depth = 0)
     }
-    if (baseKey != null) {
-        if (built.getLinkAnnotations(0, built.length).isEmpty()) {
-            inlinePlainMarkdownCache.put(baseKey, built)
-        } else {
-            inlineLinkedMarkdownCache.put(InlineLinkedCacheKey(base = baseKey, onLinkClick = onLinkClick), built)
+    if (collectedLinks.isEmpty()) {
+        if (baseKey != null) {
+            inlinePlainMarkdownCache.put(baseKey, baseAnnotated)
         }
+        return baseAnnotated
     }
-    return built
+    val cachedLinked = CachedLinkedInline(
+        baseAnnotated = baseAnnotated,
+        links = collectedLinks.toList(),
+    )
+    if (baseKey != null) {
+        inlineLinkedMarkdownCache.put(baseKey, cachedLinked)
+    }
+    return materializeLinkedAnnotated(cachedLinked, onLinkClick)
 }
 
 private fun AnnotatedString.Builder.appendInlineMarkdown(
@@ -4725,16 +4937,19 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                             background = env.colors.accent.copy(alpha = if (env.colors.isDark) 0.24f else 0.16f),
                         ),
                     )
-                    withLink(
-                        LinkAnnotation.Clickable(
-                            tag = "file:${fileRef.copyTarget}",
-                            styles = codeLinkStyles,
-                            linkInteractionListener = {
-                                env.onLinkClick(MarkdownLinkTarget.FileLink(fileRef))
-                            },
-                        ),
-                    ) {
-                        append(code)
+                    val linkStart = length
+                    append(code)
+                    val linkEnd = length
+                    if (linkEnd > linkStart) {
+                        env.collectedLinks.add(
+                            CachedInlineLink(
+                                start = linkStart,
+                                end = linkEnd,
+                                tag = "file:${fileRef.copyTarget}",
+                                target = MarkdownLinkTarget.FileLink(fileRef),
+                                styles = codeLinkStyles,
+                            ),
+                        )
                     }
                 } else {
                     val codeColor = when {
@@ -4820,14 +5035,19 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                 }
                 val target = parseMarkdownLinkTarget(parsed.dest, env.linkContext)
                 if (!insideLink && target is MarkdownLinkTarget.WebUrl) {
-                    withLink(
-                        LinkAnnotation.Clickable(
-                            tag = "web:${target.url}",
-                            styles = linkStyles,
-                            linkInteractionListener = { env.onLinkClick(target) },
-                        ),
-                    ) {
-                        append("[$alt]")
+                    val linkStart = length
+                    append("[$alt]")
+                    val linkEnd = length
+                    if (linkEnd > linkStart) {
+                        env.collectedLinks.add(
+                            CachedInlineLink(
+                                start = linkStart,
+                                end = linkEnd,
+                                tag = "web:${target.url}",
+                                target = target,
+                                styles = linkStyles,
+                            ),
+                        )
                     }
                 } else {
                     withStyle(SpanStyle(color = env.colors.textMuted)) {
@@ -4873,18 +5093,23 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                         is MarkdownLinkTarget.WebUrl -> "web:${target.url}"
                         is MarkdownLinkTarget.DeepLink -> "deep:${target.url}"
                     }
-                    withLink(
-                        LinkAnnotation.Clickable(
-                            tag = tag,
-                            styles = linkStyles,
-                            linkInteractionListener = { env.onLinkClick(target) },
-                        ),
-                    ) {
-                        appendLinkLabel(
-                            rawLabel = parsed.label,
-                            target = target,
-                            env = env,
-                            depth = depth + 1,
+                    val linkStart = length
+                    appendLinkLabel(
+                        rawLabel = parsed.label,
+                        target = target,
+                        env = env,
+                        depth = depth + 1,
+                    )
+                    val linkEnd = length
+                    if (linkEnd > linkStart) {
+                        env.collectedLinks.add(
+                            CachedInlineLink(
+                                start = linkStart,
+                                end = linkEnd,
+                                tag = tag,
+                                target = target,
+                                styles = linkStyles,
+                            ),
                         )
                     }
                 } else {
@@ -4919,14 +5144,19 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                             is MarkdownLinkTarget.WebUrl -> "web:${target.url}"
                             is MarkdownLinkTarget.DeepLink -> "deep:${target.url}"
                         }
-                        withLink(
-                            LinkAnnotation.Clickable(
-                                tag = tag,
-                                styles = linkStyles,
-                                linkInteractionListener = { env.onLinkClick(target) },
-                            ),
-                        ) {
-                            append(display)
+                        val linkStart = length
+                        append(display)
+                        val linkEnd = length
+                        if (linkEnd > linkStart) {
+                            env.collectedLinks.add(
+                                CachedInlineLink(
+                                    start = linkStart,
+                                    end = linkEnd,
+                                    tag = tag,
+                                    target = target,
+                                    styles = linkStyles,
+                                ),
+                            )
                         }
                         i = closeGt + 1
                         continue
@@ -4946,14 +5176,19 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             if (bareUrl != null) {
                 val resolvedUrl = if (bareUrl.startsWith("www.", ignoreCase = true)) "https://$bareUrl" else bareUrl
                 val target = MarkdownLinkTarget.WebUrl(resolvedUrl)
-                withLink(
-                    LinkAnnotation.Clickable(
-                        tag = "web:$resolvedUrl",
-                        styles = linkStyles,
-                        linkInteractionListener = { env.onLinkClick(target) },
-                    ),
-                ) {
-                    append(bareUrl)
+                val linkStart = length
+                append(bareUrl)
+                val linkEnd = length
+                if (linkEnd > linkStart) {
+                    env.collectedLinks.add(
+                        CachedInlineLink(
+                            start = linkStart,
+                            end = linkEnd,
+                            tag = "web:$resolvedUrl",
+                            target = target,
+                            styles = linkStyles,
+                        ),
+                    )
                 }
                 i += bareUrl.length
                 continue

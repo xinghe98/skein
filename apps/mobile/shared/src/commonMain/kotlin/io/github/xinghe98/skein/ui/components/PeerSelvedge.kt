@@ -3,6 +3,7 @@ package io.github.xinghe98.skein.ui.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
@@ -176,6 +177,7 @@ internal fun DrawScope.drawPeerSelvedge(
     relayPhase: Float,
     haloAlpha: Float,
     settleSweep: Float = 0f,
+    scratchPath: Path? = null,
 ) {
     val edge = 28.dp.toPx()
     if (size.width < edge - 1.dp.toPx() || size.height < 8.dp.toPx()) return
@@ -259,7 +261,14 @@ internal fun DrawScope.drawPeerSelvedge(
         strokeWidth = 1.dp.toPx(),
         cap = StrokeCap.Round,
     )
-    drawPeerWeftArrows(cy = cy, edge = edge, color = spec.thread, outgoing = outgoing, broadcast = broadcast)
+    drawPeerWeftArrows(
+        cy = cy,
+        edge = edge,
+        color = spec.thread,
+        outgoing = outgoing,
+        broadcast = broadcast,
+        scratchPath = scratchPath,
+    )
     if (settleSweep in 0.001f..0.999f) {
         val fade = (1f - settleSweep).coerceIn(0f, 1f)
         val glideEnd = weftStart + (edge - weftStart) * settleSweep
@@ -317,7 +326,8 @@ internal fun DrawScope.drawPeerSelvedge(
     when (spec.mark) {
         PeerSelvedgeMark.ARRIVE -> {
             val startY = 0.5.dp.toPx()
-            val arrivePath = Path().apply {
+            val arrivePath = (scratchPath ?: Path()).apply {
+                reset()
                 moveTo(cx - lo, startY)
                 quadraticTo(cx - lo, cy, cx - kr, cy)
             }
@@ -357,7 +367,8 @@ internal fun DrawScope.drawPeerSelvedge(
 
         PeerSelvedgeMark.DEPART -> {
             val departEndY = (headerBottom - 0.5.dp.toPx()).coerceAtMost(bottom).coerceAtLeast(cy + 1f)
-            val departPath = Path().apply {
+            val departPath = (scratchPath ?: Path()).apply {
+                reset()
                 moveTo(cx - rr, cy)
                 quadraticTo(cx - lo, cy, cx - lo, departEndY)
             }
@@ -455,6 +466,7 @@ private fun DrawScope.drawPeerWeftArrows(
     color: Color,
     outgoing: Boolean,
     broadcast: Boolean,
+    scratchPath: Path? = null,
 ) {
     if (edge < 8.dp.toPx()) return
     val arrowLen = 2.5.dp.toPx()
@@ -466,20 +478,20 @@ private fun DrawScope.drawPeerWeftArrows(
         broadcast -> floatArrayOf(edge - 6.4.dp.toPx(), edge - 3.2.dp.toPx())
         else -> floatArrayOf(edge - 3.2.dp.toPx())
     }
+    val arrowPath = scratchPath ?: Path()
     tips.forEach { tip ->
-        val path = Path().apply {
-            if (!outgoing) {
-                moveTo(tip - arrowLen, cy - arrowHalf)
-                lineTo(tip, cy)
-                lineTo(tip - arrowLen, cy + arrowHalf)
-            } else {
-                moveTo(tip + arrowLen, cy - arrowHalf)
-                lineTo(tip, cy)
-                lineTo(tip + arrowLen, cy + arrowHalf)
-            }
+        arrowPath.reset()
+        if (!outgoing) {
+            arrowPath.moveTo(tip - arrowLen, cy - arrowHalf)
+            arrowPath.lineTo(tip, cy)
+            arrowPath.lineTo(tip - arrowLen, cy + arrowHalf)
+        } else {
+            arrowPath.moveTo(tip + arrowLen, cy - arrowHalf)
+            arrowPath.lineTo(tip, cy)
+            arrowPath.lineTo(tip + arrowLen, cy + arrowHalf)
         }
         drawPath(
-            path = path,
+            path = arrowPath,
             color = color,
             style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
@@ -521,6 +533,8 @@ internal fun PeerRouteBridge(
     modifier: Modifier = Modifier,
     shuttleProgress: Float = 1f,
 ) {
+    val lensPath = remember { Path() }
+    val chevPath = remember { Path() }
     Canvas(
         modifier = modifier
             .size(width = 40.dp, height = 14.dp)
@@ -551,14 +565,13 @@ internal fun PeerRouteBridge(
         val halfH = 3.5.dp.toPx()
         val startCx = (startX + halfW).coerceAtMost(restCx)
         val cx = startCx + (restCx - startCx) * p
-        val lens = Path().apply {
-            moveTo(cx - halfW, y)
-            quadraticTo(cx, y - halfH, cx + halfW, y)
-            quadraticTo(cx, y + halfH, cx - halfW, y)
-            close()
-        }
+        lensPath.reset()
+        lensPath.moveTo(cx - halfW, y)
+        lensPath.quadraticTo(cx, y - halfH, cx + halfW, y)
+        lensPath.quadraticTo(cx, y + halfH, cx - halfW, y)
+        lensPath.close()
         drawPath(
-            path = lens,
+            path = lensPath,
             color = shuttleColor.copy(alpha = shuttleColor.alpha * (0.35f + 0.65f * p)),
         )
 
@@ -571,13 +584,12 @@ internal fun PeerRouteBridge(
                 drawLine(endTint, Offset(fanOriginX, y), Offset(endX, y), strokePx, StrokeCap.Round)
                 drawLine(endTint, Offset(fanOriginX, y), Offset(endX, y + fanSpread), strokePx, StrokeCap.Round)
             } else {
-                val chev = Path().apply {
-                    moveTo(endX - 4.5.dp.toPx(), y - 3.dp.toPx())
-                    lineTo(endX - 0.5.dp.toPx(), y)
-                    lineTo(endX - 4.5.dp.toPx(), y + 3.dp.toPx())
-                }
+                chevPath.reset()
+                chevPath.moveTo(endX - 4.5.dp.toPx(), y - 3.dp.toPx())
+                chevPath.lineTo(endX - 0.5.dp.toPx(), y)
+                chevPath.lineTo(endX - 4.5.dp.toPx(), y + 3.dp.toPx())
                 drawPath(
-                    path = chev,
+                    path = chevPath,
                     color = endTint,
                     style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
                 )
@@ -595,6 +607,8 @@ internal fun PeerFileGlyph(
     color: Color,
     modifier: Modifier = Modifier,
 ) {
+    val outlinePath = remember { Path() }
+    val creasePath = remember { Path() }
     Canvas(
         modifier = modifier
             .size(width = 9.dp, height = 11.dp)
@@ -609,26 +623,24 @@ internal fun PeerFileGlyph(
         val bottom = size.height - pad
         val fold = 3.dp.toPx().coerceAtMost((right - left) * 0.45f)
 
-        val outline = Path().apply {
-            moveTo(left, top)
-            lineTo(right - fold, top)
-            lineTo(right, top + fold)
-            lineTo(right, bottom)
-            lineTo(left, bottom)
-            close()
-        }
+        outlinePath.reset()
+        outlinePath.moveTo(left, top)
+        outlinePath.lineTo(right - fold, top)
+        outlinePath.lineTo(right, top + fold)
+        outlinePath.lineTo(right, bottom)
+        outlinePath.lineTo(left, bottom)
+        outlinePath.close()
         drawPath(
-            path = outline,
+            path = outlinePath,
             color = color,
             style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
-        val crease = Path().apply {
-            moveTo(right - fold, top)
-            lineTo(right - fold, top + fold)
-            lineTo(right, top + fold)
-        }
+        creasePath.reset()
+        creasePath.moveTo(right - fold, top)
+        creasePath.lineTo(right - fold, top + fold)
+        creasePath.lineTo(right, top + fold)
         drawPath(
-            path = crease,
+            path = creasePath,
             color = color,
             style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )

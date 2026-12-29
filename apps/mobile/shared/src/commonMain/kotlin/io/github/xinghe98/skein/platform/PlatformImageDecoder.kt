@@ -5,10 +5,16 @@ import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 
 /**
- * Decodes raw encoded PNG bytes into a platform [ImageBitmap], returning `null`
+ * Decodes raw encoded image bytes into a platform [ImageBitmap], returning `null`
  * if the bytes are empty or corrupt.
  */
 expect fun decodePngToImageBitmap(bytes: ByteArray): ImageBitmap?
+
+/**
+ * Decodes raw encoded image bytes downsampled so the longest edge fits within [maxDimensionPx],
+ * returning `null` if the bytes are empty or corrupt.
+ */
+expect fun decodeImageBitmapDownsampled(bytes: ByteArray, maxDimensionPx: Int): ImageBitmap?
 
 /**
  * Pure Kotlin RFC 4648 standard Base64 (`+`/`/`) decoder with zero experimental APIs.
@@ -77,18 +83,32 @@ private fun base64CharValue(ch: Char): Int = when (ch) {
 }
 
 /**
- * Bounded cross-platform in-memory cache of decoded project logo [ImageBitmap]s.
+ * Bounded LRU cross-platform in-memory cache of decoded project logo [ImageBitmap]s.
  *
  * Also caches failed (`null`) decodes so Compose recompositions never repeatedly
  * re-attempt decoding corrupt payloads.
  */
 object ProjectIconBitmapCache {
     internal const val MAX_ENTRIES: Int = 128
+    internal const val MAX_TOTAL_BYTES: Long = 8L * 1024L * 1024L
+    private const val BYTES_PER_PIXEL: Long = 4L
 
-    private class CachedBitmap(val bitmap: ImageBitmap?)
+    private class CachedBitmap(
+        val bitmap: ImageBitmap?,
+        val byteSize: Long,
+    )
 
     private val lock = PlatformLock()
     private val entries = LinkedHashMap<String, CachedBitmap>()
+    private var totalBytes: Long = 0L
+
+    internal fun estimateDimensionsBytes(width: Int, height: Int): Long {
+        if (width <= 0 || height <= 0) return 0L
+        return width.toLong() * height.toLong() * BYTES_PER_PIXEL
+    }
+
+    private fun estimateBitmapBytes(bitmap: ImageBitmap?): Long =
+        if (bitmap == null) 0L else estimateDimensionsBytes(bitmap.width, bitmap.height)
 
     internal fun cacheKey(iconHash: String, iconPngBase64: String): String =
         iconHash.ifBlank { "${iconPngBase64.hashCode()}:${iconPngBase64.length}" }
@@ -96,24 +116,64 @@ object ProjectIconBitmapCache {
     fun getOrDecode(iconHash: String, iconPngBase64: String): ImageBitmap? {
         if (iconPngBase64.isBlank()) return null
         val key = cacheKey(iconHash, iconPngBase64)
-        val cached = lock.withLock { entries[key] }
+        val cached = lock.withLock {
+            val existing = entries.remove(key)
+            if (existing != null) {
+                entries[key] = existing
+            }
+            existing
+        }
         if (cached != null) return cached.bitmap
 
         val decoded = decodeBase64Strict(iconPngBase64)?.let { bytes ->
             decodePngToImageBitmap(bytes)
         }
+        val byteSize = estimateBitmapBytes(decoded)
 
         return lock.withLock {
-            val existing = entries[key]
+            val existing = entries.remove(key)
             if (existing != null) {
+                entries[key] = existing
                 existing.bitmap
             } else {
-                while (entries.size >= MAX_ENTRIES) {
-                    val oldestKey = entries.keys.firstOrNull() ?: break
-                    entries.remove(oldestKey)
+                insertNewLocked(key = key, bitmap = decoded, byteSize = byteSize)
+            }
+        }
+    }
+
+    private fun insertNewLocked(
+        key: String,
+        bitmap: ImageBitmap?,
+        byteSize: Long,
+    ): ImageBitmap? {
+        val clampedBytes = byteSize.coerceAtLeast(0L)
+        if (clampedBytes > MAX_TOTAL_BYTES) {
+            return bitmap
+        }
+        while (
+            entries.isNotEmpty() &&
+            (entries.size >= MAX_ENTRIES || (clampedBytes > 0L && totalBytes + clampedBytes > MAX_TOTAL_BYTES))
+        ) {
+            val oldestKey = entries.keys.firstOrNull() ?: break
+            val removed = entries.remove(oldestKey)
+            if (removed != null) {
+                totalBytes = (totalBytes - removed.byteSize).coerceAtLeast(0L)
+            }
+        }
+        entries[key] = CachedBitmap(bitmap = bitmap, byteSize = clampedBytes)
+        totalBytes += clampedBytes
+        return bitmap
+    }
+
+    fun trimToMaxBytes(maxBytes: Long) {
+        val target = maxBytes.coerceAtLeast(0L)
+        lock.withLock {
+            while (entries.isNotEmpty() && totalBytes > target) {
+                val oldestKey = entries.keys.firstOrNull() ?: break
+                val removed = entries.remove(oldestKey)
+                if (removed != null) {
+                    totalBytes = (totalBytes - removed.byteSize).coerceAtLeast(0L)
                 }
-                entries[key] = CachedBitmap(decoded)
-                decoded
             }
         }
     }
@@ -121,12 +181,38 @@ object ProjectIconBitmapCache {
     fun clear() {
         lock.withLock {
             entries.clear()
+            totalBytes = 0L
         }
+    }
+
+    internal fun putSizedEntryForTest(
+        key: String,
+        width: Int,
+        height: Int,
+        bitmap: ImageBitmap? = null,
+    ) {
+        if (key.isBlank()) return
+        val simulatedBytes = estimateDimensionsBytes(width, height)
+        lock.withLock {
+            val existing = entries.remove(key)
+            if (existing != null) {
+                totalBytes = (totalBytes - existing.byteSize).coerceAtLeast(0L)
+            }
+            insertNewLocked(key = key, bitmap = bitmap, byteSize = simulatedBytes)
+        }
+    }
+
+    internal fun touchForTest(key: String): Boolean = lock.withLock {
+        val existing = entries.remove(key) ?: return@withLock false
+        entries[key] = existing
+        true
     }
 
     internal fun clearForTest() = clear()
 
     internal fun sizeForTest(): Int = lock.withLock { entries.size }
+
+    internal fun totalBytesForTest(): Long = lock.withLock { totalBytes }
 
     internal fun containsKeyForTest(key: String): Boolean = lock.withLock { entries.containsKey(key) }
 }
@@ -188,7 +274,11 @@ object WorkspaceImageBitmapCache {
         } ?: bitmap
     }
 
-    fun putAndDecode(key: String, bytes: ByteArray): ImageBitmap? {
+    fun putAndDecode(
+        key: String,
+        bytes: ByteArray,
+        maxDimensionPx: Int = 2048,
+    ): ImageBitmap? {
         if (key.isBlank()) return null
         val cached = lock.withLock {
             val v = entries.remove(key)
@@ -199,7 +289,8 @@ object WorkspaceImageBitmapCache {
         }
         if (cached != null) return cached.bitmap
 
-        val decoded = if (bytes.isEmpty()) null else decodePngToImageBitmap(bytes)
+        val effectiveMaxDim = maxDimensionPx.coerceIn(64, 2048)
+        val decoded = if (bytes.isEmpty()) null else decodeImageBitmapDownsampled(bytes, effectiveMaxDim)
         if (decoded == null) {
             return null
         }
@@ -234,12 +325,20 @@ object WorkspaceImageBitmapCache {
         bitmap: ImageBitmap?,
         byteSize: Long,
     ): ImageBitmap? {
+        val clampedBytes = byteSize.coerceAtLeast(0L)
         val existing = entries.remove(key)
         if (existing != null) {
-            entries[key] = existing
-            return existing.bitmap
+            val sameEntry = if (bitmap != null && existing.bitmap != null) {
+                existing.bitmap === bitmap
+            } else {
+                existing.bitmap == null && bitmap == null && existing.byteSize == clampedBytes
+            }
+            if (sameEntry) {
+                entries[key] = existing
+                return existing.bitmap
+            }
+            releaseEntryBytesLocked(existing)
         }
-        val clampedBytes = byteSize.coerceAtLeast(0L)
         val existingRef = if (bitmap != null) findBitmapRefLocked(bitmap) else null
         val addedBytes = if (existingRef != null) 0L else clampedBytes
         if (addedBytes > MAX_TOTAL_BYTES) {

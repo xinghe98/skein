@@ -224,7 +224,7 @@ extension SkeinSnapshotListenerAdapter: MobileSnapshotListenerProtocol {}
 extension SkeinPTYListenerAdapter: MobilePTYListenerProtocol {}
 #endif
 
-// MARK: - GomobileSwiftBridge (139/139 Bridge Methods + 6/6 Callback Interfaces)
+// MARK: - GomobileSwiftBridge (141/141 Bridge Methods + 6/6 Callback Interfaces)
 
 /// Native Swift bridge binding `pkg/mobile` (`SkeinCore.xcframework` / `Mobile`) to KMP's
 /// `IosNativeBridgeDelegate` JSON RPC dispatch surface.
@@ -239,7 +239,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "TokenListener"
     ]
 
-    /// Complete registry of all 139 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
+    /// Complete registry of all 141 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
     public static let supportedBridgeMethods: Set<String> = [
         "AddLocalOrSSHHostJSON",
         "AllApprovalsJSON",
@@ -346,6 +346,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "SchemaVersion",
         "SendMessageJSON",
         "SessionActivitySummaryJSON",
+        "SetEventListener",
         "SetEventStreamEnabled",
         "SetLocale",
         "SetPTYListener",
@@ -373,6 +374,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "SteerTurnWithID",
         "StripMarkdownToPlainText",
         "SubmitAnnotationsJSON",
+        "TrimMemory",
         "UnregisterPushDevice",
         "UpdatePlanJSON",
         "UpgradeHarnessJSON",
@@ -452,6 +454,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         if let closingBridge {
             let box = UncheckedBridgeBox(bridge: closingBridge)
             DispatchQueue.global(qos: .utility).async {
+                box.bridge.setEventListener(nil)
                 box.bridge.setSnapshotListener(nil)
                 box.bridge.setPhaseListener(nil)
                 box.bridge.setPTYListener(nil)
@@ -1450,6 +1453,10 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                     }
                 )
 
+            case "SetEventListener":
+                bridge.setEventListener(listenerEnabledArg(args, 0) ? eventAdapter : nil)
+                return encodeVoid()
+
             case "SetEventStreamEnabled":
                 try bridge.setEventStreamEnabled(boolArg(args, 0))
                 return encodeVoid()
@@ -1586,6 +1593,10 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
                 return encodeVoid()
 
+            case "TrimMemory":
+                bridge.trimMemory()
+                return encodeVoid()
+
             case "UnregisterPushDevice":
                 try bridge.unregisterPushDevice(
                     stringArg(args, 0),
@@ -1687,6 +1698,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
     }
 
     private func attachListeners(to target: MobileBridge) {
+        target.setEventListener(eventAdapter)
         target.setPhaseListener(phaseAdapter)
         target.setTokenListener(tokenAdapter)
         target.setSyncProgressListener(syncAdapter)

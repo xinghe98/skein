@@ -96,6 +96,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
@@ -134,6 +137,7 @@ import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.screens.pty.RemotePtySheet
 import io.github.xinghe98.skein.ui.screens.review.ReviewPanelContainer
 import io.github.xinghe98.skein.ui.theme.RadiusCard
+import io.github.xinghe98.skein.ui.theme.LocalSkeinAnimationsActive
 import io.github.xinghe98.skein.ui.theme.LocalSkeinPaneCanvas
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
@@ -219,6 +223,22 @@ fun SkeinAppScaffold(
     val reducedMotion = rememberReducedMotion()
     var reviewPanelOpen by rememberSaveable { mutableStateOf(true) }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isAppLifecycleStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val lifecycle = lifecycleOwner.lifecycle
+        isAppLifecycleStarted = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        val observer = LifecycleEventObserver { _, _ ->
+            isAppLifecycleStarted = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+        }
+    }
+
     val onCloseWorkspace: () -> Unit = {
         actions.onCloseDetail()
     }
@@ -231,6 +251,7 @@ fun SkeinAppScaffold(
     }
     val bannerUpdateState = lastUpdateRef[0]
 
+    CompositionLocalProvider(LocalSkeinAnimationsActive provides isAppLifecycleStarted) {
     // Root canvas is always the pure page background; only ExpandedSkeinShell paints the grey
     // inset frame behind its white pane cards (desktop sidebar/canvas hierarchy).
     BoxWithConstraints(
@@ -405,6 +426,7 @@ fun SkeinAppScaffold(
             onRepinPairing = actions.onSecurityRepin,
             onDisconnectClose = actions.onSecurityDisconnect,
         )
+    }
     }
 }
 
@@ -706,6 +728,8 @@ private fun CompactPhoneShell(
             .then(swipeBackModifier),
     ) {
         val hasDetailUnderlay = interactiveUnderlayRoute != null
+        val isParentAnimationsActive = LocalSkeinAnimationsActive.current
+        val isLayer0AnimationsActive = isParentAnimationsActive && !(inDetail && isDetailFullyOpen)
 
         // Layer 0 (Base Stack): Always-warm MainTabs + floating frosted nav pill.
         // Moves as one GPU-translated parallax layer underneath Layer 1 during push/pop,
@@ -748,6 +772,7 @@ private fun CompactPhoneShell(
                     },
                 ),
         ) {
+            CompositionLocalProvider(LocalSkeinAnimationsActive provides isLayer0AnimationsActive) {
             // Top-Level Tab Switcher (hazeSource strictly scoped here, NEVER wrapping Detail routes)
             AnimatedContent(
                 targetState = mainTabsUiState.currentTab,
@@ -811,6 +836,7 @@ private fun CompactPhoneShell(
                     ),
                 ),
             )
+            }
         }
 
         // Layer 0.5 (Transient Level-1 Underlay): Mounted only while interactively dragging back

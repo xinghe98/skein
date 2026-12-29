@@ -45,6 +45,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.onSizeChanged
@@ -68,6 +69,7 @@ import io.github.xinghe98.skein.protocol.PeerPresence
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.TimelineMessage
+import io.github.xinghe98.skein.ui.theme.LocalSkeinAnimationsActive
 import io.github.xinghe98.skein.ui.theme.RadiusLG
 import io.github.xinghe98.skein.ui.theme.RadiusMD
 import io.github.xinghe98.skein.ui.theme.RadiusSM
@@ -878,6 +880,8 @@ fun PeerCard(
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
+    val animationsActive = LocalSkeinAnimationsActive.current
+    val selvedgeScratchPath = remember { Path() }
     val density = LocalDensity.current
     var localExpanded by rememberSaveable(message.id, message.deliveredSeq) { mutableStateOf(initialExpanded) }
     val isExpanded = expanded ?: localExpanded
@@ -1080,9 +1084,12 @@ fun PeerCard(
         headerBottomY = headerBottomY,
     )
     val relayPhase = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(coupledLive, reducedMotion) {
+    LaunchedEffect(coupledLive, reducedMotion, animationsActive) {
         if (!coupledLive || reducedMotion) {
             relayPhase.floatValue = 0f
+            return@LaunchedEffect
+        }
+        if (!animationsActive) {
             return@LaunchedEffect
         }
         val start = TimeSource.Monotonic.markNow()
@@ -1152,6 +1159,7 @@ fun PeerCard(
                     relayPhase = phase,
                     haloAlpha = haloAlpha,
                     settleSweep = if (reducedMotion) 0f else settleSweepAnim.value,
+                    scratchPath = selvedgeScratchPath,
                 )
             }
             .padding(start = 28.dp),

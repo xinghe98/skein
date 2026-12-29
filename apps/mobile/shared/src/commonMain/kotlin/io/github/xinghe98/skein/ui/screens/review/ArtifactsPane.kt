@@ -66,6 +66,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -125,8 +126,11 @@ import io.github.xinghe98.skein.ui.components.isImageExtension
 import io.github.xinghe98.skein.ui.components.isSpreadsheetExtension
 import io.github.xinghe98.skein.ui.components.skeinOutlinedButtonColors
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
+import io.github.xinghe98.skein.ui.mobileUiCacheClearEpoch
+import io.github.xinghe98.skein.ui.theme.LocalSkeinAnimationsActive
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 private val ARTIFACT_FILTER_CATEGORIES = listOf(
@@ -669,9 +673,11 @@ fun WorkspaceArtifactPreviewModal(
     val isImage = remember(fileName) { isImageExtension(fileName) }
     val isDoc = remember(fileName) { isDocumentPreviewExtension(fileName) }
 
+    val cacheEpoch by mobileUiCacheClearEpoch.collectAsState()
+    val isUiActive = LocalSkeinAnimationsActive.current
     var copiedTsv by remember(filePath) { mutableStateOf(false) }
-    var imageBitmap by remember(filePath) { mutableStateOf<ImageBitmap?>(null) }
-    var imageLoading by remember(filePath) { mutableStateOf(false) }
+    var imageBitmap by remember(filePath, cacheEpoch) { mutableStateOf<ImageBitmap?>(null) }
+    var imageLoading by remember(filePath, cacheEpoch) { mutableStateOf(false) }
     var imageZoom by remember(filePath) { mutableFloatStateOf(1f) }
     var downloadingFile by remember(filePath) { mutableStateOf(false) }
     var actionFeedback by remember(filePath) { mutableStateOf<String?>(null) }
@@ -688,23 +694,32 @@ fun WorkspaceArtifactPreviewModal(
         if (isSheet || isDoc) {
             actions.onPreviewWorkspaceTable(hostId, projectId, worktreeId, filePath, "", 0)
         }
-        if (isImage) {
-            val cacheKey = "$hostId|$projectId|$worktreeId|$filePath"
-            val cached = WorkspaceImageBitmapCache.get(cacheKey)
-            if (cached != null) {
-                imageBitmap = cached
-            } else {
-                imageLoading = true
+    }
+
+    LaunchedEffect(hostId, projectId, worktreeId, filePath, cacheEpoch, isUiActive) {
+        if (!isImage || !isUiActive) return@LaunchedEffect
+        val cacheKey = "$hostId|$projectId|$worktreeId|$filePath"
+        val cached = WorkspaceImageBitmapCache.get(cacheKey)
+        if (cached != null) {
+            imageBitmap = cached
+            imageLoading = false
+        } else {
+            imageLoading = true
+            imageBitmap = try {
                 val bytes = actions.onReadWorkspaceFileBytes(hostId, projectId, worktreeId, filePath)
-                imageBitmap = if (bytes != null && bytes.isNotEmpty()) {
+                if (bytes != null && bytes.isNotEmpty()) {
                     withContext(Dispatchers.Default) {
-                        WorkspaceImageBitmapCache.putAndDecode(cacheKey, bytes)
+                        WorkspaceImageBitmapCache.putAndDecode(cacheKey, bytes, maxDimensionPx = 2048)
                     }
                 } else {
                     null
                 }
-                imageLoading = false
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
             }
+            imageLoading = false
         }
     }
 

@@ -340,6 +340,7 @@ type deltaBufEntry struct {
 	idx        int
 	firstSeq   uint64
 	maxSeq     uint64
+	maxRunes   int
 	outOfOrder bool
 	chunks     []sequencedDeltaChunk
 }
@@ -350,6 +351,11 @@ func (e *deltaBufEntry) appendSeq(seq uint64, delta string) {
 	}
 	if !e.outOfOrder && (seq == 0 || e.maxSeq == 0 || seq >= e.maxSeq) {
 		e.b.WriteString(delta)
+		if e.maxRunes > 0 && e.b.Len() > e.maxRunes*8 {
+			bounded := appendBoundedToolOutput("", e.b.String(), e.maxRunes)
+			e.b.Reset()
+			e.b.WriteString(bounded)
+		}
 		if seq > 0 {
 			if e.firstSeq == 0 {
 				e.firstSeq = seq
@@ -364,6 +370,7 @@ func (e *deltaBufEntry) appendSeq(seq uint64, delta string) {
 		if existing := e.b.String(); existing != "" {
 			e.chunks = []sequencedDeltaChunk{{seq: e.firstSeq, text: existing}}
 		}
+		e.b.Reset()
 		e.outOfOrder = true
 	}
 	e.chunks = append(e.chunks, sequencedDeltaChunk{seq: seq, text: delta})
@@ -375,6 +382,69 @@ func (e *deltaBufEntry) appendSeq(seq uint64, delta string) {
 			e.maxSeq = seq
 		}
 	}
+	if len(e.chunks) > maxDeltaBufChunks {
+		e.compactChunks()
+	}
+}
+
+func (e *deltaBufEntry) compactChunks() {
+	if len(e.chunks) <= maxDeltaBufChunks {
+		return
+	}
+	sort.SliceStable(e.chunks, func(i, j int) bool {
+		return e.chunks[i].seq < e.chunks[j].seq
+	})
+
+	// Pass 1: merge contiguous seq runs without altering relative ordering.
+	compacted := make([]sequencedDeltaChunk, 0, min(len(e.chunks), maxDeltaBufChunks))
+	var runBuf strings.Builder
+	runStartSeq := e.chunks[0].seq
+	runLastSeq := e.chunks[0].seq
+	runBuf.WriteString(e.chunks[0].text)
+	flushRun := func() {
+		txt := runBuf.String()
+		if e.maxRunes > 0 {
+			txt = appendBoundedToolOutput("", txt, e.maxRunes)
+		}
+		compacted = append(compacted, sequencedDeltaChunk{seq: runStartSeq, text: txt})
+		runBuf.Reset()
+	}
+	for _, ch := range e.chunks[1:] {
+		if ch.seq <= runLastSeq+1 {
+			runBuf.WriteString(ch.text)
+			if ch.seq > runLastSeq {
+				runLastSeq = ch.seq
+			}
+			continue
+		}
+		flushRun()
+		runStartSeq = ch.seq
+		runLastSeq = ch.seq
+		runBuf.WriteString(ch.text)
+	}
+	flushRun()
+
+	// Pass 2: if non-contiguous chunks still exceed maxDeltaBufChunks, pair-merge
+	// adjacent chunks so out-of-order buffers remain strictly bounded.
+	for len(compacted) > maxDeltaBufChunks {
+		paired := make([]sequencedDeltaChunk, 0, (len(compacted)+1)/2)
+		for i := 0; i < len(compacted); i += 2 {
+			if i+1 < len(compacted) {
+				merged := compacted[i].text + compacted[i+1].text
+				if e.maxRunes > 0 {
+					merged = appendBoundedToolOutput("", merged, e.maxRunes)
+				}
+				paired = append(paired, sequencedDeltaChunk{
+					seq:  compacted[i].seq,
+					text: merged,
+				})
+			} else {
+				paired = append(paired, compacted[i])
+			}
+		}
+		compacted = paired
+	}
+	e.chunks = compacted
 }
 
 func (e *deltaBufEntry) renderString() string {
@@ -469,6 +539,8 @@ type projectionStore struct {
 	workLogProgress                  map[string]map[string][]CollabUpdate
 	workLogMaxSeq                    map[string]map[string]uint64
 	turnStreamTrack                  map[string]*turnStreamTracker
+	archivedTimelineOrder            []string
+	archivedTimelineHosts            map[string]string
 
 	// Per-session revision counters & lazy ActivitySummary cache.
 	// Lock ordering invariant: Pool.mu -> activityCacheMu (never reverse).
@@ -493,6 +565,8 @@ const (
 	maxSessionAppliedSeqWindow  = 512
 	maxProjectedToolOutputRunes = 4096
 	maxProjectedToolInputBytes  = 4096
+	maxArchivedTimelines        = 2
+	maxDeltaBufChunks           = 256
 )
 
 type turnStreamTracker struct {
@@ -545,6 +619,7 @@ func newProjectionStore() *projectionStore {
 		workLogProgress:                  make(map[string]map[string][]CollabUpdate),
 		workLogMaxSeq:                    make(map[string]map[string]uint64),
 		turnStreamTrack:                  make(map[string]*turnStreamTracker),
+		archivedTimelineHosts:            make(map[string]string),
 		sessionRev:                       make(map[string]uint64),
 		activityRev:                      make(map[string]uint64),
 		activityCache:                    make(map[string]cachedActivityEntry),
@@ -812,6 +887,7 @@ func (ps *projectionStore) preserveToolOutputSeqBeforeLowering(sid string, idx i
 		idx:      idx,
 		firstSeq: origSeq,
 		maxSeq:   origMaxSeq,
+		maxRunes: maxProjectedToolOutputRunes,
 	}
 	entry.b.WriteString(output)
 	bufs.toolOut[key] = entry
@@ -842,6 +918,7 @@ func (ps *projectionStore) appendToolOutputDelta(sid string, tl *SessionTimeline
 			idx:      idx,
 			firstSeq: tc.Seq,
 			maxSeq:   tcMaxSeq,
+			maxRunes: maxProjectedToolOutputRunes,
 		}
 		if tc.Output != "" {
 			entry.b.WriteString(tc.Output)
@@ -855,6 +932,21 @@ func (ps *projectionStore) appendToolOutputDelta(sid string, tl *SessionTimeline
 		tc.Output = entry.renderBoundedToolOutput(maxProjectedToolOutputRunes)
 	} else {
 		ps.dirtyDeltaSessions[sid] = struct{}{}
+	}
+}
+
+func (ps *projectionStore) finalizeToolOutputDeltaBuf(sid string, tl *SessionTimeline, idx int) {
+	bufs := ps.deltaBufs[sid]
+	if bufs == nil || bufs.toolOut == nil || tl == nil || idx < 0 || idx >= len(tl.ToolCalls) {
+		return
+	}
+	key := toolOutputBufKey(tl.ToolCalls[idx].TurnID, tl.ToolCalls[idx].ToolCallID)
+	if entry := bufs.toolOut[key]; entry != nil {
+		tl.ToolCalls[idx].Output = entry.renderBoundedToolOutput(maxProjectedToolOutputRunes)
+		delete(bufs.toolOut, key)
+		if len(bufs.msg) == 0 && len(bufs.thought) == 0 && len(bufs.toolOut) == 0 {
+			delete(ps.deltaBufs, sid)
+		}
 	}
 }
 
@@ -890,9 +982,7 @@ func (ps *projectionStore) finalizeThoughtDeltaBuf(sid string, tl *SessionTimeli
 	thID := tl.Thoughts[idx].ThoughtID
 	if entry := bufs.thought[thID]; entry != nil {
 		tl.Thoughts[idx].Content = entry.renderString()
-		if !entry.outOfOrder || ps.sessionBackfilled[sid] {
-			delete(bufs.thought, thID)
-		}
+		delete(bufs.thought, thID)
 		if len(bufs.msg) == 0 && len(bufs.thought) == 0 && len(bufs.toolOut) == 0 {
 			delete(ps.deltaBufs, sid)
 		}
@@ -924,7 +1014,7 @@ func (ps *projectionStore) flushSessionDeltaBufs(sid string) {
 		}
 		if idx >= 0 {
 			tl.Messages[idx].Content = entry.renderString()
-			if !tl.Messages[idx].Streaming && (!entry.outOfOrder || ps.sessionBackfilled[sid]) {
+			if !tl.Messages[idx].Streaming {
 				delete(bufs.msg, msgID)
 			}
 		} else {
@@ -946,7 +1036,7 @@ func (ps *projectionStore) flushSessionDeltaBufs(sid string) {
 		}
 		if idx >= 0 {
 			tl.Thoughts[idx].Content = entry.renderString()
-			if tl.Thoughts[idx].Completed && (!entry.outOfOrder || ps.sessionBackfilled[sid]) {
+			if tl.Thoughts[idx].Completed {
 				delete(bufs.thought, thID)
 			}
 		} else {
@@ -968,7 +1058,7 @@ func (ps *projectionStore) flushSessionDeltaBufs(sid string) {
 		}
 		if idx >= 0 {
 			tl.ToolCalls[idx].Output = entry.renderBoundedToolOutput(maxProjectedToolOutputRunes)
-			if !IsToolCallActive(tl.ToolCalls[idx].Status) && (!entry.outOfOrder || ps.sessionBackfilled[sid]) {
+			if !IsToolCallActive(tl.ToolCalls[idx].Status) {
 				delete(bufs.toolOut, key)
 			}
 		} else {
@@ -1469,11 +1559,85 @@ func (ps *projectionStore) evictSessionProjection(sessionID string) {
 	delete(ps.activityRev, targetID)
 	delete(ps.deltaBufs, targetID)
 	delete(ps.dirtyDeltaSessions, targetID)
+	for msgID, rec := range ps.optimistic {
+		if rec == nil || strings.TrimSpace(rec.msg.SessionID) == targetID {
+			delete(ps.optimistic, msgID)
+		}
+	}
+	ps.removeArchivedTimelineTracking(targetID)
 	ps.activityCacheMu.Lock()
 	delete(ps.activityCache, targetID)
 	ps.activityCacheMu.Unlock()
 	ps.cleanupSessionTurnTrackers(targetID)
 	ps.cleanupSessionPeerState(targetID)
+}
+
+func (ps *projectionStore) removeArchivedTimelineTracking(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	delete(ps.archivedTimelineHosts, sid)
+	if idx := slices.Index(ps.archivedTimelineOrder, sid); idx >= 0 {
+		ps.archivedTimelineOrder = slices.Delete(ps.archivedTimelineOrder, idx, idx+1)
+	}
+}
+
+func (ps *projectionStore) recordArchivedTimelineAccess(sessionID, hostID string) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	if _, active := ps.sessions[sid]; active {
+		ps.removeArchivedTimelineTracking(sid)
+		return
+	}
+	if idx := slices.Index(ps.archivedTimelineOrder, sid); idx >= 0 {
+		ps.archivedTimelineOrder = slices.Delete(ps.archivedTimelineOrder, idx, idx+1)
+	}
+	ps.archivedTimelineOrder = append(ps.archivedTimelineOrder, sid)
+	if hid := strings.TrimSpace(hostID); hid != "" {
+		if ps.archivedTimelineHosts == nil {
+			ps.archivedTimelineHosts = make(map[string]string)
+		}
+		ps.archivedTimelineHosts[sid] = hid
+	}
+	for len(ps.archivedTimelineOrder) > maxArchivedTimelines {
+		oldest := ps.archivedTimelineOrder[0]
+		ps.archivedTimelineOrder = ps.archivedTimelineOrder[1:]
+		delete(ps.archivedTimelineHosts, oldest)
+		if _, active := ps.sessions[oldest]; !active {
+			ps.evictSessionProjection(oldest)
+		}
+	}
+}
+
+func (ps *projectionStore) trimMobileMemoryLocked() {
+	var archivedOnly []string
+	for sid := range ps.timelines {
+		if _, active := ps.sessions[sid]; !active {
+			archivedOnly = append(archivedOnly, sid)
+		}
+	}
+	for _, sid := range archivedOnly {
+		ps.evictSessionProjection(sid)
+	}
+	ps.archivedTimelineOrder = nil
+	clear(ps.archivedTimelineHosts)
+
+	ps.activityCacheMu.Lock()
+	clear(ps.activityCache)
+	ps.activityCacheMu.Unlock()
+
+	for sid := range ps.deltaBufs {
+		ps.flushSessionDeltaBufs(sid)
+		if bufs := ps.deltaBufs[sid]; bufs != nil {
+			if sess, active := ps.sessions[sid]; !active || sess.Status != protocol.SessionRunning {
+				delete(ps.deltaBufs, sid)
+				delete(ps.dirtyDeltaSessions, sid)
+			}
+		}
+	}
 }
 
 func (ps *projectionStore) recordAuthoritativeStatus(sid string, seq uint64, status protocol.SessionStatus) {
@@ -1596,6 +1760,7 @@ func (ps *projectionStore) upsertAuthoritativeSession(sess protocol.Session, for
 		}
 	}
 	ps.sessions[sess.ID] = sess
+	ps.removeArchivedTimelineTracking(sess.ID)
 	ps.bumpSessionRev(sess.ID)
 	ps.recordChildHarnessOnParent(sess)
 }
@@ -2142,11 +2307,13 @@ func (ps *projectionStore) applyEventWithFPAndMode(hostID string, ev protocol.Ev
 					delete(ps.sessionStatusSeq, sess.ID)
 					delete(ps.sessionLatestStatus, sess.ID)
 					delete(ps.sessionSyntheticPlaceholder, sess.ID)
+					ps.cleanupSessionTurnTrackers(sess.ID)
 					tl := ps.ensureTimeline(sess.ID)
 					if updatedStatus == protocol.SessionStopped || updatedStatus == protocol.SessionIdle {
 						tl.LastError = nil
 						ps.clearTimelineStreamingForSession(sess.ID, tl)
 					}
+					ps.recordArchivedTimelineAccess(sess.ID, hostID)
 					ps.bumpSessionRev(sess.ID)
 					break
 				}
@@ -2157,6 +2324,7 @@ func (ps *projectionStore) applyEventWithFPAndMode(hostID string, ev protocol.Ev
 				ps.sessionMissingHistory[sess.ID] = true
 			}
 			ps.sessions[sess.ID] = cloneSession(sess)
+			ps.removeArchivedTimelineTracking(sess.ID)
 			ps.bumpSessionRev(sess.ID)
 			ps.recordChildHarnessOnParent(sess)
 			if !isHistoricalBackfill {
@@ -2171,6 +2339,7 @@ func (ps *projectionStore) applyEventWithFPAndMode(hostID string, ev protocol.Ev
 			tl := ps.ensureTimeline(sess.ID)
 			if ev.Type == protocol.EventSessionUpdated && !isHistoricalBackfill {
 				if updatedStatus == protocol.SessionStopped || updatedStatus == protocol.SessionIdle {
+					ps.cleanupSessionTurnTrackers(sess.ID)
 					if ev.Seq == 0 || ev.Seq >= ps.sessionLastErrorSeq[sess.ID] {
 						tl.LastError = nil
 						if ev.Seq > ps.sessionErrorClearedSeq[sess.ID] {
@@ -2191,6 +2360,7 @@ func (ps *projectionStore) applyEventWithFPAndMode(hostID string, ev protocol.Ev
 						ps.bumpActivityRev(sess.ID)
 						ps.bumpSessionRev(sess.ID)
 					}
+					ps.flushSessionDeltaBufs(sess.ID)
 				}
 				if updatedStatus == protocol.SessionStopped {
 					delete(ps.approvals, sess.ID)
@@ -2445,6 +2615,7 @@ func (ps *projectionStore) applyEventWithFPAndMode(hostID string, ev protocol.Ev
 			if finalizeTimelineOpenTools(tl, turnID, "", toolTerminalStatus) {
 				ps.bumpActivityRev(sid)
 			}
+			ps.flushSessionDeltaBufs(sid)
 			if sr != "error" && (ev.Seq == 0 || ev.Seq >= ps.sessionLastErrorSeq[sid]) {
 				tl.LastError = nil
 				if ev.Seq > ps.sessionErrorClearedSeq[sid] {
@@ -3065,6 +3236,9 @@ func (ps *projectionStore) applyEventWithFPAndMode(hostID string, ev protocol.Ev
 					tl.ToolCalls[idx].UpdatedAt = ev.Timestamp
 				}
 			}
+			if !IsToolCallActive(tl.ToolCalls[idx].Status) && ps.batchDepth == 0 {
+				ps.finalizeToolOutputDeltaBuf(sid, tl, idx)
+			}
 		} else {
 			tl.ToolCalls = append(tl.ToolCalls, ToolCallState{
 				ToolCallID: p.ToolCallID,
@@ -3313,6 +3487,7 @@ func (ps *projectionStore) applyEventWithFPAndMode(hostID string, ev protocol.Ev
 		shouldSettleError := !p.Recoverable || protocol.IsQuotaExhaustedRPCError(&cp.Error)
 		if !isHistorical && shouldSettleError {
 			ps.clearTimelineStreamingForSession(sid, tl)
+			ps.cleanupSessionTurnTrackers(sid)
 			if finalizeTimelineOpenTools(tl, ev.TurnID, "", "failed") {
 				ps.bumpActivityRev(sid)
 			}
@@ -3438,7 +3613,19 @@ func (ps *projectionStore) projectPeerMessageCore(
 		}
 	}
 
+	trimmedEnvSID := strings.TrimSpace(envelopeSessionID)
 	for targetSID := range targets {
+		_, isActive := ps.sessions[targetSID]
+		_, hasTL := ps.timelines[targetSID]
+		if !isActive && !hasTL {
+			// Prevent creating ghost timelines for archived/deleted sibling sessions
+			// during peer message hydration or cross-session events; allow creating a
+			// timeline only for an explicitly addressed envelope session before any
+			// active session catalog is hydrated.
+			if len(ps.sessions) > 0 || trimmedEnvSID == "" || targetSID != trimmedEnvSID {
+				continue
+			}
+		}
 		tl := ps.ensureTimeline(targetSID)
 		upsertPeerMessage(tl, cp, sortNow)
 		ps.bumpSessionRev(targetSID)
@@ -4173,6 +4360,7 @@ func (ps *projectionStore) touchSession(
 		mutate(&sess)
 	}
 	ps.sessions[sessionID] = sess
+	ps.removeArchivedTimelineTracking(sessionID)
 	ps.bumpSessionRev(sessionID)
 }
 

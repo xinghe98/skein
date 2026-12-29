@@ -30,13 +30,17 @@ import io.github.xinghe98.skein.platform.IsoTimeParser
 import io.github.xinghe98.skein.platform.PlatformBuildInfo
 import io.github.xinghe98.skein.platform.PlatformInstallResult
 import io.github.xinghe98.skein.platform.PlatformLock
+import io.github.xinghe98.skein.platform.ProjectIconBitmapCache
+import io.github.xinghe98.skein.platform.WorkspaceImageBitmapCache
 import io.github.xinghe98.skein.platform.createPlatformLiveClient
 import io.github.xinghe98.skein.platform.currentEpochMillis
 import io.github.xinghe98.skein.platform.currentIsoTimestamp
 import io.github.xinghe98.skein.platform.currentTimezoneOffsetMinutes
 import io.github.xinghe98.skein.platform.isImageContextAttachment
+import io.github.xinghe98.skein.platform.platformIoDispatcher
 import io.github.xinghe98.skein.platform.preCacheOptimisticImageAttachments
 import io.github.xinghe98.skein.platform.randomUuidString
+import io.github.xinghe98.skein.ui.clearAllMobileUiCaches
 import io.github.xinghe98.skein.protocol.ATTENTION_CHATTY_WINDOW_MS
 import io.github.xinghe98.skein.protocol.ATTENTION_ESCALATE_NUDGE_MS
 import io.github.xinghe98.skein.protocol.ATTENTION_ESCALATE_RING_MS
@@ -1274,6 +1278,7 @@ class SkeinAppViewModel(
     private val connectRetryDelaysMs: LongArray = DEFAULT_CONNECT_RETRY_DELAYS_MS,
     private val unreadDwellMs: Long = ATTENTION_READ_DWELL_MS,
     private val backgroundKeepAliveBridge: BackgroundKeepAliveBridge = NoOpBackgroundKeepAliveBridge,
+    private val draftPersistDebounceMs: Long = DEFAULT_DRAFT_PERSIST_DEBOUNCE_MS,
 ) {
     private val initialGroupMode: SessionGroupMode =
         SidebarGroupingFallback.normalizeGroupMode(preferences.getSessionGroupMode())
@@ -1331,6 +1336,10 @@ class SkeinAppViewModel(
     private var unreadDwellSessionId: String? = null
     private var autoSummonPeekJob: Job? = null
     private var escalationJob: Job? = null
+    private var draftPersistJob: Job? = null
+    private val draftWriteLock = PlatformLock()
+    private var draftPersistGen: Long = 0L
+    private var draftPersistDirty: Boolean = false
     @kotlin.concurrent.Volatile
     private var lastComposerTypingAtMs: Long = 0L
     private val approvalFirstSeenMsById = HashMap<String, Long>()
@@ -1458,15 +1467,64 @@ class SkeinAppViewModel(
         }
     }
 
-    private fun persistComposerDrafts(state: SkeinUiState = _uiState.value) {
+    private fun buildPersistedDraftsPayload(state: SkeinUiState): PersistedComposerDrafts {
         val now = nowMsProvider()
-        val payload = PersistedComposerDrafts(
+        return PersistedComposerDrafts(
             sessionDrafts = state.sessionDrafts,
             newSessionDrafts = state.newSessionDrafts.mapValues { (_, draft) ->
                 draft.toPersistedNewSessionDraft(now)
             },
         )
-        preferences.setComposerDraftsJson(encodeComposerDrafts(payload))
+    }
+
+    private fun schedulePersistComposerDrafts(state: SkeinUiState = _uiState.value) {
+        val gen = mapLock.withLock {
+            draftPersistGen += 1L
+            draftPersistDirty = true
+            draftPersistGen
+        }
+        draftPersistJob?.cancel()
+        if (draftPersistDebounceMs <= 0L) {
+            flushComposerDraftsNow(state)
+            return
+        }
+        draftPersistJob = vmScope.launch {
+            delay(draftPersistDebounceMs)
+            val snapshotState = _uiState.value
+            val payload = buildPersistedDraftsPayload(snapshotState)
+            withContext(platformIoDispatcher()) {
+                val stillLatestBeforeEncode = mapLock.withLock { gen == draftPersistGen }
+                if (!stillLatestBeforeEncode) return@withContext
+                val encoded = encodeComposerDrafts(payload)
+                draftWriteLock.withLock {
+                    val stillLatest = mapLock.withLock {
+                        if (gen == draftPersistGen) {
+                            draftPersistDirty = false
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (stillLatest) {
+                        preferences.setComposerDraftsJson(encoded)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun flushComposerDraftsNow(state: SkeinUiState = _uiState.value) {
+        val payload = buildPersistedDraftsPayload(state)
+        val encoded = encodeComposerDrafts(payload)
+        draftPersistJob?.cancel()
+        draftPersistJob = null
+        draftWriteLock.withLock {
+            mapLock.withLock {
+                draftPersistGen += 1L
+                draftPersistDirty = false
+            }
+            preferences.setComposerDraftsJson(encoded)
+        }
     }
 
     private inline fun updateArchivingActiveDraft(
@@ -1479,8 +1537,9 @@ class SkeinAppViewModel(
             changed = next.newSessionDrafts != cur.newSessionDrafts || next.sessionDrafts != cur.sessionDrafts
             next
         }
-        if (changed) {
-            persistComposerDrafts(_uiState.value)
+        val dirty = mapLock.withLock { draftPersistDirty }
+        if (changed || dirty) {
+            flushComposerDraftsNow(_uiState.value)
         }
     }
 
@@ -2691,7 +2750,8 @@ class SkeinAppViewModel(
                         }
                         true
                     }
-                    else -> {
+                    ProtocolConstants.UPDATE_PHASE_DOWNLOADING,
+                    ProtocolConstants.UPDATE_PHASE_VERIFYING -> {
                         _uiState.update { cur ->
                             cur.copy(
                                 appUpdate = cur.appUpdate.copy(
@@ -2702,14 +2762,32 @@ class SkeinAppViewModel(
                         }
                         false
                     }
+                    else -> {
+                        // Treat UPDATE_PHASE_IDLE and any non-active phase as terminal to prevent infinite 150ms polling.
+                        _uiState.update { cur ->
+                            cur.copy(
+                                appUpdate = cur.appUpdate.copy(
+                                    download = merged,
+                                    needsInstallPermission = false,
+                                    errorMessage = null,
+                                ),
+                            )
+                        }
+                        true
+                    }
                 }
             }
 
-            if (applyDownloadSnapshot(startRes.getOrThrow())) {
+            val initialState = startRes.getOrThrow()
+            if (applyDownloadSnapshot(initialState)) {
                 return@launch
             }
 
             val pollDelayMs = updateDownloadPollIntervalMs.coerceAtLeast(1L)
+            var lastPhase = initialState.phase
+            var lastDownloadedBytes = initialState.downloadedBytes
+            var stalledPolls = 0
+            var totalPolls = 0
             while (isActive && activeClient === client && mapLock.withLock { dlSeq == updateDownloadSeq }) {
                 delay(pollDelayMs)
                 if (!isActive || activeClient !== client || mapLock.withLock { dlSeq != updateDownloadSeq }) {
@@ -2735,7 +2813,30 @@ class SkeinAppViewModel(
                     }
                     break
                 }
-                if (applyDownloadSnapshot(pollRes.getOrThrow())) {
+                val polled = pollRes.getOrThrow()
+                totalPolls += 1
+                if (polled.phase == lastPhase && polled.downloadedBytes == lastDownloadedBytes) {
+                    stalledPolls += 1
+                } else {
+                    stalledPolls = 0
+                    lastPhase = polled.phase
+                    lastDownloadedBytes = polled.downloadedBytes
+                }
+                if (applyDownloadSnapshot(polled)) {
+                    break
+                }
+                if (stalledPolls >= MAX_UPDATE_DOWNLOAD_STALL_POLLS || totalPolls >= MAX_UPDATE_DOWNLOAD_TOTAL_POLLS) {
+                    _uiState.update { cur ->
+                        cur.copy(
+                            appUpdate = cur.appUpdate.copy(
+                                download = cur.appUpdate.download.copy(
+                                    phase = ProtocolConstants.UPDATE_PHASE_FAILED,
+                                    errorMessage = "Download progress timed out",
+                                ),
+                                errorMessage = UiMessageSpec.StringKeySpec(SkeinStr.err_update_not_available),
+                            ),
+                        )
+                    }
                     break
                 }
             }
@@ -3323,9 +3424,73 @@ class SkeinAppViewModel(
             }
         } else {
             cancelPendingUnreadDwell()
+            if (mapLock.withLock { draftPersistDirty }) {
+                flushComposerDraftsNow(_uiState.value)
+            }
+            runCatching { activeClient?.trimMemory() }
         }
         syncBackgroundKeepAlive()
         syncUsageAutoRefreshTicker()
+    }
+
+    /**
+     * Responds to OS memory-pressure callbacks (Android `onTrimMemory` / `onLowMemory`,
+     * iOS `UIApplicationDidReceiveMemoryWarningNotification`) by evicting non-essential
+     * UI state caches, releasing bitmap / UI render caches, and requesting Go heap trimming.
+     */
+    fun onMemoryPressure(severe: Boolean) {
+        _uiState.update { cur ->
+            val activeSid = (cur.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
+            val activeSession = activeSid?.let { cur.findSession(it) }
+            val activeWorktreeId = activeSession?.worktreeId.orEmpty()
+            val activeProjectKey = activeSession?.projectId
+                ?.takeIf { it.isNotBlank() }
+                ?.let { "project:$it" }
+                .orEmpty()
+            val trimmedDiffs = if (cur.diffs.isEmpty()) {
+                cur.diffs
+            } else {
+                cur.diffs.mapValues { (key, diff) ->
+                    val keepPatch = !severe &&
+                        diff.patch.isNotEmpty() &&
+                        ((activeWorktreeId.isNotBlank() && (key == activeWorktreeId || diff.worktreeId == activeWorktreeId)) ||
+                            (!activeSid.isNullOrBlank() && key == activeSid))
+                    if (keepPatch || diff.patch.isEmpty()) diff else diff.copy(patch = "")
+                }
+            }
+            val trimmedWorktreeFiles = when {
+                severe -> emptyMap()
+                cur.worktreeFiles.isEmpty() -> cur.worktreeFiles
+                else -> cur.worktreeFiles.filterKeys { key ->
+                    (activeWorktreeId.isNotBlank() && key == activeWorktreeId) ||
+                        (activeProjectKey.isNotBlank() && key == activeProjectKey)
+                }
+            }
+            cur.copy(
+                artifactsByWorkspace = emptyMap(),
+                backupsByWorkspace = emptyMap(),
+                memoriesByProject = emptyMap(),
+                activeTablePreview = if (cur.detailRoute is DetailRoute.ThreadTimeline) {
+                    cur.activeTablePreview
+                } else {
+                    null
+                },
+                archivedSessions = if (cur.detailRoute is DetailRoute.ArchivedSessions) {
+                    cur.archivedSessions
+                } else {
+                    emptyList()
+                },
+                diffs = trimmedDiffs,
+                worktreeFiles = trimmedWorktreeFiles,
+            )
+        }
+        if (severe) {
+            runCatching { clearAllMobileUiCaches() }
+        } else {
+            runCatching { WorkspaceImageBitmapCache.trimToMaxBytes(16L * 1024L * 1024L) }
+            runCatching { ProjectIconBitmapCache.trimToMaxBytes(4L * 1024L * 1024L) }
+        }
+        runCatching { activeClient?.trimMemory() }
     }
 
     /**
@@ -3452,46 +3617,110 @@ class SkeinAppViewModel(
             }
         }
         val client = activeClient ?: return
+        val preState = _uiState.value
+        val preRemovedProjectIds = preState.projects
+            .filter { it.hostId == hostId || (trimmed.isNotEmpty() && it.hostId == trimmed) }
+            .mapTo(HashSet()) { it.id }
+        val preRemovedSessionIds = (preState.sessions + preState.archivedSessions)
+            .filter { it.hostId == hostId || (trimmed.isNotEmpty() && it.hostId == trimmed) }
+            .mapTo(HashSet()) { it.id }
         vmScope.launch {
             client.removeHost(hostId)
             if (!_uiState.value.demoMode) {
                 runCatching { tokenStore.removeHost(hostId) }
             }
+            val allRemovedProjectIds = HashSet(preRemovedProjectIds)
+            val allRemovedSessionIds = HashSet(preRemovedSessionIds)
+            var draftsChanged = false
             _uiState.update { cur ->
-                val removedProjectIds = cur.projects
-                    .filter { it.hostId == hostId }
-                    .mapTo(HashSet()) { it.id }
+                cur.projects.forEach { p ->
+                    if (p.hostId == hostId || (trimmed.isNotEmpty() && p.hostId == trimmed)) {
+                        allRemovedProjectIds.add(p.id)
+                    }
+                }
+                (cur.sessions + cur.archivedSessions).forEach { s ->
+                    if (s.hostId == hostId || (trimmed.isNotEmpty() && s.hostId == trimmed)) {
+                        allRemovedSessionIds.add(s.id)
+                    }
+                }
                 val hostPrefix = "$hostId|"
+                val trimmedPrefix = if (trimmed.isNotEmpty()) "$trimmed|" else hostPrefix
                 val remainingEntries = SidebarGroupingFallback.buildSidebarHostScopeEntries(
-                    hosts = cur.hosts.filterNot { it.host.id == trimmed },
-                    projects = cur.projects.filterNot { it.hostId == trimmed },
-                    sessions = cur.sessions.filterNot { it.hostId == trimmed },
+                    hosts = cur.hosts.filterNot { it.host.id == trimmed || it.host.id == hostId },
+                    projects = cur.projects.filterNot { it.hostId == hostId || it.hostId == trimmed },
+                    sessions = cur.sessions.filterNot { it.hostId == hostId || it.hostId == trimmed },
                 )
                 val nextSelectedHostFilterId = SidebarGroupingFallback.normalizeSidebarHostFilter(
                     hostId = cur.selectedHostFilterId,
                     entries = remainingEntries,
                 )
+                val nextSessionDrafts = if (allRemovedSessionIds.isEmpty()) {
+                    cur.sessionDrafts
+                } else {
+                    cur.sessionDrafts.filterKeys { it !in allRemovedSessionIds }
+                }
+                val nextNewSessionDrafts = cur.newSessionDrafts.filterValues { draft ->
+                    draft.hostId != hostId &&
+                        (trimmed.isEmpty() || draft.hostId != trimmed) &&
+                        draft.projectId !in allRemovedProjectIds
+                }
+                draftsChanged = nextSessionDrafts != cur.sessionDrafts || nextNewSessionDrafts != cur.newSessionDrafts
                 cur.copy(
                     selectedHostFilterId = nextSelectedHostFilterId,
-                    preselectedProjectHostId = if (cur.preselectedProjectHostId == trimmed) "" else cur.preselectedProjectHostId,
-                    archivedSessions = cur.archivedSessions.filterNot { it.hostId == hostId },
-                    artifactsByWorkspace = cur.artifactsByWorkspace.filterKeys { !it.startsWith(hostPrefix) },
-                    backupsByWorkspace = cur.backupsByWorkspace.filterKeys { !it.startsWith(hostPrefix) },
-                    memoriesByProject = cur.memoriesByProject.filterKeys { it !in removedProjectIds },
-                    pushStatusByHost = cur.pushStatusByHost - hostId,
+                    preselectedProjectHostId = if (cur.preselectedProjectHostId == trimmed || cur.preselectedProjectHostId == hostId) "" else cur.preselectedProjectHostId,
+                    archivedSessions = cur.archivedSessions.filterNot { it.hostId == hostId || it.hostId == trimmed },
+                    artifactsByWorkspace = cur.artifactsByWorkspace.filterKeys { !it.startsWith(hostPrefix) && !it.startsWith(trimmedPrefix) },
+                    backupsByWorkspace = cur.backupsByWorkspace.filterKeys { !it.startsWith(hostPrefix) && !it.startsWith(trimmedPrefix) },
+                    memoriesByProject = cur.memoriesByProject.filterKeys { it !in allRemovedProjectIds },
+                    pushStatusByHost = cur.pushStatusByHost - hostId - trimmed,
+                    pairedClientsByHost = cur.pairedClientsByHost - hostId - trimmed,
+                    officeToolchainByHost = cur.officeToolchainByHost - hostId - trimmed,
+                    sessionDrafts = nextSessionDrafts,
+                    newSessionDrafts = nextNewSessionDrafts,
+                    nonPlanAccessModeBySession = cur.nonPlanAccessModeBySession.filterKeys { it !in allRemovedSessionIds },
+                    pendingAnnotationsBySession = cur.pendingAnnotationsBySession.filterKeys { it !in allRemovedSessionIds },
+                    dismissedSessionErrorKeys = cur.dismissedSessionErrorKeys.filterKeys { it !in allRemovedSessionIds },
                 )
             }
+            if (draftsChanged) {
+                flushComposerDraftsNow(_uiState.value)
+            }
+            allRemovedSessionIds.forEach { sid ->
+                attentionPingHistoryBySession.remove(sid)
+                chattyOfferShownAtBySession.remove(sid)
+            }
             hydratedBaselineHosts.remove(hostId)
-            if (pairedHostByConsumedCode?.second == hostId) {
+            if (trimmed.isNotEmpty()) {
+                hydratedBaselineHosts.remove(trimmed)
+            }
+            if (pairedHostByConsumedCode?.second == hostId || pairedHostByConsumedCode?.second == trimmed) {
                 pairedHostByConsumedCode = null
             }
             mapLock.withLock {
                 connectingHostIds.remove(hostId)
+                if (trimmed.isNotEmpty()) connectingHostIds.remove(trimmed)
+                if (hostId !in hostConnectJobs && (trimmed.isEmpty() || trimmed !in hostConnectJobs)) {
+                    hostConnectGen.remove(hostId)
+                    if (trimmed.isNotEmpty()) hostConnectGen.remove(trimmed)
+                }
                 lastPersistedSeqByHost.remove(hostId)
                 lastSeqFlushMsByHost.remove(hostId)
                 lastPersistedCandidatesByHost.remove(hostId)
                 lastRegisteredPushSignatureByHost.remove(hostId)
                 inFlightPushSignatureByHost.remove(hostId)
+                if (trimmed.isNotEmpty()) {
+                    lastPersistedSeqByHost.remove(trimmed)
+                    lastSeqFlushMsByHost.remove(trimmed)
+                    lastPersistedCandidatesByHost.remove(trimmed)
+                    lastRegisteredPushSignatureByHost.remove(trimmed)
+                    inFlightPushSignatureByHost.remove(trimmed)
+                }
+                val policyPrefix = "$hostId:"
+                val trimmedPolicyPrefix = if (trimmed.isNotEmpty()) "$trimmed:" else policyPrefix
+                peerPolicySeq.keys.removeAll { it.startsWith(policyPrefix) || it.startsWith(trimmedPolicyPrefix) }
+                optimisticPeerPolicyKeys.remove(hostId)
+                if (trimmed.isNotEmpty()) optimisticPeerPolicyKeys.remove(trimmed)
+                optimisticPeerPolicyKeys.removeAll(allRemovedProjectIds)
             }
             syncBackgroundKeepAlive()
         }
@@ -4525,7 +4754,20 @@ class SkeinAppViewModel(
                         cur.activeTablePreview.path == preview.path &&
                         cur.activeTablePreview.activeSheet == preview.activeSheet
                     ) {
-                        preview.copy(rows = cur.activeTablePreview.rows + preview.rows)
+                        val combinedRows = cur.activeTablePreview.rows + preview.rows
+                        if (combinedRows.size > MAX_TABLE_PREVIEW_ROWS) {
+                            preview.copy(
+                                rows = combinedRows.take(MAX_TABLE_PREVIEW_ROWS),
+                                truncated = true,
+                            )
+                        } else {
+                            preview.copy(rows = combinedRows)
+                        }
+                    } else if (preview.rows.size > MAX_TABLE_PREVIEW_ROWS) {
+                        preview.copy(
+                            rows = preview.rows.take(MAX_TABLE_PREVIEW_ROWS),
+                            truncated = true,
+                        )
                     } else {
                         preview
                     }
@@ -4868,7 +5110,14 @@ class SkeinAppViewModel(
                 val key = res.worktreeId.ifBlank { worktreeId }
                 if (key.isNotBlank()) {
                     _uiState.update { cur ->
-                        cur.copy(worktreeFiles = cur.worktreeFiles + (key to res.files))
+                        cur.copy(
+                            worktreeFiles = putBoundedMapEntry(
+                                cur.worktreeFiles,
+                                key,
+                                res.files,
+                                MAX_CACHED_WORKTREE_FILES_MAPS,
+                            ),
+                        )
                     }
                 }
             }
@@ -4880,7 +5129,7 @@ class SkeinAppViewModel(
         vmScope.launch {
             client.diffWorktree(hostId, worktreeId).onSuccess { diff ->
                 _uiState.update { cur ->
-                    cur.copy(diffs = cur.diffs + (worktreeId to diff))
+                    cur.copy(diffs = (cur.diffs - worktreeId) + (worktreeId to diff))
                 }
             }
         }
@@ -5118,8 +5367,8 @@ class SkeinAppViewModel(
                 draftSession = nextDraft,
             )
         }
-        if (draftsChanged) {
-            persistComposerDrafts(_uiState.value)
+        if (draftsChanged || mapLock.withLock { draftPersistDirty }) {
+            flushComposerDraftsNow(_uiState.value)
         }
         val resumed = resumedDraft ?: return
         syncNotificationForegroundPolicy()
@@ -5151,8 +5400,8 @@ class SkeinAppViewModel(
                 draftSession = nextActive,
             )
         }
-        if (draftsChanged) {
-            persistComposerDrafts(_uiState.value)
+        if (draftsChanged || mapLock.withLock { draftPersistDirty }) {
+            flushComposerDraftsNow(_uiState.value)
         }
         syncUsageAutoRefreshTicker()
     }
@@ -5190,7 +5439,7 @@ class SkeinAppViewModel(
             cur.copy(sessionDrafts = nextDrafts)
         }
         if (draftsChanged) {
-            persistComposerDrafts(_uiState.value)
+            schedulePersistComposerDrafts(_uiState.value)
         }
     }
 
@@ -5206,8 +5455,8 @@ class SkeinAppViewModel(
             draftsChanged = true
             cur.copy(sessionDrafts = cur.sessionDrafts - sid)
         }
-        if (draftsChanged) {
-            persistComposerDrafts(_uiState.value)
+        if (draftsChanged || mapLock.withLock { draftPersistDirty }) {
+            flushComposerDraftsNow(_uiState.value)
         }
     }
 
@@ -5237,7 +5486,7 @@ class SkeinAppViewModel(
             )
         }
         if (draftsChanged) {
-            persistComposerDrafts(_uiState.value)
+            schedulePersistComposerDrafts(_uiState.value)
         }
     }
 
@@ -5269,7 +5518,7 @@ class SkeinAppViewModel(
             )
         }
         if (draftsChanged) {
-            persistComposerDrafts(_uiState.value)
+            schedulePersistComposerDrafts(_uiState.value)
         }
     }
 
@@ -5332,8 +5581,8 @@ class SkeinAppViewModel(
                 toasts = emptyList(),
             )
         }
-        if (removedOnSubmit) {
-            persistComposerDrafts(_uiState.value)
+        if (removedOnSubmit || mapLock.withLock { draftPersistDirty }) {
+            flushComposerDraftsNow(_uiState.value)
         }
 
         vmScope.launch {
@@ -5365,7 +5614,7 @@ class SkeinAppViewModel(
                         newSessionDrafts = cur.newSessionDrafts + (draftKey to restoredDraft),
                     )
                 }
-                persistComposerDrafts(_uiState.value)
+                flushComposerDraftsNow(_uiState.value)
                 return@launch
             }
             val created = createRes.getOrThrow()
@@ -5409,7 +5658,7 @@ class SkeinAppViewModel(
                         newSessionDrafts = cur.newSessionDrafts + (draftKey to restoredDraft),
                     )
                 }
-                persistComposerDrafts(_uiState.value)
+                flushComposerDraftsNow(_uiState.value)
                 return@launch
             }
 
@@ -5431,7 +5680,7 @@ class SkeinAppViewModel(
                 )
             }
             if (removedAfterSuccess) {
-                persistComposerDrafts(_uiState.value)
+                flushComposerDraftsNow(_uiState.value)
             }
             syncNotificationForegroundPolicy()
             refreshSessionCommands(created.id)
@@ -5602,6 +5851,9 @@ class SkeinAppViewModel(
                     if (activeClient !== client) return@onSuccess
                     if (archived) {
                         clearPendingReactivation(sessionId)
+                        attentionPingHistoryBySession.remove(sessionId)
+                        chattyOfferShownAtBySession.remove(sessionId)
+                        var draftRemoved = false
                         _uiState.update { cur ->
                             val archivedEntry = session.copy(archived = true, pinned = false)
                             val nextArchived = (cur.archivedSessions.filterNot { it.id == sessionId } + archivedEntry)
@@ -5612,10 +5864,15 @@ class SkeinAppViewModel(
                             } else {
                                 cur.detailRoute
                             }
+                            val nextSessionDrafts = cur.sessionDrafts - sessionId
+                            draftRemoved = nextSessionDrafts != cur.sessionDrafts
                             val updatedState = cur.copy(
                                 sessions = nextSessions,
                                 archivedSessions = nextArchived,
                                 detailRoute = nextRoute,
+                                sessionDrafts = nextSessionDrafts,
+                                nonPlanAccessModeBySession = cur.nonPlanAccessModeBySession - sessionId,
+                                pendingAnnotationsBySession = cur.pendingAnnotationsBySession - sessionId,
                             )
                             updatedState.copy(
                                 groupedSessions = SidebarGroupingFallback.sanitizeGroups(
@@ -5627,6 +5884,9 @@ class SkeinAppViewModel(
                                     ),
                                 ),
                             )
+                        }
+                        if (draftRemoved) {
+                            flushComposerDraftsNow(_uiState.value)
                         }
                         syncNotificationForegroundPolicy()
                         syncUsageAutoRefreshTicker()
@@ -5888,6 +6148,8 @@ class SkeinAppViewModel(
         val session = _uiState.value.findSession(sessionId) ?: return
         val client = activeClient ?: return
         clearPendingReactivation(sessionId)
+        attentionPingHistoryBySession.remove(sessionId)
+        chattyOfferShownAtBySession.remove(sessionId)
         var draftRemoved = false
         _uiState.update { cur ->
             val nextRoute = if ((cur.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId == sessionId) {
@@ -5901,10 +6163,13 @@ class SkeinAppViewModel(
                 detailRoute = nextRoute,
                 archivedSessions = cur.archivedSessions.filterNot { it.id == sessionId },
                 sessionDrafts = nextSessionDrafts,
+                nonPlanAccessModeBySession = cur.nonPlanAccessModeBySession - sessionId,
+                pendingAnnotationsBySession = cur.pendingAnnotationsBySession - sessionId,
+                dismissedSessionErrorKeys = cur.dismissedSessionErrorKeys - sessionId,
             )
         }
         if (draftRemoved) {
-            persistComposerDrafts(_uiState.value)
+            flushComposerDraftsNow(_uiState.value)
         }
         syncNotificationForegroundPolicy()
         syncUsageAutoRefreshTicker()
@@ -7669,6 +7934,11 @@ class SkeinAppViewModel(
     fun onCleared() = close()
 
     fun close() {
+        if (mapLock.withLock { draftPersistDirty }) {
+            flushComposerDraftsNow(_uiState.value)
+        }
+        draftPersistJob?.cancel()
+        draftPersistJob = null
         flushAllHostSeqs(force = true)
         countdownJob?.cancel()
         inviteCountdownJob?.cancel()
@@ -7694,6 +7964,8 @@ class SkeinAppViewModel(
     private fun attachClient(demoMode: Boolean, restorePersisted: Boolean) {
         updateDownloadJob?.cancel()
         updateDownloadJob = null
+        inviteCountdownJob?.cancel()
+        inviteCountdownJob = null
         usageAutoRefreshJob?.cancel()
         usageAutoRefreshJob = null
         cancelPendingUnreadDwell()
@@ -7727,6 +7999,7 @@ class SkeinAppViewModel(
             usageQuotasRefreshInFlight = false
             projectBrowseRequestSeq += 1L
             connectingHostIds.clear()
+            hostConnectGen.clear()
             hostDialStartedAtMs.clear()
             manualDisconnectHostIds.clear()
             retryingHostAttemptsMap.clear()
@@ -7734,6 +8007,10 @@ class SkeinAppViewModel(
             hydratingTimelineSessionIds.clear()
             inFlightReactivationCounts.clear()
             locallyPromotedReactivatingIds.clear()
+            peerPolicySeq.clear()
+            optimisticPeerPolicyKeys.clear()
+            lastPersistedSeqByHost.clear()
+            lastSeqFlushMsByHost.clear()
             lastPersistedCandidatesByHost.clear()
             lastRegisteredPushSignatureByHost.clear()
             inFlightPushSignatureByHost.clear()
@@ -7741,6 +8018,25 @@ class SkeinAppViewModel(
         _uiState.update {
             it.copy(
                 pushStatusByHost = emptyMap(),
+                pairedClientsByHost = emptyMap(),
+                officeToolchainByHost = emptyMap(),
+                nonPlanAccessModeBySession = emptyMap(),
+                pendingAnnotationsBySession = emptyMap(),
+                artifactsByWorkspace = emptyMap(),
+                backupsByWorkspace = emptyMap(),
+                memoriesByProject = emptyMap(),
+                activePty = null,
+                activeTablePreview = null,
+                tablePreviewLoading = false,
+                tablePreviewError = null,
+                handoffPreview = null,
+                commitConflictFiles = emptyList(),
+                activePairInvite = null,
+                pairInviteRemainingSec = 0L,
+                dismissedSessionErrorKeys = emptyMap(),
+                collapsedGroupKeys = emptySet(),
+                worktreeFiles = emptyMap(),
+                diffs = emptyMap(),
                 usageLoading = false,
                 usageQuotasLoading = false,
                 worktreeMoveInFlight = false,
@@ -8871,6 +9167,8 @@ class SkeinAppViewModel(
         var shouldRefreshArchived = false
         var detailRouteClearedByRemoval = false
         var prevTimelines: Map<String, SessionTimeline> = emptyMap()
+        var sessionDraftsPruned = false
+        var prunableSessionIdsForTransientMaps: Set<String> = emptySet()
         val prevSnapshotUpdatesKey = lastSnapshotUpdatesKey
         var latestSnapshotUpdatesKey = prevSnapshotUpdatesKey
         _uiState.update { cur ->
@@ -9110,33 +9408,101 @@ class SkeinAppViewModel(
             } else {
                 cur.peekIndex.coerceIn(0, nextNonDeferredCount - 1)
             }
-            val mergedDiffs = if (cur.diffs.isEmpty() || snap.diffs.isEmpty()) {
-                snap.diffs
-            } else {
-                LinkedHashMap<String, DiffUpdatedPayload>(snap.diffs.size).apply {
-                    for ((key, incoming) in snap.diffs) {
-                        if (incoming.patch.isEmpty() && incoming.files.isNotEmpty()) {
-                            val prev = cur.diffs[key]
-                            if (prev != null &&
-                                prev.patch.isNotEmpty() &&
-                                prev.totalAdditions == incoming.totalAdditions &&
-                                prev.totalDeletions == incoming.totalDeletions &&
-                                prev.files == incoming.files
-                            ) {
-                                put(key, incoming.copy(patch = prev.patch))
-                                continue
-                            }
-                        }
-                        put(key, incoming)
+            val activeDetailSession = effectiveDetailSid?.let { sid ->
+                finalSessionById[sid] ?: nextArchivedSessions.firstOrNull { it.id == sid }
+            }
+            val activeDiffPriorityKeys = LinkedHashSet<String>().apply {
+                activeDetailSession?.worktreeId?.takeIf { it.isNotBlank() }?.let(::add)
+                effectiveDetailSid?.takeIf { it.isNotBlank() }?.let(::add)
+            }
+            val mergedDiffs = mergeBoundedDiffs(
+                previousDiffs = cur.diffs,
+                incomingDiffs = snap.diffs,
+                priorityKeys = activeDiffPriorityKeys,
+                maxCarriedPatchBytes = MAX_RETAINED_DIFF_PATCH_BYTES,
+            )
+            val activeWorktreeFileKeys = HashSet<String>().apply {
+                snap.worktrees.values.forEach { wtList ->
+                    wtList.forEach { wt ->
+                        if (wt.id.isNotBlank()) add(wt.id)
                     }
                 }
+                finalOrderedSessions.forEach { s ->
+                    if (s.worktreeId.isNotBlank()) add(s.worktreeId)
+                    if (s.projectId.isNotBlank()) add("project:${s.projectId}")
+                }
+                snap.projects.forEach { p ->
+                    if (p.id.isNotBlank()) add("project:${p.id}")
+                }
             }
+            val mergedWorktreeFiles = if (snap.worktreeFiles.isNotEmpty()) {
+                snap.worktreeFiles
+            } else if (cur.worktreeFiles.isEmpty()) {
+                emptyMap()
+            } else {
+                var bounded: Map<String, List<String>> = emptyMap()
+                for ((k, files) in cur.worktreeFiles) {
+                    if (k in activeWorktreeFileKeys) {
+                        bounded = putBoundedMapEntry(bounded, k, files, MAX_CACHED_WORKTREE_FILES_MAPS)
+                    }
+                }
+                bounded
+            }
+
+            val allHostsLiveAndHydrated = resolvedHosts.isNotEmpty() &&
+                inFlightConnectingIds.isEmpty() &&
+                resolvedHosts.all { (it.isLive && !it.hydrating) || isDemo }
+            val liveHydratedHostIds = resolvedHosts
+                .filter { ((it.isLive && !it.hydrating) || isDemo) && it.host.id !in inFlightConnectingIds }
+                .mapTo(HashSet()) { it.host.id }
+            val archivedIds = nextArchivedSessions.mapTo(HashSet()) { it.id }
+            val liveOrArchivedSessionIds = HashSet<String>(
+                finalSessionById.size + archivedIds.size + pendingReactivatingIds.size,
+            ).apply {
+                addAll(finalSessionById.keys)
+                addAll(archivedIds)
+                addAll(pendingReactivatingIds)
+            }
+            val prevSessionsById = cur.sessions.associateBy { it.id }
+            fun isSessionPrunable(sid: String): Boolean {
+                if (sid in liveOrArchivedSessionIds) return false
+                val prevSess = prevSessionsById[sid]
+                if (prevSess != null) {
+                    return prevSess.hostId.isBlank() || prevSess.hostId in liveHydratedHostIds
+                }
+                return !isDemo && allHostsLiveAndHydrated
+            }
+            val nextNonPlanAccessModeBySession = if (cur.nonPlanAccessModeBySession.isEmpty()) {
+                cur.nonPlanAccessModeBySession
+            } else {
+                cur.nonPlanAccessModeBySession.filterKeys { !isSessionPrunable(it) }
+            }
+            val nextPendingAnnotationsBySession = if (cur.pendingAnnotationsBySession.isEmpty()) {
+                cur.pendingAnnotationsBySession
+            } else {
+                cur.pendingAnnotationsBySession.filterKeys { !isSessionPrunable(it) }
+            }
+            val nextSessionDrafts = if (cur.sessionDrafts.isEmpty()) {
+                cur.sessionDrafts
+            } else {
+                cur.sessionDrafts.filterKeys { !isSessionPrunable(it) }
+            }
+            sessionDraftsPruned = nextSessionDrafts.size != cur.sessionDrafts.size
+            prunableSessionIdsForTransientMaps = buildSet {
+                attentionPingHistoryBySession.keys.forEach { sid ->
+                    if (isSessionPrunable(sid)) add(sid)
+                }
+                chattyOfferShownAtBySession.keys.forEach { sid ->
+                    if (isSessionPrunable(sid)) add(sid)
+                }
+            }
+
             cur.copy(
                 hosts = resolvedHosts,
                 projects = snap.projects,
                 worktrees = snap.worktrees,
                 branches = snap.branches,
-                worktreeFiles = snap.worktreeFiles,
+                worktreeFiles = mergedWorktreeFiles,
                 sessions = finalOrderedSessions,
                 selectedHostFilterId = nextSelectedHostFilterId,
                 archivedSessions = nextArchivedSessions,
@@ -9145,6 +9511,9 @@ class SkeinAppViewModel(
                 sessionCommands = snap.sessionCommands,
                 timelines = mergedTimelines,
                 dismissedSessionErrorKeys = nextDismissedSessionErrorKeys,
+                sessionDrafts = nextSessionDrafts,
+                nonPlanAccessModeBySession = nextNonPlanAccessModeBySession,
+                pendingAnnotationsBySession = nextPendingAnnotationsBySession,
                 diffs = mergedDiffs,
                 plans = snap.plans,
                 digests = bridgeState.digests,
@@ -9163,6 +9532,15 @@ class SkeinAppViewModel(
                 retryingHostAttempts = retryAttemptsSnapshot,
                 connectionFailedHostIds = failedHostIdsSnapshot,
             )
+        }
+        if (prunableSessionIdsForTransientMaps.isNotEmpty()) {
+            prunableSessionIdsForTransientMaps.forEach { sid ->
+                attentionPingHistoryBySession.remove(sid)
+                chattyOfferShownAtBySession.remove(sid)
+            }
+        }
+        if (sessionDraftsPruned) {
+            schedulePersistComposerDrafts(_uiState.value)
         }
         lastSnapshotUpdatesKey = latestSnapshotUpdatesKey
         if (autoReconnectTargets.isNotEmpty()) {
@@ -9863,6 +10241,90 @@ class SkeinAppViewModel(
         }
 
         internal const val MAX_CACHED_WORKSPACE_MAPS: Int = 16
+        internal const val MAX_CACHED_WORKTREE_FILES_MAPS: Int = 8
+        internal const val MAX_TABLE_PREVIEW_ROWS: Int = 2_000
+        internal const val MAX_RETAINED_DIFF_PATCH_BYTES: Int = 512 * 1024
+        internal const val DEFAULT_DRAFT_PERSIST_DEBOUNCE_MS: Long = 400L
+        internal const val MAX_UPDATE_DOWNLOAD_STALL_POLLS: Int = 800
+        internal const val MAX_UPDATE_DOWNLOAD_TOTAL_POLLS: Int = 12_000
+
+        internal fun utf8ByteLength(s: String): Int {
+            var bytes = 0
+            var i = 0
+            while (i < s.length) {
+                val c = s[i].code
+                when {
+                    c < 0x80 -> bytes += 1
+                    c < 0x800 -> bytes += 2
+                    c in 0xD800..0xDBFF && i + 1 < s.length && s[i + 1].code in 0xDC00..0xDFFF -> {
+                        bytes += 4
+                        i += 1
+                    }
+                    else -> bytes += 3
+                }
+                i += 1
+            }
+            return bytes
+        }
+
+        internal fun mergeBoundedDiffs(
+            previousDiffs: Map<String, DiffUpdatedPayload>,
+            incomingDiffs: Map<String, DiffUpdatedPayload>,
+            priorityKeys: Set<String> = emptySet(),
+            maxCarriedPatchBytes: Int = MAX_RETAINED_DIFF_PATCH_BYTES,
+        ): Map<String, DiffUpdatedPayload> {
+            if (incomingDiffs.isEmpty() || previousDiffs.isEmpty()) {
+                return incomingDiffs
+            }
+            val budget = maxCarriedPatchBytes.coerceAtLeast(0)
+            val eligibleKeys = LinkedHashMap<String, String>()
+            for ((key, incoming) in incomingDiffs) {
+                if (incoming.patch.isEmpty() && incoming.files.isNotEmpty()) {
+                    val prev = previousDiffs[key]
+                    if (prev != null &&
+                        prev.patch.isNotEmpty() &&
+                        prev.totalAdditions == incoming.totalAdditions &&
+                        prev.totalDeletions == incoming.totalDeletions &&
+                        prev.files == incoming.files
+                    ) {
+                        eligibleKeys[key] = prev.patch
+                    }
+                }
+            }
+            if (eligibleKeys.isEmpty() || budget <= 0) {
+                return incomingDiffs
+            }
+
+            // Order carry-forward candidates: active open thread worktree first, then most-recently-updated entries.
+            val orderedCandidates = ArrayList<String>(eligibleKeys.size)
+            priorityKeys.forEach { pk ->
+                if (pk in eligibleKeys) orderedCandidates.add(pk)
+            }
+            val prevKeysRecentFirst = previousDiffs.keys.toList().asReversed()
+            prevKeysRecentFirst.forEach { k ->
+                if (k in eligibleKeys && k !in priorityKeys) orderedCandidates.add(k)
+            }
+
+            val retainedPatches = HashMap<String, String>()
+            var usedBytes = 0
+            for (key in orderedCandidates) {
+                val patch = eligibleKeys[key] ?: continue
+                val patchBytes = utf8ByteLength(patch)
+                if (usedBytes + patchBytes <= budget) {
+                    retainedPatches[key] = patch
+                    usedBytes += patchBytes
+                }
+            }
+            if (retainedPatches.isEmpty()) {
+                return incomingDiffs
+            }
+            return LinkedHashMap<String, DiffUpdatedPayload>(incomingDiffs.size).apply {
+                for ((key, incoming) in incomingDiffs) {
+                    val carried = retainedPatches[key]
+                    put(key, if (carried != null) incoming.copy(patch = carried) else incoming)
+                }
+            }
+        }
 
         internal fun <K, V> putBoundedMapEntry(
             existing: Map<K, V>,

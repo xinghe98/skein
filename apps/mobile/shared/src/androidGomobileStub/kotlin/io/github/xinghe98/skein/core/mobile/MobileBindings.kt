@@ -92,8 +92,9 @@ object Mobile {
 }
 
 class Bridge internal constructor(
-    private val listener: EventListener?,
+    listener: EventListener?,
 ) {
+    private val eventListener = AtomicReference<EventListener?>(listener)
     private val phaseListener = AtomicReference<PhaseEventListener?>(null)
     private val tokenListener = AtomicReference<TokenListener?>(null)
     private val syncListener = AtomicReference<SyncProgressListener?>(null)
@@ -264,6 +265,10 @@ class Bridge internal constructor(
     private val idCounter = AtomicInteger(1)
     private val json = Json { ignoreUnknownKeys = true }
 
+    fun setEventListener(listener: EventListener?) {
+        eventListener.set(listener)
+    }
+
     fun setPhaseListener(listener: PhaseEventListener?) {
         phaseListener.set(listener)
     }
@@ -286,6 +291,10 @@ class Bridge internal constructor(
 
     fun setPTYListener(listener: PTYListener?) {
         ptyListener.set(listener)
+    }
+
+    fun trimMemory() {
+        // No-op in JVM stub; aligns 1:1 with Go pkg/mobile.Bridge.
     }
 
     private fun notifySnapshotUpdated(immediate: Boolean = true) {
@@ -352,7 +361,7 @@ class Bridge internal constructor(
         )
         hosts[hostId] = entry
         phaseListener.get()?.onConnectionPhase(hostId, mode, "disconnected", false, "", "")
-        listener?.onConnectionState(hostId, mode, false, "")
+        eventListener.get()?.onConnectionState(hostId, mode, false, "")
         return hostToJson(entry).toString()
     }
 
@@ -469,7 +478,7 @@ class Bridge internal constructor(
         val updated = existing.copy(connected = true, oneTimeCode = "")
         hosts[hostID] = updated
         phaseListener.get()?.onConnectionPhase(hostID, updated.mode, "live", true, "", "")
-        listener?.onConnectionState(hostID, updated.mode, true, "")
+        eventListener.get()?.onConnectionState(hostID, updated.mode, true, "")
         notifySnapshotUpdated(true)
     }
 
@@ -479,7 +488,7 @@ class Bridge internal constructor(
         val updated = existing.copy(connected = false)
         hosts[hostID] = updated
         phaseListener.get()?.onConnectionPhase(hostID, updated.mode, "disconnected", false, "", "")
-        listener?.onConnectionState(hostID, updated.mode, false, "")
+        eventListener.get()?.onConnectionState(hostID, updated.mode, false, "")
         notifySnapshotUpdated(true)
     }
 
@@ -2442,6 +2451,12 @@ class Bridge internal constructor(
         val activePtyIds = ptys.keys.toList()
         ptys.clear()
         activePtyIds.forEach { id -> ptyListener.get()?.onPTYClosed(id, "") }
+        eventListener.set(null)
+        phaseListener.set(null)
+        tokenListener.set(null)
+        syncListener.set(null)
+        snapshotListener.set(null)
+        ptyListener.set(null)
         hosts.clear()
         projects.clear()
         worktrees.clear()

@@ -18,13 +18,12 @@ import io.github.xinghe98.skein.bridge.PlatformPushTokens
 import io.github.xinghe98.skein.platform.IosNotificationDriverHolder
 import io.github.xinghe98.skein.platform.IosRuntimeBridgeHolder
 import io.github.xinghe98.skein.platform.PlatformLock
-import io.github.xinghe98.skein.platform.ProjectIconBitmapCache
-import io.github.xinghe98.skein.platform.WorkspaceImageBitmapCache
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.security.IosTokenStore
 import io.github.xinghe98.skein.state.IosAppPreferences
 import io.github.xinghe98.skein.state.SkeinAppViewModel
 import io.github.xinghe98.skein.ui.SkeinAppRoot
+import io.github.xinghe98.skein.ui.clearAllMobileUiCaches
 import io.github.xinghe98.skein.ui.theme.skeinColorsFor
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -213,14 +212,14 @@ fun SkeinRootViewController(
             }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(viewModel) {
         val observer = NSNotificationCenter.defaultCenter.addObserverForName(
             UIApplicationDidReceiveMemoryWarningNotification,
             `object` = null,
             queue = NSOperationQueue.mainQueue,
         ) { _ ->
-            WorkspaceImageBitmapCache.clear()
-            ProjectIconBitmapCache.clear()
+            runCatching { clearAllMobileUiCaches() }
+            viewModel.onMemoryPressure(severe = true)
         }
         onDispose {
             NSNotificationCenter.defaultCenter.removeObserver(observer)

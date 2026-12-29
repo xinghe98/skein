@@ -25,7 +25,7 @@ import (
 
 const (
 	defaultClientName         = "skein-client"
-	defaultClientVersion      = "0.1.39"
+	defaultClientVersion      = "0.1.40"
 	defaultWSSDialTimeout     = 4 * time.Second
 	defaultResumePingTimeout  = 2 * time.Second
 	defaultWSSCandidateStagger = 150 * time.Millisecond
@@ -150,6 +150,8 @@ type hostEntry struct {
 	activeConnectStartedAt time.Time
 
 	conn                   *RPCConn
+	probeInFlight          bool
+	probeConn              *RPCConn
 	hydratingCount         int
 	harnessesUpdatedOnConn bool
 	rolesUpdatedOnConn     bool
@@ -196,6 +198,7 @@ const (
 	PoolUpdateGeneral PoolUpdateSource = iota
 	PoolUpdatePhase
 	PoolUpdateEvent
+	PoolUpdateHydration
 )
 
 // Pool manages concurrent local, SSH, pinned WSS, and E2EE Relay connections across
@@ -313,6 +316,40 @@ func (p *Pool) SubscribeWithSource(fn func(hostID string, source PoolUpdateSourc
 
 func (p *Pool) notifySubscribers() {
 	p.notifySubscribersWithSource("", PoolUpdateGeneral)
+}
+
+func (p *Pool) isHostHydrating(hostID string) bool {
+	trimmed := strings.TrimSpace(hostID)
+	if trimmed == "" {
+		return false
+	}
+	p.mu.RLock()
+	e, ok := p.hosts[trimmed]
+	hydrating := ok && e.hydratingCount > 0
+	p.mu.RUnlock()
+	return hydrating
+}
+
+func (p *Pool) notifyHostHydrationAware(hostID string) {
+	if p.isHostHydrating(hostID) {
+		p.notifySubscribersWithSource(strings.TrimSpace(hostID), PoolUpdateHydration)
+		return
+	}
+	p.notifySubscribers()
+}
+
+// TrimMobileMemory evicts non-essential mobile caches (archived-only timelines,
+// cached ActivitySummary projections, and completed/idle delta buffers) while
+// retaining active sessions and their timelines.
+func (p *Pool) TrimMobileMemory() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.proj != nil {
+		p.proj.trimMobileMemoryLocked()
+	}
+	p.mu.Unlock()
 }
 
 func (p *Pool) notifySubscribersWithSource(hostID string, source PoolUpdateSource) {
@@ -1158,6 +1195,8 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 	}
 	prevConn := entry.conn
 	entry.conn = nil
+	entry.probeInFlight = false
+	entry.probeConn = nil
 	prevDialCancel := entry.activeDialCancel
 	prevDialAborted := entry.activeDialAborted
 	if prevDialAborted != nil {
@@ -1267,6 +1306,8 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 		return context.Canceled
 	}
 	currentEntry.conn = rpcConn
+	currentEntry.probeInFlight = false
+	currentEntry.probeConn = nil
 	currentEntry.activeConnectStartedAt = time.Now()
 	currentEntry.harnessesUpdatedOnConn = false
 	currentEntry.rolesUpdatedOnConn = false
@@ -2245,6 +2286,8 @@ func (p *Pool) failHostConnection(hostID string, expectedConn *RPCConn, rpcErr *
 	if e, ok := p.hosts[hostID]; ok {
 		if (expectedConn == nil && e.conn == nil) || (expectedConn != nil && e.conn == expectedConn) {
 			e.conn = nil
+			e.probeInFlight = false
+			e.probeConn = nil
 			e.activeConnectStartedAt = time.Time{}
 			e.immediateNextReconnect = false
 			e.catchingUp = false
@@ -2288,6 +2331,8 @@ func (p *Pool) handleUnexpectedDisconnect(hostID string, conn *RPCConn, err erro
 		immediate := e.immediateNextReconnect
 		e.immediateNextReconnect = false
 		e.conn = nil
+		e.probeInFlight = false
+		e.probeConn = nil
 		e.activeConnectStartedAt = time.Time{}
 		e.catchingUp = false
 		e.backfilling = false
@@ -2313,6 +2358,9 @@ func (p *Pool) handleUnexpectedDisconnect(hostID string, conn *RPCConn, err erro
 
 	for _, pty := range orphanPTYs {
 		pty.markEOF()
+		go func(orphan *PTYConn) {
+			_ = orphan.Close()
+		}(pty)
 	}
 	if updated {
 		p.emitPhaseAndSubscribers(st)
@@ -2408,6 +2456,8 @@ func (p *Pool) ResumeConnections(ctx context.Context) {
 				// immediately and re-dial cleanly on the active route.
 				staleConnectConns = append(staleConnectConns, e.conn)
 				e.conn = nil
+				e.probeInFlight = false
+				e.probeConn = nil
 				e.activeConnectStartedAt = time.Time{}
 				e.catchingUp = false
 				e.backfilling = false
@@ -2417,7 +2467,9 @@ func (p *Pool) ResumeConnections(ctx context.Context) {
 				p.scheduleReconnectLocked(e, hostID, true)
 			}
 		case PhaseSyncingSeq, PhaseLive:
-			if e.conn != nil {
+			if e.conn != nil && (!e.probeInFlight || e.probeConn != e.conn) {
+				e.probeInFlight = true
+				e.probeConn = e.conn
 				liveTargets = append(liveTargets, liveProbeTarget{
 					hostID: hostID,
 					conn:   e.conn,
@@ -2442,6 +2494,16 @@ func (p *Pool) ResumeConnections(ctx context.Context) {
 	for _, target := range liveTargets {
 		go func(hostID string, conn *RPCConn) {
 			defer p.probeWG.Done()
+			clearProbe := func() {
+				p.mu.Lock()
+				if e, ok := p.hosts[hostID]; ok && e.probeConn == conn {
+					e.probeInFlight = false
+					e.probeConn = nil
+				}
+				p.mu.Unlock()
+			}
+			defer clearProbe()
+
 			pingCtx, cancel := context.WithTimeout(p.bgCtx, pingTimeout)
 			var pong struct {
 				CurrentSeq uint64 `json:"current_seq"`
@@ -2449,6 +2511,7 @@ func (p *Pool) ResumeConnections(ctx context.Context) {
 			err := conn.ProbeCall(pingCtx, protocol.MethodDaemonPing, map[string]any{}, &pong)
 			cancel()
 			if err == nil {
+				clearProbe()
 				if p.closed.Load() || p.bgCtx.Err() != nil {
 					return
 				}
@@ -2539,6 +2602,8 @@ func (p *Pool) ResumeConnections(ctx context.Context) {
 				// detach immediately and schedule reconnect directly so connectHost's CloseNow
 				// error cleanup cannot race with ForceDisconnect's onDisconnect callback.
 				e.conn = nil
+				e.probeInFlight = false
+				e.probeConn = nil
 				e.activeConnectStartedAt = time.Time{}
 				e.catchingUp = false
 				e.backfilling = false
@@ -3471,6 +3536,8 @@ func (p *Pool) DisconnectHost(hostID string) error {
 	prevPhase := e.state.Phase
 	conn := e.conn
 	e.conn = nil
+	e.probeInFlight = false
+	e.probeConn = nil
 	e.harnessesUpdatedOnConn = false
 	e.rolesUpdatedOnConn = false
 	e.catchingUp = false
@@ -3510,6 +3577,7 @@ func (p *Pool) DisconnectHost(hostID string) error {
 // RemoveHost disconnects and removes hostID from the pool.
 func (p *Pool) RemoveHost(hostID string) error {
 	_ = p.DisconnectHost(hostID)
+	trimmedHostID := strings.TrimSpace(hostID)
 	p.mu.Lock()
 	delete(p.hosts, hostID)
 	for i, id := range p.hostOrder {
@@ -3518,18 +3586,84 @@ func (p *Pool) RemoveHost(hostID string) error {
 			break
 		}
 	}
-	delete(p.proj.peerPolicies, strings.TrimSpace(hostID))
+	delete(p.proj.peerPolicies, trimmedHostID)
+	delete(p.proj.peerPolicyExplicit, trimmedHostID)
+
+	hostProjects := make(map[string]struct{})
 	for pid := range p.proj.projects {
-		if p.proj.projectBelongsToHost(pid, hostID) {
-			p.proj.cleanupProjectPeerState(pid)
-			delete(p.proj.projectHosts, pid)
+		if p.proj.projectBelongsToHost(pid, trimmedHostID) {
+			hostProjects[pid] = struct{}{}
 		}
 	}
 	for pid, owner := range p.proj.projectHosts {
-		if owner == strings.TrimSpace(hostID) {
-			p.proj.cleanupProjectPeerState(pid)
-			delete(p.proj.projectHosts, pid)
+		if strings.TrimSpace(owner) == trimmedHostID {
+			hostProjects[pid] = struct{}{}
 		}
+	}
+
+	removedWorktreeFiles := false
+	for pid := range hostProjects {
+		p.proj.cleanupProjectPeerState(pid)
+		if wts, ok := p.proj.worktrees[pid]; ok {
+			for _, wt := range wts {
+				if _, hadFiles := p.proj.worktreeFiles[wt.ID]; hadFiles {
+					delete(p.proj.worktreeFiles, wt.ID)
+					removedWorktreeFiles = true
+				}
+				delete(p.proj.diffs, wt.ID)
+			}
+		}
+		projFilesKey := worktreeFilesCacheKey(pid, "")
+		if _, hadFiles := p.proj.worktreeFiles[projFilesKey]; hadFiles {
+			delete(p.proj.worktreeFiles, projFilesKey)
+			removedWorktreeFiles = true
+		}
+		delete(p.proj.worktrees, pid)
+		delete(p.proj.branches, pid)
+		delete(p.proj.projects, pid)
+		delete(p.proj.projectHosts, pid)
+	}
+	if removedWorktreeFiles {
+		p.proj.bumpWorktreeFilesRev()
+	}
+
+	evictSessions := make(map[string]struct{})
+	for sid, sess := range p.proj.sessions {
+		if strings.TrimSpace(sess.HostID) == trimmedHostID {
+			evictSessions[sid] = struct{}{}
+			continue
+		}
+		if _, belongs := hostProjects[strings.TrimSpace(sess.ProjectID)]; belongs {
+			evictSessions[sid] = struct{}{}
+		}
+	}
+	for sid, owner := range p.proj.approvalHosts {
+		if strings.TrimSpace(owner) == trimmedHostID {
+			evictSessions[sid] = struct{}{}
+		}
+	}
+	for sid, owner := range p.proj.archivedTimelineHosts {
+		if strings.TrimSpace(owner) == trimmedHostID {
+			evictSessions[sid] = struct{}{}
+		}
+	}
+	for _, sid := range p.proj.archivedTimelineOrder {
+		if strings.TrimSpace(p.proj.archivedTimelineHosts[sid]) == trimmedHostID {
+			evictSessions[sid] = struct{}{}
+		}
+	}
+	for msgID, rec := range p.proj.optimistic {
+		if rec == nil || strings.TrimSpace(rec.hostID) == trimmedHostID {
+			if rec != nil && strings.TrimSpace(rec.msg.SessionID) != "" {
+				if _, active := p.proj.sessions[rec.msg.SessionID]; !active {
+					evictSessions[rec.msg.SessionID] = struct{}{}
+				}
+			}
+			delete(p.proj.optimistic, msgID)
+		}
+	}
+	for sid := range evictSessions {
+		p.proj.evictSessionProjection(sid)
 	}
 	p.mu.Unlock()
 	p.notifySubscribers()
@@ -3634,7 +3768,7 @@ func (p *Pool) ListProjects(ctx context.Context, hostID string) ([]protocol.Proj
 		p.proj.projectHosts[list[i].ID] = strings.TrimSpace(hostID)
 	}
 	p.mu.Unlock()
-	p.notifySubscribers()
+	p.notifyHostHydrationAware(hostID)
 	p.syncHostPeerPolicyBestEffort(ctx, hostID)
 	for _, proj := range list {
 		p.syncProjectPeersBestEffort(ctx, hostID, proj.ID)
@@ -3781,12 +3915,23 @@ func (p *Pool) RemoveProject(ctx context.Context, hostID, projectID string) erro
 	if wts, ok := p.proj.worktrees[projectID]; ok {
 		for _, wt := range wts {
 			delete(p.proj.worktreeFiles, wt.ID)
+			delete(p.proj.diffs, wt.ID)
 		}
 	}
 	delete(p.proj.worktreeFiles, worktreeFilesCacheKey(projectID, ""))
 	p.proj.bumpWorktreeFilesRev()
 	delete(p.proj.worktrees, projectID)
 	delete(p.proj.branches, projectID)
+	trimmedProjID := strings.TrimSpace(projectID)
+	var projSessions []string
+	for sid, sess := range p.proj.sessions {
+		if strings.TrimSpace(sess.ProjectID) == trimmedProjID {
+			projSessions = append(projSessions, sid)
+		}
+	}
+	for _, sid := range projSessions {
+		p.proj.evictSessionProjection(sid)
+	}
 	p.proj.cleanupProjectPeerState(projectID)
 	p.mu.Unlock()
 	p.notifySubscribers()
@@ -3891,7 +4036,7 @@ func (p *Pool) ListBranches(ctx context.Context, hostID, projectID string) ([]pr
 	p.mu.Lock()
 	p.proj.branches[projectID] = slices.Clone(list)
 	p.mu.Unlock()
-	p.notifySubscribers()
+	p.notifyHostHydrationAware(hostID)
 	return list, nil
 }
 
@@ -3969,10 +4114,36 @@ func (p *Pool) ListWorktrees(ctx context.Context, hostID, projectID string) ([]p
 		return nil, err
 	}
 
+	presentWTs := make(map[string]struct{}, len(list))
+	for _, wt := range list {
+		if id := strings.TrimSpace(wt.ID); id != "" {
+			presentWTs[id] = struct{}{}
+		}
+	}
+
 	p.mu.Lock()
+	removedWorktreeFiles := false
+	if prevList, ok := p.proj.worktrees[projectID]; ok {
+		for _, oldWT := range prevList {
+			oldID := strings.TrimSpace(oldWT.ID)
+			if oldID == "" {
+				continue
+			}
+			if _, stillPresent := presentWTs[oldID]; !stillPresent {
+				delete(p.proj.diffs, oldID)
+				if _, hadFiles := p.proj.worktreeFiles[oldID]; hadFiles {
+					delete(p.proj.worktreeFiles, oldID)
+					removedWorktreeFiles = true
+				}
+			}
+		}
+	}
+	if removedWorktreeFiles {
+		p.proj.bumpWorktreeFilesRev()
+	}
 	p.proj.worktrees[projectID] = slices.Clone(list)
 	p.mu.Unlock()
-	p.notifySubscribers()
+	p.notifyHostHydrationAware(hostID)
 	p.syncBranchesBestEffort(ctx, hostID, projectID)
 	return list, nil
 }
@@ -4065,7 +4236,7 @@ func (p *Pool) DiffWorktree(ctx context.Context, hostID, worktreeID string) (pro
 		}
 	}
 	p.mu.Unlock()
-	p.notifySubscribers()
+	p.notifyHostHydrationAware(hostID)
 	return diff, nil
 }
 
@@ -4218,7 +4389,7 @@ func (p *Pool) ListSessions(ctx context.Context, hostID, projectID string, inclu
 		}
 	}
 	p.mu.Unlock()
-	p.notifySubscribers()
+	p.notifyHostHydrationAware(hostID)
 	return list, nil
 }
 
@@ -4247,6 +4418,7 @@ func (p *Pool) CreateSession(ctx context.Context, hostID string, params protocol
 			delete(p.proj.sessionLatestStatus, sess.ID)
 			delete(p.proj.sessionSyntheticPlaceholder, sess.ID)
 			p.proj.ensureTimeline(sess.ID)
+			p.proj.recordArchivedTimelineAccess(sess.ID, hostID)
 			p.proj.bumpSessionRev(sess.ID)
 		} else {
 			p.proj.sessionSawCreate[sess.ID] = true
@@ -4287,12 +4459,13 @@ func (p *Pool) GetSession(ctx context.Context, hostID, sessionID string) (protoc
 			delete(p.proj.sessionLatestStatus, sess.ID)
 			delete(p.proj.sessionSyntheticPlaceholder, sess.ID)
 			p.proj.ensureTimeline(sess.ID)
+			p.proj.recordArchivedTimelineAccess(sess.ID, hostID)
 			p.proj.bumpSessionRev(sess.ID)
 		} else {
 			p.proj.upsertAuthoritativeSession(sess, false)
 		}
 		p.mu.Unlock()
-		p.notifySubscribers()
+		p.notifyHostHydrationAware(hostID)
 	}
 	return sess, nil
 }
@@ -4558,7 +4731,7 @@ func (p *Pool) ListRoles(
 	}
 	p.mu.Unlock()
 	if updated {
-		p.notifySubscribers()
+		p.notifyHostHydrationAware(hostID)
 	}
 	return cloned, nil
 }
@@ -4776,7 +4949,7 @@ func (p *Pool) ListPeers(ctx context.Context, hostID string, params protocol.Pee
 		p.proj.setListedPeerPolicy(hostID, projID, res.Policy)
 	}
 	p.mu.Unlock()
-	p.notifySubscribers()
+	p.notifyHostHydrationAware(hostID)
 
 	return clonePeerListResult(res), nil
 }
@@ -4800,7 +4973,7 @@ func (p *Pool) ListPeerMessages(ctx context.Context, hostID string, params proto
 		p.mu.Lock()
 		p.proj.projectPeerMessagesBatch(params.SessionID, res.Messages)
 		p.mu.Unlock()
-		p.notifySubscribers()
+		p.notifyHostHydrationAware(hostID)
 	}
 	return clonePeerMessagesResult(res), nil
 }
@@ -4831,7 +5004,7 @@ func (p *Pool) GetPeerPolicy(ctx context.Context, hostID, projectID string) (pro
 	p.mu.Lock()
 	p.proj.setQueriedPeerPolicy(hostID, keyProjID, pol, inherited)
 	p.mu.Unlock()
-	p.notifySubscribers()
+	p.notifyHostHydrationAware(hostID)
 	return pol, nil
 }
 
@@ -5756,7 +5929,7 @@ func (p *Pool) ListApprovals(ctx context.Context, hostID, sessionID string) ([]p
 		p.proj.replaceApprovalsForHost(hostID, list)
 	}
 	p.mu.Unlock()
-	p.notifySubscribers()
+	p.notifyHostHydrationAware(hostID)
 	return list, nil
 }
 
@@ -5938,16 +6111,18 @@ func (p *Pool) OpenPTY(ctx context.Context, hostID string, params protocol.PTYOp
 	}
 
 	var wsConn *websocket.Conn
+	var cleanupTransport func()
 	if strings.TrimSpace(openRes.WSPath) != "" &&
 		(activeMode == protocol.TransportLocal || activeMode == protocol.TransportWSS) {
-		dialed, err := dialPTYWebSocket(ctx, host, activeMode, token, openRes.WSPath)
+		dialed, cleanup, err := dialPTYWebSocket(ctx, host, activeMode, token, openRes.WSPath)
 		if err != nil {
 			return nil, err
 		}
 		wsConn = dialed
+		cleanupTransport = cleanup
 	}
 
-	pty := newPTYConn(openRes.PTYID, conn, wsConn, func() {
+	pty := newPTYConn(openRes.PTYID, conn, wsConn, cleanupTransport, func() {
 		p.mu.Lock()
 		if entry, exists := p.hosts[hostID]; exists {
 			delete(entry.ptys, openRes.PTYID)

@@ -191,6 +191,11 @@ func (c *snapshotCoalescer) OnPoolUpdatedForSource(hostID string, source client.
 			c.mu.Unlock()
 			return
 		}
+	case client.PoolUpdateHydration:
+		c.pendingCoalesced = true
+		c.mu.Unlock()
+		c.wake()
+		return
 	default:
 		// Legacy untagged OnPoolUpdated() callers pass hostID="" and PoolUpdateGeneral.
 		if hostID == "" {
@@ -228,6 +233,7 @@ func (c *snapshotCoalescer) Close() {
 	c.closeOnce.Do(func() {
 		c.mu.Lock()
 		c.closed = true
+		c.listener = nil
 		c.pendingCoalesced = false
 		c.pendingImmediate = false
 		c.mu.Unlock()
