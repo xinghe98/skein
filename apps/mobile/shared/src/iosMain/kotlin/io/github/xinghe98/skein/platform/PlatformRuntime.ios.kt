@@ -19,6 +19,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.uikit.LocalUIViewController
 import io.github.xinghe98.skein.IosNativeBridgeDelegate
 import io.github.xinghe98.skein.IosNotificationAuthCallback
 import io.github.xinghe98.skein.IosNotificationDriver
@@ -45,6 +46,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -87,6 +89,7 @@ import platform.Foundation.NSBundle
 import platform.Foundation.NSData
 import platform.Foundation.NSDate
 import platform.Foundation.NSError
+import platform.Foundation.NSFileCoordinator
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSFileModificationDate
 import platform.Foundation.NSLocale
@@ -119,7 +122,7 @@ import platform.ImageIO.kCGImageSourceCreateThumbnailWithTransform
 import platform.ImageIO.kCGImageSourceShouldCacheImmediately
 import platform.ImageIO.kCGImageSourceThumbnailMaxPixelSize
 import platform.PhotosUI.PHPickerConfiguration
-import platform.PhotosUI.PHPickerConfigurationAssetRepresentationModeCurrent
+import platform.PhotosUI.PHPickerConfigurationAssetRepresentationModeCompatible
 import platform.PhotosUI.PHPickerFilter
 import platform.PhotosUI.PHPickerResult
 import platform.PhotosUI.PHPickerViewController
@@ -127,6 +130,7 @@ import platform.PhotosUI.PHPickerViewControllerDelegateProtocol
 import platform.UIKit.UIAccessibilityIsReduceMotionEnabled
 import platform.UIKit.UIAccessibilityReduceMotionStatusDidChangeNotification
 import platform.UIKit.UIActivityViewController
+import platform.UIKit.UIAdaptivePresentationControllerDelegateProtocol
 import platform.UIKit.UIApplication
 import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIApplicationOpenSettingsURLString
@@ -137,15 +141,21 @@ import platform.UIKit.UIGraphicsImageRendererFormat
 import platform.UIKit.UIImage
 import platform.UIKit.UIImageJPEGRepresentation
 import platform.UIKit.UIImagePNGRepresentation
+import platform.UIKit.UIModalPresentationPageSheet
 import platform.UIKit.UIPasteboard
+import platform.UIKit.UIPresentationController
+import platform.UIKit.UISceneActivationStateForegroundActive
 import platform.UIKit.UIViewController
 import platform.UIKit.UIWindow
+import platform.UIKit.UIWindowLevelNormal
 import platform.UIKit.UIWindowScene
 import platform.UIKit.popoverPresentationController
+import platform.UIKit.presentationController
 import platform.UIKit.registerForRemoteNotifications
 import platform.UniformTypeIdentifiers.UTType
+import platform.UniformTypeIdentifiers.UTTypeContent
+import platform.UniformTypeIdentifiers.UTTypeData
 import platform.UniformTypeIdentifiers.UTTypeImage
-import platform.UniformTypeIdentifiers.UTTypeItem
 import platform.UserNotifications.UNAuthorizationOptionAlert
 import platform.UserNotifications.UNAuthorizationOptionBadge
 import platform.UserNotifications.UNAuthorizationOptionSound
@@ -154,10 +164,13 @@ import platform.UserNotifications.UNAuthorizationStatusDenied
 import platform.UserNotifications.UNAuthorizationStatusEphemeral
 import platform.UserNotifications.UNAuthorizationStatusProvisional
 import platform.UserNotifications.UNUserNotificationCenter
+import platform.darwin.DISPATCH_TIME_NOW
 import platform.darwin.NSObject
+import platform.darwin.dispatch_after
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 import platform.darwin.dispatch_queue_create
+import platform.darwin.dispatch_time
 import platform.posix.memcpy
 
 internal object IosRuntimeBridgeHolder {
@@ -205,7 +218,7 @@ actual object PlatformBuildInfo {
         (NSBundle.mainBundle.infoDictionary?.get("CFBundleShortVersionString") as? String)
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
-            ?: "0.1.38"
+            ?: "0.1.39"
     actual val targetPlatform: String = ProtocolConstants.UPDATE_TARGET_IOS
     actual val hasNativeGoCore: Boolean
         get() = IosRuntimeBridgeHolder.delegate?.isLinked == true
@@ -732,19 +745,111 @@ private fun NSData.toByteArray(): ByteArray {
 }
 
 @Suppress("DEPRECATION")
-private fun findTopIosViewController(): UIViewController? {
-    val app = UIApplication.sharedApplication
-    val sceneWindow = app.connectedScenes
-        .mapNotNull { it as? UIWindowScene }
-        .flatMap { scene -> scene.windows.mapNotNull { it as? UIWindow } }
-        .firstOrNull { it.isKeyWindow() }
-    val root = sceneWindow?.rootViewController ?: app.keyWindow?.rootViewController ?: return null
+@OptIn(ExperimentalForeignApi::class)
+private fun findTopIosViewController(
+    preferredAnchor: UIViewController? = null,
+): UIViewController? {
+    val anchorWindow = preferredAnchor?.view?.window
+    val anchorRoot = if (anchorWindow != null && !anchorWindow.isHidden() && anchorWindow.windowLevel == UIWindowLevelNormal) {
+        anchorWindow.rootViewController ?: preferredAnchor
+    } else {
+        null
+    }
+
+    val root: UIViewController = anchorRoot ?: run {
+        val app = UIApplication.sharedApplication
+        val scenes = app.connectedScenes.mapNotNull { it as? UIWindowScene }
+        val activeWindows = scenes
+            .filter { it.activationState == UISceneActivationStateForegroundActive }
+            .flatMap { scene -> scene.windows.mapNotNull { it as? UIWindow } }
+        val allWindows = activeWindows.ifEmpty {
+            scenes.flatMap { scene -> scene.windows.mapNotNull { it as? UIWindow } }
+        }
+        // Prefer normal-level visible app windows so ephemeral Compose ModalBottomSheet/Dialog
+        // overlay LayersWindow instances are never chosen as a native picker's presenter.
+        val normalWindows = allWindows.filter {
+            !it.isHidden() && it.windowLevel == UIWindowLevelNormal && it.rootViewController != null
+        }
+        val selectedWindow = normalWindows.firstOrNull { it.isKeyWindow() }
+            ?: normalWindows.firstOrNull()
+            ?: allWindows.firstOrNull { !it.isHidden() && it.isKeyWindow() && it.rootViewController != null }
+            ?: allWindows.firstOrNull { !it.isHidden() && it.rootViewController != null }
+            ?: app.keyWindow
+        selectedWindow?.rootViewController ?: return null
+    }
+
     var top: UIViewController = root
     while (true) {
         val presented = top.presentedViewController ?: break
+        if (presented.isBeingDismissed()) break
         top = presented
     }
     return top
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun presentIosModalControllerSafely(
+    preferredAnchor: UIViewController?,
+    controller: UIViewController,
+    initialDelayMs: Long = 100L,
+    remainingRetries: Int = 6,
+    onFailed: () -> Unit = {},
+) {
+    fun attempt(retriesLeft: Int) {
+        val presenter = findTopIosViewController(preferredAnchor = preferredAnchor)
+        if (presenter == null) {
+            if (retriesLeft > 0) {
+                dispatch_after(
+                    dispatch_time(DISPATCH_TIME_NOW, 100_000_000L),
+                    dispatch_get_main_queue(),
+                ) {
+                    attempt(retriesLeft - 1)
+                }
+            } else {
+                onFailed()
+            }
+            return
+        }
+        val transitioning = presenter.isBeingDismissed() ||
+            presenter.isBeingPresented() ||
+            presenter.presentedViewController?.isBeingDismissed() == true
+        if (transitioning) {
+            if (retriesLeft > 0) {
+                dispatch_after(
+                    dispatch_time(DISPATCH_TIME_NOW, 100_000_000L),
+                    dispatch_get_main_queue(),
+                ) {
+                    attempt(retriesLeft - 1)
+                }
+            } else {
+                onFailed()
+            }
+            return
+        }
+        controller.popoverPresentationController?.let { popover ->
+            val view = presenter.view
+            popover.sourceView = view
+            popover.sourceRect = view.bounds.useContents {
+                CGRectMake(size.width / 2.0, size.height / 2.0, 1.0, 1.0)
+            }
+            popover.permittedArrowDirections = 0UL
+        }
+        presenter.presentViewController(controller, animated = true, completion = null)
+    }
+
+    val delayNanos = initialDelayMs.coerceAtLeast(0L) * 1_000_000L
+    if (delayNanos > 0L) {
+        dispatch_after(
+            dispatch_time(DISPATCH_TIME_NOW, delayNanos),
+            dispatch_get_main_queue(),
+        ) {
+            attempt(remainingRetries)
+        }
+    } else {
+        dispatch_async(dispatch_get_main_queue()) {
+            attempt(remainingRetries)
+        }
+    }
 }
 
 private fun formatIosAttachmentError(locale: String, err: Throwable): String =
@@ -1003,13 +1108,35 @@ private fun readIosAttachmentFromData(
 }
 
 @OptIn(ExperimentalForeignApi::class)
+private fun readIosUrlBytesWithCoordination(url: NSURL): NSData? {
+    val direct = runCatching { NSData.dataWithContentsOfURL(url) }.getOrNull()
+    if (direct != null && direct.length > 0UL) {
+        return direct
+    }
+    var coordinatedData: NSData? = null
+    runCatching {
+        val coordinator = NSFileCoordinator(filePresenter = null)
+        coordinator.coordinateReadingItemAtURL(
+            url = url,
+            options = 0UL,
+            error = null,
+        ) { coordinatedUrl ->
+            if (coordinatedUrl != null) {
+                coordinatedData = NSData.dataWithContentsOfURL(coordinatedUrl)
+            }
+        }
+    }
+    return coordinatedData?.takeIf { it.length > 0UL }
+}
+
+@OptIn(ExperimentalForeignApi::class)
 private fun readIosAttachmentFromUrl(
     url: NSURL,
     isImagePick: Boolean,
 ): Result<ContextAttachment> {
     val secured = url.startAccessingSecurityScopedResource()
     val nsData = try {
-        NSData.dataWithContentsOfURL(url)
+        readIosUrlBytesWithCoordination(url)
     } finally {
         if (secured) {
             url.stopAccessingSecurityScopedResource()
@@ -1027,16 +1154,82 @@ private fun readIosAttachmentFromUrl(
     )
 }
 
+internal fun resolvePhotoPickerCandidateTypeIds(
+    hasGenericImage: Boolean,
+    registeredTypeIds: List<String>,
+    genericImageTypeId: String,
+): List<String> {
+    val out = ArrayList<String>(registeredTypeIds.size + 1)
+    fun addUnique(id: String) {
+        val trimmed = id.trim()
+        if (trimmed.isNotEmpty() && trimmed !in out) {
+            out.add(trimmed)
+        }
+    }
+    // Prefer concrete universally compatible image types first, then generic public.image,
+    // then any remaining registered UTTypes (such as HEIC/HEIF/RAW).
+    val preferredConcrete = listOf(
+        "public.jpeg",
+        "public.png",
+        "public.heic",
+        "public.heif",
+        "org.webmproject.webp",
+        "com.compuserve.gif",
+    )
+    for (pref in preferredConcrete) {
+        if (registeredTypeIds.any { it.equals(pref, ignoreCase = true) }) {
+            addUnique(pref)
+        }
+    }
+    if (hasGenericImage) {
+        addUnique(genericImageTypeId)
+    }
+    for (reg in registeredTypeIds) {
+        addUnique(reg)
+    }
+    if (out.isEmpty()) {
+        addUnique(genericImageTypeId)
+    }
+    return out
+}
+
+internal fun resolvePhotoPickerFileName(
+    suggestedName: String?,
+    urlLeaf: String?,
+    fallbackTypeId: String?,
+): String {
+    val suggested = suggestedName?.trim()?.takeIf { it.isNotEmpty() }
+    val leaf = urlLeaf?.trim()?.takeIf { it.isNotEmpty() }
+    val leafExt = leaf
+        ?.takeIf { it.contains('.') }
+        ?.substringAfterLast('.', "")
+        ?.takeIf { it.isNotEmpty() }
+    val fallbackExt = when (fallbackTypeId?.trim()?.lowercase()) {
+        "public.jpeg" -> "jpg"
+        "public.png" -> "png"
+        "public.heic" -> "heic"
+        "public.heif" -> "heif"
+        "org.webmproject.webp" -> "webp"
+        "com.compuserve.gif" -> "gif"
+        else -> null
+    }
+    return when {
+        suggested != null && suggested.contains('.') -> suggested
+        suggested != null && leafExt != null -> "$suggested.$leafExt"
+        suggested != null && fallbackExt != null -> "$suggested.$fallbackExt"
+        suggested != null -> suggested
+        leaf != null -> leaf
+        fallbackExt != null -> "image.$fallbackExt"
+        else -> "image"
+    }
+}
+
 @OptIn(ExperimentalForeignApi::class)
-private suspend fun loadPhotoPickerResultData(
+private suspend fun loadItemProviderFileBytes(
     result: PHPickerResult,
+    typeId: String,
 ): Result<Pair<NSData, String>> = suspendCancellableCoroutine { cont ->
     val provider = result.itemProvider
-    val typeId = if (provider.hasItemConformingToTypeIdentifier(UTTypeImage.identifier)) {
-        UTTypeImage.identifier
-    } else {
-        (provider.registeredTypeIdentifiers.firstOrNull() as? String) ?: UTTypeImage.identifier
-    }
     val progress = provider.loadFileRepresentationForTypeIdentifier(typeId) { url, error ->
         val outcome: Result<Pair<NSData, String>> = if (error != null || url == null) {
             Result.failure(
@@ -1045,23 +1238,15 @@ private suspend fun loadPhotoPickerResultData(
         } else {
             // Copy temp file bytes synchronously BEFORE returning from Apple's completion block,
             // because iOS deletes the temporary representation as soon as this callback returns.
-            val copiedData = NSData.dataWithContentsOfURL(url)
+            val copiedData = readIosUrlBytesWithCoordination(url)
             if (copiedData == null || copiedData.length == 0UL) {
                 Result.failure(IllegalStateException("Unable to read selected photo"))
             } else {
-                val suggested = provider.suggestedName?.trim()?.takeIf { it.isNotEmpty() }
-                val leaf = url.lastPathComponent?.trim()?.takeIf { it.isNotEmpty() }
-                val leafExt = leaf
-                    ?.takeIf { it.contains('.') }
-                    ?.substringAfterLast('.', "")
-                    ?.takeIf { it.isNotEmpty() }
-                val resolvedName = when {
-                    suggested != null && suggested.contains('.') -> suggested
-                    suggested != null && leafExt != null -> "$suggested.$leafExt"
-                    suggested != null -> suggested
-                    leaf != null -> leaf
-                    else -> "image"
-                }
+                val resolvedName = resolvePhotoPickerFileName(
+                    suggestedName = provider.suggestedName,
+                    urlLeaf = url.lastPathComponent,
+                    fallbackTypeId = typeId,
+                )
                 Result.success(copiedData to resolvedName)
             }
         }
@@ -1075,13 +1260,93 @@ private suspend fun loadPhotoPickerResultData(
 }
 
 @OptIn(ExperimentalForeignApi::class)
+private suspend fun loadItemProviderDataBytes(
+    result: PHPickerResult,
+    typeId: String,
+): Result<Pair<NSData, String>> = suspendCancellableCoroutine { cont ->
+    val provider = result.itemProvider
+    val progress = provider.loadDataRepresentationForTypeIdentifier(typeId) { data, error ->
+        val outcome: Result<Pair<NSData, String>> = if (error != null || data == null || data.length == 0UL) {
+            Result.failure(
+                IllegalStateException(error?.localizedDescription ?: "Unable to load selected photo data"),
+            )
+        } else {
+            val resolvedName = resolvePhotoPickerFileName(
+                suggestedName = provider.suggestedName,
+                urlLeaf = null,
+                fallbackTypeId = typeId,
+            )
+            Result.success(data to resolvedName)
+        }
+        if (cont.isActive) {
+            cont.resume(outcome)
+        }
+    }
+    cont.invokeOnCancellation {
+        runCatching { progress.cancel() }
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private suspend fun loadPhotoPickerResultData(
+    result: PHPickerResult,
+): Result<Pair<NSData, String>> {
+    val provider = result.itemProvider
+    val registered = provider.registeredTypeIdentifiers.mapNotNull { it as? String }
+    val candidates = resolvePhotoPickerCandidateTypeIds(
+        hasGenericImage = provider.hasItemConformingToTypeIdentifier(UTTypeImage.identifier),
+        registeredTypeIds = registered,
+        genericImageTypeId = UTTypeImage.identifier,
+    )
+    var lastError: Throwable? = null
+    // Pass 1: Direct in-memory data representation (avoids temp-file sandbox errors on iCloud / Live Photos).
+    for (typeId in candidates) {
+        val attempt = loadItemProviderDataBytes(result, typeId)
+        if (attempt.isSuccess) return attempt
+        lastError = attempt.exceptionOrNull()
+    }
+    // Pass 2: File representation fallback for providers that only export file URLs.
+    for (typeId in candidates) {
+        val attempt = loadItemProviderFileBytes(result, typeId)
+        if (attempt.isSuccess) return attempt
+        lastError = attempt.exceptionOrNull()
+    }
+    return Result.failure(lastError ?: IllegalStateException("Unable to load selected photo"))
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private object IosActivePickerDelegates {
+    val active = mutableSetOf<NSObject>()
+    val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun retain(delegate: NSObject) {
+        active.add(delegate)
+    }
+
+    fun release(delegate: NSObject) {
+        active.remove(delegate)
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
 private class IosPhotoPickerDelegate(
-    private val coroutineScope: CoroutineScope,
     private val getLocale: () -> String,
     private val onPicked: (List<ContextAttachment>) -> Unit,
     private val onError: (String) -> Unit,
     private val onComplete: (NSObject) -> Unit,
-) : NSObject(), PHPickerViewControllerDelegateProtocol {
+) : NSObject(), PHPickerViewControllerDelegateProtocol, UIAdaptivePresentationControllerDelegateProtocol {
+
+    private var finished = false
+
+    private fun markCompleted() {
+        if (finished) return
+        finished = true
+        onComplete(this)
+    }
+
+    override fun presentationControllerDidDismiss(presentationController: UIPresentationController) {
+        markCompleted()
+    }
 
     override fun picker(
         picker: PHPickerViewController,
@@ -1090,12 +1355,11 @@ private class IosPhotoPickerDelegate(
         picker.dismissViewControllerAnimated(true, completion = null)
         val results = didFinishPicking.mapNotNull { it as? PHPickerResult }
         if (results.isEmpty()) {
-            onComplete(this)
+            markCompleted()
             return
         }
         val locale = getLocale()
-        val self = this
-        coroutineScope.launch(Dispatchers.IO) {
+        IosActivePickerDelegates.ioScope.launch {
             try {
                 val picked = ArrayList<ContextAttachment>(results.size)
                 var firstError: String? = null
@@ -1132,7 +1396,7 @@ private class IosPhotoPickerDelegate(
                 }
             } finally {
                 withContext(NonCancellable + Dispatchers.Main) {
-                    onComplete(self)
+                    markCompleted()
                 }
             }
         }
@@ -1142,12 +1406,23 @@ private class IosPhotoPickerDelegate(
 @OptIn(ExperimentalForeignApi::class)
 private class IosDocumentPickerDelegate(
     private val isImagePick: Boolean,
-    private val coroutineScope: CoroutineScope,
     private val getLocale: () -> String,
     private val onPicked: (List<ContextAttachment>) -> Unit,
     private val onError: (String) -> Unit,
     private val onComplete: (NSObject) -> Unit,
-) : NSObject(), UIDocumentPickerDelegateProtocol {
+) : NSObject(), UIDocumentPickerDelegateProtocol, UIAdaptivePresentationControllerDelegateProtocol {
+
+    private var finished = false
+
+    private fun markCompleted() {
+        if (finished) return
+        finished = true
+        onComplete(this)
+    }
+
+    override fun presentationControllerDidDismiss(presentationController: UIPresentationController) {
+        markCompleted()
+    }
 
     override fun documentPicker(
         controller: UIDocumentPickerViewController,
@@ -1155,12 +1430,11 @@ private class IosDocumentPickerDelegate(
     ) {
         val urls = didPickDocumentsAtURLs.mapNotNull { it as? NSURL }
         if (urls.isEmpty()) {
-            onComplete(this)
+            markCompleted()
             return
         }
         val locale = getLocale()
-        val self = this
-        coroutineScope.launch(Dispatchers.IO) {
+        IosActivePickerDelegates.ioScope.launch {
             try {
                 val picked = ArrayList<ContextAttachment>(urls.size)
                 var firstError: String? = null
@@ -1183,14 +1457,14 @@ private class IosDocumentPickerDelegate(
                 }
             } finally {
                 withContext(NonCancellable + Dispatchers.Main) {
-                    onComplete(self)
+                    markCompleted()
                 }
             }
         }
     }
 
     override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) {
-        onComplete(this)
+        markCompleted()
     }
 }
 
@@ -1201,78 +1475,79 @@ actual fun rememberPlatformAttachmentPicker(
     onError: (String) -> Unit,
 ): PlatformAttachmentPicker {
     val locale = LocalSkeinLocale.current
-    val coroutineScope = rememberCoroutineScope()
+    val hostViewController = LocalUIViewController.current
+    val currentHostViewController by rememberUpdatedState(hostViewController)
     val currentOnPicked by rememberUpdatedState(onPicked)
     val currentOnError by rememberUpdatedState(onError)
     val currentLocale by rememberUpdatedState(locale)
 
-    val holder = remember(coroutineScope) {
+    return remember {
         object : PlatformAttachmentPicker {
-            val activeDelegates = mutableSetOf<NSObject>()
-
             override fun launchImagePicker() {
                 runOnIosMainThread {
-                    val presenter = findTopIosViewController()
-                    if (presenter == null) {
-                        currentOnError(skeinString(currentLocale, SkeinStr.composer_attachment_read_failed))
-                        return@runOnIosMainThread
-                    }
                     val config = PHPickerConfiguration().apply {
                         filter = PHPickerFilter.imagesFilter
                         selectionLimit = 0L
-                        preferredAssetRepresentationMode = PHPickerConfigurationAssetRepresentationModeCurrent
+                        preferredAssetRepresentationMode = PHPickerConfigurationAssetRepresentationModeCompatible
                     }
                     val delegate = IosPhotoPickerDelegate(
-                        coroutineScope = coroutineScope,
                         getLocale = { currentLocale },
                         onPicked = { currentOnPicked(it) },
                         onError = { currentOnError(it) },
-                        onComplete = { activeDelegates.remove(it) },
+                        onComplete = { IosActivePickerDelegates.release(it) },
                     )
-                    activeDelegates.add(delegate)
+                    IosActivePickerDelegates.retain(delegate)
                     val picker = PHPickerViewController(configuration = config).apply {
+                        modalPresentationStyle = UIModalPresentationPageSheet
                         this.delegate = delegate
+                        this.presentationController?.delegate = delegate
                     }
-                    presenter.presentViewController(picker, animated = true, completion = null)
+                    // Defer presentation past Compose ModalBottomSheet's LayersWindow teardown
+                    // and anchor strictly on the persistent host UIViewController window.
+                    presentIosModalControllerSafely(
+                        preferredAnchor = currentHostViewController,
+                        controller = picker,
+                        initialDelayMs = 100L,
+                        onFailed = {
+                            IosActivePickerDelegates.release(delegate)
+                            currentOnError(skeinString(currentLocale, SkeinStr.composer_attachment_read_failed))
+                        },
+                    )
                 }
             }
 
             override fun launchFilePicker() {
                 runOnIosMainThread {
-                    val presenter = findTopIosViewController()
-                    if (presenter == null) {
-                        currentOnError(skeinString(currentLocale, SkeinStr.composer_attachment_read_failed))
-                        return@runOnIosMainThread
-                    }
                     val delegate = IosDocumentPickerDelegate(
                         isImagePick = false,
-                        coroutineScope = coroutineScope,
                         getLocale = { currentLocale },
                         onPicked = { currentOnPicked(it) },
                         onError = { currentOnError(it) },
-                        onComplete = { activeDelegates.remove(it) },
+                        onComplete = { IosActivePickerDelegates.release(it) },
                     )
-                    activeDelegates.add(delegate)
+                    IosActivePickerDelegates.retain(delegate)
                     val picker = UIDocumentPickerViewController(
-                        forOpeningContentTypes = listOf(UTTypeItem),
+                        forOpeningContentTypes = listOf(UTTypeContent, UTTypeData),
                         asCopy = true,
                     ).apply {
                         allowsMultipleSelection = true
+                        modalPresentationStyle = UIModalPresentationPageSheet
                         this.delegate = delegate
+                        this.presentationController?.delegate = delegate
                     }
-                    presenter.presentViewController(picker, animated = true, completion = null)
+                    presentIosModalControllerSafely(
+                        preferredAnchor = currentHostViewController,
+                        controller = picker,
+                        initialDelayMs = 100L,
+                        onFailed = {
+                            IosActivePickerDelegates.release(delegate)
+                            currentOnError(skeinString(currentLocale, SkeinStr.composer_attachment_read_failed))
+                        },
+                    )
                 }
             }
         }
     }
-
-    DisposableEffect(holder) {
-        onDispose {
-            holder.activeDelegates.clear()
-        }
-    }
-
-    return holder
 }
 
 @Composable
@@ -1340,52 +1615,49 @@ private fun pruneStaleIosArtifacts(dirPath: String) {
 }
 
 @OptIn(ExperimentalForeignApi::class)
-private fun presentIosShareSheet(fileUrl: NSURL) {
-    val presenter = findTopIosViewController()
-        ?: error("No active UIViewController available to present share sheet")
+private fun presentIosShareSheet(
+    fileUrl: NSURL,
+    preferredAnchor: UIViewController? = null,
+) {
     val activityVc = UIActivityViewController(
         activityItems = listOf(fileUrl),
         applicationActivities = null,
     )
-    activityVc.popoverPresentationController?.let { popover ->
-        val view = presenter.view
-        popover.sourceView = view
-        popover.sourceRect = view.bounds.useContents {
-            CGRectMake(size.width / 2.0, size.height / 2.0, 1.0, 1.0)
-        }
-        popover.permittedArrowDirections = 0UL
-    }
-    presenter.presentViewController(activityVc, animated = true, completion = null)
+    presentIosModalControllerSafely(
+        preferredAnchor = preferredAnchor,
+        controller = activityVc,
+        initialDelayMs = 0L,
+    )
 }
 
 @OptIn(ExperimentalForeignApi::class)
 @Composable
-actual fun rememberPlatformFileSharer(): PlatformFileSharer = remember {
-    object : PlatformFileSharer {
-        override fun openOrShareFile(
-            fileName: String,
-            mimeType: String,
-            bytes: ByteArray,
-            shareOnly: Boolean,
-        ): Result<Unit> = runCatching {
-            val safeName = sanitizeArtifactFileName(fileName)
-            val tmpBase = NSTemporaryDirectory().trimEnd('/')
-            val dirPath = "$tmpBase/skein_artifacts"
-            NSFileManager.defaultManager.createDirectoryAtPath(
-                path = dirPath,
-                withIntermediateDirectories = true,
-                attributes = null,
-                error = null,
-            )
-            pruneStaleIosArtifacts(dirPath)
-            val fileUrl = NSURL.fileURLWithPath("$dirPath/$safeName")
-            val wrote = bytes.toIosNSData().writeToURL(fileUrl, atomically = true)
-            require(wrote) { "Failed to write temporary artifact file" }
-            if (NSThread.isMainThread) {
-                presentIosShareSheet(fileUrl)
-            } else {
-                dispatch_async(dispatch_get_main_queue()) {
-                    runCatching { presentIosShareSheet(fileUrl) }
+actual fun rememberPlatformFileSharer(): PlatformFileSharer {
+    val hostViewController = LocalUIViewController.current
+    val currentHostViewController by rememberUpdatedState(hostViewController)
+    return remember {
+        object : PlatformFileSharer {
+            override fun openOrShareFile(
+                fileName: String,
+                mimeType: String,
+                bytes: ByteArray,
+                shareOnly: Boolean,
+            ): Result<Unit> = runCatching {
+                val safeName = sanitizeArtifactFileName(fileName)
+                val tmpBase = NSTemporaryDirectory().trimEnd('/')
+                val dirPath = "$tmpBase/skein_artifacts"
+                NSFileManager.defaultManager.createDirectoryAtPath(
+                    path = dirPath,
+                    withIntermediateDirectories = true,
+                    attributes = null,
+                    error = null,
+                )
+                pruneStaleIosArtifacts(dirPath)
+                val fileUrl = NSURL.fileURLWithPath("$dirPath/$safeName")
+                val wrote = bytes.toIosNSData().writeToURL(fileUrl, atomically = true)
+                require(wrote) { "Failed to write temporary artifact file" }
+                runOnIosMainThread {
+                    runCatching { presentIosShareSheet(fileUrl, preferredAnchor = currentHostViewController) }
                 }
             }
         }

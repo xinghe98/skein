@@ -119,6 +119,7 @@ func TestPeerProtocolMethodsAndDTOsRoundTrip(t *testing.T) {
 		"send":       protocol.MethodPeerSend,
 		"messages":   protocol.MethodPeerMessages,
 		"wait":       protocol.MethodPeerWait,
+		"watch":      protocol.MethodPeerWatch,
 		"claim":      protocol.MethodPeerClaim,
 		"harnesses":  protocol.MethodPeerHarnesses,
 		"spawn":      protocol.MethodPeerSpawn,
@@ -163,6 +164,44 @@ func TestPeerProtocolMethodsAndDTOsRoundTrip(t *testing.T) {
 	if decDigest.OverlapCount != 2 || decDigest.UnreadPeerCount != 3 {
 		t.Fatalf("SessionDigest peer counts mismatch: %+v", decDigest)
 	}
+
+	// PeerWatchParams / PeerWatchResult & PeerSpawnParams.NotifyParent round-trips.
+	watchExp := now.Add(30 * time.Minute)
+	roundTrip(t, protocol.PeerWatchParams{
+		CallerSessionID: "sess_b",
+		TargetSessionID: "sess_a",
+		ReplyToID:       "pmsg_1",
+		Until:           "reply",
+		TimeoutMS:       1800000,
+		Note:            "resume swipe-back after perf",
+	}, func(got protocol.PeerWatchParams) {
+		if got.CallerSessionID != "sess_b" || got.TargetSessionID != "sess_a" || got.ReplyToID != "pmsg_1" || got.Until != "reply" || got.Note != "resume swipe-back after perf" {
+			t.Fatalf("PeerWatchParams roundtrip mismatch: %+v", got)
+		}
+	})
+	roundTrip(t, protocol.PeerWatchResult{
+		WatchID:         "pwatch_1",
+		CallerSessionID: "sess_b",
+		TargetSessionID: "sess_a",
+		Until:           "idle",
+		AlreadyMatched:  true,
+		ExpiresAt:       &watchExp,
+		Wait:            &protocol.PeerWaitResult{Matched: true, Reason: "idle", FinalReply: "done"},
+	}, func(got protocol.PeerWatchResult) {
+		if got.WatchID != "pwatch_1" || !got.AlreadyMatched || got.Wait == nil || got.Wait.FinalReply != "done" || got.ExpiresAt == nil || !got.ExpiresAt.Equal(watchExp) {
+			t.Fatalf("PeerWatchResult roundtrip mismatch: %+v", got)
+		}
+	})
+	notifyTrue := true
+	roundTrip(t, protocol.PeerSpawnParams{
+		Harness:      protocol.HarnessCodex,
+		Prompt:       "audit",
+		NotifyParent: &notifyTrue,
+	}, func(got protocol.PeerSpawnParams) {
+		if got.NotifyParent == nil || !*got.NotifyParent {
+			t.Fatalf("PeerSpawnParams.NotifyParent roundtrip mismatch: %+v", got)
+		}
+	})
 
 	// PeerPresence, PeerClaim, FileOverlap, PeerMessage round-trips via PeerListResult.
 	presence := protocol.PeerPresence{

@@ -1,6 +1,8 @@
 package io.github.xinghe98.skein
 
 import io.github.xinghe98.skein.bridge.IosBridgeClient
+import io.github.xinghe98.skein.platform.resolvePhotoPickerCandidateTypeIds
+import io.github.xinghe98.skein.platform.resolvePhotoPickerFileName
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -39,5 +41,45 @@ class IosBridgeRawStringEnvelopeTest {
         } finally {
             client.close()
         }
+    }
+
+    @Test
+    fun photoPickerCandidateTypeIdsPreferConcreteImageFormatsBeforeGenericFallback() {
+        val ordered = resolvePhotoPickerCandidateTypeIds(
+            hasGenericImage = true,
+            registeredTypeIds = listOf("com.apple.live-photo-bundle", "public.heic", "public.jpeg"),
+            genericImageTypeId = "public.image",
+        )
+        assertEquals(
+            listOf("public.jpeg", "public.heic", "public.image", "com.apple.live-photo-bundle"),
+            ordered,
+        )
+
+        val fallbackOnly = resolvePhotoPickerCandidateTypeIds(
+            hasGenericImage = false,
+            registeredTypeIds = emptyList(),
+            genericImageTypeId = "public.image",
+        )
+        assertEquals(listOf("public.image"), fallbackOnly)
+    }
+
+    @Test
+    fun photoPickerFileNameResolutionPreservesExtensionsFromLeafOrTypeId() {
+        assertEquals(
+            "IMG_0042.heic",
+            resolvePhotoPickerFileName("IMG_0042", "temp.heic", "public.heic"),
+        )
+        assertEquals(
+            "IMG_0042.jpg",
+            resolvePhotoPickerFileName("IMG_0042", null, "public.jpeg"),
+        )
+        assertEquals(
+            "screenshot.png",
+            resolvePhotoPickerFileName("screenshot.png", "ignored.jpg", "public.jpeg"),
+        )
+        assertEquals(
+            "image.png",
+            resolvePhotoPickerFileName(null, null, "public.png"),
+        )
     }
 }

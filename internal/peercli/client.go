@@ -16,7 +16,7 @@ import (
 
 const (
 	peerClientName      = "skein-peer-cli"
-	peerClientVersion   = "0.1.38"
+	peerClientVersion   = "0.1.39"
 	defaultDialTimeout  = 10 * time.Second
 	defaultRPCTimeout   = 30 * time.Second
 	defaultWaitTimeout  = 60 * time.Second
@@ -275,6 +275,18 @@ func (c *Client) Wait(ctx context.Context, params protocol.PeerWaitParams) (prot
 	defer cancel()
 	var res protocol.PeerWaitResult
 	err := c.Call(callCtx, protocol.MethodPeerWait, params, &res)
+	return res, err
+}
+
+// Watch invokes `peer.watch` to arm or cancel a one-shot async wakeup trigger.
+func (c *Client) Watch(ctx context.Context, params protocol.PeerWatchParams) (protocol.PeerWatchResult, error) {
+	if params.CallerSessionID == "" {
+		params.CallerSessionID = c.creds.SessionID
+	}
+	callCtx, cancel := withDefaultTimeout(ctx, defaultRPCTimeout)
+	defer cancel()
+	var res protocol.PeerWatchResult
+	err := c.Call(callCtx, protocol.MethodPeerWatch, params, &res)
 	return res, err
 }
 

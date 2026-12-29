@@ -142,8 +142,8 @@ class SessionCompletionCrashHardeningTest {
 
     @Test
     fun parsePeerTurnTriggerDtoHandlesMalformedTagWithoutStringIndexOutOfBounds() {
-        assertNull(LocalPresenterRules.parsePeerTurnTriggerDto("<skein_peer_message</skein_peer_message>"))
-        assertNull(LocalPresenterRules.parsePeerTurnTriggerDto("<skein_peer_message attr=\"x\"</skein_peer_message>"))
+        assertNull(LocalPresenterRules.parsePeerTurnTriggerDto("<skein_peer_message</skein_peer_message>", steered = false))
+        assertNull(LocalPresenterRules.parsePeerTurnTriggerDto("<skein_peer_message attr=\"x\"</skein_peer_message>", steered = false))
     }
 
     @Test

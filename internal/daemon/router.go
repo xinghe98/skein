@@ -279,6 +279,7 @@ func isPeerAllowedMethod(method string) bool {
 		protocol.MethodPeerSend,
 		protocol.MethodPeerMessages,
 		protocol.MethodPeerWait,
+		protocol.MethodPeerWatch,
 		protocol.MethodPeerClaim,
 		protocol.MethodPeerHarnesses,
 		protocol.MethodPeerRoles,
@@ -1319,6 +1320,13 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 			return nil, err
 		}
 		return s.peerCoord.WaitForPeer(ctx, principal.peerCaller(), params)
+
+	case protocol.MethodPeerWatch:
+		var params protocol.PeerWatchParams
+		if err := decodeParams(rawParams, &params, true); err != nil {
+			return nil, err
+		}
+		return s.peerCoord.WatchPeer(ctx, principal.peerCaller(), params)
 
 	case protocol.MethodPeerClaim:
 		var params protocol.PeerClaimParams

@@ -82,10 +82,12 @@ type PeerCoordinator struct {
 	closing          bool
 	lastWake         map[peerWakePair]time.Time
 	wakeGrants       map[peerWakePair]bool
+	wakeLeases       map[peerWakePair]peerWakeLease
 	spawnGrants      map[peerSpawnGrantKey]bool
 	inFlightSpawns   map[*inFlightSpawnSlot]struct{}
 	leafWorkers      map[string]bool
 	subagentWatchers map[string]*subagentWatcher
+	peerWatches      map[string]*peerWatchEntry
 	nowFn            func() time.Time
 
 	bgCtx     context.Context
@@ -99,11 +101,12 @@ var _ DirectRoleDispatcher = (*PeerCoordinator)(nil)
 const maxDirectRoleParentContextBytes = 2400
 
 type peerSpawnOptions struct {
-	bypassPeerPolicy bool
-	parentTurnID     string
-	attachments      []protocol.ContextAttachment
-	cardPrompt       string
-	onWatcherSettled func(subagentTurnOutcome)
+	bypassPeerPolicy      bool
+	parentTurnID          string
+	attachments           []protocol.ContextAttachment
+	cardPrompt            string
+	notifyParentOnSettled bool
+	onWatcherSettled      func(subagentTurnOutcome)
 }
 
 // NewPeerCoordinator constructs a PeerCoordinator.
@@ -125,10 +128,12 @@ func NewPeerCoordinator(cfg PeerCoordinatorConfig) *PeerCoordinator {
 		defaultPolicy:    defPol,
 		lastWake:         make(map[peerWakePair]time.Time),
 		wakeGrants:       make(map[peerWakePair]bool),
+		wakeLeases:       make(map[peerWakePair]peerWakeLease),
 		spawnGrants:      make(map[peerSpawnGrantKey]bool),
 		inFlightSpawns:   make(map[*inFlightSpawnSlot]struct{}),
 		leafWorkers:      make(map[string]bool),
 		subagentWatchers: make(map[string]*subagentWatcher),
+		peerWatches:      make(map[string]*peerWatchEntry),
 		nowFn:            func() time.Time { return time.Now().UTC() },
 		bgCtx:            bgCtx,
 		bgCancel:         bgCancel,
@@ -147,11 +152,19 @@ func (c *PeerCoordinator) Close() {
 		for _, w := range c.subagentWatchers {
 			watchers = append(watchers, w)
 		}
+		pWatches := make([]*peerWatchEntry, 0, len(c.peerWatches))
+		for id, pw := range c.peerWatches {
+			pWatches = append(pWatches, pw)
+			delete(c.peerWatches, id)
+		}
 		c.mu.Unlock()
 
 		c.bgCancel()
 		for _, w := range watchers {
 			w.cancel()
+		}
+		for _, pw := range pWatches {
+			pw.cancel()
 		}
 		c.bgWG.Wait()
 	})
@@ -236,6 +249,11 @@ func (c *PeerCoordinator) ClearSessionState(sessionID string) {
 			delete(c.wakeGrants, pair)
 		}
 	}
+	for pair := range c.wakeLeases {
+		if pair.fromSessionID == sessionID || pair.toSessionID == sessionID {
+			delete(c.wakeLeases, pair)
+		}
+	}
 	for pair := range c.lastWake {
 		if pair.fromSessionID == sessionID || pair.toSessionID == sessionID {
 			delete(c.lastWake, pair)
@@ -247,7 +265,17 @@ func (c *PeerCoordinator) ClearSessionState(sessionID string) {
 			delete(c.spawnGrants, key)
 		}
 	}
+	var cancelWatches []*peerWatchEntry
+	for id, pw := range c.peerWatches {
+		if pw.callerID == sessionID || pw.targetID == sessionID {
+			cancelWatches = append(cancelWatches, pw)
+			delete(c.peerWatches, id)
+		}
+	}
 	c.mu.Unlock()
+	for _, pw := range cancelWatches {
+		pw.cancel()
+	}
 }
 
 // EffectivePolicy resolves the effective PeerPolicy for projectID using precedence:
@@ -741,12 +769,20 @@ func (c *PeerCoordinator) SendPeerMessage(ctx context.Context, caller PeerCaller
 		)
 	}
 
-	// Only actively working sessions participate in live peer collaboration.
-	// Non-working sessions (idle, waiting_approval, error, stopped) are strictly read-only
-	// and must be inspected via peer.list / peer.digest / peer.diff instead of messaging/waking.
+	// Only actively working sessions participate in unsolicited live peer collaboration.
+	// Exception: an idle (non-archived, non-waiting-approval) peer that previously messaged
+	// or armed a watch on caller holds a bounded one-shot wake lease for replies/handoffs.
+	targetWorking := false
 	if toSessionID != "" {
-		if working, status := c.checkTargetWorking(ctx, toSessionID, targetSess); !working {
-			return protocol.PeerSendResult{}, protocol.NewPeerTargetNotWorkingError(toSessionID, status)
+		working, status := c.checkTargetWorking(ctx, toSessionID, targetSess)
+		targetWorking = working
+		if !working {
+			leasedIdle := status == protocol.SessionIdle &&
+				(!hasTargetSess || !targetSess.Archived) &&
+				c.hasActiveWakeLease(fromSessionID, toSessionID, params.ReplyToID, kind)
+			if !leasedIdle {
+				return protocol.PeerSendResult{}, protocol.NewPeerTargetNotWorkingError(toSessionID, status)
+			}
 		}
 	}
 
@@ -869,10 +905,17 @@ func (c *PeerCoordinator) SendPeerMessage(ctx context.Context, caller PeerCaller
 					},
 				)
 			}
-			// Re-verify target is still actively working after waiting on user approval so a
-			// target that finished while the prompt was pending is never woken cold.
-			if working, status := c.checkTargetWorking(ctx, toSessionID, targetSess); !working {
-				return protocol.PeerSendResult{}, protocol.NewPeerTargetNotWorkingError(toSessionID, status)
+			// Re-verify target is still working (or holds an active idle wake lease) after
+			// waiting on user approval so an unleased session that finished is never woken cold.
+			working, status := c.checkTargetWorking(ctx, toSessionID, targetSess)
+			targetWorking = working
+			if !working {
+				leasedIdle := status == protocol.SessionIdle &&
+					(!hasTargetSess || !targetSess.Archived) &&
+					c.hasActiveWakeLease(fromSessionID, toSessionID, params.ReplyToID, kind)
+				if !leasedIdle {
+					return protocol.PeerSendResult{}, protocol.NewPeerTargetNotWorkingError(toSessionID, status)
+				}
 			}
 		}
 	}
@@ -938,6 +981,12 @@ func (c *PeerCoordinator) SendPeerMessage(ctx context.Context, caller PeerCaller
 	persisted.ToHarness = msg.ToHarness
 	persisted.ToBranch = msg.ToBranch
 
+	// Cancel any peer.watch on recipient that would fire a duplicate wake when SendPeerMessage
+	// is already waking/steering/queuing the recipient directly for this message.
+	if wantWake && toSessionID != "" {
+		c.cancelWatchesSupersededByDirectWake(toSessionID, fromSessionID, persisted.ReplyToID, kind)
+	}
+
 	// Persist & fan out EventPeerMessage over EventHub.
 	anchorSessionID := toSessionID
 	if anchorSessionID == "" {
@@ -960,6 +1009,12 @@ func (c *PeerCoordinator) SendPeerMessage(ctx context.Context, caller PeerCaller
 		}
 	}
 
+	// Grant the recipient a bounded one-shot reverse wake lease so it can reply/handoff
+	// back to the sender even if the sender finishes its turn and returns to idle.
+	if fromSessionID != "" && toSessionID != "" && fromSessionID != toSessionID {
+		c.grantWakeLease(toSessionID, fromSessionID, persisted.ID, defaultPeerWakeLeaseTTL)
+	}
+
 	result := protocol.PeerSendResult{
 		Message:    persisted,
 		ApprovalID: approvalID,
@@ -969,7 +1024,7 @@ func (c *PeerCoordinator) SendPeerMessage(ctx context.Context, caller PeerCaller
 		peerPrompt := formatPeerMessagePrompt(persisted)
 		dispatched := false
 
-		if params.Steer && hasTargetSess && targetSess.Capabilities.CanSteer {
+		if targetWorking && params.Steer && hasTargetSess && targetSess.Capabilities.CanSteer {
 			if _, steerErr := c.orch.SteerPeerTurn(ctx, protocol.SteerTurnParams{
 				SessionID:   toSessionID,
 				Instruction: peerPrompt,
@@ -977,7 +1032,7 @@ func (c *PeerCoordinator) SendPeerMessage(ctx context.Context, caller PeerCaller
 				result.Steered = true
 				dispatched = true
 			} else if protocol.IsErrorCode(steerErr, protocol.ErrPeerTargetNotWorking) {
-				return result, steerErr
+				targetWorking = false
 			}
 		}
 
@@ -986,15 +1041,44 @@ func (c *PeerCoordinator) SendPeerMessage(ctx context.Context, caller PeerCaller
 				SessionID: toSessionID,
 				Prompt:    peerPrompt,
 			}, nextHop)
-			if qErr != nil {
+			if qErr == nil {
+				if qRes.Position == 0 {
+					result.Woke = true
+				} else {
+					result.Queued = true
+				}
+				dispatched = true
+			} else if protocol.IsErrorCode(qErr, protocol.ErrPeerTargetNotWorking) &&
+				(!hasTargetSess || !targetSess.Archived) &&
+				(c.approvals == nil || !c.approvals.HasPending(toSessionID)) &&
+				c.hasActiveWakeLease(fromSessionID, toSessionID, params.ReplyToID, kind) &&
+				c.consumeWakeLease(fromSessionID, toSessionID) {
+				if _, startErr := c.orch.StartPeerTurn(ctx, protocol.StartTurnParams{
+					SessionID: toSessionID,
+					Prompt:    peerPrompt,
+				}, nextHop); startErr == nil {
+					result.Woke = true
+					dispatched = true
+				} else if protocol.IsErrorCode(startErr, protocol.ErrSessionBusy) {
+					qRes2, qErr2 := c.orch.QueuePeerTurnIfWorking(ctx, protocol.QueueTurnParams{
+						SessionID: toSessionID,
+						Prompt:    peerPrompt,
+					}, nextHop)
+					if qErr2 != nil {
+						return result, qErr2
+					}
+					if qRes2.Position == 0 {
+						result.Woke = true
+					} else {
+						result.Queued = true
+					}
+					dispatched = true
+				} else {
+					return result, startErr
+				}
+			} else {
 				return result, qErr
 			}
-			if qRes.Position == 0 {
-				result.Woke = true
-			} else {
-				result.Queued = true
-			}
-			dispatched = true
 		}
 
 		if dispatched {
@@ -1552,7 +1636,10 @@ func (c *PeerCoordinator) SpawnPeerSession(
 	caller PeerCaller,
 	params protocol.PeerSpawnParams,
 ) (protocol.PeerSpawnResult, error) {
-	return c.spawnPeerSessionInternal(ctx, caller, params, peerSpawnOptions{})
+	notifyParent := params.NotifyParent != nil && *params.NotifyParent
+	return c.spawnPeerSessionInternal(ctx, caller, params, peerSpawnOptions{
+		notifyParentOnSettled: notifyParent,
+	})
 }
 
 // DispatchDirectRole executes a user-initiated `@<role> <task>` direct dispatch by
@@ -2369,7 +2456,15 @@ func (c *PeerCoordinator) spawnPeerSessionInternal(
 				c.hub.Publish(env)
 			}
 		}
-		c.startSubagentWatcher(watchSub, cancelWatchSub, fromSessionID, parentTurnID, entryID, child, childTurnID, boundedPrompt, opts.onWatcherSettled)
+		onSettled := opts.onWatcherSettled
+		if onSettled == nil && opts.notifyParentOnSettled && fromSessionID != "" && !opts.bypassPeerPolicy {
+			childSnap := child
+			notifyHop := nextHop
+			onSettled = func(out subagentTurnOutcome) {
+				c.scheduleAsyncSubagentParentNotify(fromSessionID, childSnap, notifyHop, out)
+			}
+		}
+		c.startSubagentWatcher(watchSub, cancelWatchSub, fromSessionID, parentTurnID, entryID, child, childTurnID, boundedPrompt, onSettled)
 	} else {
 		if cancelWatchSub != nil {
 			cancelWatchSub()

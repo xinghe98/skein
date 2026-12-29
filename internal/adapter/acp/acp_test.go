@@ -284,6 +284,7 @@ type mockACPAgent struct {
 	emitCommandsLoad  []acp.AvailableCommand
 
 	promptHandler func(ctx context.Context, a *mockACPAgent, params acp.PromptRequest) (acp.PromptResponse, error)
+	loadHandler   func(ctx context.Context, a *mockACPAgent, params acp.LoadSessionRequest) (acp.LoadSessionResponse, error)
 }
 
 var (
@@ -431,7 +432,11 @@ func (a *mockACPAgent) LoadSession(ctx context.Context, params acp.LoadSessionRe
 	conn := a.conn
 	opts := a.buildConfigOptionsLocked()
 	loadCmds := slices.Clone(a.emitCommandsLoad)
+	custom := a.loadHandler
 	a.mu.Unlock()
+	if custom != nil {
+		return custom(ctx, a, params)
+	}
 
 	// Replay historical messages + session title update during LoadSession!
 	_ = conn.SessionUpdate(ctx, acp.SessionNotification{

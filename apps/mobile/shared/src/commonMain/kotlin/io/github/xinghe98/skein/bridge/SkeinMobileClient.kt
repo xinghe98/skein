@@ -1492,13 +1492,13 @@ object LocalProtocolRules {
                     if (rankDiff != 0) return@Comparator rankDiff
                     val magDiff = b.magnitude.compareTo(a.magnitude)
                     if (magDiff != 0) return@Comparator magDiff
-                    val aHasMod = a.modifiedAtMs != null
-                    val bHasMod = b.modifiedAtMs != null
-                    if (aHasMod != bHasMod) {
-                        return@Comparator if (aHasMod) -1 else 1
+                    val aMod = a.modifiedAtMs
+                    val bMod = b.modifiedAtMs
+                    if ((aMod != null) != (bMod != null)) {
+                        return@Comparator if (aMod != null) -1 else 1
                     }
-                    if (aHasMod && a.modifiedAtMs != b.modifiedAtMs) {
-                        return@Comparator b.modifiedAtMs!!.compareTo(a.modifiedAtMs!!)
+                    if (aMod != null && bMod != null && aMod != bMod) {
+                        return@Comparator bMod.compareTo(aMod)
                     }
                     if (a.item.stat.sizeBytes != b.item.stat.sizeBytes) {
                         return@Comparator b.item.stat.sizeBytes.compareTo(a.item.stat.sizeBytes)

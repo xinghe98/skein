@@ -74,6 +74,7 @@ const (
 	MethodPeerSend      = "peer.send"
 	MethodPeerMessages  = "peer.messages"
 	MethodPeerWait      = "peer.wait"
+	MethodPeerWatch     = "peer.watch"
 	MethodPeerClaim     = "peer.claim"
 	MethodPeerHarnesses = "peer.harnesses"
 	MethodPeerRoles     = "peer.roles"
@@ -536,6 +537,32 @@ type PeerWaitResult struct {
 	Usage        *TokenUsage   `json:"usage,omitempty"`
 }
 
+// PeerWatchParams registers (or cancels) a one-shot async daemon watcher that wakes
+// CallerSessionID when TargetSessionID finishes its turn or delivers a matching reply.
+type PeerWatchParams struct {
+	CallerSessionID string `json:"caller_session_id,omitempty"`
+	TargetSessionID string `json:"target_session_id,omitempty"`
+	ReplyToID       string `json:"reply_to_id,omitempty"`
+	Until           string `json:"until,omitempty"` // "idle" | "reply" | "waiting_approval" | "turn_completed" | "any"
+	TimeoutMS       int    `json:"timeout_ms,omitempty"`
+	Note            string `json:"note,omitempty"`
+	Cancel          bool   `json:"cancel,omitempty"`
+}
+
+// PeerWatchResult reports an armed async watch, cancellation, or immediate match.
+type PeerWatchResult struct {
+	WatchID         string          `json:"watch_id,omitempty"`
+	CallerSessionID string          `json:"caller_session_id,omitempty"`
+	TargetSessionID string          `json:"target_session_id,omitempty"`
+	ReplyToID       string          `json:"reply_to_id,omitempty"`
+	Until           string          `json:"until,omitempty"`
+	AlreadyMatched  bool            `json:"already_matched,omitempty"`
+	Cancelled       bool            `json:"cancelled,omitempty"`
+	CancelledCount  int             `json:"cancelled_count,omitempty"`
+	ExpiresAt       *time.Time      `json:"expires_at,omitempty"`
+	Wait            *PeerWaitResult `json:"wait,omitempty"`
+}
+
 // PeerClaimParams declares or releases advisory file/glob path claims for a session.
 type PeerClaimParams struct {
 	ProjectID string   `json:"project_id,omitempty"`
@@ -583,6 +610,7 @@ type PeerSpawnParams struct {
 	AccessMode      AccessMode  `json:"access_mode,omitempty"`
 	Ephemeral       *bool       `json:"ephemeral,omitempty"`
 	LeafWorker      *bool       `json:"leaf_worker,omitempty"`
+	NotifyParent    *bool       `json:"notify_parent,omitempty"`
 }
 
 // PeerSpawnResult describes the newly spawned managed child session and optional dispatch outcome.

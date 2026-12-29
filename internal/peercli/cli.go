@@ -101,6 +101,8 @@ func Run(ctx context.Context, args []string, opts RunOptions) int {
 		result, jsonOut, format, err = runAsk(ctx, subArgs, lookupEnv, dialFn)
 	case "wait":
 		result, jsonOut, format, err = runWait(ctx, subArgs, lookupEnv, dialFn)
+	case "watch":
+		result, jsonOut, format, err = runWatch(ctx, subArgs, lookupEnv, dialFn)
 	case "claim":
 		result, jsonOut, format, err = runClaim(ctx, subArgs, lookupEnv, dialFn)
 	case "harnesses":
@@ -110,7 +112,7 @@ func Run(ctx context.Context, args []string, opts RunOptions) int {
 	case "spawn":
 		result, jsonOut, format, err = runSpawn(ctx, subArgs, lookupEnv, dialFn)
 	default:
-		err = &usageError{msg: fmt.Sprintf("unknown peer subcommand %q (expected list|read|diff|send|messages|ask|wait|claim|harnesses|roles|spawn)", subcmd)}
+		err = &usageError{msg: fmt.Sprintf("unknown peer subcommand %q (expected list|read|diff|send|messages|ask|wait|watch|claim|harnesses|roles|spawn)", subcmd)}
 	}
 
 	if err != nil {
@@ -292,9 +294,10 @@ func runDiff(
 }
 
 const (
-	sendUsage = "usage: skeind peer send [<session-id> | --to <session-id>] \"<msg>\" [--wake] [--steer] [--kind info|question|answer|alert|handoff|claim] [--reply-to <id>] [--artifact <path>]... [--json]"
-	askUsage  = "usage: skeind peer ask [<session-id> | --to <session-id>] \"<msg>\" [--timeout 60s] [--artifact <path>]... [--json]"
-	waitUsage = "usage: skeind peer wait [<session-id> | --to <session-id>] [--until idle|reply|waiting_approval|turn_completed|any] [--reply-to <id>] [--timeout 60s] [--json]"
+	sendUsage  = "usage: skeind peer send [<session-id> | --to <session-id>] \"<msg>\" [--wake] [--steer] [--kind info|question|answer|alert|handoff|claim] [--reply-to <id>] [--artifact <path>]... [--json]"
+	askUsage   = "usage: skeind peer ask [<session-id> | --to <session-id>] \"<msg>\" [--timeout 60s] [--artifact <path>]... [--json]"
+	waitUsage  = "usage: skeind peer wait [<session-id> | --to <session-id>] [--until idle|reply|waiting_approval|turn_completed|any] [--reply-to <id>] [--timeout 60s] [--json]"
+	watchUsage = "usage: skeind peer watch [<session-id> | --to <session-id>] [--until idle|reply|waiting_approval|turn_completed|any] [--reply-to <id>] [--ttl 30m] [--note \"...\"] [--cancel] [--json]"
 )
 
 func runSend(
@@ -551,6 +554,114 @@ func runWait(
 	return res, jsonOut, func(w io.Writer) { formatPeerWait(w, res) }, nil
 }
 
+func runWatch(
+	ctx context.Context,
+	args []string,
+	lookupEnv func(string) (string, bool),
+	dialFn func(context.Context, Credentials) (*Client, error),
+) (any, bool, func(io.Writer), error) {
+	var (
+		jsonOut   bool
+		toSession string
+		until     string
+		replyTo   string
+		ttlStr    string
+		note      string
+		cancel    bool
+	)
+	fs := newFlagSet("watch")
+	fs.BoolVar(&jsonOut, "json", false, "output structured JSON")
+	fs.StringVar(&toSession, "to", "", "target peer session ID (alias for positional <session-id>)")
+	fs.StringVar(&until, "until", "", "condition: idle|reply|waiting_approval|turn_completed|any")
+	fs.StringVar(&replyTo, "reply-to", "", "watch for reply to this message ID")
+	fs.StringVar(&ttlStr, "ttl", "30m", "watch TTL duration before expiry (e.g. 30m, 1h)")
+	fs.StringVar(&note, "note", "", "reminder note included in the wakeup prompt")
+	fs.BoolVar(&cancel, "cancel", false, "cancel active watch(es) matching target/reply-to (or all caller watches)")
+
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return nil, jsonOut, nil, wrapFlagErr(err)
+	}
+	if len(pos) > 1 {
+		return nil, jsonOut, nil, &usageError{msg: watchUsage}
+	}
+
+	toSet := flagVisited(fs, "to")
+	toSession = strings.TrimSpace(toSession)
+	if toSet && toSession == "" {
+		return nil, jsonOut, nil, &usageError{msg: "--to must not be empty"}
+	}
+	posSession := ""
+	if len(pos) == 1 {
+		posSession = strings.TrimSpace(pos[0])
+		if posSession == "" {
+			return nil, jsonOut, nil, &usageError{msg: watchUsage}
+		}
+	}
+
+	targetSessionID := ""
+	switch {
+	case toSession != "" && posSession != "":
+		if toSession != posSession {
+			return nil, jsonOut, nil, &usageError{
+				msg: fmt.Sprintf("conflicting target session IDs: --to %q does not match positional %q", toSession, posSession),
+			}
+		}
+		targetSessionID = toSession
+	case toSession != "":
+		targetSessionID = toSession
+	default:
+		targetSessionID = posSession
+	}
+
+	replyTo = strings.TrimSpace(replyTo)
+	if !cancel && targetSessionID == "" && replyTo == "" {
+		return nil, jsonOut, nil, &usageError{msg: watchUsage}
+	}
+
+	until = strings.ToLower(strings.TrimSpace(until))
+	if !cancel {
+		if until == "" {
+			if replyTo != "" {
+				until = "reply"
+			} else {
+				until = "idle"
+			}
+		}
+		if !isValidWaitUntil(until) {
+			return nil, jsonOut, nil, &usageError{msg: fmt.Sprintf("invalid --until %q (expected idle|reply|waiting_approval|turn_completed|any)", until)}
+		}
+	}
+
+	var timeoutMS int
+	if !cancel {
+		ttl, err := parsePositiveDuration("--ttl", ttlStr)
+		if err != nil {
+			return nil, jsonOut, nil, err
+		}
+		timeoutMS = int(ttl.Milliseconds())
+	}
+
+	client, err := connectClient(ctx, lookupEnv, dialFn)
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	defer func() { _ = client.Close() }()
+
+	res, err := client.Watch(ctx, protocol.PeerWatchParams{
+		TargetSessionID: targetSessionID,
+		ReplyToID:       replyTo,
+		Until:           until,
+		TimeoutMS:       timeoutMS,
+		Note:            strings.TrimSpace(note),
+		Cancel:          cancel,
+	})
+	if err != nil {
+		return nil, jsonOut, nil, err
+	}
+	return res, jsonOut, func(w io.Writer) { formatPeerWatch(w, res) }, nil
+}
+
 func runClaim(
 	ctx context.Context,
 	args []string,
@@ -710,6 +821,7 @@ func runSpawn(
 		accessModeStr   string
 		artifacts       stringSliceFlag
 		waitAfter       bool
+		noNotify        bool
 		until           string
 		timeoutStr      string
 	)
@@ -731,6 +843,7 @@ func runSpawn(
 	fs.StringVar(&accessModeStr, "access-mode", "", "access mode: plan|ask|auto_edit|full_auto")
 	fs.Var(&artifacts, "artifact", "attach artifact path (repeatable)")
 	fs.BoolVar(&waitAfter, "wait", false, "wait for the spawned child session to reach --until")
+	fs.BoolVar(&noNotify, "no-notify", false, "do not auto-wake/notify parent session when async spawn completes")
 	fs.StringVar(&until, "until", "", "wait condition when --wait is set: idle|reply|waiting_approval|turn_completed|any (default idle)")
 	fs.StringVar(&timeoutStr, "timeout", "120s", "timeout duration for spawn RPC (and wait when --wait is set)")
 
@@ -841,6 +954,7 @@ func runSpawn(
 	}
 	defer func() { _ = client.Close() }()
 
+	notifyParent := !waitAfter && !noNotify
 	params := protocol.PeerSpawnParams{
 		Role:            role,
 		Harness:         harness,
@@ -855,6 +969,7 @@ func runSpawn(
 		BaseBranch:      baseBranch,
 		AccessMode:      accessMode,
 		Ephemeral:       ephemeralPtr,
+		NotifyParent:    &notifyParent,
 	}
 
 	if waitAfter {
@@ -1055,7 +1170,8 @@ Subcommands:
   send [--to] <session-id> "<msg>"      Send a peer message (optionally --wake/--steer)
   messages                              Read peer mailbox messages
   ask [--to] <session-id> "<msg>"       Send a question with --wake and wait for a reply
-  wait [--to] <session-id>              Wait for a peer state transition or reply
+  wait [--to] <session-id>              Wait synchronously for a peer state transition or reply
+  watch [--to] <session-id>             Arm a one-shot async trigger to wake this session when peer finishes/replies
   claim <path...>                       Declare or release advisory file/glob claims
   harnesses                             List available harnesses, models, and effort tiers
   roles                                 List configured model roles and routing hints
@@ -1080,6 +1196,8 @@ func writeSubcommandUsage(w io.Writer, subcmd string) {
 		_, _ = fmt.Fprintln(w, "Usage: skeind peer ask [<session-id> | --to <session-id>] \"<msg>\" [--timeout 60s] [--artifact <path>]... [--json]")
 	case "wait":
 		_, _ = fmt.Fprintln(w, "Usage: skeind peer wait [<session-id> | --to <session-id>] [--until idle|reply|waiting_approval|turn_completed|any] [--reply-to <id>] [--timeout 60s] [--json]")
+	case "watch":
+		_, _ = fmt.Fprintln(w, "Usage: skeind peer watch [<session-id> | --to <session-id>] [--until idle|reply|waiting_approval|turn_completed|any] [--reply-to <id>] [--ttl 30m] [--note \"...\"] [--cancel] [--json]")
 	case "claim":
 		_, _ = fmt.Fprintln(w, "Usage: skeind peer claim <path...> [--note \"...\"] [--release] [--json]")
 	case "harnesses":
@@ -1087,7 +1205,7 @@ func writeSubcommandUsage(w io.Writer, subcmd string) {
 	case "roles":
 		_, _ = fmt.Fprintln(w, "Usage: skeind peer roles [--project <id>] [--json]")
 	case "spawn":
-		_, _ = fmt.Fprintln(w, "Usage: skeind peer spawn [--role <name>] [--harness <kind>] [--model <id>] [--effort <level>] [--prompt \"<text>\" | \"<text>\"] [--title <text>] [--ephemeral | --keep-open] [--worktree [--branch <name>] [--base <ref>] | --worktree-id <id>] [--access-mode plan|ask|auto_edit|full_auto] [--artifact <path>]... [--wait [--until idle|reply|waiting_approval|turn_completed|any]] [--timeout 120s] [--json]")
+		_, _ = fmt.Fprintln(w, "Usage: skeind peer spawn [--role <name>] [--harness <kind>] [--model <id>] [--effort <level>] [--prompt \"<text>\" | \"<text>\"] [--title <text>] [--ephemeral | --keep-open] [--worktree [--branch <name>] [--base <ref>] | --worktree-id <id>] [--access-mode plan|ask|auto_edit|full_auto] [--artifact <path>]... [--wait [--until idle|reply|waiting_approval|turn_completed|any]] [--no-notify] [--timeout 120s] [--json]")
 	default:
 		writeRootUsage(w)
 	}
@@ -1351,6 +1469,28 @@ func formatCostUSD(usd float64, costSource string) string {
 		return fmt.Sprintf("%s$%.4f", prefix, usd)
 	}
 	return fmt.Sprintf("%s$%.2f", prefix, usd)
+}
+
+func formatPeerWatch(w io.Writer, res protocol.PeerWatchResult) {
+	if res.Cancelled {
+		_, _ = fmt.Fprintf(w, "watch cancelled (count=%d)\n", res.CancelledCount)
+		return
+	}
+	if res.AlreadyMatched {
+		_, _ = fmt.Fprintf(w, "watch already matched target=%s until=%s\n", fallbackDash(res.TargetSessionID), fallbackDash(res.Until))
+		if res.Wait != nil {
+			formatPeerWait(w, *res.Wait)
+		}
+		return
+	}
+	line := fmt.Sprintf("watching %s id=%s until=%s", fallbackDash(res.TargetSessionID), fallbackDash(res.WatchID), fallbackDash(res.Until))
+	if res.ReplyToID != "" {
+		line += fmt.Sprintf(" reply_to=%s", res.ReplyToID)
+	}
+	if res.ExpiresAt != nil && !res.ExpiresAt.IsZero() {
+		line += fmt.Sprintf(" expires_at=%s", res.ExpiresAt.UTC().Format(time.RFC3339))
+	}
+	_, _ = fmt.Fprintln(w, line)
 }
 
 func formatPeerClaim(w io.Writer, res protocol.PeerClaimResult, released bool) {

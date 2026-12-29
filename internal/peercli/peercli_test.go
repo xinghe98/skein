@@ -2125,3 +2125,137 @@ func TestPeerCLISpawnWithRoleEphemeralAndDirectResultHandoff(t *testing.T) {
 		t.Fatalf("expected ERR_ROLE_NOT_FOUND JSON error, err=%v raw=%q", err, errOut)
 	}
 }
+
+func TestPeerCLIWatchAndSpawnNotifyParentFlags(t *testing.T) {
+	srv := newMockPeerServer(t, "skp_watch_cli_tok")
+
+	var (
+		mu          sync.Mutex
+		watchParams []protocol.PeerWatchParams
+		spawnParams []protocol.PeerSpawnParams
+	)
+	expAt := time.Date(2026, 12, 29, 9, 30, 0, 0, time.UTC)
+	srv.on(protocol.MethodPeerWatch, func(raw json.RawMessage) (any, *protocol.RPCError) {
+		var p protocol.PeerWatchParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, err.Error(), nil)
+		}
+		mu.Lock()
+		watchParams = append(watchParams, p)
+		mu.Unlock()
+		if p.Cancel {
+			return protocol.PeerWatchResult{
+				CallerSessionID: p.CallerSessionID,
+				TargetSessionID: p.TargetSessionID,
+				Cancelled:       true,
+				CancelledCount:  1,
+			}, nil
+		}
+		if p.TargetSessionID == "sess-done" {
+			return protocol.PeerWatchResult{
+				CallerSessionID: p.CallerSessionID,
+				TargetSessionID: p.TargetSessionID,
+				Until:           p.Until,
+				AlreadyMatched:  true,
+				Wait:            &protocol.PeerWaitResult{Matched: true, Reason: "idle", FinalReply: "Already finished."},
+			}, nil
+		}
+		return protocol.PeerWatchResult{
+			WatchID:         "pwatch_abc",
+			CallerSessionID: p.CallerSessionID,
+			TargetSessionID: p.TargetSessionID,
+			ReplyToID:       p.ReplyToID,
+			Until:           p.Until,
+			ExpiresAt:       &expAt,
+		}, nil
+	})
+	srv.on(protocol.MethodPeerSpawn, func(raw json.RawMessage) (any, *protocol.RPCError) {
+		var p protocol.PeerSpawnParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, err.Error(), nil)
+		}
+		mu.Lock()
+		spawnParams = append(spawnParams, p)
+		mu.Unlock()
+		return protocol.PeerSpawnResult{
+			Session:    protocol.Session{ID: "sess-child-notify", Harness: p.Harness, Ephemeral: true},
+			Dispatched: true,
+			HopDepth:   1,
+		}, nil
+	})
+	srv.on(protocol.MethodPeerWait, func(raw json.RawMessage) (any, *protocol.RPCError) {
+		return protocol.PeerWaitResult{Matched: true, Reason: "idle"}, nil
+	})
+
+	env := envLookup(map[string]string{
+		EnvAddr:      srv.httpAddr(),
+		EnvToken:     "skp_watch_cli_tok",
+		EnvProjectID: "proj-watch-cli",
+		EnvSessionID: "sess-caller-cli",
+	})
+	run := func(args ...string) (int, string, string) {
+		var out, errOut bytes.Buffer
+		code := Run(context.Background(), args, RunOptions{
+			Stdout:    &out,
+			Stderr:    &errOut,
+			LookupEnv: env,
+		})
+		return code, out.String(), errOut.String()
+	}
+
+	// 1. Arm watch with positional target, --ttl, --note
+	code, out, errOut := run("watch", "sess-target-1", "--until", "idle", "--ttl", "45m", "--note", "continue swipe-back")
+	if code != 0 || errOut != "" {
+		t.Fatalf("peer watch arm failed: code=%d stderr=%q", code, errOut)
+	}
+	if !strings.Contains(out, "watching sess-target-1 id=pwatch_abc until=idle") {
+		t.Fatalf("unexpected watch output: %q", out)
+	}
+
+	// 2. Watch already-matched target
+	code, out, errOut = run("watch", "sess-done")
+	if code != 0 || !strings.Contains(out, "watch already matched target=sess-done") || !strings.Contains(out, "Already finished.") {
+		t.Fatalf("unexpected already-matched watch output: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// 3. Cancel watch
+	code, out, errOut = run("watch", "--to", "sess-target-1", "--cancel")
+	if code != 0 || !strings.Contains(out, "watch cancelled (count=1)") {
+		t.Fatalf("unexpected cancel watch output: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// 4. Spawn NotifyParent defaults: async -> true, --wait -> false, --no-notify -> false
+	if code, _, errOut = run("spawn", "--harness", "codex", "--prompt", "async job"); code != 0 {
+		t.Fatalf("spawn async failed: code=%d err=%q", code, errOut)
+	}
+	if code, _, errOut = run("spawn", "--harness", "codex", "--prompt", "sync job", "--wait"); code != 0 {
+		t.Fatalf("spawn --wait failed: code=%d err=%q", code, errOut)
+	}
+	if code, _, errOut = run("spawn", "--harness", "codex", "--prompt", "silent job", "--no-notify"); code != 0 {
+		t.Fatalf("spawn --no-notify failed: code=%d err=%q", code, errOut)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(watchParams) != 3 {
+		t.Fatalf("expected 3 watch RPCs, got %d", len(watchParams))
+	}
+	if watchParams[0].TargetSessionID != "sess-target-1" || watchParams[0].TimeoutMS != int((45*time.Minute).Milliseconds()) || watchParams[0].Note != "continue swipe-back" {
+		t.Fatalf("unexpected watchParams[0]: %+v", watchParams[0])
+	}
+	if !watchParams[2].Cancel || watchParams[2].TargetSessionID != "sess-target-1" {
+		t.Fatalf("unexpected watchParams[2]: %+v", watchParams[2])
+	}
+	if len(spawnParams) != 3 {
+		t.Fatalf("expected 3 spawn RPCs, got %d", len(spawnParams))
+	}
+	if spawnParams[0].NotifyParent == nil || !*spawnParams[0].NotifyParent {
+		t.Fatalf("async spawn must default NotifyParent=true, got %+v", spawnParams[0].NotifyParent)
+	}
+	if spawnParams[1].NotifyParent == nil || *spawnParams[1].NotifyParent {
+		t.Fatalf("spawn --wait must set NotifyParent=false, got %+v", spawnParams[1].NotifyParent)
+	}
+	if spawnParams[2].NotifyParent == nil || *spawnParams[2].NotifyParent {
+		t.Fatalf("spawn --no-notify must set NotifyParent=false, got %+v", spawnParams[2].NotifyParent)
+	}
+}

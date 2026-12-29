@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -59,6 +60,7 @@ type turnState struct {
 	activeMsgID      string
 	activeMsg        strings.Builder
 	activeMsgEmitted bool
+	seenRawMsgs      []string
 }
 
 type sessionHandle struct {
@@ -122,11 +124,18 @@ type sessionHandle struct {
 	lastContextSize      int64
 	hasTurnContextUpdate bool
 
-	activeTurn   *turnState
-	steeringTurn *turnState
-	pendingPerms map[string]context.CancelFunc
-	tools        map[string]*trackedToolCall
-	diffs        *diffTracker
+	activeTurn           *turnState
+	steeringTurn         *turnState
+	unsolicitedTurn      *turnState
+	unsolicitedIdleTimer *time.Timer
+	reconcileCapture     *loadReconcileCapture
+	bgWatchCancel        context.CancelFunc
+	bgWatchDone          chan struct{}
+	bgTimingOverride     *bgWatchTiming
+	pendingPerms         map[string]context.CancelFunc
+	tools                map[string]*trackedToolCall
+	seenToolTerminal     map[string]acp.ToolCallStatus
+	diffs                *diffTracker
 }
 
 var (
@@ -165,9 +174,10 @@ func startACPSession(
 		reasoningEffort: strings.TrimSpace(cfg.ReasoningEffort),
 		promptSteers:    profile.kind == protocol.HarnessAntigravity,
 		caps:            baselineCapabilitiesFor(profile.kind),
-		pendingPerms:    make(map[string]context.CancelFunc),
-		tools:           make(map[string]*trackedToolCall),
-		diffs:           newDiffTracker(cwd),
+		pendingPerms:     make(map[string]context.CancelFunc),
+		tools:            make(map[string]*trackedToolCall),
+		seenToolTerminal: make(map[string]acp.ToolCallStatus),
+		diffs:            newDiffTracker(cwd),
 	}
 	s.bridge = &acpClientBridge{session: s}
 	stdoutTee := newACPStdoutTeeReader(transport.Stdout(), func(line []byte) {
@@ -569,6 +579,9 @@ func (s *sessionHandle) StartTurn(ctx context.Context, req adapter.TurnRequest) 
 		return err
 	}
 
+	s.stopBackgroundWatchAndWait(ctx)
+	s.flushAndClearUnsolicitedTurn("end_turn")
+
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -648,6 +661,8 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 		var cancelledSteer *turnState
 		var resolvedModel string
 		var permCancels []context.CancelFunc
+		var openBgTools map[string]*trackedToolCall
+		var baselineMsgs []string
 
 		s.mu.Lock()
 		pendingEvents = append(pendingEvents, s.flushActiveThoughtLocked(cur)...)
@@ -715,6 +730,12 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 			if promptErr != nil || wasCancelled {
 				finalToolStatus = "failed"
 			}
+			if promptErr == nil && !wasCancelled && resp.StopReason == acp.StopReasonEndTurn && s.canWatchAntigravityBackgroundLocked() {
+				openBgTools = s.collectOpenBackgroundToolsLocked()
+				if len(openBgTools) > 0 {
+					baselineMsgs = slices.Clone(cur.seenRawMsgs)
+				}
+			}
 			pendingEvents = append(pendingEvents, s.finalizeOpenToolsLocked(cur.turnID, finalToolStatus)...)
 		}
 		s.mu.Unlock()
@@ -769,6 +790,9 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 			Model:      resolvedModel,
 			Usage:      usageDelta,
 		})
+		if len(openBgTools) > 0 {
+			s.startBackgroundReconciler(openBgTools, baselineMsgs)
+		}
 		return
 	}
 }
@@ -1057,6 +1081,8 @@ func (s *sessionHandle) CancelTurn(ctx context.Context, turnID string) error {
 	ts := s.activeTurn
 	if ts == nil {
 		s.mu.Unlock()
+		s.stopBackgroundWatchAndWait(ctx)
+		s.flushAndClearUnsolicitedTurn("cancelled")
 		return nil
 	}
 	if trimmed := strings.TrimSpace(turnID); trimmed != "" && ts.turnID != trimmed {
@@ -1111,6 +1137,8 @@ func (s *sessionHandle) SetModel(ctx context.Context, modelID string) error {
 			nil,
 		)
 	}
+
+	s.stopBackgroundWatchAndWait(ctx)
 
 	s.mu.Lock()
 	if s.closed {
@@ -1177,6 +1205,8 @@ func (s *sessionHandle) SetReasoningEffort(ctx context.Context, effort string) e
 	if norm == "" {
 		norm = trimmed
 	}
+
+	s.stopBackgroundWatchAndWait(ctx)
 
 	s.mu.Lock()
 	if s.closed {
@@ -1276,6 +1306,8 @@ func (s *sessionHandle) SetAccessMode(ctx context.Context, mode protocol.AccessM
 			map[string]any{"access_mode": string(mode)},
 		)
 	}
+
+	s.stopBackgroundWatchAndWait(ctx)
 
 	s.mu.Lock()
 	if s.closed {
@@ -1463,6 +1495,15 @@ func (s *sessionHandle) Close() error {
 		s.mu.Lock()
 		s.closed = true
 		s.status = protocol.SessionStopped
+		bgCancel := s.bgWatchCancel
+		bgDone := s.bgWatchDone
+		s.bgWatchCancel = nil
+		s.bgWatchDone = nil
+		if s.unsolicitedIdleTimer != nil {
+			s.unsolicitedIdleTimer.Stop()
+			s.unsolicitedIdleTimer = nil
+		}
+		s.unsolicitedTurn = nil
 		cancels := make([]context.CancelFunc, 0, len(s.pendingPerms))
 		for id, fn := range s.pendingPerms {
 			cancels = append(cancels, fn)
@@ -1491,6 +1532,9 @@ func (s *sessionHandle) Close() error {
 		for _, fn := range cancels {
 			fn()
 		}
+		if bgCancel != nil {
+			bgCancel()
+		}
 		if active != nil {
 			active.promptCancel()
 		}
@@ -1512,6 +1556,12 @@ func (s *sessionHandle) Close() error {
 		if active != nil {
 			select {
 			case <-active.done:
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+		if bgDone != nil {
+			select {
+			case <-bgDone:
 			case <-time.After(500 * time.Millisecond):
 			}
 		}
@@ -1539,11 +1589,22 @@ func (s *sessionHandle) watchDisconnect() {
 	s.unexpectedDisconnectEmitted = true
 	s.closed = true
 	s.status = protocol.SessionStopped
+	bgCancel := s.bgWatchCancel
+	s.bgWatchCancel = nil
+	s.bgWatchDone = nil
+	if s.unsolicitedIdleTimer != nil {
+		s.unsolicitedIdleTimer.Stop()
+		s.unsolicitedIdleTimer = nil
+	}
+	s.unsolicitedTurn = nil
 	closedToolEvents := s.finalizeOpenToolsLocked("", "failed")
 	snap := s.sessionSnapshotLocked()
 	snap.Status = protocol.SessionStopped
 	s.mu.Unlock()
 
+	if bgCancel != nil {
+		bgCancel()
+	}
 	s.sessionCancel()
 	for _, ev := range closedToolEvents {
 		s.emit(context.Background(), ev.typ, ev.turnID, ev.payload)

@@ -56,7 +56,7 @@ jobs:
   build-and-upload:
     name: Build & Upload iOS to TestFlight
     runs-on: ${{ inputs.runner || 'macos-26-intel' }}
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - name: Check release configuration & secrets
@@ -256,17 +256,18 @@ jobs:
         if: steps.gate.outputs.should_run == 'true'
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Cache Kotlin/Native toolchain (~/.konan)
+      - name: Restore Kotlin/Native toolchain cache (~/.konan)
         if: steps.gate.outputs.should_run == 'true' && inputs.skip_cache != true
-        uses: actions/cache@v6
+        id: konan_cache
+        uses: actions/cache/restore@v6
         with:
           path: ~/.konan
           key: ios-konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/mobile/build.gradle.kts') }}
 
-      - name: Cache SkeinShared.xcframework (KMP Compose UI)
+      - name: Restore SkeinShared.xcframework cache (KMP Compose UI)
         if: steps.gate.outputs.should_run == 'true' && inputs.skip_cache != true
         id: kmp_cache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             apps/mobile/shared/build/XCFrameworks/release/SkeinShared.xcframework
@@ -312,6 +313,22 @@ jobs:
           rm -rf shared/build/bin
           du -sh shared/build/XCFrameworks/release/SkeinShared.xcframework shared/build/XCFrameworks/compose-resources
 
+      - name: Save Kotlin/Native toolchain cache (~/.konan)
+        if: steps.gate.outputs.should_run == 'true' && inputs.skip_cache != true && steps.konan_cache.outputs.cache-hit != 'true' && steps.kmp_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.konan
+          key: ios-konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/mobile/build.gradle.kts') }}
+
+      - name: Save SkeinShared.xcframework cache
+        if: steps.gate.outputs.should_run == 'true' && inputs.skip_cache != true && steps.kmp_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            apps/mobile/shared/build/XCFrameworks/release/SkeinShared.xcframework
+            apps/mobile/shared/build/XCFrameworks/compose-resources
+          key: ios-skeinshared-${{ runner.os }}-${{ hashFiles('apps/mobile/gradle.properties', 'apps/mobile/settings.gradle.kts', 'apps/mobile/build.gradle.kts', 'apps/mobile/gradle/**', 'apps/mobile/shared/build.gradle.kts', 'apps/mobile/shared/src/**', 'design/fonts/ttf/**') }}
+
       - name: Generate Xcode project & build unsigned archive
         if: steps.gate.outputs.should_run == 'true'
         shell: bash
@@ -320,8 +337,17 @@ jobs:
         run: |
           set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            # Use prebuilt universal binary (x86_64 + arm64) instead of Homebrew
+            # to avoid 10+ minute source builds on Intel macOS runners.
+            XG_DIR="${RUNNER_TEMP}/xcodegen-dist"
+            rm -rf "${XG_DIR}"
+            mkdir -p "${XG_DIR}/prefix"
+            curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip" -o "${XG_DIR}/xcodegen.zip"
+            unzip -q "${XG_DIR}/xcodegen.zip" -d "${XG_DIR}"
+            "${XG_DIR}/xcodegen/install.sh" "${XG_DIR}/prefix"
+            export PATH="${XG_DIR}/prefix/bin:${PATH}"
           fi
+          xcodegen --version
 
           cd apps/mobile/iosApp
           xcodegen generate

@@ -57,9 +57,12 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 		return nil
 	}
 
-	// During LoadSession replay, suppress historical message/thought/tool/plan events
-	// while still allowing session metadata/config updates to refresh in-memory state.
-	if s.suppressReplay {
+	// During LoadSession replay (initial resume or background reactive reconcile), suppress direct
+	// timeline emissions while still refreshing metadata and capturing replay updates if reconciling.
+	if s.suppressReplay || s.reconcileCapture != nil {
+		if s.reconcileCapture != nil {
+			s.reconcileCapture.recordUpdate(u)
+		}
 		switch {
 		case u.SessionInfoUpdate != nil:
 			if title, ok := u.SessionInfoUpdate.Title.Value(); ok {
@@ -98,12 +101,24 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 	if s.activeTurn != nil {
 		turnID = s.activeTurn.turnID
 	}
+	touchedUnsolicited := false
+	currentOrUnsolicitedLocked := func() *turnState {
+		if s.activeTurn != nil {
+			turnID = s.activeTurn.turnID
+			return s.activeTurn
+		}
+		ts := s.ensureUnsolicitedTurnLocked()
+		turnID = ts.turnID
+		touchedUnsolicited = true
+		return ts
+	}
 
 	switch {
 	case u.AgentThoughtChunk != nil:
-		if ts := s.activeTurn; ts != nil && u.AgentThoughtChunk.Content.Text != nil {
+		if u.AgentThoughtChunk.Content.Text != nil {
 			delta := u.AgentThoughtChunk.Content.Text.Text
 			if delta != "" {
+				ts := currentOrUnsolicitedLocked()
 				out = append(out, s.flushActiveMessageLocked(ts, true)...)
 				if ts.activeThoughtID == "" {
 					ts.thoughtSeq++
@@ -122,48 +137,46 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 		}
 
 	case u.AgentMessageChunk != nil:
-		if ts := s.activeTurn; ts != nil {
+		if tb := u.AgentMessageChunk.Content.Text; tb != nil && tb.Text != "" {
+			ts := currentOrUnsolicitedLocked()
 			out = append(out, s.flushActiveThoughtLocked(ts)...)
-			if tb := u.AgentMessageChunk.Content.Text; tb != nil && tb.Text != "" {
-				if ts.activeMsgID == "" {
-					ts.msgSeq++
-					ts.activeMsgID = fmt.Sprintf("%s-msg-%d", ts.turnID, ts.msgSeq)
-					ts.activeMsg.Reset()
-					ts.activeMsgEmitted = false
-				}
-				ts.activeMsg.WriteString(tb.Text)
-				if !ts.activeMsgEmitted {
-					if !adapter.IsDegenerateToolFiller(ts.activeMsg.String()) {
-						ts.activeMsgEmitted = true
-						out = append(out, queuedEmit{
-							typ:    protocol.EventMessageDelta,
-							turnID: turnID,
-							payload: protocol.MessageDeltaPayload{
-								MessageID: ts.activeMsgID,
-								Role:      protocol.RoleAssistant,
-								Delta:     ts.activeMsg.String(),
-							},
-						})
-					}
-				} else {
+			if ts.activeMsgID == "" {
+				ts.msgSeq++
+				ts.activeMsgID = fmt.Sprintf("%s-msg-%d", ts.turnID, ts.msgSeq)
+				ts.activeMsg.Reset()
+				ts.activeMsgEmitted = false
+			}
+			ts.activeMsg.WriteString(tb.Text)
+			if !ts.activeMsgEmitted {
+				if !adapter.IsDegenerateToolFiller(ts.activeMsg.String()) {
+					ts.activeMsgEmitted = true
 					out = append(out, queuedEmit{
 						typ:    protocol.EventMessageDelta,
 						turnID: turnID,
 						payload: protocol.MessageDeltaPayload{
 							MessageID: ts.activeMsgID,
 							Role:      protocol.RoleAssistant,
-							Delta:     tb.Text,
+							Delta:     ts.activeMsg.String(),
 						},
 					})
 				}
+			} else {
+				out = append(out, queuedEmit{
+					typ:    protocol.EventMessageDelta,
+					turnID: turnID,
+					payload: protocol.MessageDeltaPayload{
+						MessageID: ts.activeMsgID,
+						Role:      protocol.RoleAssistant,
+						Delta:     tb.Text,
+					},
+				})
 			}
 		}
 
 	case u.ToolCall != nil:
-		if ts := s.activeTurn; ts != nil {
-			out = append(out, s.flushActiveThoughtLocked(ts)...)
-			out = append(out, s.flushActiveMessageLocked(ts, true)...)
-		}
+		ts := currentOrUnsolicitedLocked()
+		out = append(out, s.flushActiveThoughtLocked(ts)...)
+		out = append(out, s.flushActiveMessageLocked(ts, true)...)
 		tc := u.ToolCall
 		toolID := string(tc.ToolCallId)
 		title := normalizeACPTitle(tc.Title)
@@ -191,6 +204,11 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 		}
 		if tc.Status != acp.ToolCallStatusCompleted && tc.Status != acp.ToolCallStatusFailed {
 			s.tools[toolID] = tracked
+		} else {
+			if s.seenToolTerminal == nil {
+				s.seenToolTerminal = make(map[string]acp.ToolCallStatus)
+			}
+			s.seenToolTerminal[toolID] = tc.Status
 		}
 
 		locations := mapACPLocations(normLocs)
@@ -233,6 +251,9 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 		}
 
 	case u.ToolCallUpdate != nil:
+		if s.activeTurn == nil {
+			_ = currentOrUnsolicitedLocked()
+		}
 		tu := u.ToolCallUpdate
 		toolID := string(tu.ToolCallId)
 		tracked := s.ensureTrackedToolLocked(toolID)
@@ -315,6 +336,10 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 			// Release completed/failed tool tracking buffers so long-lived ACP sessions do
 			// not retain unbounded prevOutput / rawInput copies on the daemon heap.
 			delete(s.tools, toolID)
+			if s.seenToolTerminal == nil {
+				s.seenToolTerminal = make(map[string]acp.ToolCallStatus)
+			}
+			s.seenToolTerminal[toolID] = statusVal
 		}
 
 		if len(diffs) > 0 {
@@ -363,6 +388,9 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 		})
 
 	case u.SubagentUpdate != nil:
+		if s.activeTurn == nil {
+			_ = currentOrUnsolicitedLocked()
+		}
 		sub := u.SubagentUpdate
 		subID := string(sub.SessionId)
 		title, _ := sub.Title.Value()
@@ -462,6 +490,9 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 		u.SessionMessageChunk != nil:
 		// Recognized ACP v1 notifications requiring no canonical timeline event.
 	}
+	if touchedUnsolicited && s.activeTurn == nil {
+		s.resetUnsolicitedSettleTimerLocked()
+	}
 	s.mu.Unlock()
 
 	if modelsChanged && onModelsChanged != nil {
@@ -502,6 +533,9 @@ func (s *sessionHandle) flushActiveMessageLocked(ts *turnState, beforeToolOrThou
 	ts.activeMsgID = ""
 	ts.activeMsg.Reset()
 	ts.activeMsgEmitted = false
+	if content != "" {
+		ts.seenRawMsgs = append(ts.seenRawMsgs, content)
+	}
 	if !wasEmitted {
 		if strings.TrimSpace(content) == "" || (beforeToolOrThought && adapter.IsDegenerateToolFiller(content)) {
 			return nil
