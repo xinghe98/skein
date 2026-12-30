@@ -108,6 +108,7 @@ import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.PlatformBackHandler
 import io.github.xinghe98.skein.platform.PlatformBuildInfo
 import io.github.xinghe98.skein.platform.platformInteractiveSwipeBackEnabled
+import io.github.xinghe98.skein.platform.platformBackdropBlurSupported
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.state.AppUpdateUiState
 import io.github.xinghe98.skein.state.DetailRoute
@@ -133,6 +134,7 @@ import io.github.xinghe98.skein.ui.components.computeSwipeBackProgressVelocity
 import io.github.xinghe98.skein.ui.components.iosEdgeSwipeBack
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.components.skeinNavTabStyle
+import io.github.xinghe98.skein.ui.components.shouldEnableNavBackdropBlur
 import io.github.xinghe98.skein.ui.components.skeinPrimaryButtonColors
 import io.github.xinghe98.skein.ui.screens.pty.RemotePtySheet
 import io.github.xinghe98.skein.ui.screens.review.ReviewPanelContainer
@@ -601,8 +603,16 @@ private fun CompactPhoneShell(
     val isDetailFullyOpen by remember {
         derivedStateOf { detailProgress.value >= 0.999f }
     }
-    val shouldEnableNavBlur = !inDetail && !isDetailTransitionActive && !isInteractivePopDragging
-    val navBackdropState = rememberHazeState(blurEnabled = shouldEnableNavBlur)
+    val shouldEnableNavBlur = shouldEnableNavBackdropBlur(
+        platformBlurSupported = platformBackdropBlurSupported,
+        inDetail = inDetail,
+        detailTransitionActive = isDetailTransitionActive,
+        interactivePopDragging = isInteractivePopDragging,
+    )
+    // Keep HazeState's own blurEnabled untouched during composition (rememberHazeState writes
+    // state.blurEnabled on every recomposition). Blur is toggled purely by mounting/unmounting
+    // the hazeSource and hazeEffect modifiers below.
+    val navBackdropState = rememberHazeState()
 
     // Keep Layer 0 (MainTabs) mounted and warm across push/pop so popping back never triggers
     // cold recomposition of SessionsScreen/LazyColumn, while freezing non-structural updates
@@ -778,7 +788,13 @@ private fun CompactPhoneShell(
                 targetState = mainTabsUiState.currentTab,
                 modifier = Modifier
                     .fillMaxSize()
-                    .hazeSource(state = navBackdropState)
+                    .then(
+                        if (shouldEnableNavBlur) {
+                            Modifier.hazeSource(state = navBackdropState)
+                        } else {
+                            Modifier
+                        },
+                    )
                     .background(colors.background),
                 transitionSpec = {
                     SkeinMotion.tabSwitchTransition(

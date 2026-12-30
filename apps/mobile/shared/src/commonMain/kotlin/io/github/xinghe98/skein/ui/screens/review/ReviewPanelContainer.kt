@@ -11,7 +11,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -26,6 +28,8 @@ import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private enum class ReviewPanelTab {
     ARTIFACTS,
@@ -71,12 +75,24 @@ fun ReviewPanelContainer(
     val artifactsCount = uiState.artifactsForWorkspace(hostId, projectId, worktreeId)?.artifacts?.size ?: 0
 
     val diff = uiState.diffForSession(sessionId)
-    val filesCount = remember(diff?.files, diff?.patch) {
+    val currentParsePatch by rememberUpdatedState(actions.parseUnifiedPatch)
+    val filesCount by produceState(
+        initialValue = diff?.files.orEmpty().size,
+        diff?.files,
+        diff?.patch,
+    ) {
         val explicit = diff?.files.orEmpty()
         if (explicit.isNotEmpty()) {
-            explicit.size
-        } else {
-            actions.parseUnifiedPatch(diff?.patch.orEmpty()).size
+            value = explicit.size
+            return@produceState
+        }
+        val patch = diff?.patch.orEmpty()
+        if (patch.isBlank()) {
+            value = 0
+            return@produceState
+        }
+        value = withContext(Dispatchers.Default) {
+            runCatching { currentParsePatch(patch).size }.getOrDefault(0)
         }
     }
     val planSteps = uiState.plans[sessionId].orEmpty()

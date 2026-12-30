@@ -334,6 +334,8 @@ actual fun PlatformBackHandler(
 }
 
 actual val platformInteractiveSwipeBackEnabled: Boolean = false
+actual val platformBackdropBlurSupported: Boolean
+    get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
 private object AndroidReduceMotionObserver {
     private val lock = Any()

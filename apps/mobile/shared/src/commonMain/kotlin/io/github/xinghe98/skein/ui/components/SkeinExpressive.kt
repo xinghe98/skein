@@ -125,6 +125,7 @@ import dev.chrisbanes.haze.hazeEffect
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.ProjectIconBitmapCache
+import io.github.xinghe98.skein.platform.platformBackdropBlurSupported
 import io.github.xinghe98.skein.ui.theme.EaseOutExpo
 import io.github.xinghe98.skein.ui.theme.SkeinColors
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
@@ -1304,6 +1305,16 @@ data class SkeinNavTabStyle(
     val unfocusedInk: Color,
 )
 
+internal fun shouldEnableNavBackdropBlur(
+    platformBlurSupported: Boolean,
+    inDetail: Boolean,
+    detailTransitionActive: Boolean,
+    interactivePopDragging: Boolean,
+): Boolean = platformBlurSupported &&
+    !inDetail &&
+    !detailTransitionActive &&
+    !interactivePopDragging
+
 /**
  * Derives WCAG-compliant frosted-glass chrome and focused/unfocused navigation tab tokens
  * from [SkeinColors].
@@ -1815,10 +1826,8 @@ fun SkeinFloatingNavBar(
                 .skeinFloatingHalo(navStyle.barHalo)
                 .clip(barShape)
                 .then(
-                    if (hazeState != null) {
-                        Modifier.hazeEffect(state = hazeState, style = glassHazeStyle) {
-                            this.blurEnabled = blurEnabled
-                        }
+                    if (hazeState != null && blurEnabled && platformBackdropBlurSupported) {
+                        Modifier.hazeEffect(state = hazeState, style = glassHazeStyle)
                     } else {
                         Modifier.background(navStyle.barFallbackSurface)
                     },

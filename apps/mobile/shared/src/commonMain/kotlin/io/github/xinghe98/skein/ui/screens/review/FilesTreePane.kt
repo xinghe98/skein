@@ -35,7 +35,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -74,6 +76,8 @@ import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTokens
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun FilesTreePane(
@@ -117,20 +121,34 @@ fun FilesTreePane(
         }
     }
 
-    val fileStats = remember(diff?.files, diff?.patch) {
+    val currentParsePatch by rememberUpdatedState(actions.parseUnifiedPatch)
+    val fileStats by produceState(
+        initialValue = diff?.files.orEmpty(),
+        diff?.files,
+        diff?.patch,
+    ) {
         val explicit = diff?.files.orEmpty()
         if (explicit.isNotEmpty()) {
-            explicit
-        } else {
-            actions.parseUnifiedPatch(diff?.patch.orEmpty()).map { pf ->
-                DiffFileStat(
-                    path = pf.path,
-                    oldPath = pf.oldPath,
-                    status = pf.status,
-                    additions = pf.additions,
-                    deletions = pf.deletions,
-                )
-            }
+            value = explicit
+            return@produceState
+        }
+        val patch = diff?.patch.orEmpty()
+        if (patch.isBlank()) {
+            value = emptyList()
+            return@produceState
+        }
+        value = withContext(Dispatchers.Default) {
+            runCatching {
+                currentParsePatch(patch).map { pf ->
+                    DiffFileStat(
+                        path = pf.path,
+                        oldPath = pf.oldPath,
+                        status = pf.status,
+                        additions = pf.additions,
+                        deletions = pf.deletions,
+                    )
+                }
+            }.getOrDefault(emptyList())
         }
     }
 

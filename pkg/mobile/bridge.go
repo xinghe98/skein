@@ -30,15 +30,37 @@ func init() {
 	initMobileMemoryPolicy()
 }
 
+const (
+	// defaultMobileGoMemLimitBytes is a soft Go heap limit (192 MiB, up from 96 MiB). During 50ms
+	// streaming snapshots Go deep-clones timelines and serializes multi-megabyte JSON before JNI
+	// transfer; a 96 MiB ceiling forced constant GC backpressure on RPC and projection goroutines.
+	defaultMobileGoMemLimitBytes = 192 << 20
+	// defaultMobileGoGCPercent restores the standard Go GC target (100, up from 50) so transient
+	// snapshot JSON churn does not double GC frequency on mobile devices.
+	defaultMobileGoGCPercent = 100
+)
+
+func mobileMemoryPolicyForOS(goos string) (memLimitBytes int64, gcPercent int, enabled bool) {
+	if goos != "android" && goos != "ios" {
+		return 0, 0, false
+	}
+	return defaultMobileGoMemLimitBytes, defaultMobileGoGCPercent, true
+}
+
 func initMobileMemoryPolicy() {
-	if runtime.GOOS != "android" && runtime.GOOS != "ios" {
+	applyMobileMemoryPolicyForOS(runtime.GOOS, os.Getenv("GOMEMLIMIT"), os.Getenv("GOGC"))
+}
+
+func applyMobileMemoryPolicyForOS(goos, envLimit, envGC string) {
+	limit, gcPercent, enabled := mobileMemoryPolicyForOS(goos)
+	if !enabled {
 		return
 	}
-	if os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(96 << 20)
+	if envLimit == "" {
+		debug.SetMemoryLimit(limit)
 	}
-	if os.Getenv("GOGC") == "" {
-		debug.SetGCPercent(50)
+	if envGC == "" {
+		debug.SetGCPercent(gcPercent)
 	}
 }
 

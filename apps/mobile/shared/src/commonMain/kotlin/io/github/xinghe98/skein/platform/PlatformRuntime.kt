@@ -75,6 +75,13 @@ expect fun PlatformBackHandler(
  */
 expect val platformInteractiveSwipeBackEnabled: Boolean
 
+/**
+ * Whether this platform has hardware GPU backdrop blur (`RenderEffect`) support.
+ * Android reports `true` only on API 31+ so Haze never falls back to its RenderScript
+ * `draw()`-time `runBlocking` path (deprecated/unreliable on OEM builds, throws out of draw).
+ */
+expect val platformBackdropBlurSupported: Boolean
+
 @Composable
 expect fun rememberPlatformReduceMotion(): Boolean
 

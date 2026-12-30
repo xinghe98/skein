@@ -135,6 +135,16 @@ class GomobileBridgeClient(
     private val clientScope = CoroutineScope(SupervisorJob() + snapshotDispatcher + scopeExceptionHandler)
     private val snapshotSignals = Channel<Long>(Channel.CONFLATED)
     private val snapshotExecutor = SingleFlightSnapshotExecutor()
+    private val jniBridgeLock = Any()
+
+    /**
+     * Serializes gomobile JNI crossings so concurrent large gobind string/JSON allocations never
+     * overlap across threads. Intentionally NOT `inline`: [block] is a non-suspend lambda, so the
+     * compiler rejects suspend calls inside it (a monitor is never held across suspension).
+     * Listener callbacks never acquire this lock, preventing cross-thread JNI lock cycles.
+     */
+    private fun <T> lockedJni(block: () -> T): T = synchronized(jniBridgeLock) { block() }
+
     private val closed = AtomicBoolean(false)
     private val hydratingHosts = ConcurrentHashMap<String, Boolean>()
     private val hydratedHosts = ConcurrentHashMap<String, Boolean>()
@@ -391,7 +401,7 @@ class GomobileBridgeClient(
                             put("initial_seq", JsonPrimitive(rec.lastSeq))
                         }
                     }.toString()
-                    bridge.registerHostJSON(specJson)
+                    lockedJni { bridge.registerHostJSON(specJson) }
                 }
             }
             runCatching { refreshSnapshotInternal() }
@@ -405,7 +415,7 @@ class GomobileBridgeClient(
                 // Perform network hydration OUTSIDE snapshotExecutor so live SnapshotListener
                 // refreshes are never starved while 5G/relay replay runs, and zero SnapshotJSON
                 // string is allocated during the network call.
-                bridge.hydrateHostWorkspace(hostId)
+                lockedJni { bridge.hydrateHostWorkspace(hostId) }
                 refreshSnapshotInternal()
             }
         }
@@ -414,7 +424,7 @@ class GomobileBridgeClient(
         withContext(ioDispatcher) {
             runCatching {
                 if (closed.get()) return@runCatching
-                bridge.hydrateSessionTimeline(hostId, sessionId)
+                lockedJni { bridge.hydrateSessionTimeline(hostId, sessionId) }
                 refreshSnapshotInternal()
             }
         }
@@ -431,7 +441,7 @@ class GomobileBridgeClient(
                     if (token.isNotBlank()) put("token", JsonPrimitive(token))
                     if (initialSeq > 0L) put("initial_seq", JsonPrimitive(initialSeq))
                 }.toString()
-                val raw = bridge.registerHostJSON(specJson)
+                val raw = lockedJni { bridge.registerHostJSON(specJson) }
                 val registered = ProtocolJson.decodeFromString<HostInfo>(raw)
                 refreshSnapshotInternal()
                 registered
@@ -441,10 +451,10 @@ class GomobileBridgeClient(
     override suspend fun registerAndConnectPairing(bundleJson: String): Result<HostInfo> =
         withContext(ioDispatcher) {
             runCatching {
-                val hostJson = bridge.registerPairingJSON(bundleJson)
+                val hostJson = lockedJni { bridge.registerPairingJSON(bundleJson) }
                 val host = ProtocolJson.decodeFromString<HostInfo>(hostJson)
                 refreshSnapshotInternal()
-                bridge.connectHost(host.id)
+                lockedJni { bridge.connectHost(host.id) }
                 refreshSnapshotInternal()
                 val updated = _state.value.snapshot.hosts.firstOrNull { it.host.id == host.id }?.host ?: host
                 updated
@@ -454,7 +464,7 @@ class GomobileBridgeClient(
     override suspend fun connectHost(hostId: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                bridge.connectHost(hostId)
+                lockedJni { bridge.connectHost(hostId) }
                 refreshSnapshotInternal()
             }
         }
@@ -463,7 +473,7 @@ class GomobileBridgeClient(
         withContext(ioDispatcher) {
             runCatching {
                 hydratedHosts.remove(hostId)
-                bridge.disconnectHost(hostId)
+                lockedJni { bridge.disconnectHost(hostId) }
                 refreshSnapshotInternal()
             }
         }
@@ -471,7 +481,7 @@ class GomobileBridgeClient(
     override suspend fun resumeConnections(): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                bridge.resumeConnections()
+                lockedJni { bridge.resumeConnections() }
                 refreshSnapshotInternal()
             }
         }
@@ -481,8 +491,8 @@ class GomobileBridgeClient(
             runCatching {
                 hydratedHosts.remove(hostId)
                 hydratingHosts.remove(hostId)
-                runCatching { bridge.disconnectHost(hostId) }
-                bridge.removeHost(hostId)
+                runCatching { lockedJni { bridge.disconnectHost(hostId) } }
+                lockedJni { bridge.removeHost(hostId) }
                 refreshSnapshotInternal()
                 _state.update { cur ->
                     cur.copy(
@@ -504,7 +514,7 @@ class GomobileBridgeClient(
     override suspend fun fetchSessionDigest(hostId: String, sessionId: String): Result<SessionDigest> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.getSessionDigestJSON(hostId, sessionId)
+                val raw = lockedJni { bridge.getSessionDigestJSON(hostId, sessionId) }
                 val digest = ProtocolJson.decodeFromString<SessionDigest>(raw)
                 _state.update { cur ->
                     cur.copy(digests = cur.digests + (sessionId to digest))
@@ -516,7 +526,7 @@ class GomobileBridgeClient(
     override suspend fun sessionActivitySummary(sessionId: String): Result<ActivitySummary> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.sessionActivitySummaryJSON(sessionId)
+                val raw = lockedJni { bridge.sessionActivitySummaryJSON(sessionId) }
                 ProtocolJson.decodeFromString<ActivitySummary>(raw)
             }
         }
@@ -527,7 +537,7 @@ class GomobileBridgeClient(
         query: String,
     ): List<SidebarGroup> =
         runCatching {
-            val raw = bridge.groupedSessionsJSON(groupMode.wireValue, sortOrder.wireValue, query)
+            val raw = lockedJni { bridge.groupedSessionsJSON(groupMode.wireValue, sortOrder.wireValue, query) }
             ProtocolJson.decodeFromString<List<SidebarGroup>>(raw)
         }.getOrElse {
             SidebarGroupingFallback.groupSessions(state.value.snapshot, groupMode, sortOrder, query)
@@ -540,7 +550,7 @@ class GomobileBridgeClient(
     ): String =
         withContext(ioDispatcher) {
             runCatching {
-                bridge.groupedSessionsJSON(groupMode, sortOrder, query)
+                lockedJni { bridge.groupedSessionsJSON(groupMode, sortOrder, query) }
             }.getOrElse {
                 ProtocolJson.encodeToString(
                     SidebarGroupingFallback.groupSessions(
@@ -561,7 +571,7 @@ class GomobileBridgeClient(
     ): Result<String> =
         withContext(ioDispatcher) {
             runCatching {
-                val resolvedId = bridge.startTurnWithID(hostId, sessionId, prompt, clientMsgId)
+                val resolvedId = lockedJni { bridge.startTurnWithID(hostId, sessionId, prompt, clientMsgId) }
                 refreshSnapshotInternal()
                 resolvedId
             }
@@ -576,7 +586,7 @@ class GomobileBridgeClient(
     ): Result<String> =
         withContext(ioDispatcher) {
             runCatching {
-                val resolvedId = bridge.steerTurnWithID(hostId, sessionId, turnId, instruction, clientMsgId)
+                val resolvedId = lockedJni { bridge.steerTurnWithID(hostId, sessionId, turnId, instruction, clientMsgId) }
                 refreshSnapshotInternal()
                 resolvedId
             }
@@ -585,14 +595,14 @@ class GomobileBridgeClient(
     override suspend fun retryOptimistic(clientMsgId: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                bridge.retryOptimistic(clientMsgId)
+                lockedJni { bridge.retryOptimistic(clientMsgId) }
                 refreshSnapshotInternal()
             }
         }
 
     override suspend fun dismissOptimistic(clientMsgId: String): Boolean =
         withContext(ioDispatcher) {
-            val removed = runCatching { bridge.dismissOptimistic(clientMsgId) }.getOrDefault(false)
+            val removed = runCatching { lockedJni { bridge.dismissOptimistic(clientMsgId) } }.getOrDefault(false)
             if (removed) {
                 runCatching { refreshSnapshotInternal() }
             }
@@ -602,7 +612,7 @@ class GomobileBridgeClient(
     override suspend fun cancelTurn(hostId: String, sessionId: String, turnId: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                bridge.cancelTurn(hostId, sessionId, turnId)
+                lockedJni { bridge.cancelTurn(hostId, sessionId, turnId) }
                 refreshSnapshotInternal()
             }
         }
@@ -616,7 +626,7 @@ class GomobileBridgeClient(
     ): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                bridge.respondApproval(hostId, sessionId, approvalId, decision, note)
+                lockedJni { bridge.respondApproval(hostId, sessionId, approvalId, decision, note) }
                 refreshSnapshotInternal()
             }
         }
@@ -631,7 +641,7 @@ class GomobileBridgeClient(
         withContext(ioDispatcher) {
             runCatching {
                 val answersJson = if (cancelled) "[]" else ProtocolJson.encodeToString(answers)
-                bridge.respondQuestionJSON(hostId, sessionId, approvalId, answersJson, cancelled)
+                lockedJni { bridge.respondQuestionJSON(hostId, sessionId, approvalId, answersJson, cancelled) }
                 refreshSnapshotInternal()
             }
         }
@@ -639,7 +649,7 @@ class GomobileBridgeClient(
     override suspend fun openProject(hostId: String, rootPath: String): Result<Project> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.openProjectJSON(hostId, rootPath)
+                val raw = lockedJni { bridge.openProjectJSON(hostId, rootPath) }
                 val project = ProtocolJson.decodeFromString<Project>(raw)
                 refreshSnapshotInternal()
                 project
@@ -663,7 +673,7 @@ class GomobileBridgeClient(
                         limit = limit,
                     ),
                 )
-                val raw = bridge.browseProjectDirsJSON(hostId, params)
+                val raw = lockedJni { bridge.browseProjectDirsJSON(hostId, params) }
                 ProtocolJson.decodeFromString<BrowseProjectDirsResult>(raw)
             }
         }
@@ -671,7 +681,7 @@ class GomobileBridgeClient(
     override suspend fun listWorktrees(hostId: String, projectId: String): Result<List<WorktreeInfo>> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.listWorktreesJSON(hostId, projectId)
+                val raw = lockedJni { bridge.listWorktreesJSON(hostId, projectId) }
                 ProtocolJson.decodeFromString<List<WorktreeInfo>>(raw)
             }
         }
@@ -684,7 +694,7 @@ class GomobileBridgeClient(
     ): Result<WorktreeInfo> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.createWorktreeJSON(hostId, projectId, branch, baseBranch)
+                val raw = lockedJni { bridge.createWorktreeJSON(hostId, projectId, branch, baseBranch) }
                 val worktree = ProtocolJson.decodeFromString<WorktreeInfo>(raw)
                 refreshSnapshotInternal()
                 worktree
@@ -694,7 +704,7 @@ class GomobileBridgeClient(
     override suspend fun diffWorktree(hostId: String, worktreeId: String): Result<DiffUpdatedPayload> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.diffWorktreeJSON(hostId, worktreeId)
+                val raw = lockedJni { bridge.diffWorktreeJSON(hostId, worktreeId) }
                 ProtocolJson.decodeFromString<DiffUpdatedPayload>(raw)
             }
         }
@@ -710,15 +720,17 @@ class GomobileBridgeClient(
     ): Result<String> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.mergeWorktreeJSON(
-                    hostId,
-                    projectId,
-                    worktreeId,
-                    sourceBranch,
-                    targetBranch,
-                    strategy,
-                    commitMessage,
-                )
+                val raw = lockedJni {
+                    bridge.mergeWorktreeJSON(
+                        hostId,
+                        projectId,
+                        worktreeId,
+                        sourceBranch,
+                        targetBranch,
+                        strategy,
+                        commitMessage,
+                    )
+                }
                 refreshSnapshotInternal()
                 raw
             }
@@ -732,7 +744,7 @@ class GomobileBridgeClient(
     ): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                bridge.removeWorktree(hostId, projectId, worktreeId, force)
+                lockedJni { bridge.removeWorktree(hostId, projectId, worktreeId, force) }
                 refreshSnapshotInternal()
             }
         }
@@ -749,16 +761,18 @@ class GomobileBridgeClient(
     ): Result<Session> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.createSessionJSON(
-                    hostId,
-                    projectId,
-                    worktreeId,
-                    title,
-                    harness,
-                    model,
-                    accessMode,
-                    createWorktree,
-                )
+                val raw = lockedJni {
+                    bridge.createSessionJSON(
+                        hostId,
+                        projectId,
+                        worktreeId,
+                        title,
+                        harness,
+                        model,
+                        accessMode,
+                        createWorktree,
+                    )
+                }
                 val session = ProtocolJson.decodeFromString<Session>(raw)
                 refreshSnapshotInternal()
                 session
@@ -773,7 +787,7 @@ class GomobileBridgeClient(
     ): Result<Session> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.setSessionHarnessJSON(hostId, sessionId, harness, model)
+                val raw = lockedJni { bridge.setSessionHarnessJSON(hostId, sessionId, harness, model) }
                 val session = ProtocolJson.decodeFromString<Session>(raw)
                 refreshSnapshotInternal()
                 session
@@ -790,14 +804,16 @@ class GomobileBridgeClient(
     ): Result<Session> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.moveSessionWorktreeJSON(
-                    hostId,
-                    sessionId,
-                    worktreeId,
-                    branch,
-                    baseBranch,
-                    createWorktree,
-                )
+                val raw = lockedJni {
+                    bridge.moveSessionWorktreeJSON(
+                        hostId,
+                        sessionId,
+                        worktreeId,
+                        branch,
+                        baseBranch,
+                        createWorktree,
+                    )
+                }
                 val session = ProtocolJson.decodeFromString<Session>(raw)
                 refreshSnapshotInternal()
                 session
@@ -811,7 +827,7 @@ class GomobileBridgeClient(
     ): Result<ContextHandoffPacket> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.previewSessionHandoffJSON(hostId, sessionId, targetHarness)
+                val raw = lockedJni { bridge.previewSessionHandoffJSON(hostId, sessionId, targetHarness) }
                 ProtocolJson.decodeFromString<ContextHandoffPacket>(raw)
             }
         }
@@ -823,7 +839,7 @@ class GomobileBridgeClient(
     ): Result<Session> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.renameSessionJSON(hostId, sessionId, title)
+                val raw = lockedJni { bridge.renameSessionJSON(hostId, sessionId, title) }
                 val session = ProtocolJson.decodeFromString<Session>(raw)
                 refreshSnapshotInternal()
                 session
@@ -837,7 +853,7 @@ class GomobileBridgeClient(
     ): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                bridge.archiveSession(hostId, sessionId, archived)
+                lockedJni { bridge.archiveSession(hostId, sessionId, archived) }
                 refreshSnapshotInternal()
             }
         }
@@ -848,7 +864,7 @@ class GomobileBridgeClient(
     ): Result<Session> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.sleepSessionJSON(hostId, sessionId)
+                val raw = lockedJni { bridge.sleepSessionJSON(hostId, sessionId) }
                 val sess = ProtocolJson.decodeFromString<Session>(raw)
                 refreshSnapshotInternal()
                 sess
@@ -870,7 +886,7 @@ class GomobileBridgeClient(
                     if (muted != null) put("muted", JsonPrimitive(muted))
                     if (pinned != null) put("pinned", JsonPrimitive(pinned))
                 }.toString()
-                val raw = bridge.setSessionStateParamsJSON(hostId, paramsJson)
+                val raw = lockedJni { bridge.setSessionStateParamsJSON(hostId, paramsJson) }
                 val sess = ProtocolJson.decodeFromString<Session>(raw)
                 val resolvedId = sess.id.ifBlank { sessionId }
                 if (resolvedId.isNotBlank()) {
@@ -907,7 +923,7 @@ class GomobileBridgeClient(
     ): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                bridge.deleteSession(hostId, sessionId)
+                lockedJni { bridge.deleteSession(hostId, sessionId) }
                 refreshSnapshotInternal()
             }
         }
@@ -919,7 +935,7 @@ class GomobileBridgeClient(
     ): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                bridge.setSessionModel(hostId, sessionId, model)
+                lockedJni { bridge.setSessionModel(hostId, sessionId, model) }
                 refreshSnapshotInternal()
             }
         }
@@ -931,7 +947,7 @@ class GomobileBridgeClient(
     ): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                bridge.setSessionAccessMode(hostId, sessionId, mode)
+                lockedJni { bridge.setSessionAccessMode(hostId, sessionId, mode) }
                 refreshSnapshotInternal()
             }
         }
@@ -942,7 +958,7 @@ class GomobileBridgeClient(
     ): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                bridge.submitAnnotationsJSON(hostId, paramsJson)
+                lockedJni { bridge.submitAnnotationsJSON(hostId, paramsJson) }
                 refreshSnapshotInternal()
             }
         }
@@ -955,7 +971,7 @@ class GomobileBridgeClient(
     ): Result<List<MemoryRecord>> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.listMemoriesJSON(hostId, projectId, sessionId, scope)
+                val raw = lockedJni { bridge.listMemoriesJSON(hostId, projectId, sessionId, scope) }
                 ProtocolJson.decodeFromString<List<MemoryRecord>>(raw)
             }
         }
@@ -966,7 +982,7 @@ class GomobileBridgeClient(
     ): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                bridge.upsertMemoryJSON(hostId, paramsJson)
+                lockedJni { bridge.upsertMemoryJSON(hostId, paramsJson) }
             }
         }
 
@@ -978,7 +994,7 @@ class GomobileBridgeClient(
     ): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                bridge.deleteMemory(hostId, projectId, scope, key)
+                lockedJni { bridge.deleteMemory(hostId, projectId, scope, key) }
             }
         }
 
@@ -992,14 +1008,16 @@ class GomobileBridgeClient(
     ): Result<WorkspaceArtifactsResult> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.listWorkspaceArtifactsJSON(
-                    hostId,
-                    projectId,
-                    worktreeId,
-                    query,
-                    category,
-                    limit.toLong(),
-                )
+                val raw = lockedJni {
+                    bridge.listWorkspaceArtifactsJSON(
+                        hostId,
+                        projectId,
+                        worktreeId,
+                        query,
+                        category,
+                        limit.toLong(),
+                    )
+                }
                 ProtocolJson.decodeFromString<WorkspaceArtifactsResult>(raw)
             }
         }
@@ -1014,14 +1032,16 @@ class GomobileBridgeClient(
     ): Result<WorkspaceReadFileResult> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.readWorkspaceFileChunkJSON(
-                    hostId,
-                    projectId,
-                    worktreeId,
-                    filePath,
-                    offset,
-                    maxBytes.toLong(),
-                )
+                val raw = lockedJni {
+                    bridge.readWorkspaceFileChunkJSON(
+                        hostId,
+                        projectId,
+                        worktreeId,
+                        filePath,
+                        offset,
+                        maxBytes.toLong(),
+                    )
+                }
                 ProtocolJson.decodeFromString<WorkspaceReadFileResult>(raw)
             }
         }
@@ -1038,16 +1058,18 @@ class GomobileBridgeClient(
     ): Result<WorkspaceTablePreview> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.previewWorkspaceTableJSON(
-                    hostId,
-                    projectId,
-                    worktreeId,
-                    filePath,
-                    sheet,
-                    offsetRow.toLong(),
-                    maxRows.toLong(),
-                    maxCols.toLong(),
-                )
+                val raw = lockedJni {
+                    bridge.previewWorkspaceTableJSON(
+                        hostId,
+                        projectId,
+                        worktreeId,
+                        filePath,
+                        sheet,
+                        offsetRow.toLong(),
+                        maxRows.toLong(),
+                        maxCols.toLong(),
+                    )
+                }
                 ProtocolJson.decodeFromString<WorkspaceTablePreview>(raw)
             }
         }
@@ -1062,14 +1084,16 @@ class GomobileBridgeClient(
     ): Result<WorkspaceStageAttachmentResult> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.stageWorkspaceAttachmentJSON(
-                    hostId,
-                    projectId,
-                    worktreeId,
-                    fileName,
-                    mimeType,
-                    dataBase64,
-                )
+                val raw = lockedJni {
+                    bridge.stageWorkspaceAttachmentJSON(
+                        hostId,
+                        projectId,
+                        worktreeId,
+                        fileName,
+                        mimeType,
+                        dataBase64,
+                    )
+                }
                 ProtocolJson.decodeFromString<WorkspaceStageAttachmentResult>(raw)
             }
         }
@@ -1082,7 +1106,7 @@ class GomobileBridgeClient(
     ): Result<WorkspaceBackupsResult> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.listWorkspaceBackupsJSON(hostId, projectId, worktreeId, filePath)
+                val raw = lockedJni { bridge.listWorkspaceBackupsJSON(hostId, projectId, worktreeId, filePath) }
                 ProtocolJson.decodeFromString<WorkspaceBackupsResult>(raw)
             }
         }
@@ -1095,7 +1119,7 @@ class GomobileBridgeClient(
     ): Result<WorkspaceRestoreBackupResult> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.restoreWorkspaceBackupJSON(hostId, projectId, worktreeId, backupId)
+                val raw = lockedJni { bridge.restoreWorkspaceBackupJSON(hostId, projectId, worktreeId, backupId) }
                 ProtocolJson.decodeFromString<WorkspaceRestoreBackupResult>(raw)
             }
         }
@@ -1106,7 +1130,7 @@ class GomobileBridgeClient(
     ): Result<OfficeToolchainReport> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.probeOfficeToolchainJSON(hostId, force)
+                val raw = lockedJni { bridge.probeOfficeToolchainJSON(hostId, force) }
                 ProtocolJson.decodeFromString<OfficeToolchainReport>(raw)
             }
         }
@@ -1122,7 +1146,7 @@ class GomobileBridgeClient(
                     put("root_path", JsonPrimitive(rootPath))
                     if (name.isNotBlank()) put("name", JsonPrimitive(name))
                 }.toString()
-                val raw = bridge.openProjectParamsJSON(hostId, params)
+                val raw = lockedJni { bridge.openProjectParamsJSON(hostId, params) }
                 val project = ProtocolJson.decodeFromString<Project>(raw)
                 refreshSnapshotInternal()
                 project
@@ -1132,7 +1156,7 @@ class GomobileBridgeClient(
     override suspend fun removeProject(hostId: String, projectId: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                bridge.removeProject(hostId, projectId)
+                lockedJni { bridge.removeProject(hostId, projectId) }
                 refreshSnapshotInternal()
             }
         }
@@ -1144,7 +1168,7 @@ class GomobileBridgeClient(
         withContext(ioDispatcher) {
             runCatching {
                 val encoded = ProtocolJson.encodeToString(ListSerializer(String.serializer()), projectIds)
-                val raw = bridge.reorderProjectsJSON(hostId, encoded)
+                val raw = lockedJni { bridge.reorderProjectsJSON(hostId, encoded) }
                 val ordered = ProtocolJson.decodeFromString<List<Project>>(raw)
                 refreshSnapshotInternal()
                 ordered
@@ -1154,7 +1178,7 @@ class GomobileBridgeClient(
     override suspend fun listBranches(hostId: String, projectId: String): Result<List<BranchRef>> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.listBranchesJSON(hostId, projectId)
+                val raw = lockedJni { bridge.listBranchesJSON(hostId, projectId) }
                 val branches = ProtocolJson.decodeFromString<List<BranchRef>>(raw)
                 _state.update { cur ->
                     cur.copy(
@@ -1175,7 +1199,7 @@ class GomobileBridgeClient(
     ): Result<ListWorktreeFilesResult> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.listWorktreeFilesJSON(hostId, worktreeId, query, limit.toLong())
+                val raw = lockedJni { bridge.listWorktreeFilesJSON(hostId, worktreeId, query, limit.toLong()) }
                 val result = ProtocolJson.decodeFromString<ListWorktreeFilesResult>(raw)
                 if (query.isBlank() && worktreeId.isNotBlank()) {
                     _state.update { cur ->
@@ -1193,7 +1217,7 @@ class GomobileBridgeClient(
     override suspend fun applyHunk(hostId: String, worktreeId: String, patch: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                bridge.applyHunk(hostId, worktreeId, patch)
+                lockedJni { bridge.applyHunk(hostId, worktreeId, patch) }
                 refreshSnapshotInternal()
             }
         }
@@ -1201,7 +1225,7 @@ class GomobileBridgeClient(
     override suspend fun revertHunk(hostId: String, worktreeId: String, patch: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                bridge.revertHunk(hostId, worktreeId, patch)
+                lockedJni { bridge.revertHunk(hostId, worktreeId, patch) }
                 refreshSnapshotInternal()
             }
         }
@@ -1217,7 +1241,7 @@ class GomobileBridgeClient(
                     if (projectId.isNotBlank()) put("project_id", JsonPrimitive(projectId))
                     if (includeArchived) put("include_archived", JsonPrimitive(true))
                 }.toString()
-                val raw = bridge.listSessionsParamsJSON(hostId, params)
+                val raw = lockedJni { bridge.listSessionsParamsJSON(hostId, params) }
                 ProtocolJson.decodeFromString<List<Session>>(raw)
             }
         }
@@ -1225,7 +1249,7 @@ class GomobileBridgeClient(
     override suspend fun getSession(hostId: String, sessionId: String): Result<Session> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.getSessionJSON(hostId, sessionId)
+                val raw = lockedJni { bridge.getSessionJSON(hostId, sessionId) }
                 ProtocolJson.decodeFromString<Session>(raw)
             }
         }
@@ -1259,7 +1283,7 @@ class GomobileBridgeClient(
                     if (accessMode.isNotBlank()) put("access_mode", JsonPrimitive(accessMode))
                     if (locale.isNotBlank()) put("locale", JsonPrimitive(locale))
                 }.toString()
-                val raw = bridge.createSessionParamsJSON(hostId, params)
+                val raw = lockedJni { bridge.createSessionParamsJSON(hostId, params) }
                 val session = ProtocolJson.decodeFromString<Session>(raw)
                 refreshSnapshotInternal()
                 session
@@ -1281,7 +1305,7 @@ class GomobileBridgeClient(
                     if (model.isNotBlank()) put("model", JsonPrimitive(model))
                     if (reasoningEffort.isNotBlank()) put("reasoning_effort", JsonPrimitive(reasoningEffort))
                 }.toString()
-                val raw = bridge.setSessionHarnessParamsJSON(hostId, params)
+                val raw = lockedJni { bridge.setSessionHarnessParamsJSON(hostId, params) }
                 val session = ProtocolJson.decodeFromString<Session>(raw)
                 refreshSnapshotInternal()
                 session
@@ -1301,7 +1325,7 @@ class GomobileBridgeClient(
                     if (model.isNotBlank()) put("model", JsonPrimitive(model))
                     if (reasoningEffort.isNotBlank()) put("reasoning_effort", JsonPrimitive(reasoningEffort))
                 }.toString()
-                bridge.setSessionModelParamsJSON(hostId, params)
+                lockedJni { bridge.setSessionModelParamsJSON(hostId, params) }
                 refreshSnapshotInternal()
             }
         }
@@ -1309,7 +1333,7 @@ class GomobileBridgeClient(
     override suspend fun listSessionCommands(hostId: String, sessionId: String): Result<List<SlashCommand>> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.listSessionCommandsJSON(hostId, sessionId)
+                val raw = lockedJni { bridge.listSessionCommandsJSON(hostId, sessionId) }
                 val cmds = ProtocolJson.decodeFromString<List<SlashCommand>>(raw)
                 _state.update { cur ->
                     cur.copy(
@@ -1329,7 +1353,7 @@ class GomobileBridgeClient(
     ): Result<List<HarnessInfo>> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.refreshHarnessModelsJSON(hostId, harness, force)
+                val raw = lockedJni { bridge.refreshHarnessModelsJSON(hostId, harness, force) }
                 val list = ProtocolJson.decodeFromString<List<HarnessInfo>>(raw)
                 refreshSnapshotInternal()
                 list
@@ -1355,7 +1379,7 @@ class GomobileBridgeClient(
                         put("client_msg_id", JsonPrimitive(clientMsgId))
                     }
                 }.toString()
-                val resolvedId = bridge.startTurnParamsJSON(hostId, params)
+                val resolvedId = lockedJni { bridge.startTurnParamsJSON(hostId, params) }
                 refreshSnapshotInternal()
                 resolvedId
             }
@@ -1382,7 +1406,7 @@ class GomobileBridgeClient(
                         put("client_msg_id", JsonPrimitive(clientMsgId))
                     }
                 }.toString()
-                val resolvedId = bridge.steerTurnParamsJSON(hostId, params)
+                val resolvedId = lockedJni { bridge.steerTurnParamsJSON(hostId, params) }
                 refreshSnapshotInternal()
                 resolvedId
             }
@@ -1403,7 +1427,7 @@ class GomobileBridgeClient(
                         put("attachments", ProtocolJson.encodeToJsonElement(attachments))
                     }
                 }.toString()
-                val raw = bridge.queueTurnJSON(hostId, params)
+                val raw = lockedJni { bridge.queueTurnJSON(hostId, params) }
                 val result = ProtocolJson.decodeFromString<QueueTurnResult>(raw)
                 refreshSnapshotInternal()
                 result
@@ -1413,7 +1437,7 @@ class GomobileBridgeClient(
     override suspend fun dequeueTurn(hostId: String, sessionId: String, queueId: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                bridge.dequeueTurn(hostId, sessionId, queueId)
+                lockedJni { bridge.dequeueTurn(hostId, sessionId, queueId) }
                 refreshSnapshotInternal()
             }
         }
@@ -1445,7 +1469,7 @@ class GomobileBridgeClient(
                         put("client_msg_id", JsonPrimitive(clientMsgId))
                     }
                 }.toString()
-                val raw = bridge.sendMessageJSON(hostId, params)
+                val raw = lockedJni { bridge.sendMessageJSON(hostId, params) }
                 val result = ProtocolJson.decodeFromString<SendTurnResult>(raw)
                 refreshSnapshotInternal()
                 result
@@ -1460,7 +1484,7 @@ class GomobileBridgeClient(
     ): Result<SendTurnResult> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.promoteQueuedTurnJSON(hostId, sessionId, queueId, interrupt)
+                val raw = lockedJni { bridge.promoteQueuedTurnJSON(hostId, sessionId, queueId, interrupt) }
                 val result = ProtocolJson.decodeFromString<SendTurnResult>(raw)
                 refreshSnapshotInternal()
                 result
@@ -1482,7 +1506,7 @@ class GomobileBridgeClient(
                     put("send_to_agent", JsonPrimitive(sendToAgent))
                     if (note.isNotBlank()) put("note", JsonPrimitive(note))
                 }.toString()
-                bridge.updatePlanJSON(hostId, params)
+                lockedJni { bridge.updatePlanJSON(hostId, params) }
                 refreshSnapshotInternal()
             }
         }
@@ -1490,7 +1514,7 @@ class GomobileBridgeClient(
     override suspend fun getPeerPolicy(hostId: String, projectId: String): Result<PeerPolicy> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.getPeerPolicyJSON(hostId, projectId)
+                val raw = lockedJni { bridge.getPeerPolicyJSON(hostId, projectId) }
                 ProtocolJson.decodeFromString<PeerPolicy>(raw)
             }
         }
@@ -1511,7 +1535,7 @@ class GomobileBridgeClient(
                     put("token_cap", JsonPrimitive(policy.tokenCap))
                     put("wake_cooldown_sec", JsonPrimitive(policy.wakeCooldownSec))
                 }.toString()
-                bridge.setPeerPolicyJSON(hostId, params)
+                lockedJni { bridge.setPeerPolicyJSON(hostId, params) }
                 refreshSnapshotInternal()
             }
         }
@@ -1519,7 +1543,7 @@ class GomobileBridgeClient(
     override suspend fun listPeers(hostId: String, projectId: String): Result<PeerListResult> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.listPeersJSON(hostId, projectId)
+                val raw = lockedJni { bridge.listPeersJSON(hostId, projectId) }
                 ProtocolJson.decodeFromString<PeerListResult>(raw)
             }
         }
@@ -1533,7 +1557,7 @@ class GomobileBridgeClient(
         withContext(ioDispatcher) {
             runCatching {
                 val raw = if (projectId.isBlank() && sessionId.isNotBlank()) {
-                    bridge.listPeerMessagesJSON(hostId, sessionId, limit.toLong())
+                    lockedJni { bridge.listPeerMessagesJSON(hostId, sessionId, limit.toLong()) }
                 } else {
                     val params = buildJsonObject {
                         if (projectId.isNotBlank()) put("project_id", JsonPrimitive(projectId))
@@ -1543,7 +1567,7 @@ class GomobileBridgeClient(
                         }
                         if (limit > 0) put("limit", JsonPrimitive(limit))
                     }.toString()
-                    bridge.listPeerMessagesParamsJSON(hostId, params)
+                    lockedJni { bridge.listPeerMessagesParamsJSON(hostId, params) }
                 }
                 ProtocolJson.decodeFromString<PeerMessagesResult>(raw)
             }
@@ -1552,7 +1576,7 @@ class GomobileBridgeClient(
     override suspend fun refreshHostPeers(hostId: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                bridge.refreshHostPeers(hostId)
+                lockedJni { bridge.refreshHostPeers(hostId) }
                 refreshSnapshotInternal()
             }
         }
@@ -1560,7 +1584,7 @@ class GomobileBridgeClient(
     override suspend fun createPairInvite(hostId: String): Result<PairingBundle> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.createPairInviteJSON(hostId)
+                val raw = lockedJni { bridge.createPairInviteJSON(hostId) }
                 ProtocolJson.decodeFromString<PairingBundle>(raw)
             }
         }
@@ -1568,7 +1592,7 @@ class GomobileBridgeClient(
     override suspend fun listPairedClients(hostId: String): Result<List<PairedClient>> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.listPairedClientsJSON(hostId)
+                val raw = lockedJni { bridge.listPairedClientsJSON(hostId) }
                 ProtocolJson.decodeFromString<List<PairedClient>>(raw)
             }
         }
@@ -1576,7 +1600,7 @@ class GomobileBridgeClient(
     override suspend fun revokePairedClient(hostId: String, clientId: String): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                bridge.revokePairedClient(hostId, clientId)
+                lockedJni { bridge.revokePairedClient(hostId, clientId) }
             }
         }
 
@@ -1587,7 +1611,7 @@ class GomobileBridgeClient(
         withContext(ioDispatcher) {
             runCatching {
                 val paramsJson = ProtocolJson.encodeToString(params)
-                val raw = bridge.registerPushDeviceJSON(hostId, paramsJson)
+                val raw = lockedJni { bridge.registerPushDeviceJSON(hostId, paramsJson) }
                 ProtocolJson.decodeFromString<PushDeviceRecordDto>(raw)
             }
         }
@@ -1598,14 +1622,14 @@ class GomobileBridgeClient(
     ): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                bridge.unregisterPushDevice(hostId, deviceId)
+                lockedJni { bridge.unregisterPushDevice(hostId, deviceId) }
             }
         }
 
     override suspend fun getPushStatus(hostId: String): Result<PushStatusResultDto> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.pushStatusJSON(hostId)
+                val raw = lockedJni { bridge.pushStatusJSON(hostId) }
                 ProtocolJson.decodeFromString<PushStatusResultDto>(raw)
             }
         }
@@ -1617,7 +1641,7 @@ class GomobileBridgeClient(
         withContext(ioDispatcher) {
             runCatching {
                 val paramsJson = ProtocolJson.encodeToString(params)
-                val raw = bridge.getUsageSummaryJSON(hostId, paramsJson)
+                val raw = lockedJni { bridge.getUsageSummaryJSON(hostId, paramsJson) }
                 ProtocolJson.decodeFromString<UsageSummaryResult>(raw)
             }
         }
@@ -1629,7 +1653,7 @@ class GomobileBridgeClient(
         withContext(ioDispatcher) {
             runCatching {
                 val paramsJson = ProtocolJson.encodeToString(params)
-                val raw = bridge.getUsageQuotasJSON(hostId, paramsJson)
+                val raw = lockedJni { bridge.getUsageQuotasJSON(hostId, paramsJson) }
                 ProtocolJson.decodeFromString<UsageQuotasResult>(raw)
             }
         }
@@ -1637,7 +1661,7 @@ class GomobileBridgeClient(
     override fun classifyApprovalBoundary(req: ApprovalRequest, workspaceRoot: String): String =
         runCatching {
             val reqJson = ProtocolJson.encodeToString(req)
-            val raw = bridge.classifyApprovalBoundaryJSON(reqJson, workspaceRoot)
+            val raw = lockedJni { bridge.classifyApprovalBoundaryJSON(reqJson, workspaceRoot) }
             ProtocolJson.parseToJsonElement(raw).jsonObject["boundary"]?.jsonPrimitive?.contentOrNull.orEmpty()
         }.getOrElse {
             LocalProtocolRules.classifyApprovalBoundary(req, workspaceRoot)
@@ -1646,7 +1670,7 @@ class GomobileBridgeClient(
     override fun orderDiffFiles(files: List<DiffFileStat>, mode: String): List<OrderedDiffFile> =
         runCatching {
             val filesJson = ProtocolJson.encodeToString(files)
-            val raw = bridge.orderDiffFilesJSON(filesJson, mode)
+            val raw = lockedJni { bridge.orderDiffFilesJSON(filesJson, mode) }
             ProtocolJson.decodeFromString<List<OrderedDiffFile>>(raw)
         }.getOrElse {
             LocalProtocolRules.orderDiffFiles(files, mode)
@@ -1659,7 +1683,7 @@ class GomobileBridgeClient(
     ): List<OrderedDiffFile> =
         runCatching {
             val filesJson = ProtocolJson.encodeToString(files)
-            val raw = bridge.orderDiffFilesForWorkspaceJSON(filesJson, mode, workspaceKind)
+            val raw = lockedJni { bridge.orderDiffFilesForWorkspaceJSON(filesJson, mode, workspaceKind) }
             ProtocolJson.decodeFromString<List<OrderedDiffFile>>(raw)
         }.getOrElse {
             LocalProtocolRules.orderDiffFilesForWorkspace(files, mode, workspaceKind)
@@ -1667,7 +1691,7 @@ class GomobileBridgeClient(
 
     override fun extractMarkdownTables(markdown: String): List<MarkdownTableDto> =
         runCatching {
-            val raw = bridge.extractMarkdownTablesJSON(markdown)
+            val raw = lockedJni { bridge.extractMarkdownTablesJSON(markdown) }
             ProtocolJson.decodeFromString<List<MarkdownTableDto>>(raw)
         }.getOrElse {
             LocalProtocolRules.extractMarkdownTables(markdown)
@@ -1676,7 +1700,7 @@ class GomobileBridgeClient(
     override fun formatMarkdownTableTSV(table: MarkdownTableDto): String =
         runCatching {
             val tableJson = ProtocolJson.encodeToString(table)
-            bridge.formatMarkdownTableTSV(tableJson)
+            lockedJni { bridge.formatMarkdownTableTSV(tableJson) }
         }.getOrElse {
             LocalProtocolRules.formatMarkdownTableTSV(table)
         }
@@ -1684,21 +1708,21 @@ class GomobileBridgeClient(
     override fun formatMarkdownTableCSV(table: MarkdownTableDto, withBom: Boolean): String =
         runCatching {
             val tableJson = ProtocolJson.encodeToString(table)
-            bridge.formatMarkdownTableCSV(tableJson, withBom)
+            lockedJni { bridge.formatMarkdownTableCSV(tableJson, withBom) }
         }.getOrElse {
             LocalProtocolRules.formatMarkdownTableCSV(table, withBom)
         }
 
     override fun stripMarkdownToPlainText(markdown: String): String =
         runCatching {
-            bridge.stripMarkdownToPlainText(markdown)
+            lockedJni { bridge.stripMarkdownToPlainText(markdown) }
         }.getOrElse {
             LocalProtocolRules.stripMarkdownToPlainText(markdown)
         }
 
     override fun extractMarkdownOutline(markdown: String): List<OutlineHeadingDto> =
         runCatching {
-            val raw = bridge.extractMarkdownOutlineJSON(markdown)
+            val raw = lockedJni { bridge.extractMarkdownOutlineJSON(markdown) }
             ProtocolJson.decodeFromString<List<OutlineHeadingDto>>(raw)
         }.getOrElse {
             LocalProtocolRules.extractMarkdownOutline(markdown)
@@ -1706,7 +1730,7 @@ class GomobileBridgeClient(
 
     override fun parseUnifiedPatch(patch: String): List<ParsedDiffFile> =
         runCatching {
-            val raw = bridge.parseUnifiedPatchJSON(patch)
+            val raw = lockedJni { bridge.parseUnifiedPatchJSON(patch) }
             ProtocolJson.decodeFromString<List<ParsedDiffFile>>(raw)
         }.getOrElse {
             LocalProtocolRules.parseUnifiedPatch(patch)
@@ -1715,13 +1739,13 @@ class GomobileBridgeClient(
     override fun formatSingleHunkPatch(file: ParsedDiffFile, hunkIndex: Int): Result<String> =
         runCatching {
             val fileJson = ProtocolJson.encodeToString(file)
-            bridge.formatSingleHunkPatchJSON(fileJson, hunkIndex.toLong())
+            lockedJni { bridge.formatSingleHunkPatchJSON(fileJson, hunkIndex.toLong()) }
         }
 
     // Layer 1 Shared Go Presenter APIs
     override fun buildInterleavedTimeline(sessionId: String): List<TimelineRenderItemDto> =
         runCatching {
-            val raw = bridge.buildInterleavedTimelineJSON(sessionId)
+            val raw = lockedJni { bridge.buildInterleavedTimelineJSON(sessionId) }
             ProtocolJson.decodeFromString<List<TimelineRenderItemDto>>(raw)
         }.getOrElse {
             LocalPresenterRules.buildInterleavedTimeline(state.value.snapshot, sessionId)
@@ -1729,7 +1753,7 @@ class GomobileBridgeClient(
 
     override fun buildAttentionBuckets(): AttentionBucketsDto =
         runCatching {
-            val raw = bridge.buildAttentionBucketsJSON()
+            val raw = lockedJni { bridge.buildAttentionBucketsJSON() }
             ProtocolJson.decodeFromString<AttentionBucketsDto>(raw)
         }.getOrElse {
             LocalPresenterRules.buildAttentionBuckets(state.value.snapshot)
@@ -1742,7 +1766,7 @@ class GomobileBridgeClient(
         sessionTitle: String,
     ): MergeValidationResultDto =
         runCatching {
-            val raw = bridge.validateLinearMergeJSON(strategy, commitMessage, projectName, sessionTitle)
+            val raw = lockedJni { bridge.validateLinearMergeJSON(strategy, commitMessage, projectName, sessionTitle) }
             ProtocolJson.decodeFromString<MergeValidationResultDto>(raw)
         }.getOrElse {
             LocalPresenterRules.validateLinearMerge(strategy, commitMessage, projectName, sessionTitle)
@@ -1757,7 +1781,7 @@ class GomobileBridgeClient(
         runCatching {
             val filesJson = ProtocolJson.encodeToString(files)
             val modifiedJson = ProtocolJson.encodeToString(modified)
-            val raw = bridge.rankWorktreeFilesJSON(filesJson, modifiedJson, query, limit.toLong())
+            val raw = lockedJni { bridge.rankWorktreeFilesJSON(filesJson, modifiedJson, query, limit.toLong()) }
             ProtocolJson.decodeFromString<List<RankedFileCandidateDto>>(raw)
         }.getOrElse {
             LocalPresenterRules.rankWorktreeFiles(files, modified, query, limit)
@@ -1770,7 +1794,7 @@ class GomobileBridgeClient(
     ): List<PlanStep> =
         runCatching {
             val stepsJson = ProtocolJson.encodeToString(steps)
-            val raw = bridge.windowPlanStepsJSON(stepsJson, maxUnwindowed.toLong(), windowSize.toLong())
+            val raw = lockedJni { bridge.windowPlanStepsJSON(stepsJson, maxUnwindowed.toLong(), windowSize.toLong()) }
             ProtocolJson.decodeFromString<List<PlanStep>>(raw)
         }.getOrElse {
             LocalPresenterRules.windowPlanSteps(steps, maxUnwindowed, windowSize)
@@ -1778,7 +1802,7 @@ class GomobileBridgeClient(
 
     override fun computeLiveActivityState(): LiveActivitySnapshotDto =
         runCatching {
-            val raw = bridge.computeLiveActivityStateJSON()
+            val raw = lockedJni { bridge.computeLiveActivityStateJSON() }
             ProtocolJson.decodeFromString<LiveActivitySnapshotDto>(raw)
         }.getOrElse {
             LocalPresenterRules.computeLiveActivityState(state.value.snapshot)
@@ -1799,7 +1823,7 @@ class GomobileBridgeClient(
                     put("cols", JsonPrimitive(cols))
                     put("rows", JsonPrimitive(rows))
                 }.toString()
-                val raw = bridge.openPTYJSON(hostId, params)
+                val raw = lockedJni { bridge.openPTYJSON(hostId, params) }
                 ProtocolJson.parseToJsonElement(raw).jsonObject["pty_id"]?.jsonPrimitive?.contentOrNull
                     ?.takeIf { it.isNotBlank() }
                     ?: error("mobile: opened pty returned empty pty_id")
@@ -1808,17 +1832,17 @@ class GomobileBridgeClient(
 
     override suspend fun writePty(ptyId: String, data: ByteArray): Result<Unit> =
         withContext(ioDispatcher) {
-            runCatching { bridge.writePTY(ptyId, data) }
+            runCatching { lockedJni { bridge.writePTY(ptyId, data) } }
         }
 
     override suspend fun resizePty(ptyId: String, cols: Int, rows: Int): Result<Unit> =
         withContext(ioDispatcher) {
-            runCatching { bridge.resizePTY(ptyId, cols.toLong(), rows.toLong()) }
+            runCatching { lockedJni { bridge.resizePTY(ptyId, cols.toLong(), rows.toLong()) } }
         }
 
     override suspend fun closePty(ptyId: String): Result<Unit> =
         withContext(ioDispatcher) {
-            runCatching { bridge.closePTY(ptyId) }
+            runCatching { lockedJni { bridge.closePTY(ptyId) } }
         }
 
     override suspend fun checkAppUpdate(
@@ -1829,7 +1853,7 @@ class GomobileBridgeClient(
     ): Result<AppUpdateCheckResult> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.checkAppUpdateJSON(hostId, target, currentVersionCode, currentVersionName)
+                val raw = lockedJni { bridge.checkAppUpdateJSON(hostId, target, currentVersionCode, currentVersionName) }
                 val res = ProtocolJson.decodeFromString<AppUpdateCheckResult>(raw)
                 runCatching { refreshSnapshotInternal() }
                 res
@@ -1839,7 +1863,7 @@ class GomobileBridgeClient(
     override suspend fun refreshAppUpdates(hostId: String): Result<AppUpdateCheckResult> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.refreshAppUpdatesJSON(hostId)
+                val raw = lockedJni { bridge.refreshAppUpdatesJSON(hostId) }
                 val res = ProtocolJson.decodeFromString<AppUpdateCheckResult>(raw)
                 runCatching { refreshSnapshotInternal() }
                 res
@@ -1854,7 +1878,7 @@ class GomobileBridgeClient(
     ): Result<AppUpdateDownloadState> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.startAppUpdateDownloadJSON(hostId, target, releaseId, destDirOrPath)
+                val raw = lockedJni { bridge.startAppUpdateDownloadJSON(hostId, target, releaseId, destDirOrPath) }
                 ProtocolJson.decodeFromString<AppUpdateDownloadState>(raw)
             }
         }
@@ -1862,14 +1886,14 @@ class GomobileBridgeClient(
     override suspend fun appUpdateDownloadState(): Result<AppUpdateDownloadState> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.appUpdateDownloadStateJSON()
+                val raw = lockedJni { bridge.appUpdateDownloadStateJSON() }
                 ProtocolJson.decodeFromString<AppUpdateDownloadState>(raw)
             }
         }
 
     override suspend fun cancelAppUpdateDownload(): Result<Unit> =
         withContext(ioDispatcher) {
-            runCatching { bridge.cancelAppUpdateDownload() }
+            runCatching { lockedJni { bridge.cancelAppUpdateDownload() } }
         }
 
     override suspend fun listRoles(
@@ -1878,7 +1902,7 @@ class GomobileBridgeClient(
     ): Result<List<ResolvedModelRole>> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.listRoles(hostId, refresh)
+                val raw = lockedJni { bridge.listRoles(hostId, refresh) }
                 val res = ProtocolJson.decodeFromString<RolesListResult>(raw)
                 runCatching { refreshSnapshotInternal() }
                 res.roles
@@ -1892,7 +1916,7 @@ class GomobileBridgeClient(
         withContext(ioDispatcher) {
             runCatching {
                 val payload = ProtocolJson.encodeToString(roles)
-                val raw = bridge.setRoles(hostId, payload)
+                val raw = lockedJni { bridge.setRoles(hostId, payload) }
                 val res = ProtocolJson.decodeFromString<RolesSetResult>(raw)
                 runCatching { refreshSnapshotInternal() }
                 res.roles
@@ -1905,7 +1929,7 @@ class GomobileBridgeClient(
     ): Result<HarnessUpgradeResult> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.getHarnessUpgradeStatusJSON(hostId, harness)
+                val raw = lockedJni { bridge.getHarnessUpgradeStatusJSON(hostId, harness) }
                 val res = ProtocolJson.decodeFromString<HarnessUpgradeResult>(raw)
                 runCatching { refreshSnapshotInternal() }
                 res
@@ -1919,7 +1943,7 @@ class GomobileBridgeClient(
     ): Result<HarnessUpgradeResult> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.checkHarnessUpdatesJSON(hostId, harness, force)
+                val raw = lockedJni { bridge.checkHarnessUpdatesJSON(hostId, harness, force) }
                 val res = ProtocolJson.decodeFromString<HarnessUpgradeResult>(raw)
                 runCatching { refreshSnapshotInternal() }
                 res
@@ -1933,7 +1957,7 @@ class GomobileBridgeClient(
     ): Result<HarnessUpgradeResult> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.upgradeHarnessJSON(hostId, harness, force)
+                val raw = lockedJni { bridge.upgradeHarnessJSON(hostId, harness, force) }
                 val res = ProtocolJson.decodeFromString<HarnessUpgradeResult>(raw)
                 runCatching { refreshSnapshotInternal() }
                 res
@@ -1946,7 +1970,7 @@ class GomobileBridgeClient(
     ): Result<HarnessUpgradeResult> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.cancelHarnessUpgradeJSON(hostId, harness)
+                val raw = lockedJni { bridge.cancelHarnessUpgradeJSON(hostId, harness) }
                 val res = ProtocolJson.decodeFromString<HarnessUpgradeResult>(raw)
                 runCatching { refreshSnapshotInternal() }
                 res
@@ -1954,12 +1978,12 @@ class GomobileBridgeClient(
         }
 
     override fun setLocale(localeTag: String) {
-        runCatching { bridge.setLocale(localeTag) }
+        runCatching { lockedJni { bridge.setLocale(localeTag) } }
     }
 
     override fun parsePairingPreview(rawJson: String): Result<PairingBundle> =
         runCatching {
-            bridge.parsePairingPreviewJSON(rawJson)
+            lockedJni { bridge.parsePairingPreviewJSON(rawJson) }
             val bundle = ProtocolJson.decodeFromString<PairingBundle>(rawJson)
             require(bundle.schemaVersion == ProtocolConstants.SCHEMA_VERSION) {
                 "Unsupported schema_version: ${bundle.schemaVersion}"
@@ -2002,7 +2026,7 @@ class GomobileBridgeClient(
         if (closed.get()) return
         snapshotExecutor.runExclusive {
             if (closed.get()) return@runExclusive
-            applySnapshotJson(bridge.snapshotJSON())
+            applySnapshotJson(lockedJni { bridge.snapshotJSON() })
         }
     }
 
@@ -2024,12 +2048,12 @@ class GomobileBridgeClient(
         val digests = buildDigestsFromSnapshot(snap)
         val (prefMode, prefSort) = currentPreferredGrouping()
         val liveActivity = runCatching {
-            val rawLive = bridge.computeLiveActivityStateJSON()
+            val rawLive = lockedJni { bridge.computeLiveActivityStateJSON() }
             ProtocolJson.decodeFromString<LiveActivitySnapshotDto>(rawLive)
         }.getOrElse { LocalPresenterRules.computeLiveActivityState(snap) }
         val grouped = SidebarGroupingFallback.sanitizeGroups(
             runCatching {
-                val rawGroups = bridge.groupedSessionsJSON(prefMode.wireValue, prefSort.wireValue, "")
+                val rawGroups = lockedJni { bridge.groupedSessionsJSON(prefMode.wireValue, prefSort.wireValue, "") }
                 ProtocolJson.decodeFromString<List<SidebarGroup>>(rawGroups)
             }.getOrElse {
                 SidebarGroupingFallback.groupSessions(snap, prefMode, prefSort, "")

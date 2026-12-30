@@ -218,7 +218,7 @@ actual object PlatformBuildInfo {
         (NSBundle.mainBundle.infoDictionary?.get("CFBundleShortVersionString") as? String)
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
-            ?: "0.1.40"
+            ?: "0.1.41"
     actual val targetPlatform: String = ProtocolConstants.UPDATE_TARGET_IOS
     actual val hasNativeGoCore: Boolean
         get() = IosRuntimeBridgeHolder.delegate?.isLinked == true
@@ -331,6 +331,7 @@ actual fun PlatformBackHandler(
 }
 
 actual val platformInteractiveSwipeBackEnabled: Boolean = true
+actual val platformBackdropBlurSupported: Boolean = true
 
 @OptIn(ExperimentalForeignApi::class)
 private object IosReduceMotionObserver {

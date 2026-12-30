@@ -571,6 +571,10 @@ internal fun inlineContentImageCacheKey(prefix: String, content: String): String
 internal fun optimisticImageCacheKey(path: String): String =
     "optimistic|${path.trim()}"
 
+private const val OPTIMISTIC_PRECACHE_THUMB_MAX_DIM_PX: Int = 512
+private const val THUMB_512_CACHE_SUFFIX: String = "|thumb512"
+private const val THUMB_768_CACHE_SUFFIX: String = "|thumb768"
+
 /**
  * Pre-populates [WorkspaceImageBitmapCache] with decoded inline image bytes right when sending a
  * turn so optimistic user bubbles render thumbnails immediately even after the Go bridge strips
@@ -584,7 +588,9 @@ internal fun preCacheOptimisticImageAttachments(
     projectId: String,
     worktreeId: String,
     attachments: List<ContextAttachment>,
-    decoder: (ByteArray) -> ImageBitmap? = ::decodePngToImageBitmap,
+    decoder: (ByteArray) -> ImageBitmap? = { bytes ->
+        decodeImageBitmapDownsampled(bytes, OPTIMISTIC_PRECACHE_THUMB_MAX_DIM_PX)
+    },
 ): Int {
     if (attachments.isEmpty()) return 0
     var cachedCount = 0
@@ -606,10 +612,19 @@ internal fun preCacheOptimisticImageAttachments(
         } else {
             aliasKeys += inlineContentImageCacheKey("optimistic", att.content)
         }
-        val existingBitmap = aliasKeys.firstNotNullOfOrNull { WorkspaceImageBitmapCache.get(it) }
+        val thumbAliasKeys = aliasKeys.flatMap { key ->
+            listOf(key + THUMB_512_CACHE_SUFFIX, key + THUMB_768_CACHE_SUFFIX)
+        }
+        val existingBitmap = (aliasKeys + thumbAliasKeys).firstNotNullOfOrNull { WorkspaceImageBitmapCache.get(it) }
         val bitmap = existingBitmap ?: decoder(bytes) ?: return@forEach
+        // Alias the exact same ImageBitmap instance across base keys (fallback lookups) and
+        // thumbnail-suffixed keys (UserBubbleImageTile's primary lookup). WorkspaceImageBitmapCache
+        // deduplicates byte accounting by bitmap identity, so byte cost is counted once.
         aliasKeys.forEach { aliasKey ->
             WorkspaceImageBitmapCache.putDecoded(key = aliasKey, bitmap = bitmap)
+        }
+        thumbAliasKeys.forEach { thumbKey ->
+            WorkspaceImageBitmapCache.putDecoded(key = thumbKey, bitmap = bitmap)
         }
         cachedCount += 1
     }

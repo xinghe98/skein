@@ -54,7 +54,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -94,6 +96,8 @@ import io.github.xinghe98.skein.ui.theme.SkeinMotion
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private data class ActiveNoteTarget(
     val filePath: String,
@@ -149,8 +153,19 @@ fun DiffReviewPane(
         }
     }
 
-    val rawParsedFiles = remember(diff?.patch) {
-        actions.parseUnifiedPatch(diff?.patch.orEmpty())
+    val currentParsePatch by rememberUpdatedState(actions.parseUnifiedPatch)
+    val rawParsedFiles by produceState(
+        initialValue = emptyList<ParsedDiffFile>(),
+        diff?.patch,
+    ) {
+        val patch = diff?.patch.orEmpty()
+        if (patch.isBlank()) {
+            value = emptyList()
+            return@produceState
+        }
+        value = withContext(Dispatchers.Default) {
+            runCatching { currentParsePatch(patch) }.getOrDefault(emptyList())
+        }
     }
 
     val parsedFiles = remember(rawParsedFiles, diff?.files, uiState.diffOrder, workspaceKind) {

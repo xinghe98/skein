@@ -4712,7 +4712,29 @@ private data class InlineStyleEnv(
     val isMutedThought: Boolean,
     val linkRefs: Map<String, String> = emptyMap(),
     val collectedLinks: MutableList<CachedInlineLink> = ArrayList(2),
+    val scanBudget: InlineScanBudget = InlineScanBudget(MAX_INLINE_SCAN_BUDGET_CHARS),
 )
+
+/**
+ * Per-`buildInlineMarkdownAnnotated`-invocation character-inspection budget shared across all
+ * delimiter/backtick/link lookahead scans (including recursive inline spans).
+ *
+ * Streaming paragraphs re-parse every ~50ms with `bypassCache = true` on the main thread. Without
+ * a shared budget, many unclosed `*`, `_`, `` ` ``, `[` or `$` runs each scan to the end of a long
+ * paragraph (O(n^2) per token update), freezing main-thread draw/scroll/IME animations. Once the
+ * budget is exhausted, lookahead scanners return not-found in O(1) so the parser falls back to its
+ * literal-text path and advances monotonically, preserving exact output text and O(n) total work.
+ */
+private class InlineScanBudget(initialChars: Int) {
+    var remaining: Int = initialChars
+        private set
+
+    fun consumeOne(): Boolean {
+        if (remaining <= 0) return false
+        remaining--
+        return true
+    }
+}
 
 private data class ParsedLinkSyntax(
     val label: String,
@@ -4766,6 +4788,7 @@ private data class InlineMarkdownCacheKey(
 internal const val INLINE_PLAIN_CACHE_MAX_ENTRIES: Int = 256
 internal const val INLINE_LINKED_CACHE_MAX_ENTRIES: Int = 64
 internal const val INLINE_MARKDOWN_CACHE_MAX_INPUT_CHARS: Int = 65_536
+internal const val MAX_INLINE_SCAN_BUDGET_CHARS: Int = 131_072
 
 private val inlinePlainMarkdownCache =
     BoundedLruCache<InlineMarkdownCacheKey, AnnotatedString>(INLINE_PLAIN_CACHE_MAX_ENTRIES)
@@ -4904,7 +4927,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
         if (ch == '`') {
             var tickCount = 0
             while (i + tickCount < input.length && input[i + tickCount] == '`') tickCount++
-            val closeStart = findClosingBackticks(input, fromIndex = i + tickCount, tickCount = tickCount)
+            val closeStart = findClosingBackticks(input, fromIndex = i + tickCount, tickCount = tickCount, budget = env.scanBudget)
             if (closeStart >= 0) {
                 val rawCode = input.substring(i + tickCount, closeStart).replace('\n', ' ')
                 val code = if (
@@ -4983,7 +5006,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
 
         // 2b. Inline math span $...$ (protected from emphasis/escape corruption; ignores currency like $5 and $10)
         if (ch == '$' && i + 1 < input.length && input[i + 1] != '$' && !input[i + 1].isWhitespace()) {
-            val closeDollar = findClosingInlineMathDollar(input, start = i + 1)
+            val closeDollar = findClosingInlineMathDollar(input, start = i + 1, budget = env.scanBudget)
             if (closeDollar > i + 1) {
                 val mathExpr = input.substring(i + 1, closeDollar)
                 withStyle(
@@ -5027,7 +5050,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
 
         // 3. Markdown image ![alt](url) or reference image ![alt][id]
         if (ch == '!' && i + 1 < input.length && input[i + 1] == '[') {
-            val parsed = parseLinkSyntax(input, startBracket = i + 1)
+            val parsed = parseLinkSyntax(input, startBracket = i + 1, budget = env.scanBudget)
                 ?: parseReferenceLinkSyntax(input, startBracket = i + 1, linkRefs = env.linkRefs)
             if (parsed != null) {
                 val alt = parsed.label.trim().ifBlank {
@@ -5083,7 +5106,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
 
         // 4. Markdown link [label](dest) / [label](dest "title") / [label](<dest>) / reference link [label][id]
         if (ch == '[') {
-            val parsed = parseLinkSyntax(input, startBracket = i)
+            val parsed = parseLinkSyntax(input, startBracket = i, budget = env.scanBudget)
                 ?: parseReferenceLinkSyntax(input, startBracket = i, linkRefs = env.linkRefs)
             if (parsed != null) {
                 val target = parseMarkdownLinkTarget(parsed.dest, env.linkContext)
@@ -5201,7 +5224,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             while (i + runLen < input.length && input[i + runLen] == '*') runLen++
 
             if (runLen >= 4 && i + 2 < input.length && !input[i + 2].isWhitespace()) {
-                val close = findClosingDelimiter(input, start = i + 2, delimiter = "**")
+                val close = findClosingDelimiter(input, start = i + 2, delimiter = "**", budget = env.scanBudget)
                 if (close > i + 2) {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
                         appendInlineMarkdown(input.substring(i + 2, close), env, insideLink, depth + 1)
@@ -5210,7 +5233,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                     continue
                 }
             } else if (runLen == 3 && i + 3 < input.length && !input[i + 3].isWhitespace()) {
-                val close3 = findClosingDelimiter(input, start = i + 3, delimiter = "***")
+                val close3 = findClosingDelimiter(input, start = i + 3, delimiter = "***", budget = env.scanBudget)
                 if (close3 > i + 3) {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)) {
                         appendInlineMarkdown(input.substring(i + 3, close3), env, insideLink, depth + 1)
@@ -5219,8 +5242,8 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                     continue
                 }
                 // Handle nested forms: `***bold** italic*` (outer `*`) vs `***italic* bold**` (outer `**`)
-                val close1 = findClosingDelimiter(input, start = i + 1, delimiter = "*")
-                val close2 = findClosingDelimiter(input, start = i + 2, delimiter = "**")
+                val close1 = findClosingDelimiter(input, start = i + 1, delimiter = "*", budget = env.scanBudget)
+                val close2 = findClosingDelimiter(input, start = i + 2, delimiter = "**", budget = env.scanBudget)
                 if (close1 > i + 3 && (close2 < 0 || close1 > close2)) {
                     withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
                         appendInlineMarkdown(input.substring(i + 1, close1), env, insideLink, depth + 1)
@@ -5236,7 +5259,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                     continue
                 }
             } else if (runLen == 2 && i + 2 < input.length && !input[i + 2].isWhitespace()) {
-                val close = findClosingDelimiter(input, start = i + 2, delimiter = "**")
+                val close = findClosingDelimiter(input, start = i + 2, delimiter = "**", budget = env.scanBudget)
                 if (close > i + 2) {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
                         appendInlineMarkdown(input.substring(i + 2, close), env, insideLink, depth + 1)
@@ -5245,7 +5268,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                     continue
                 }
             } else if (runLen == 1 && i + 1 < input.length && !input[i + 1].isWhitespace()) {
-                val close = findClosingDelimiter(input, start = i + 1, delimiter = "*")
+                val close = findClosingDelimiter(input, start = i + 1, delimiter = "*", budget = env.scanBudget)
                 if (close > i + 1) {
                     withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
                         appendInlineMarkdown(input.substring(i + 1, close), env, insideLink, depth + 1)
@@ -5266,6 +5289,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                     start = i + 2,
                     delimiter = "__",
                     requireWordBoundaryAfter = true,
+                    budget = env.scanBudget,
                 )
                 if (close > i + 2) {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
@@ -5280,6 +5304,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                     start = i + 3,
                     delimiter = "___",
                     requireWordBoundaryAfter = true,
+                    budget = env.scanBudget,
                 )
                 if (close3 > i + 3) {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)) {
@@ -5288,8 +5313,8 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                     i = close3 + 3
                     continue
                 }
-                val close1 = findClosingDelimiter(input, start = i + 1, delimiter = "_", requireWordBoundaryAfter = true)
-                val close2 = findClosingDelimiter(input, start = i + 2, delimiter = "__", requireWordBoundaryAfter = true)
+                val close1 = findClosingDelimiter(input, start = i + 1, delimiter = "_", requireWordBoundaryAfter = true, budget = env.scanBudget)
+                val close2 = findClosingDelimiter(input, start = i + 2, delimiter = "__", requireWordBoundaryAfter = true, budget = env.scanBudget)
                 if (close1 > i + 3 && (close2 < 0 || close1 > close2)) {
                     withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
                         appendInlineMarkdown(input.substring(i + 1, close1), env, insideLink, depth + 1)
@@ -5310,6 +5335,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                     start = i + 2,
                     delimiter = "__",
                     requireWordBoundaryAfter = true,
+                    budget = env.scanBudget,
                 )
                 if (close > i + 2) {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
@@ -5324,6 +5350,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                     start = i + 1,
                     delimiter = "_",
                     requireWordBoundaryAfter = true,
+                    budget = env.scanBudget,
                 )
                 if (close > i + 1) {
                     withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
@@ -5337,7 +5364,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
 
         // 8. Strikethrough (~~...~~)
         if (input.startsWith("~~", i) && i + 2 < input.length && !input[i + 2].isWhitespace()) {
-            val close = findClosingDelimiter(input, start = i + 2, delimiter = "~~")
+            val close = findClosingDelimiter(input, start = i + 2, delimiter = "~~", budget = env.scanBudget)
             if (close > i + 2) {
                 val strikeStyle = if (insideLink) {
                     SpanStyle(textDecoration = TextDecoration.LineThrough)
@@ -5387,9 +5414,10 @@ private fun parseReferenceLinkSyntax(
     return null
 }
 
-private fun findClosingInlineMathDollar(input: String, start: Int): Int {
+private fun findClosingInlineMathDollar(input: String, start: Int, budget: InlineScanBudget? = null): Int {
     var pos = start
     while (pos < input.length) {
+        if (budget != null && !budget.consumeOne()) return -1
         val c = input[pos]
         if (c == '\n') return -1
         if (c == '\\' && pos + 1 < input.length) {
@@ -5490,9 +5518,10 @@ private fun containsInlineFormattingChars(text: String): Boolean {
     return false
 }
 
-private fun findClosingBackticks(input: String, fromIndex: Int, tickCount: Int): Int {
+private fun findClosingBackticks(input: String, fromIndex: Int, tickCount: Int, budget: InlineScanBudget? = null): Int {
     var pos = fromIndex
     while (pos < input.length) {
+        if (budget != null && !budget.consumeOne()) return -1
         if (input[pos] == '`') {
             var count = 0
             while (pos + count < input.length && input[pos + count] == '`') count++
@@ -5505,11 +5534,12 @@ private fun findClosingBackticks(input: String, fromIndex: Int, tickCount: Int):
     return -1
 }
 
-private fun parseLinkSyntax(input: String, startBracket: Int): ParsedLinkSyntax? {
+private fun parseLinkSyntax(input: String, startBracket: Int, budget: InlineScanBudget? = null): ParsedLinkSyntax? {
     if (startBracket >= input.length || input[startBracket] != '[') return null
     var pos = startBracket + 1
     var bracketDepth = 1
     while (pos < input.length) {
+        if (budget != null && !budget.consumeOne()) return null
         val ch = input[pos]
         if (ch == '\\' && pos + 1 < input.length) {
             pos += 2
@@ -5518,7 +5548,7 @@ private fun parseLinkSyntax(input: String, startBracket: Int): ParsedLinkSyntax?
         if (ch == '`') {
             var ticks = 0
             while (pos + ticks < input.length && input[pos + ticks] == '`') ticks++
-            val close = findClosingBackticks(input, fromIndex = pos + ticks, tickCount = ticks)
+            val close = findClosingBackticks(input, fromIndex = pos + ticks, tickCount = ticks, budget = budget)
             pos = if (close >= 0) close + ticks else pos + ticks
             continue
         }
@@ -5544,6 +5574,7 @@ private fun parseLinkSyntax(input: String, startBracket: Int): ParsedLinkSyntax?
     if (input[destPos] == '<') {
         destPos++
         while (destPos < input.length) {
+            if (budget != null && !budget.consumeOne()) return null
             val c = input[destPos]
             if (c == '\\' && destPos + 1 < input.length) {
                 destBuilder.append(input[destPos + 1])
@@ -5562,6 +5593,7 @@ private fun parseLinkSyntax(input: String, startBracket: Int): ParsedLinkSyntax?
     } else {
         var parenDepth = 0
         while (destPos < input.length) {
+            if (budget != null && !budget.consumeOne()) return null
             val c = input[destPos]
             if (c == '\\' && destPos + 1 < input.length) {
                 destBuilder.append(input[destPos + 1])
@@ -5693,11 +5725,13 @@ private fun findClosingDelimiter(
     start: Int,
     delimiter: String,
     requireWordBoundaryAfter: Boolean = false,
+    budget: InlineScanBudget? = null,
 ): Int {
     val dLen = delimiter.length
     val dChar = delimiter[0]
     var pos = start
     while (pos <= input.length - dLen) {
+        if (budget != null && !budget.consumeOne()) return -1
         val c = input[pos]
         if (c == '\\' && pos + 1 < input.length) {
             pos += 2
@@ -5706,21 +5740,21 @@ private fun findClosingDelimiter(
         if (c == '`') {
             var ticks = 0
             while (pos + ticks < input.length && input[pos + ticks] == '`') ticks++
-            val close = findClosingBackticks(input, fromIndex = pos + ticks, tickCount = ticks)
+            val close = findClosingBackticks(input, fromIndex = pos + ticks, tickCount = ticks, budget = budget)
             pos = if (close >= 0) close + ticks else pos + ticks
             continue
         }
         // Skip over inline links [label](url), images ![alt](url), autolinks <...>, and bare URLs
         // so underscores/asterisks inside URLs (e.g. `_see [docs](https://a.com/foo_bar)_`) never break links.
         if (c == '!' && pos + 1 < input.length && input[pos + 1] == '[') {
-            val parsed = parseLinkSyntax(input, startBracket = pos + 1)
+            val parsed = parseLinkSyntax(input, startBracket = pos + 1, budget = budget)
             if (parsed != null) {
                 pos = parsed.nextIndex
                 continue
             }
         }
         if (c == '[') {
-            val parsed = parseLinkSyntax(input, startBracket = pos)
+            val parsed = parseLinkSyntax(input, startBracket = pos, budget = budget)
             if (parsed != null) {
                 pos = parsed.nextIndex
                 continue

@@ -1490,11 +1490,11 @@ class SkeinAppViewModel(
         }
         draftPersistJob = vmScope.launch {
             delay(draftPersistDebounceMs)
-            val snapshotState = _uiState.value
-            val payload = buildPersistedDraftsPayload(snapshotState)
             withContext(platformIoDispatcher()) {
                 val stillLatestBeforeEncode = mapLock.withLock { gen == draftPersistGen }
                 if (!stillLatestBeforeEncode) return@withContext
+                val snapshotState = _uiState.value
+                val payload = buildPersistedDraftsPayload(snapshotState)
                 val encoded = encodeComposerDrafts(payload)
                 draftWriteLock.withLock {
                     val stillLatest = mapLock.withLock {
@@ -1515,7 +1515,7 @@ class SkeinAppViewModel(
 
     private fun flushComposerDraftsNow(state: SkeinUiState = _uiState.value) {
         val payload = buildPersistedDraftsPayload(state)
-        val encoded = encodeComposerDrafts(payload)
+        val encoded = runCatching { encodeComposerDrafts(payload) }.getOrElse { return }
         draftPersistJob?.cancel()
         draftPersistJob = null
         draftWriteLock.withLock {
@@ -9071,8 +9071,11 @@ class SkeinAppViewModel(
         prevHostPhaseById = currentHostPhases
         prevPeerAlertIds = currentPeerAlertIds
 
+        // Never call synchronous JNI (`computeLiveActivityState` / `groupedSessions`) here:
+        // applyBridgeState runs on Main for every 50ms streaming snapshot, and these JNI calls
+        // bypass snapshotExecutor's single-flight serialization. GomobileBridgeClient already
+        // precomputes both off-main; pure-Kotlin fallbacks keep Main free of JNI pool locks.
         val liveSnap = bridgeState.liveActivitySnapshot
-            ?: activeClient?.computeLiveActivityState()
             ?: LocalPresenterRules.computeLiveActivityState(snap)
 
         val optKeys = mapLock.withLock { optimisticPeerPolicyKeys.toSet() }
@@ -9080,9 +9083,7 @@ class SkeinAppViewModel(
         val curSort = _uiState.value.sortOrder
         val precomputedGroups = bridgeState.precomputedGroupedSessions[curMode to curSort]
         val computedGroups = precomputedGroups ?: SidebarGroupingFallback.sanitizeGroups(
-            runCatching {
-                activeClient?.groupedSessions(curMode, curSort, "")
-            }.getOrNull() ?: SidebarGroupingFallback.groupSessions(snap, curMode, curSort, ""),
+            SidebarGroupingFallback.groupSessions(snap, curMode, curSort, ""),
         )
 
         val liveHostIdsNow = snap.hosts
@@ -9164,15 +9165,13 @@ class SkeinAppViewModel(
             .map { it.host.id }
             .filter { it.isNotBlank() }
             .toSet()
+        val uiBeforeSnapshotUpdate = _uiState.value
         var shouldRefreshArchived = false
         var detailRouteClearedByRemoval = false
-        var prevTimelines: Map<String, SessionTimeline> = emptyMap()
-        var sessionDraftsPruned = false
-        var prunableSessionIdsForTransientMaps: Set<String> = emptySet()
+        val prevTimelines: Map<String, SessionTimeline> = uiBeforeSnapshotUpdate.timelines
         val prevSnapshotUpdatesKey = lastSnapshotUpdatesKey
         var latestSnapshotUpdatesKey = prevSnapshotUpdatesKey
         _uiState.update { cur ->
-            prevTimelines = cur.timelines
             val prevRolesByHost = cur.hosts.associate { it.host.id to it.roles }
             val prevErrorByHost = cur.hosts.associate { it.host.id to it.lastError }
             val resolvedHosts = if (effectiveSnapHosts.isEmpty() && inFlightConnectingIds.isNotEmpty()) {
@@ -9374,9 +9373,7 @@ class SkeinAppViewModel(
             } else {
                 bridgeState.precomputedGroupedSessions[cur.groupMode to cur.sortOrder]
                     ?: SidebarGroupingFallback.sanitizeGroups(
-                        runCatching {
-                            activeClient?.groupedSessions(cur.groupMode, cur.sortOrder, "")
-                        }.getOrNull() ?: SidebarGroupingFallback.groupSessions(snap, cur.groupMode, cur.sortOrder, ""),
+                        SidebarGroupingFallback.groupSessions(snap, cur.groupMode, cur.sortOrder, ""),
                     )
             }
             val hadSnapshotQuotas = cur.hosts.any { it.usageQuotas != null }
@@ -9487,15 +9484,6 @@ class SkeinAppViewModel(
             } else {
                 cur.sessionDrafts.filterKeys { !isSessionPrunable(it) }
             }
-            sessionDraftsPruned = nextSessionDrafts.size != cur.sessionDrafts.size
-            prunableSessionIdsForTransientMaps = buildSet {
-                attentionPingHistoryBySession.keys.forEach { sid ->
-                    if (isSessionPrunable(sid)) add(sid)
-                }
-                chattyOfferShownAtBySession.keys.forEach { sid ->
-                    if (isSessionPrunable(sid)) add(sid)
-                }
-            }
 
             cur.copy(
                 hosts = resolvedHosts,
@@ -9533,14 +9521,42 @@ class SkeinAppViewModel(
                 connectionFailedHostIds = failedHostIdsSnapshot,
             )
         }
-        if (prunableSessionIdsForTransientMaps.isNotEmpty()) {
-            prunableSessionIdsForTransientMaps.forEach { sid ->
+        val postSnapshotUiState = _uiState.value
+        run {
+            val postHosts = postSnapshotUiState.hosts
+            val postAllHostsLiveAndHydrated = postHosts.isNotEmpty() &&
+                inFlightConnectingIds.isEmpty() &&
+                postHosts.all { (it.isLive && !it.hydrating) || isDemo }
+            val postLiveHydratedHostIds = postHosts
+                .filter { ((it.isLive && !it.hydrating) || isDemo) && it.host.id !in inFlightConnectingIds }
+                .mapTo(HashSet()) { it.host.id }
+            val postLiveOrArchivedIds = HashSet<String>().apply {
+                postSnapshotUiState.sessions.forEach { add(it.id) }
+                postSnapshotUiState.archivedSessions.forEach { add(it.id) }
+                addAll(pendingReactivatingIds)
+            }
+            val prevSessionsByIdBefore = uiBeforeSnapshotUpdate.sessions.associateBy { it.id }
+            val prunableTransientIds = buildSet {
+                val candidates = attentionPingHistoryBySession.keys + chattyOfferShownAtBySession.keys
+                for (sid in candidates) {
+                    if (sid in postLiveOrArchivedIds) continue
+                    val prevSess = prevSessionsByIdBefore[sid]
+                    val prunable = if (prevSess != null) {
+                        prevSess.hostId.isBlank() || prevSess.hostId in postLiveHydratedHostIds
+                    } else {
+                        !isDemo && postAllHostsLiveAndHydrated
+                    }
+                    if (prunable) add(sid)
+                }
+            }
+            prunableTransientIds.forEach { sid ->
                 attentionPingHistoryBySession.remove(sid)
                 chattyOfferShownAtBySession.remove(sid)
             }
         }
-        if (sessionDraftsPruned) {
-            schedulePersistComposerDrafts(_uiState.value)
+        val prunedDraftKeys = uiBeforeSnapshotUpdate.sessionDrafts.keys - postSnapshotUiState.sessionDrafts.keys
+        if (prunedDraftKeys.isNotEmpty()) {
+            schedulePersistComposerDrafts(postSnapshotUiState)
         }
         lastSnapshotUpdatesKey = latestSnapshotUpdatesKey
         if (autoReconnectTargets.isNotEmpty()) {
@@ -10267,6 +10283,32 @@ class SkeinAppViewModel(
             return bytes
         }
 
+        /**
+         * Exact UTF-8 byte length when the string fits within [maxBytes]; returns `maxBytes + 1`
+         * and stops scanning as soon as bytes exceed [maxBytes] otherwise. Avoids full O(n)
+         * scans over multi-hundred-KiB retained diff patches on Main-thread snapshot updates.
+         */
+        private fun utf8ByteLengthUpTo(s: String, maxBytes: Int): Int {
+            if (maxBytes < 0) return 0
+            var bytes = 0
+            var i = 0
+            while (i < s.length) {
+                val c = s[i].code
+                when {
+                    c < 0x80 -> bytes += 1
+                    c < 0x800 -> bytes += 2
+                    c in 0xD800..0xDBFF && i + 1 < s.length && s[i + 1].code in 0xDC00..0xDFFF -> {
+                        bytes += 4
+                        i += 1
+                    }
+                    else -> bytes += 3
+                }
+                i += 1
+                if (bytes > maxBytes) return maxBytes + 1
+            }
+            return bytes
+        }
+
         internal fun mergeBoundedDiffs(
             previousDiffs: Map<String, DiffUpdatedPayload>,
             incomingDiffs: Map<String, DiffUpdatedPayload>,
@@ -10309,7 +10351,7 @@ class SkeinAppViewModel(
             var usedBytes = 0
             for (key in orderedCandidates) {
                 val patch = eligibleKeys[key] ?: continue
-                val patchBytes = utf8ByteLength(patch)
+                val patchBytes = utf8ByteLengthUpTo(patch, budget - usedBytes)
                 if (usedBytes + patchBytes <= budget) {
                     retainedPatches[key] = patch
                     usedBytes += patchBytes
