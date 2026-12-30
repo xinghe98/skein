@@ -1113,6 +1113,7 @@ enum class SkeinStringKey(val id: String) {
     UPDATE_IOS_EXTERNAL_HINT("update_ios_external_hint"),
     UPDATE_LATEST_BUILD_LABEL("update_latest_build_label"),
     UPDATE_NO_PACKAGE_HOSTED("update_no_package_hosted"),
+    UPDATE_OTA_SOURCE_LABEL("update_ota_source_label"),
     UPDATE_SECTION_TITLE("update_section_title"),
     UPDATE_SIGNING_MISMATCH_WARNING("update_signing_mismatch_warning"),
     UPDATE_UP_TO_DATE("update_up_to_date"),
@@ -2374,6 +2375,7 @@ object SkeinStr {
     const val update_ios_external_hint: String = "update_ios_external_hint"
     const val update_latest_build_label: String = "update_latest_build_label"
     const val update_no_package_hosted: String = "update_no_package_hosted"
+    const val update_ota_source_label: String = "update_ota_source_label"
     const val update_section_title: String = "update_section_title"
     const val update_signing_mismatch_warning: String = "update_signing_mismatch_warning"
     const val update_up_to_date: String = "update_up_to_date"
@@ -2604,7 +2606,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1249) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1250) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -3714,6 +3716,7 @@ object SkeinStringCatalog {
         put("update_ios_external_hint", "iOS updates open an external distribution link or TestFlight.")
         put("update_latest_build_label", "Available build")
         put("update_no_package_hosted", "No newer build hosted on connected hosts.")
+        put("update_ota_source_label", "OTA update source")
         put("update_section_title", "App Updates")
         put("update_signing_mismatch_warning", "Signing certificate differs from the installed build; Android may require uninstalling first.")
         put("update_up_to_date", "You're on the latest build.")
@@ -3856,7 +3859,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1249) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1250) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -4966,6 +4969,7 @@ object SkeinStringCatalog {
         put("update_ios_external_hint", "iOS 更新将通过外部安装链接或 TestFlight 打开。")
         put("update_latest_build_label", "可用版本")
         put("update_no_package_hosted", "已连接主机上暂无更新的安装包。")
+        put("update_ota_source_label", "局域网 OTA 源")
         put("update_section_title", "应用更新")
         put("update_signing_mismatch_warning", "安装包签名证书与当前已安装版本不一致，Android 可能需要先卸载旧版本再安装。")
         put("update_up_to_date", "当前已是最新版本。")

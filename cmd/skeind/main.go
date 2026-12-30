@@ -27,7 +27,7 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-const daemonVersion = "0.1.41-wave2"
+const daemonVersion = "0.1.42-wave2"
 
 type runOptions struct {
 	HomeDir      string
@@ -37,6 +37,7 @@ type runOptions struct {
 	RelayURL     string
 	RelayKey     string
 	UpdatesDir   string
+	UpdatesURL   string
 	ShowVersion  bool
 }
 
@@ -91,6 +92,7 @@ func parseFlags(args []string, errOut io.Writer) (runOptions, error) {
 	fs.StringVar(&opts.RelayURL, "relay-url", "", "optional E2EE blind-forwarding relay URL (e.g. yetone/alma-relay https://relay.example.net)")
 	fs.StringVar(&opts.RelayKey, "relay-key", "", "optional relay registration key or JWT (falls back to SKEIN_RELAY_KEY env or daemon.relay_key)")
 	fs.StringVar(&opts.UpdatesDir, "updates-dir", "", "optional self-hosted app update directory (falls back to SKEIN_UPDATES_DIR env, daemon.updates_dir, or <home>/updates)")
+	fs.StringVar(&opts.UpdatesURL, "updates-url", "", "optional self-hosted LAN/HTTPS OTA portal URL serving version.json (falls back to SKEIN_UPDATES_URL env or daemon.updates_url)")
 	fs.BoolVar(&opts.ShowVersion, "version", false, "print skeind version and exit")
 	if err := fs.Parse(args); err != nil {
 		return runOptions{}, err
@@ -162,20 +164,23 @@ func run(ctx context.Context, opts runOptions) error {
 	}
 
 	updatesDir := resolveUpdatesDir(opts.UpdatesDir, os.Getenv("SKEIN_UPDATES_DIR"), cfg.Daemon.UpdatesDir, snap.HomeDir)
+	updatesURL, updatesURLPinned := resolveUpdatesURL(opts.UpdatesURL, os.Getenv("SKEIN_UPDATES_URL"), cfg.Daemon.UpdatesURL)
 
 	srv, err := daemon.NewServer(ctx, daemon.Config{
-		HomeDir:         snap.HomeDir,
-		HostID:          "local",
-		HostName:        hostnameOrFallback(),
-		DaemonVersion:   daemonVersion,
-		DefaultLocale:   cfg.Language,
-		LoopbackListen:  listenAddr,
-		WSSListen:       wssListen,
-		WSSPublicURL:    wssPublicURL,
-		RelayURL:        relayURL,
-		RelayKey:        relayKey,
-		RelayAutoBind:   relayAutoBind,
-		UpdatesDir:      updatesDir,
+		HomeDir:          snap.HomeDir,
+		HostID:           "local",
+		HostName:         hostnameOrFallback(),
+		DaemonVersion:    daemonVersion,
+		DefaultLocale:    cfg.Language,
+		LoopbackListen:   listenAddr,
+		WSSListen:        wssListen,
+		WSSPublicURL:     wssPublicURL,
+		RelayURL:         relayURL,
+		RelayKey:         relayKey,
+		RelayAutoBind:    relayAutoBind,
+		UpdatesDir:       updatesDir,
+		UpdatesURL:       updatesURL,
+		UpdatesURLPinned: updatesURLPinned,
 		WriteEndpoint:       true,
 		EnableOnlinePricing: !envTruthy(os.Getenv("SKEIN_DISABLE_ONLINE_PRICING")),
 		Drivers:             builtinDrivers(cfg),
@@ -200,6 +205,7 @@ func run(ctx context.Context, opts runOptions) error {
 		"ws_url", srv.LoopbackWSURL(),
 		"wss_url", srv.WSSURL(),
 		"updates_dir", srv.UpdatesDir(),
+		"updates_url", srv.UpdatesURL(),
 		"relay_auto_bind", relayAutoBind,
 		"version", daemonVersion,
 		"schema", protocol.SchemaVersion,
@@ -227,6 +233,28 @@ func resolveUpdatesDir(flagDir, envDir, cfgDir, homeDir string) string {
 		return filepath.Join(filepath.Clean(home), "updates")
 	}
 	return "updates"
+}
+
+func resolveUpdatesURL(flagURL, envURL, cfgURL string) (string, bool) {
+	if trimmed := strings.TrimSpace(flagURL); trimmed != "" {
+		if norm, err := protocol.NormalizeUpdatesURL(trimmed); err == nil {
+			return norm, true
+		}
+		slog.Warn("ignoring invalid -updates-url flag", "updates_url", trimmed)
+	}
+	if trimmed := strings.TrimSpace(envURL); trimmed != "" {
+		if norm, err := protocol.NormalizeUpdatesURL(trimmed); err == nil {
+			return norm, true
+		}
+		slog.Warn("ignoring invalid SKEIN_UPDATES_URL env", "updates_url", trimmed)
+	}
+	if trimmed := strings.TrimSpace(cfgURL); trimmed != "" {
+		if norm, err := protocol.NormalizeUpdatesURL(trimmed); err == nil {
+			return norm, false
+		}
+		slog.Warn("ignoring invalid daemon.updates_url config", "updates_url", trimmed)
+	}
+	return "", false
 }
 
 func envTruthy(raw string) bool {

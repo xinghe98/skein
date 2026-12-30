@@ -49,6 +49,7 @@ type HostState struct {
 	Roles           []protocol.ResolvedModelRole   `json:"roles,omitempty"`
 	HostedUpdates   []protocol.AppUpdateRelease    `json:"hosted_updates,omitempty"`
 	UpdatesDir      string                         `json:"updates_dir,omitempty"`
+	UpdatesURL      string                         `json:"updates_url,omitempty"`
 	UsageQuotas     *protocol.UsageQuotasResult    `json:"usage_quotas,omitempty"`
 }
 

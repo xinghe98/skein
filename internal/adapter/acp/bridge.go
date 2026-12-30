@@ -205,6 +205,7 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 		if tc.Status != acp.ToolCallStatusCompleted && tc.Status != acp.ToolCallStatusFailed {
 			s.tools[toolID] = tracked
 		} else {
+			delete(s.activeBgTools, toolID)
 			if s.seenToolTerminal == nil {
 				s.seenToolTerminal = make(map[string]acp.ToolCallStatus)
 			}
@@ -336,6 +337,7 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 			// Release completed/failed tool tracking buffers so long-lived ACP sessions do
 			// not retain unbounded prevOutput / rawInput copies on the daemon heap.
 			delete(s.tools, toolID)
+			delete(s.activeBgTools, toolID)
 			if s.seenToolTerminal == nil {
 				s.seenToolTerminal = make(map[string]acp.ToolCallStatus)
 			}

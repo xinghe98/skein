@@ -723,6 +723,7 @@ class AppUpdateParityTest {
             SkeinStr.update_current_build_label,
             SkeinStr.update_latest_build_label,
             SkeinStr.update_host_source_label,
+            SkeinStr.update_ota_source_label,
             SkeinStr.update_no_package_hosted,
             SkeinStr.update_ios_external_hint,
             SkeinStr.update_signing_mismatch_warning,
@@ -743,4 +744,26 @@ class AppUpdateParityTest {
         assertTrue(SkeinStringCatalog.resolve("en-US", SkeinStr.update_install_failed, "err").contains("err"))
         assertTrue(SkeinStringCatalog.resolve("zh-CN", SkeinStr.update_install_failed, "err").contains("err"))
     }
+
+    @Test
+    fun `updatesUrl propagates from host snapshot and checkAppUpdate into AppUpdateUiState`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val host = HostState(
+                host = HostInfo(id = "h1", name = "mac-mini", mode = ProtocolConstants.TRANSPORT_LOCAL, connected = true),
+                phase = ProtocolConstants.PHASE_LIVE,
+                updatesUrl = "http://192.168.31.9:8091",
+            )
+            val client = FakeUpdateMobileClient(
+                ClientBridgeState(snapshot = StateSnapshot(hosts = listOf(host))),
+            )
+            val vm = SkeinAppViewModel(
+                initialClient = client,
+                tokenStore = InMemoryTokenStore(),
+                prefs = InMemoryAppPreferences(),
+                mainDispatcher = UnconfinedTestDispatcher(testScheduler),
+            )
+            runCurrent()
+            assertEquals("http://192.168.31.9:8091", vm.uiState.value.appUpdate.updatesUrl)
+            vm.close()
+        }
 }

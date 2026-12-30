@@ -51,14 +51,16 @@ fi
 # Add standard macOS drag-and-drop symlink: Applications -> /Applications
 ln -s /Applications "$STAGE_DIR/Applications"
 
-# Build an HFS+ disk image with Apple Partition Map (APM) + Rock Ridge via xorriso
+# Build an HFS+ disk image with Apple Partition Map (APM) + Rock Ridge via xorriso.
+# Use -R (NOT -r) so owner-writable 0755/0644 permissions normalized above are
+# preserved when users drag skein.app into /Applications (allowing in-place self-updates).
 RAW_ISO="$WORK_DIR/uncompressed.iso"
 xorriso -as mkisofs \
   -quiet \
   -V "$VOL_NAME" \
   -hfsplus \
   -apm-block-size 2048 \
-  -r \
+  -R \
   -D \
   -no-pad \
   -o "$RAW_ISO" \

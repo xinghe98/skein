@@ -572,13 +572,33 @@ func (m *updateManager) UpdatesDir() string {
 	return m.provider.UpdatesDir()
 }
 
+func (m *updateManager) UpdatesURL() string {
+	if m == nil || m.provider == nil {
+		return ""
+	}
+	if up, ok := m.provider.(updatesURLAwareProvider); ok {
+		return strings.TrimSpace(up.UpdatesURL())
+	}
+	return ""
+}
+
+func (m *updateManager) needsPeriodicWatcherPoll() bool {
+	if m == nil || m.provider == nil {
+		return false
+	}
+	if wp, ok := m.provider.(watcherPollProvider); ok {
+		return wp.NeedsPeriodicWatcherPoll()
+	}
+	return false
+}
+
 func (m *updateManager) Check(
 	ctx context.Context,
 	hostID string,
 	hostName string,
 	params protocol.AppUpdateCheckParams,
 ) (protocol.AppUpdateCheckResult, error) {
-	releases, _, _, err := m.reload(ctx, true, false)
+	releases, _, _, err := m.reload(ctx, true, false, false)
 	if err != nil {
 		return protocol.AppUpdateCheckResult{}, err
 	}
@@ -587,6 +607,7 @@ func (m *updateManager) Check(
 		hostName,
 		m.Kind(),
 		m.UpdatesDir(),
+		m.UpdatesURL(),
 		releases,
 		params,
 		time.Now().UTC(),
@@ -598,7 +619,7 @@ func (m *updateManager) Refresh(
 	hostID string,
 	hostName string,
 ) (protocol.AppUpdateCheckResult, bool, error) {
-	releases, _, changed, err := m.reload(ctx, true, true)
+	releases, _, changed, err := m.reload(ctx, true, true, false)
 	if err != nil {
 		return protocol.AppUpdateCheckResult{}, false, err
 	}
@@ -607,6 +628,7 @@ func (m *updateManager) Refresh(
 		hostName,
 		m.Kind(),
 		m.UpdatesDir(),
+		m.UpdatesURL(),
 		releases,
 		protocol.AppUpdateCheckParams{},
 		time.Now().UTC(),
@@ -625,7 +647,7 @@ func (m *updateManager) ReadChunk(
 	initialized := m.initialized
 	m.mu.RUnlock()
 	if !initialized {
-		if _, _, _, err := m.reload(ctx, false, false); err != nil {
+		if _, _, _, err := m.reload(ctx, false, false, false); err != nil {
 			return protocol.AppUpdateChunkResult{}, err
 		}
 	}
@@ -653,8 +675,8 @@ func (m *updateManager) StartWatcher(
 	// Capture initial baseline synchronously before spawning the ticker loop so
 	// immediate post-Start writes are always detected as changes.
 	initCtx, initCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	if _, _, _, err := m.reload(initCtx, true, true); err != nil {
-		slog.Warn("skeind initial update manifest load failed", "updates_dir", m.UpdatesDir(), "err", err)
+	if _, _, _, err := m.reload(initCtx, true, true, true); err != nil {
+		slog.Warn("skeind initial update manifest load failed", "updates_dir", m.UpdatesDir(), "updates_url", m.UpdatesURL(), "err", err)
 	}
 	initCancel()
 
@@ -738,7 +760,7 @@ func (m *updateManager) pollForChanges(ctx context.Context) ([]protocol.AppUpdat
 	lastAnnounced := m.lastAnnouncedSig
 	m.mu.RUnlock()
 
-	needReload := !initialized || lastLoadErr || updatesDir == "" || curStat != lastStat
+	needReload := !initialized || lastLoadErr || updatesDir == "" || curStat != lastStat || m.needsPeriodicWatcherPoll()
 	if !needReload {
 		// Handle the case where an explicit app.update_check reloaded a newer manifest
 		// before the watcher ticked and hasn't broadcast it yet.
@@ -751,7 +773,17 @@ func (m *updateManager) pollForChanges(ctx context.Context) ([]protocol.AppUpdat
 		return nil, updatesDir, false, nil
 	}
 
-	releases, sig, providerChanged, err := m.provider.Reload(ctx)
+	var (
+		releases        []protocol.AppUpdateRelease
+		sig             string
+		providerChanged bool
+		err             error
+	)
+	if wp, ok := m.provider.(watcherPollProvider); ok {
+		releases, sig, providerChanged, err = wp.ReloadForWatcher(ctx)
+	} else {
+		releases, sig, providerChanged, err = m.provider.Reload(ctx)
+	}
 	m.mu.Lock()
 	m.initialized = true
 	if err != nil {
@@ -780,6 +812,7 @@ func (m *updateManager) reload(
 	ctx context.Context,
 	force bool,
 	markAnnounced bool,
+	watcherMode bool,
 ) ([]protocol.AppUpdateRelease, string, bool, error) {
 	m.reloadMu.Lock()
 	defer m.reloadMu.Unlock()
@@ -792,7 +825,7 @@ func (m *updateManager) reload(
 
 	if !force {
 		m.mu.RLock()
-		if m.initialized && !m.lastLoadErr && updatesDir != "" && curStat == m.lastStat {
+		if m.initialized && !m.lastLoadErr && updatesDir != "" && curStat == m.lastStat && !m.needsPeriodicWatcherPoll() {
 			sig := m.lastSig
 			if markAnnounced {
 				m.mu.RUnlock()
@@ -808,7 +841,21 @@ func (m *updateManager) reload(
 		m.mu.RUnlock()
 	}
 
-	releases, sig, providerChanged, err := m.provider.Reload(ctx)
+	var (
+		releases        []protocol.AppUpdateRelease
+		sig             string
+		providerChanged bool
+		err             error
+	)
+	if watcherMode {
+		if wp, ok := m.provider.(watcherPollProvider); ok {
+			releases, sig, providerChanged, err = wp.ReloadForWatcher(ctx)
+		} else {
+			releases, sig, providerChanged, err = m.provider.Reload(ctx)
+		}
+	} else {
+		releases, sig, providerChanged, err = m.provider.Reload(ctx)
+	}
 	m.mu.Lock()
 	wasInitialized := m.initialized
 	prevAnnounced := m.lastAnnouncedSig
@@ -847,6 +894,7 @@ func buildUpdateCheckResult(
 	hostName string,
 	source protocol.UpdateSourceKind,
 	updatesDir string,
+	updatesURL string,
 	allReleases []protocol.AppUpdateRelease,
 	params protocol.AppUpdateCheckParams,
 	now time.Time,
@@ -871,6 +919,7 @@ func buildUpdateCheckResult(
 		Source:     source,
 		Releases:   filtered,
 		UpdatesDir: updatesDir,
+		UpdatesURL: strings.TrimSpace(updatesURL),
 		CheckedAt:  now.UTC(),
 	}
 

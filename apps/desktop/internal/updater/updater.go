@@ -169,10 +169,11 @@ func ResolveInstallTargetForExe(exePath, goos string, lookupEnv func(string) (st
 		target.BlockedReason = BlockedReasonDevBuild
 	}
 
-	writable := isDirWritable(installDir)
+	insideAppBundle := strings.TrimSpace(target.AppBundlePath) != ""
+	writable := checkInstallDirWritable(installDir, insideAppBundle)
 	daemonDir := filepath.Dir(target.DaemonPath)
 	if writable && !sameCleanDir(installDir, daemonDir, goos) {
-		writable = isDirWritable(daemonDir)
+		writable = checkInstallDirWritable(daemonDir, insideAppBundle)
 	}
 	target.Writable = writable
 	if !writable && target.BlockedReason == "" {
@@ -252,6 +253,16 @@ func sameCleanDir(a, b, goos string) bool {
 		return strings.EqualFold(ca, cb)
 	}
 	return ca == cb
+}
+
+func checkInstallDirWritable(dir string, insideAppBundle bool) bool {
+	if isDirWritable(dir) {
+		return true
+	}
+	if insideAppBundle && ensureOwnerWritableBundleDir(dir) {
+		return isDirWritable(dir)
+	}
+	return false
 }
 
 func isDirWritable(dir string) bool {
@@ -339,6 +350,14 @@ func ApplyArchive(archivePath, expectedSHA256 string, target InstallTarget) (App
 		daemonPath = filepath.Join(installDir, expectedDaemonName)
 	} else {
 		daemonPath = filepath.Clean(daemonPath)
+	}
+
+	if strings.TrimSpace(target.AppBundlePath) != "" {
+		_ = checkInstallDirWritable(installDir, true)
+		daemonDir := filepath.Dir(daemonPath)
+		if daemonDir != installDir {
+			_ = checkInstallDirWritable(daemonDir, true)
+		}
 	}
 
 	stagingDir, err := os.MkdirTemp(installDir, ".skein-update-stage-*")

@@ -25,7 +25,7 @@ import (
 
 const (
 	defaultClientName         = "skein-client"
-	defaultClientVersion      = "0.1.41"
+	defaultClientVersion      = "0.1.42"
 	defaultWSSDialTimeout     = 4 * time.Second
 	defaultResumePingTimeout  = 2 * time.Second
 	defaultWSSCandidateStagger = 150 * time.Millisecond
@@ -3147,6 +3147,7 @@ func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, p
 		if e, ok := p.hosts[hostID]; ok && e.conn == conn {
 			e.state.HostedUpdates = cloneAppUpdateReleases(payload.Releases)
 			e.state.UpdatesDir = strings.TrimSpace(payload.UpdatesDir)
+			e.state.UpdatesURL = strings.TrimSpace(payload.UpdatesURL)
 			updated = true
 		}
 		p.mu.Unlock()

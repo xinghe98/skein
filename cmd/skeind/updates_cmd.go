@@ -216,8 +216,13 @@ func writeUpdatesStatus(w io.Writer, subcmd, target string, res protocol.AppUpda
 	if subcmd == "refresh" {
 		action = "refreshed"
 	}
-	_, _ = fmt.Fprintf(w, "updates %s: dir=%s source=%s releases=%d\n",
-		action, res.UpdatesDir, res.Source, len(res.Releases))
+	if strings.TrimSpace(res.UpdatesURL) != "" {
+		_, _ = fmt.Fprintf(w, "updates %s: dir=%s url=%s source=%s releases=%d\n",
+			action, res.UpdatesDir, res.UpdatesURL, res.Source, len(res.Releases))
+	} else {
+		_, _ = fmt.Fprintf(w, "updates %s: dir=%s source=%s releases=%d\n",
+			action, res.UpdatesDir, res.Source, len(res.Releases))
+	}
 
 	if target != "" {
 		if res.Release == nil {

@@ -1189,6 +1189,8 @@
   "settingsUpdatesStatusOffline": "连接主机守护进程后可查看托管更新包",
   "settingsUpdatesStatusHosted": "{count, plural, other {已就绪 # 个更新包}}",
   "settingsUpdatesDirLabel": "更新包目录",
+  "settingsUpdatesSourceLabel": "局域网 OTA 源",
+  "settingsUpdatesCopyUrl": "复制地址",
   "settingsUpdatesCheck": "检查更新",
   "settingsUpdatesChecking": "检查中…",
   "settingsUpdatesRescan": "重新扫描并推送",

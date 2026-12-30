@@ -27,6 +27,7 @@ type AppUpdateCandidate struct {
 	HostID     string                    `json:"host_id"`
 	HostName   string                    `json:"host_name,omitempty"`
 	UpdatesDir string                    `json:"updates_dir,omitempty"`
+	UpdatesURL string                    `json:"updates_url,omitempty"`
 	Release    protocol.AppUpdateRelease `json:"release"`
 }
 
@@ -71,6 +72,7 @@ func SelectBestAppUpdate(
 		HostID:     bestHost.Host.ID,
 		HostName:   bestHost.Host.Name,
 		UpdatesDir: strings.TrimSpace(bestHost.UpdatesDir),
+		UpdatesURL: strings.TrimSpace(bestHost.UpdatesURL),
 		Release:    bestRel,
 	}, true
 }
@@ -217,6 +219,11 @@ func (p *Pool) CheckAppUpdate(
 		} else if params.Target == "" {
 			e.state.UpdatesDir = ""
 		}
+		if rawURL := strings.TrimSpace(res.UpdatesURL); rawURL != "" {
+			e.state.UpdatesURL = rawURL
+		} else if params.Target == "" {
+			e.state.UpdatesURL = ""
+		}
 		updated = true
 	}
 	p.mu.Unlock()
@@ -263,6 +270,7 @@ func (p *Pool) RefreshAppUpdates(
 			e.state.HostedUpdates = nil
 		}
 		e.state.UpdatesDir = strings.TrimSpace(res.UpdatesDir)
+		e.state.UpdatesURL = strings.TrimSpace(res.UpdatesURL)
 		updated = true
 	}
 	p.mu.Unlock()

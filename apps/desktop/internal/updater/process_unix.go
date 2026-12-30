@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"syscall"
 	"time"
 )
@@ -66,4 +67,27 @@ func isUnixProcessAlive(pid int) bool {
 		return true
 	}
 	return !errors.Is(err, syscall.ESRCH)
+}
+
+// ensureOwnerWritableBundleDir heals read-only macOS .app bundle directories
+// (e.g. 0555 directories copied from historical DMG builds created with mkisofs -r)
+// strictly when the directory is already owned by the current effective UID.
+// It never attempts privilege escalation and never modifies root-owned or other-user directories.
+func ensureOwnerWritableBundleDir(dir string) bool {
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || int(st.Uid) != os.Geteuid() {
+		return false
+	}
+	perm := info.Mode().Perm()
+	if perm&0o200 != 0 {
+		return false
+	}
+	if err := os.Chmod(dir, perm|0o200); err != nil {
+		return false
+	}
+	return true
 }

@@ -41,3 +41,7 @@ func terminateLocalDaemonProcess(ctx context.Context, pid int) error {
 	}
 	return nil
 }
+
+func ensureOwnerWritableBundleDir(dir string) bool {
+	return false
+}

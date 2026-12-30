@@ -16727,3 +16727,23 @@ func CommonCollapse() string { return In(i18n.Locale()).CommonCollapse() }
 func (msgs Messages) CommonCollapse() string {
 	return Catalog.Format(msgs.locale, "commonCollapse", nil)
 }
+
+// SettingsUpdatesSourceLabel says "OTA Update Source"
+// in the language the app shows.
+func SettingsUpdatesSourceLabel() string { return In(i18n.Locale()).SettingsUpdatesSourceLabel() }
+
+// SettingsUpdatesSourceLabel says "OTA Update Source"
+// in the language of msgs.
+func (msgs Messages) SettingsUpdatesSourceLabel() string {
+	return Catalog.Format(msgs.locale, "settingsUpdatesSourceLabel", nil)
+}
+
+// SettingsUpdatesCopyUrl says "Copy URL"
+// in the language the app shows.
+func SettingsUpdatesCopyUrl() string { return In(i18n.Locale()).SettingsUpdatesCopyUrl() }
+
+// SettingsUpdatesCopyUrl says "Copy URL"
+// in the language of msgs.
+func (msgs Messages) SettingsUpdatesCopyUrl() string {
+	return Catalog.Format(msgs.locale, "settingsUpdatesCopyUrl", nil)
+}

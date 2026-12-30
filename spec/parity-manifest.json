@@ -650,6 +650,7 @@
         "pkg/protocol/errors.go",
         "internal/config/config.go",
         "internal/daemon/updates.go",
+        "internal/daemon/updates_web_ota.go",
         "internal/client/updates.go",
         "pkg/mobile/update_bridge.go",
         "cmd/skeind/updates_cmd.go",
@@ -667,6 +668,7 @@
         "apps/desktop/locales/zh-CN.json",
         "apps/desktop/locales/catalog_gen.go",
         "scripts/publish-desktop-update.ps1",
+        "scripts/publish-desktop-update.sh",
         "scripts/publish-all-updates.ps1"
       ],
       "mobile": [

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -428,6 +429,8 @@ func TestAntigravityBackgroundReconcileCancelledByNewTurn(t *testing.T) {
 	defer cancel()
 
 	var promptCount atomic.Int32
+	var inTurn2 atomic.Bool
+	var racedLoads atomic.Int32
 	agent := newMockACPAgent()
 	agent.promptHandler = func(ctx context.Context, a *mockACPAgent, params acp.PromptRequest) (acp.PromptResponse, error) {
 		n := promptCount.Add(1)
@@ -452,13 +455,27 @@ func TestAntigravityBackgroundReconcileCancelledByNewTurn(t *testing.T) {
 			})
 			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
 		}
+		inTurn2.Store(true)
+		time.Sleep(60 * time.Millisecond)
+		// Turn 2 completes call_long_1, so reconciler must not restart after Turn 2.
+		_ = a.peer().SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: params.SessionId,
+			Update: acp.UpdateToolCall(
+				"call_long_1",
+				acp.WithUpdateStatus(acp.ToolCallStatusCompleted),
+			),
+		})
 		_ = a.peer().SessionUpdate(ctx, acp.SessionNotification{
 			SessionId: params.SessionId,
 			Update:    acp.UpdateAgentMessageText("Turn 2 ok"),
 		})
+		inTurn2.Store(false)
 		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
 	}
 	agent.loadHandler = func(ctx context.Context, a *mockACPAgent, params acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
+		if inTurn2.Load() {
+			racedLoads.Add(1)
+		}
 		name := "run_command"
 		_ = a.peer().SessionUpdate(ctx, acp.SessionNotification{
 			SessionId: params.SessionId,
@@ -526,6 +543,9 @@ func TestAntigravityBackgroundReconcileCancelledByNewTurn(t *testing.T) {
 	waitForMatchingEvent(t, sink, 3*time.Second, func(ev recordedEvent) bool {
 		return ev.typ == protocol.EventTurnCompleted && ev.turnID == "turn-2"
 	})
+	if racedLoads.Load() != 0 {
+		t.Fatalf("background reconciler raced %d session/load call(s) during Turn 2", racedLoads.Load())
+	}
 
 	agent.mu.Lock()
 	loadsAfterTurn2 := agent.loadCalls
@@ -535,6 +555,811 @@ func TestAntigravityBackgroundReconcileCancelledByNewTurn(t *testing.T) {
 	loadsLater := agent.loadCalls
 	agent.mu.Unlock()
 	if loadsLater != loadsAfterTurn2 {
-		t.Fatalf("background reconciler kept polling after Turn 2: %d -> %d", loadsAfterTurn2, loadsLater)
+		t.Fatalf("background reconciler kept polling after Turn 2 completed call_long_1: %d -> %d", loadsAfterTurn2, loadsLater)
+	}
+}
+
+func TestAntigravityBackgroundReconcileResumesAcrossStatusTurn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var promptCount atomic.Int32
+	var turn2Done atomic.Bool
+	var postTurn2Polls atomic.Int32
+	agent := newMockACPAgent()
+	agent.promptHandler = func(ctx context.Context, a *mockACPAgent, params acp.PromptRequest) (acp.PromptResponse, error) {
+		n := promptCount.Add(1)
+		if n == 1 {
+			name := "run_command"
+			_ = a.peer().SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update: acp.SessionUpdate{
+					ToolCall: &acp.SessionUpdateToolCall{
+						SessionUpdate: "tool_call",
+						ToolCallId:    "call_long_build",
+						Name:          &name,
+						Title:         "long build",
+						Kind:          acp.ToolKindExecute,
+						Status:        acp.ToolCallStatusInProgress,
+					},
+				},
+			})
+			_ = a.peer().SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateAgentMessageText("Building..."),
+			})
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+		}
+		// Turn 2 ("好了吗"): build is still running in the background.
+		_ = a.peer().SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: params.SessionId,
+			Update:    acp.UpdateAgentMessageText("Still building..."),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+	}
+	agent.loadHandler = func(ctx context.Context, a *mockACPAgent, params acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
+		name := "run_command"
+		conn := a.peer()
+		if !turn2Done.Load() {
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update: acp.SessionUpdate{
+					ToolCall: &acp.SessionUpdateToolCall{
+						SessionUpdate: "tool_call",
+						ToolCallId:    "call_long_build",
+						Name:          &name,
+						Title:         "long build",
+						Kind:          acp.ToolKindExecute,
+						Status:        acp.ToolCallStatusInProgress,
+					},
+				},
+			})
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateUserMessageText("build"),
+			})
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateAgentMessageText("Building..."),
+			})
+		} else {
+			p := postTurn2Polls.Add(1)
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateUserMessageText("好了吗"),
+			})
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateAgentMessageText("Still building..."),
+			})
+			if p >= 2 {
+				_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+					SessionId: params.SessionId,
+					Update: acp.SessionUpdate{
+						ToolCall: &acp.SessionUpdateToolCall{
+							SessionUpdate: "tool_call",
+							ToolCallId:    "call_long_build",
+							Name:          &name,
+							Title:         "long build",
+							Kind:          acp.ToolKindExecute,
+							Status:        acp.ToolCallStatusCompleted,
+							Content:       []acp.ToolCallContent{acp.ToolContent(acp.TextBlock("EXPORT SUCCEEDED"))},
+						},
+					},
+				})
+				_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+					SessionId: params.SessionId,
+					Update:    acp.UpdateAgentMessageText("Build finished!"),
+				})
+			} else {
+				_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+					SessionId: params.SessionId,
+					Update: acp.SessionUpdate{
+						ToolCall: &acp.SessionUpdateToolCall{
+							SessionUpdate: "tool_call",
+							ToolCallId:    "call_long_build",
+							Name:          &name,
+							Title:         "long build",
+							Kind:          acp.ToolKindExecute,
+							Status:        acp.ToolCallStatusInProgress,
+						},
+					},
+				})
+			}
+		}
+		a.mu.Lock()
+		opts := a.buildConfigOptionsLocked()
+		a.mu.Unlock()
+		return acp.LoadSessionResponse{ConfigOptions: opts}, nil
+	}
+
+	sink := newRecordingSink()
+	drv := NewAntigravityDriver("").(*Driver)
+	drv.testTransportFactory = func(_ context.Context, _ adapter.SessionConfig, _ []string) (sessionTransport, error) {
+		return newPipeTransport(agent), nil
+	}
+
+	hRaw, err := drv.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-agy-resume-watch",
+		WorktreePath: t.TempDir(),
+		Sink:         sink,
+	})
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer func() { _ = hRaw.Close() }()
+
+	sh := hRaw.(*sessionHandle)
+	sh.mu.Lock()
+	sh.bgTimingOverride = &bgWatchTiming{
+		pollInitial:   20 * time.Millisecond,
+		pollMax:       40 * time.Millisecond,
+		settleTimeout: 2 * time.Second,
+		quietConfirm:  35 * time.Millisecond,
+	}
+	sh.mu.Unlock()
+
+	if err := hRaw.StartTurn(ctx, adapter.TurnRequest{TurnID: "turn-1", Prompt: "build"}); err != nil {
+		t.Fatalf("StartTurn 1: %v", err)
+	}
+	waitForMatchingEvent(t, sink, 3*time.Second, func(ev recordedEvent) bool {
+		return ev.typ == protocol.EventTurnCompleted && ev.turnID == "turn-1"
+	})
+
+	// User checks in ("好了吗") while background build is still running.
+	if err := hRaw.StartTurn(ctx, adapter.TurnRequest{TurnID: "turn-2", Prompt: "好了吗"}); err != nil {
+		t.Fatalf("StartTurn 2: %v", err)
+	}
+	waitForMatchingEvent(t, sink, 3*time.Second, func(ev recordedEvent) bool {
+		return ev.typ == protocol.EventTurnCompleted && ev.turnID == "turn-2"
+	})
+	turn2Done.Store(true)
+
+	// Reconciler must automatically resume after Turn 2 and deliver the completion message!
+	reactiveDone := waitForMatchingEvent(t, sink, 4*time.Second, func(ev recordedEvent) bool {
+		return ev.typ == protocol.EventTurnCompleted && strings.HasPrefix(ev.turnID, "ext-turn-")
+	})
+	var sawFinish bool
+	for _, ev := range sink.snapshot() {
+		if ev.typ == protocol.EventMessageCompleted && ev.turnID == reactiveDone.turnID {
+			if p, ok := ev.payload.(protocol.MessageCompletedPayload); ok && p.Content == "Build finished!" {
+				sawFinish = true
+			}
+		}
+	}
+	if !sawFinish {
+		t.Fatalf("expected resumed reconciler to emit 'Build finished!' on %s", reactiveDone.turnID)
+	}
+}
+
+func TestAntigravityBackgroundReconcileCoalescesStreamingChunks(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var loadStep atomic.Int32
+	agent := newMockACPAgent()
+	agent.promptHandler = func(ctx context.Context, a *mockACPAgent, params acp.PromptRequest) (acp.PromptResponse, error) {
+		name := "schedule"
+		_ = a.peer().SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: params.SessionId,
+			Update: acp.SessionUpdate{
+				ToolCall: &acp.SessionUpdateToolCall{
+					SessionUpdate: "tool_call",
+					ToolCallId:    "call_sched_1",
+					Name:          &name,
+					Title:         "Run schedule",
+					Kind:          acp.ToolKindOther,
+					Status:        acp.ToolCallStatusInProgress,
+				},
+			},
+		})
+		_ = a.peer().SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: params.SessionId,
+			Update:    acp.UpdateAgentMessageText("ARMED"),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+	}
+	agent.loadHandler = func(ctx context.Context, a *mockACPAgent, params acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
+		step := loadStep.Add(1)
+		name := "schedule"
+		conn := a.peer()
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: params.SessionId,
+			Update:    acp.UpdateUserMessageText("arm"),
+		})
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: params.SessionId,
+			Update: acp.SessionUpdate{
+				ToolCall: &acp.SessionUpdateToolCall{
+					SessionUpdate: "tool_call",
+					ToolCallId:    "call_sched_1",
+					Name:          &name,
+					Title:         "Run schedule",
+					Kind:          acp.ToolKindOther,
+					Status:        acp.ToolCallStatusCompleted,
+				},
+			},
+		})
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: params.SessionId,
+			Update:    acp.UpdateAgentMessageText("ARMED"),
+		})
+		// Emit a thinking boundary so the new reactive reply is distinct from ARMED, then split chunks mid-stream!
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: params.SessionId,
+			Update:    acp.UpdateAgentThoughtText("Timer fired"),
+		})
+		if step == 1 {
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateAgentMessageText("AUTO_"),
+			})
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateAgentMessageText("CHECK"),
+			})
+		} else {
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateAgentMessageText("AUTO_CHECK_DONE"),
+			})
+		}
+		a.mu.Lock()
+		opts := a.buildConfigOptionsLocked()
+		a.mu.Unlock()
+		return acp.LoadSessionResponse{ConfigOptions: opts}, nil
+	}
+
+	sink := newRecordingSink()
+	drv := NewAntigravityDriver("").(*Driver)
+	drv.testTransportFactory = func(_ context.Context, _ adapter.SessionConfig, _ []string) (sessionTransport, error) {
+		return newPipeTransport(agent), nil
+	}
+
+	hRaw, err := drv.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-agy-coalesce",
+		WorktreePath: t.TempDir(),
+		Sink:         sink,
+	})
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer func() { _ = hRaw.Close() }()
+
+	sh := hRaw.(*sessionHandle)
+	sh.mu.Lock()
+	sh.bgTimingOverride = &bgWatchTiming{
+		pollInitial:   20 * time.Millisecond,
+		pollMax:       40 * time.Millisecond,
+		settleTimeout: 2 * time.Second,
+		quietConfirm:  45 * time.Millisecond,
+	}
+	sh.mu.Unlock()
+
+	if err := hRaw.StartTurn(ctx, adapter.TurnRequest{TurnID: "turn-1", Prompt: "arm"}); err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+	reactiveDone := waitForMatchingEvent(t, sink, 4*time.Second, func(ev recordedEvent) bool {
+		return ev.typ == protocol.EventTurnCompleted && strings.HasPrefix(ev.turnID, "ext-turn-")
+	})
+
+	var completed []string
+	for _, ev := range sink.snapshot() {
+		if ev.typ == protocol.EventMessageCompleted && ev.turnID == reactiveDone.turnID {
+			completed = append(completed, ev.payload.(protocol.MessageCompletedPayload).Content)
+		}
+	}
+	if !slices.Equal(completed, []string{"AUTO_CHECK_DONE"}) {
+		t.Fatalf("expected single coalesced assistant bubble [AUTO_CHECK_DONE], got %q", completed)
+	}
+}
+
+func TestAntigravityBackgroundReconcileUnblocksPendingReactiveTool(t *testing.T) {
+	runCase := func(t *testing.T, accessMode protocol.AccessMode, approveDecision protocol.ApprovalDecision) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		var promptCount atomic.Int32
+		var permGranted atomic.Bool
+		agent := newMockACPAgent()
+		agent.promptHandler = func(ctx context.Context, a *mockACPAgent, params acp.PromptRequest) (acp.PromptResponse, error) {
+			n := promptCount.Add(1)
+			if n == 1 {
+				name := "schedule"
+				_ = a.peer().SessionUpdate(ctx, acp.SessionNotification{
+					SessionId: params.SessionId,
+					Update: acp.SessionUpdate{
+						ToolCall: &acp.SessionUpdateToolCall{
+							SessionUpdate: "tool_call",
+							ToolCallId:    "call_sched_pending",
+							Name:          &name,
+							Title:         "Run schedule",
+							Kind:          acp.ToolKindOther,
+							Status:        acp.ToolCallStatusInProgress,
+						},
+					},
+				})
+				_ = a.peer().SessionUpdate(ctx, acp.SessionNotification{
+					SessionId: params.SessionId,
+					Update:    acp.UpdateAgentMessageText("ARMED"),
+				})
+				return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+			}
+
+			// Continuation prompt unblocks RequestPermission for call_cmd_pending (exact agy 1.5.9 behavior).
+			permResp, err := a.peer().RequestPermission(ctx, acp.RequestPermissionRequest{
+				SessionId: params.SessionId,
+				ToolCall: acp.ToolCallUpdate{
+					ToolCallId: "call_cmd_pending",
+					Title:      acp.PatchSet("echo UNBLOCK_OK"),
+					Kind:       acp.PatchSet(acp.ToolKindExecute),
+					RawInput:   acp.PatchSet(json.RawMessage(`{"CommandLine":"echo UNBLOCK_OK"}`)),
+				},
+				Options: []acp.PermissionOption{
+					{OptionId: "allow_once", Name: "Allow once", Kind: acp.PermissionOptionKindAllowOnce},
+					{OptionId: "reject_once", Name: "Reject", Kind: acp.PermissionOptionKindRejectOnce},
+				},
+			})
+			if err != nil {
+				return acp.PromptResponse{}, err
+			}
+			if permResp.Outcome.Selected != nil && permResp.Outcome.Selected.OptionId == "allow_once" {
+				permGranted.Store(true)
+			}
+			_ = a.peer().SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update: acp.UpdateToolCall(
+					"call_cmd_pending",
+					acp.WithUpdateStatus(acp.ToolCallStatusCompleted),
+					acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock("UNBLOCK_OK"))}),
+				),
+			})
+			_ = a.peer().SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateAgentMessageText("UNBLOCK_DONE"),
+			})
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+		}
+
+		agent.loadHandler = func(ctx context.Context, a *mockACPAgent, params acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
+			schedName := "schedule"
+			cmdName := "run_command"
+			conn := a.peer()
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateUserMessageText("arm"),
+			})
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update: acp.SessionUpdate{
+					ToolCall: &acp.SessionUpdateToolCall{
+						SessionUpdate: "tool_call",
+						ToolCallId:    "call_sched_pending",
+						Name:          &schedName,
+						Title:         "Run schedule",
+						Kind:          acp.ToolKindOther,
+						Status:        acp.ToolCallStatusCompleted,
+					},
+				},
+			})
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateAgentMessageText("ARMED"),
+			})
+			// Timer fired and launched run_command, which is stuck in pending waiting for RequestPermission.
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update: acp.SessionUpdate{
+					ToolCall: &acp.SessionUpdateToolCall{
+						SessionUpdate: "tool_call",
+						ToolCallId:    "call_cmd_pending",
+						Name:          &cmdName,
+						Title:         "echo UNBLOCK_OK",
+						Kind:          acp.ToolKindExecute,
+						Status:        acp.ToolCallStatusPending,
+						RawInput:      json.RawMessage(`{"CommandLine":"echo UNBLOCK_OK"}`),
+					},
+				},
+			})
+			a.mu.Lock()
+			opts := a.buildConfigOptionsLocked()
+			a.mu.Unlock()
+			return acp.LoadSessionResponse{ConfigOptions: opts}, nil
+		}
+
+		sink := newRecordingSink()
+		var approvalsSeen atomic.Int32
+		gate := &funcApprovalGate{
+			fn: func(_ context.Context, req protocol.ApprovalRequest) (protocol.ApprovalResolution, error) {
+				approvalsSeen.Add(1)
+				return protocol.ApprovalResolution{
+					ApprovalID: req.ApprovalID,
+					SessionID:  req.SessionID,
+					Decision:   approveDecision,
+				}, nil
+			},
+		}
+
+		drv := NewAntigravityDriver("").(*Driver)
+		drv.testTransportFactory = func(_ context.Context, _ adapter.SessionConfig, _ []string) (sessionTransport, error) {
+			return newPipeTransport(agent), nil
+		}
+
+		hRaw, err := drv.StartSession(ctx, adapter.SessionConfig{
+			SessionID:    "sess-agy-pending-unblock",
+			WorktreePath: t.TempDir(),
+			AccessMode:   accessMode,
+			Approvals:    gate,
+			Sink:         sink,
+		})
+		if err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		defer func() { _ = hRaw.Close() }()
+
+		sh := hRaw.(*sessionHandle)
+		sh.mu.Lock()
+		sh.bgTimingOverride = &bgWatchTiming{
+			pollInitial:       20 * time.Millisecond,
+			pollMax:           40 * time.Millisecond,
+			settleTimeout:     2 * time.Second,
+			quietConfirm:      35 * time.Millisecond,
+			pendingNudgePolls: 2,
+		}
+		sh.mu.Unlock()
+
+		if err := hRaw.StartTurn(ctx, adapter.TurnRequest{TurnID: "turn-1", Prompt: "arm"}); err != nil {
+			t.Fatalf("StartTurn: %v", err)
+		}
+		reactiveDone := waitForMatchingEvent(t, sink, 4*time.Second, func(ev recordedEvent) bool {
+			return ev.typ == protocol.EventTurnCompleted && strings.HasPrefix(ev.turnID, "ext-turn-")
+		})
+
+		if !permGranted.Load() {
+			t.Fatalf("expected RequestPermission to be granted via continuation prompt")
+		}
+		if accessMode == protocol.AccessAsk && approvalsSeen.Load() != 1 {
+			t.Fatalf("AccessAsk mode: expected 1 interactive approval prompt, got %d", approvalsSeen.Load())
+		}
+		if accessMode == protocol.AccessFullAuto && approvalsSeen.Load() != 0 {
+			t.Fatalf("AccessFullAuto mode: expected 0 interactive approval prompts, got %d", approvalsSeen.Load())
+		}
+
+		var turnCompletedCount int
+		var sawReply bool
+		for _, ev := range sink.snapshot() {
+			if ev.turnID != reactiveDone.turnID {
+				continue
+			}
+			if ev.typ == protocol.EventTurnCompleted {
+				turnCompletedCount++
+			}
+			if ev.typ == protocol.EventMessageCompleted {
+				if p, ok := ev.payload.(protocol.MessageCompletedPayload); ok && p.Content == "UNBLOCK_DONE" {
+					sawReply = true
+				}
+			}
+		}
+		if turnCompletedCount != 1 {
+			t.Fatalf("expected exactly 1 EventTurnCompleted for %s, got %d", reactiveDone.turnID, turnCompletedCount)
+		}
+		if !sawReply {
+			t.Fatalf("expected UNBLOCK_DONE message on %s", reactiveDone.turnID)
+		}
+	}
+
+	t.Run("full_auto_auto_approves_stuck_pending_tool", func(t *testing.T) {
+		runCase(t, protocol.AccessFullAuto, protocol.DecisionApproveOnce)
+	})
+	t.Run("ask_mode_surfaces_interactive_approval_for_stuck_pending_tool", func(t *testing.T) {
+		runCase(t, protocol.AccessAsk, protocol.DecisionApproveOnce)
+	})
+	t.Run("user_start_turn_cleanly_preempts_inflight_reactive_continuation", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		var promptCount atomic.Int32
+		approvalStarted := make(chan struct{})
+		agent := newMockACPAgent()
+		agent.promptHandler = func(ctx context.Context, a *mockACPAgent, params acp.PromptRequest) (acp.PromptResponse, error) {
+			n := promptCount.Add(1)
+			switch n {
+			case 1:
+				name := "schedule"
+				_ = a.peer().SessionUpdate(ctx, acp.SessionNotification{
+					SessionId: params.SessionId,
+					Update: acp.SessionUpdate{
+						ToolCall: &acp.SessionUpdateToolCall{
+							SessionUpdate: "tool_call",
+							ToolCallId:    "call_sched_preempt",
+							Name:          &name,
+							Title:         "Run schedule",
+							Kind:          acp.ToolKindOther,
+							Status:        acp.ToolCallStatusInProgress,
+						},
+					},
+				})
+				_ = a.peer().SessionUpdate(ctx, acp.SessionNotification{
+					SessionId: params.SessionId,
+					Update:    acp.UpdateAgentMessageText("ARMED"),
+				})
+				return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+			case 2:
+				// Reactive continuation blocks in RequestPermission until preempted by real user StartTurn.
+				_, _ = a.peer().RequestPermission(ctx, acp.RequestPermissionRequest{
+					SessionId: params.SessionId,
+					ToolCall: acp.ToolCallUpdate{
+						ToolCallId: "call_cmd_preempt",
+						Title:      acp.PatchSet("echo PREEMPT"),
+						Kind:       acp.PatchSet(acp.ToolKindExecute),
+					},
+					Options: []acp.PermissionOption{
+						{OptionId: "allow_once", Name: "Allow once", Kind: acp.PermissionOptionKindAllowOnce},
+					},
+				})
+				return acp.PromptResponse{StopReason: acp.StopReasonCancelled}, nil
+			default:
+				_ = a.peer().SessionUpdate(ctx, acp.SessionNotification{
+					SessionId: params.SessionId,
+					Update:    acp.UpdateAgentMessageText("USER_TURN_OK"),
+				})
+				return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+			}
+		}
+		agent.loadHandler = func(ctx context.Context, a *mockACPAgent, params acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
+			schedName := "schedule"
+			cmdName := "run_command"
+			conn := a.peer()
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateUserMessageText("arm"),
+			})
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update: acp.SessionUpdate{
+					ToolCall: &acp.SessionUpdateToolCall{
+						SessionUpdate: "tool_call",
+						ToolCallId:    "call_sched_preempt",
+						Name:          &schedName,
+						Title:         "Run schedule",
+						Kind:          acp.ToolKindOther,
+						Status:        acp.ToolCallStatusCompleted,
+					},
+				},
+			})
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateAgentMessageText("ARMED"),
+			})
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update: acp.SessionUpdate{
+					ToolCall: &acp.SessionUpdateToolCall{
+						SessionUpdate: "tool_call",
+						ToolCallId:    "call_cmd_preempt",
+						Name:          &cmdName,
+						Title:         "echo PREEMPT",
+						Kind:          acp.ToolKindExecute,
+						Status:        acp.ToolCallStatusPending,
+					},
+				},
+			})
+			a.mu.Lock()
+			opts := a.buildConfigOptionsLocked()
+			a.mu.Unlock()
+			return acp.LoadSessionResponse{ConfigOptions: opts}, nil
+		}
+
+		sink := newRecordingSink()
+		gate := &funcApprovalGate{
+			fn: func(ctx context.Context, req protocol.ApprovalRequest) (protocol.ApprovalResolution, error) {
+				select {
+				case <-approvalStarted:
+				default:
+					close(approvalStarted)
+				}
+				<-ctx.Done()
+				return protocol.ApprovalResolution{}, ctx.Err()
+			},
+		}
+
+		drv := NewAntigravityDriver("").(*Driver)
+		drv.testTransportFactory = func(_ context.Context, _ adapter.SessionConfig, _ []string) (sessionTransport, error) {
+			return newPipeTransport(agent), nil
+		}
+
+		hRaw, err := drv.StartSession(ctx, adapter.SessionConfig{
+			SessionID:    "sess-agy-preempt",
+			WorktreePath: t.TempDir(),
+			AccessMode:   protocol.AccessAsk,
+			Approvals:    gate,
+			Sink:         sink,
+		})
+		if err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		defer func() { _ = hRaw.Close() }()
+
+		sh := hRaw.(*sessionHandle)
+		sh.mu.Lock()
+		sh.bgTimingOverride = &bgWatchTiming{
+			pollInitial:       20 * time.Millisecond,
+			pollMax:           40 * time.Millisecond,
+			settleTimeout:     2 * time.Second,
+			quietConfirm:      35 * time.Millisecond,
+			pendingNudgePolls: 2,
+		}
+		sh.mu.Unlock()
+
+		if err := hRaw.StartTurn(ctx, adapter.TurnRequest{TurnID: "turn-1", Prompt: "arm"}); err != nil {
+			t.Fatalf("StartTurn 1: %v", err)
+		}
+		select {
+		case <-approvalStarted:
+		case <-time.After(4 * time.Second):
+			t.Fatal("timed out waiting for reactive continuation approval prompt")
+		}
+
+		// User sends a new prompt while reactive continuation is blocked in RequestPermission.
+		// StartTurn MUST preempt cleanly without returning ERR_SESSION_BUSY!
+		if err := hRaw.StartTurn(ctx, adapter.TurnRequest{TurnID: "turn-user", Prompt: "interrupt"}); err != nil {
+			t.Fatalf("StartTurn while reactive continuation active failed: %v", err)
+		}
+		waitForMatchingEvent(t, sink, 4*time.Second, func(ev recordedEvent) bool {
+			return ev.typ == protocol.EventTurnCompleted && ev.turnID == "turn-user"
+		})
+	})
+}
+
+func TestAntigravityAccessModeSyncAndTransitions(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	agySessionNewPayload := func(currMode string) map[string]any {
+		return map[string]any{
+			"sessionId": "ses_agy_modes_1",
+			"modes": map[string]any{
+				"currentModeId": currMode,
+				"availableModes": []map[string]any{
+					{"id": "default", "name": "Default"},
+					{"id": "accept-edits", "name": "Accept edits"},
+					{"id": "auto", "name": "Auto"},
+					{"id": "plan", "name": "Plan"},
+				},
+			},
+			"configOptions": []map[string]any{
+				{
+					"id":           "mode",
+					"name":         "Mode",
+					"category":     "mode",
+					"type":         "select",
+					"currentValue": currMode,
+					"options": []map[string]any{
+						{"value": "default", "name": "Default"},
+						{"value": "accept-edits", "name": "Accept edits"},
+						{"value": "auto", "name": "Auto"},
+						{"value": "plan", "name": "Plan"},
+					},
+				},
+			},
+		}
+	}
+
+	var (
+		mu           sync.Mutex
+		currMode     = "default"
+		rawTransport *rawACPPipeTransport
+	)
+	sink := newRecordingSink()
+	d := NewAntigravityDriver("").(*Driver)
+	d.testTransportFactory = func(context.Context, adapter.SessionConfig, []string) (sessionTransport, error) {
+		rawTransport = newRawACPPipeTransport(func(req rawRPCRequest, send func(any)) {
+			switch req.Method {
+			case "initialize":
+				send(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"protocolVersion": 1,
+						"agentCapabilities": map[string]any{
+							"loadSession":         true,
+							"sessionCapabilities": map[string]any{"close": map[string]any{}},
+						},
+					},
+				})
+			case "session/new":
+				mu.Lock()
+				payload := agySessionNewPayload(currMode)
+				mu.Unlock()
+				send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": payload})
+			case "session/set_config_option":
+				var p struct {
+					ConfigID string `json:"configId"`
+					Value    string `json:"value"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				if p.ConfigID == "mode" {
+					currMode = p.Value
+				}
+				payload := agySessionNewPayload(currMode)
+				mu.Unlock()
+				send(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result":  map[string]any{"configOptions": payload["configOptions"]},
+				})
+			case "session/close":
+				send(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{}})
+			}
+		})
+		return rawTransport, nil
+	}
+
+	// StartSession with AccessFullAuto MUST immediately sync Antigravity upstream mode from "default" -> "auto".
+	handle, err := d.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-agy-modes",
+		WorktreePath: t.TempDir(),
+		AccessMode:   protocol.AccessFullAuto,
+		Sink:         sink,
+	})
+	if err != nil {
+		t.Fatalf("StartSession(AccessFullAuto) failed: %v", err)
+	}
+	defer func() { _ = handle.Close() }()
+
+	mu.Lock()
+	gotInitial := currMode
+	mu.Unlock()
+	if gotInitial != "auto" {
+		t.Fatalf("initial Antigravity upstream mode = %q, want %q", gotInitial, "auto")
+	}
+
+	for _, tr := range []struct {
+		target   protocol.AccessMode
+		wantMode string
+	}{
+		{protocol.AccessAutoEdit, "accept-edits"},
+		{protocol.AccessAsk, "default"},
+		{protocol.AccessPlan, "plan"},
+		{protocol.AccessFullAuto, "auto"},
+	} {
+		if err := handle.SetAccessMode(ctx, tr.target); err != nil {
+			t.Fatalf("SetAccessMode(%s) failed: %v", tr.target, err)
+		}
+		mu.Lock()
+		got := currMode
+		mu.Unlock()
+		if got != tr.wantMode {
+			t.Fatalf("after SetAccessMode(%s), upstream mode = %q, want %q", tr.target, got, tr.wantMode)
+		}
+	}
+
+	// Upstream CurrentModeUpdate notifications map Antigravity modes back to canonical AccessMode.
+	for _, up := range []struct {
+		modeID     string
+		wantAccess protocol.AccessMode
+	}{
+		{"plan", protocol.AccessPlan},
+		{"accept-edits", protocol.AccessAutoEdit},
+		{"auto", protocol.AccessFullAuto},
+		{"default", protocol.AccessAsk},
+	} {
+		sink.reset()
+		rawTransport.sendNotification("session/update", map[string]any{
+			"sessionId": "ses_agy_modes_1",
+			"update": map[string]any{
+				"sessionUpdate": "current_mode_update",
+				"currentModeId": up.modeID,
+			},
+		})
+		ev := waitForMatchingEvent(t, sink, 3*time.Second, func(e recordedEvent) bool {
+			return e.typ == protocol.EventSessionUpdated
+		})
+		sess, ok := ev.payload.(protocol.Session)
+		if !ok || sess.AccessMode != up.wantAccess {
+			t.Fatalf("CurrentModeUpdate(%q) -> AccessMode=%v, want %v", up.modeID, sess.AccessMode, up.wantAccess)
+		}
 	}
 }

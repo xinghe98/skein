@@ -591,6 +591,7 @@ data class AppUpdateUiState(
     val availableRelease: AppUpdateRelease? = null,
     val hostedReleasesCount: Int = 0,
     val updatesDir: String = "",
+    val updatesUrl: String = "",
     val checking: Boolean = false,
     val upToDateFeedback: Boolean = false,
     val dismissedReleaseId: String = "",
@@ -2501,9 +2502,11 @@ class SkeinAppViewModel(
             var bestHostName = ""
             var bestRelease: AppUpdateRelease? = null
             var bestUpdatesDir = ""
+            var bestUpdatesUrl = ""
             var anySuccess = false
             var totalHosted = 0
             var fallbackDir = ""
+            var fallbackUrl = ""
             var lastErr: Throwable? = null
 
             for (hs in orderedHosts) {
@@ -2527,6 +2530,9 @@ class SkeinAppViewModel(
                     if (fallbackDir.isBlank() && checkResult.updatesDir.isNotBlank()) {
                         fallbackDir = checkResult.updatesDir
                     }
+                    if (fallbackUrl.isBlank() && checkResult.updatesUrl.isNotBlank()) {
+                        fallbackUrl = checkResult.updatesUrl
+                    }
                     val candidates = buildList {
                         val primary = checkResult.release
                         if (checkResult.available && primary != null) {
@@ -2542,6 +2548,7 @@ class SkeinAppViewModel(
                             bestHostName = checkResult.hostName.ifBlank { hs.host.name.ifBlank { hs.host.id } }
                             bestRelease = rel
                             bestUpdatesDir = checkResult.updatesDir.ifBlank { hs.updatesDir }
+                            bestUpdatesUrl = checkResult.updatesUrl.ifBlank { hs.updatesUrl }
                         }
                     }
                 }.onFailure { err ->
@@ -2567,6 +2574,7 @@ class SkeinAppViewModel(
                             availableRelease = winnerRelease,
                             hostedReleasesCount = totalHosted.coerceAtLeast(1),
                             updatesDir = bestUpdatesDir.ifBlank { fallbackDir.ifBlank { prev.updatesDir } },
+                            updatesUrl = bestUpdatesUrl.ifBlank { fallbackUrl.ifBlank { prev.updatesUrl } },
                             checking = false,
                             upToDateFeedback = false,
                             download = if (resetReady) AppUpdateDownloadState() else prev.download,
@@ -2587,6 +2595,7 @@ class SkeinAppViewModel(
                             availableRelease = null,
                             hostedReleasesCount = totalHosted,
                             updatesDir = fallbackDir.ifBlank { prev.updatesDir },
+                            updatesUrl = fallbackUrl.ifBlank { prev.updatesUrl },
                             checking = false,
                             upToDateFeedback = manual,
                             download = if (resetReady) AppUpdateDownloadState() else prev.download,
@@ -9200,6 +9209,7 @@ class SkeinAppViewModel(
             val bestUpdate = selectBestUpdateCandidate(resolvedHosts)
             val totalHostedUpdates = resolvedHosts.sumOf { it.hostedUpdates.size }
             val fallbackUpdatesDir = resolvedHosts.firstOrNull { it.updatesDir.isNotBlank() }?.updatesDir.orEmpty()
+            val fallbackUpdatesUrl = resolvedHosts.firstOrNull { it.updatesUrl.isNotBlank() }?.updatesUrl.orEmpty()
             val snapshotUpdatesChanged = latestSnapshotUpdatesKey != prevSnapshotUpdatesKey
             val prevUpdate = cur.appUpdate
             val nextAppUpdate = if (bestUpdate != null) {
@@ -9213,6 +9223,7 @@ class SkeinAppViewModel(
                     availableRelease = winnerRel,
                     hostedReleasesCount = totalHostedUpdates,
                     updatesDir = winnerHost.updatesDir.ifBlank { fallbackUpdatesDir.ifBlank { prevUpdate.updatesDir } },
+                    updatesUrl = winnerHost.updatesUrl.ifBlank { fallbackUpdatesUrl.ifBlank { prevUpdate.updatesUrl } },
                     upToDateFeedback = false,
                     download = if (resetReady) AppUpdateDownloadState() else prevUpdate.download,
                     needsInstallPermission = if (resetReady) false else prevUpdate.needsInstallPermission,
@@ -9231,6 +9242,7 @@ class SkeinAppViewModel(
                         availableRelease = null,
                         hostedReleasesCount = totalHostedUpdates,
                         updatesDir = fallbackUpdatesDir.ifBlank { prevUpdate.updatesDir },
+                        updatesUrl = fallbackUpdatesUrl.ifBlank { prevUpdate.updatesUrl },
                         download = if (resetReady) AppUpdateDownloadState() else prevUpdate.download,
                         needsInstallPermission = if (resetReady) false else prevUpdate.needsInstallPermission,
                         signingCertMismatch = false,
@@ -9239,6 +9251,7 @@ class SkeinAppViewModel(
                     prevUpdate.copy(
                         hostedReleasesCount = totalHostedUpdates,
                         updatesDir = fallbackUpdatesDir.ifBlank { prevUpdate.updatesDir },
+                        updatesUrl = fallbackUpdatesUrl.ifBlank { prevUpdate.updatesUrl },
                         signingCertMismatch = computeSigningCertMismatch(prevUpdate.availableRelease),
                     )
                 }

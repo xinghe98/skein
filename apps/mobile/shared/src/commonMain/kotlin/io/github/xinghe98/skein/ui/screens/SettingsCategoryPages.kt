@@ -2564,6 +2564,13 @@ private fun LazyListScope.aboutCategoryItems(
                             value = "v${PlatformBuildInfo.versionName} (#${PlatformBuildInfo.versionCode})",
                             valueColor = colors.text,
                         )
+                        if (appUpdate.updatesUrl.isNotBlank()) {
+                            SettingsKeyValueRow(
+                                label = skeinString(SkeinStr.update_ota_source_label),
+                                value = appUpdate.updatesUrl,
+                                valueColor = colors.textMuted,
+                            )
+                        }
                         if (release != null) {
                             val latestParts = buildList {
                                 val ver = if (release.versionCode > 0L) {

@@ -872,6 +872,7 @@
   "update_current_build_label": "Installed build",
   "update_latest_build_label": "Available build",
   "update_host_source_label": "Source host",
+  "update_ota_source_label": "OTA update source",
   "update_no_package_hosted": "No newer build hosted on connected hosts.",
   "update_ios_external_hint": "iOS updates open an external distribution link or TestFlight.",
   "update_signing_mismatch_warning": "Signing certificate differs from the installed build; Android may require uninstalling first.",

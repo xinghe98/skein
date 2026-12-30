@@ -43,8 +43,9 @@ type turnState struct {
 	startedAt       time.Time
 	promptCtx       context.Context
 	promptCancel    context.CancelFunc
-	done            chan struct{}
-	cancelRequested bool
+	done                   chan struct{}
+	cancelRequested        bool
+	isReactiveContinuation bool
 
 	// Populated for promoted prompt-steered continuations (Antigravity `promptSteers`).
 	steerSettledCh chan struct{}
@@ -134,6 +135,7 @@ type sessionHandle struct {
 	bgTimingOverride     *bgWatchTiming
 	pendingPerms         map[string]context.CancelFunc
 	tools                map[string]*trackedToolCall
+	activeBgTools        map[string]*trackedToolCall
 	seenToolTerminal     map[string]acp.ToolCallStatus
 	diffs                *diffTracker
 }
@@ -176,6 +178,7 @@ func startACPSession(
 		caps:            baselineCapabilitiesFor(profile.kind),
 		pendingPerms:     make(map[string]context.CancelFunc),
 		tools:            make(map[string]*trackedToolCall),
+		activeBgTools:    make(map[string]*trackedToolCall),
 		seenToolTerminal: make(map[string]acp.ToolCallStatus),
 		diffs:            newDiffTracker(cwd),
 	}
@@ -308,11 +311,12 @@ func startACPSession(
 	}
 
 	// Apply initial access mode upstream when Plan mode is requested or upstream
-	// advertises autonomy-level modes (e.g., Factory Droid `autonomy_level`).
+	// advertises access/autonomy modes (e.g., Factory Droid `autonomy_level` or
+	// Antigravity `default`/`accept-edits`/`auto`/`plan`).
 	s.mu.Lock()
-	upstreamHasAutonomy := hasAutonomyModes(s.modeOptionValues) || hasAutonomyModes(s.legacyModeValues)
+	upstreamHasAccessModes := hasUpstreamAccessModes(s.modeOptionValues) || hasUpstreamAccessModes(s.legacyModeValues)
 	s.mu.Unlock()
-	if accessMode == protocol.AccessPlan || upstreamHasAutonomy {
+	if accessMode == protocol.AccessPlan || upstreamHasAccessModes {
 		if err := s.syncUpstreamMode(handshakeCtx, accessMode); err != nil {
 			sessionCancel()
 			return nil, s.wrapHandshakeError("ACP initial access mode configuration failed", err)
@@ -731,7 +735,7 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 				finalToolStatus = "failed"
 			}
 			if promptErr == nil && !wasCancelled && resp.StopReason == acp.StopReasonEndTurn && s.canWatchAntigravityBackgroundLocked() {
-				openBgTools = s.collectOpenBackgroundToolsLocked()
+				openBgTools = s.mergeAndCollectActiveBgToolsLocked()
 				if len(openBgTools) > 0 {
 					baselineMsgs = slices.Clone(cur.seenRawMsgs)
 				}
@@ -1080,6 +1084,7 @@ func (s *sessionHandle) CancelTurn(ctx context.Context, turnID string) error {
 	s.mu.Lock()
 	ts := s.activeTurn
 	if ts == nil {
+		clear(s.activeBgTools)
 		s.mu.Unlock()
 		s.stopBackgroundWatchAndWait(ctx)
 		s.flushAndClearUnsolicitedTurn("cancelled")
@@ -1409,6 +1414,24 @@ func hasAutonomyModes(available []string) bool {
 	return hasNormal && hasAuto
 }
 
+func hasAntigravityAccessModes(available []string) bool {
+	hasDefault := false
+	hasAutoOrAccept := false
+	for _, v := range available {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "default":
+			hasDefault = true
+		case "auto", "accept-edits":
+			hasAutoOrAccept = true
+		}
+	}
+	return hasDefault && hasAutoOrAccept
+}
+
+func hasUpstreamAccessModes(available []string) bool {
+	return hasAutonomyModes(available) || hasAntigravityAccessModes(available)
+}
+
 func isPlanUpstreamMode(mode string) bool {
 	return strings.EqualFold(mode, "plan") || strings.EqualFold(mode, "spec")
 }
@@ -1419,9 +1442,9 @@ func mapUpstreamModeToAccessMode(upstream string) (protocol.AccessMode, bool) {
 		return protocol.AccessPlan, true
 	case "normal":
 		return protocol.AccessAsk, true
-	case "auto-low":
+	case "auto-low", "accept-edits":
 		return protocol.AccessAutoEdit, true
-	case "auto-medium", "auto-high":
+	case "auto-medium", "auto-high", "auto":
 		return protocol.AccessFullAuto, true
 	default:
 		return "", false
@@ -1431,6 +1454,11 @@ func mapUpstreamModeToAccessMode(upstream string) (protocol.AccessMode, bool) {
 func (s *sessionHandle) syncAccessModeFromUpstreamLocked() {
 	if mapped, ok := mapUpstreamModeToAccessMode(s.currentUpstreamMode); ok {
 		s.accessMode = mapped
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(s.currentUpstreamMode), "default") &&
+		(hasAntigravityAccessModes(s.modeOptionValues) || hasAntigravityAccessModes(s.legacyModeValues)) {
+		s.accessMode = protocol.AccessAsk
 		return
 	}
 	if s.currentUpstreamMode != "" && s.accessMode == protocol.AccessPlan {
@@ -1473,6 +1501,17 @@ func chooseUpstreamModeValue(desired protocol.AccessMode, current string, availa
 		}
 	}
 
+	if hasAntigravityAccessModes(available) {
+		switch desired {
+		case protocol.AccessAsk:
+			return findOption("default", "normal")
+		case protocol.AccessAutoEdit:
+			return findOption("accept-edits", "default")
+		case protocol.AccessFullAuto:
+			return findOption("auto", "accept-edits", "default")
+		}
+	}
+
 	// Non-plan access mode: only need to switch upstream if currently in "plan"/"spec".
 	if !isPlanUpstreamMode(current) && current != "" {
 		return current
@@ -1504,6 +1543,7 @@ func (s *sessionHandle) Close() error {
 			s.unsolicitedIdleTimer = nil
 		}
 		s.unsolicitedTurn = nil
+		clear(s.activeBgTools)
 		cancels := make([]context.CancelFunc, 0, len(s.pendingPerms))
 		for id, fn := range s.pendingPerms {
 			cancels = append(cancels, fn)
@@ -1597,6 +1637,7 @@ func (s *sessionHandle) watchDisconnect() {
 		s.unsolicitedIdleTimer = nil
 	}
 	s.unsolicitedTurn = nil
+	clear(s.activeBgTools)
 	closedToolEvents := s.finalizeOpenToolsLocked("", "failed")
 	snap := s.sessionSnapshotLocked()
 	snap.Status = protocol.SessionStopped

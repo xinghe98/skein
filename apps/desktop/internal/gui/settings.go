@@ -28,7 +28,7 @@ const (
 	settingsPageUsage      = "usage"
 	settingsPageAbout      = "about"
 
-	desktopAppVersion = "0.1.41"
+	desktopAppVersion = "0.1.42"
 )
 
 type segmentedOption struct {
@@ -3089,6 +3089,48 @@ func (app *App) renderSettingsAboutPage(_ ThemeSpec) {
 									if dir != "" {
 										app.writeClipboardText(dir)
 										app.markCopiedFeedback("about-updates-dir")
+									}
+								})
+						})
+					})
+			})
+
+			// LAN Web OTA URL row (shown when daemon reports updates_url)
+			ui.Show(func() bool {
+				app.settingsRev.Get()
+				app.shellRev.Get()
+				return app.activeHostedUpdatesURL() != ""
+			}, func() {
+				renderSettingsRule()
+				ui.Row().Key("settings-row-about-updates-url").
+					Style(s.Width(s.Fill), s.MinHeight(52), s.Padding(12, 16), s.Gap(16), s.Align(s.Center), s.Wrap(true)).
+					Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(160), s.Gap(2)).Children(func() {
+							ui.Text(m.SettingsUpdatesSourceLabel()).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+						})
+						ui.Row().Style(s.NoShrink(true), s.MaxWidth(380), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+							ui.Dynamic(func() {
+								app.settingsRev.Get()
+								app.shellRev.Get()
+								otaURL := app.activeHostedUpdatesURL()
+								ui.Text(otaURL).
+									Style(s.Font("monospace"), s.FontSize(12), s.SingleLine(true), s.MaxWidth(240), s.TextColor(s.Palette.TextMuted)).TruncateMiddle().
+									Tooltip(otaURL)
+							})
+
+							ui.Button(func() string {
+								app.settingsRev.Get()
+								app.overlayRev.Get()
+								if app.pairCopyTarget == "about-updates-url" && c.Now().Before(app.pairCopyUntil) {
+									return m.CopiedFeedback()
+								}
+								return m.SettingsUpdatesCopyUrl()
+							}).Key("btn-about-updates-copy-url").
+								KeepFocus().Style(s.Padding(4, 10)).
+								OnClick(func() {
+									if otaURL := app.activeHostedUpdatesURL(); otaURL != "" {
+										app.writeClipboardText(otaURL)
+										app.markCopiedFeedback("about-updates-url")
 									}
 								})
 						})

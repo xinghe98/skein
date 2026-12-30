@@ -75,6 +75,8 @@ type Config struct {
 	EnableOnlinePricing bool
 	PricingManager      *pricing.Manager
 	UpdatesDir          string
+	UpdatesURL          string
+	UpdatesURLPinned    bool
 	UpdateProvider      UpdateProvider
 	UpdatePollInterval  time.Duration
 }
@@ -187,7 +189,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	version := strings.TrimSpace(cfg.DaemonVersion)
 	if version == "" {
-		version = "0.1.41-wave2"
+		version = "0.1.42-wave2"
 	}
 
 	localToken := strings.TrimSpace(cfg.LocalToken)
@@ -282,7 +284,21 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 	} else {
 		updatesDir = filepath.Clean(updatesDir)
 	}
-	updateMgr := newUpdateManager(cfg.UpdateProvider, updatesDir, cfg.UpdatePollInterval)
+	updateProvider := cfg.UpdateProvider
+	if updateProvider == nil {
+		updatesURL := strings.TrimSpace(cfg.UpdatesURL)
+		if updatesURL == "" && !cfg.UpdatesURLPinned {
+			updatesURL = resolveConfigUpdatesURL(homeDir)
+		}
+		updateProvider = newCompositeUpdateProvider(
+			updatesDir,
+			updatesURL,
+			cfg.UpdatesURLPinned,
+			homeDir,
+			cfg.UpdatePollInterval,
+		)
+	}
+	updateMgr := newUpdateManager(updateProvider, updatesDir, cfg.UpdatePollInterval)
 
 	srv := &Server{
 		homeDir:            homeDir,
@@ -855,6 +871,14 @@ func (s *Server) UpdatesDir() string {
 		return ""
 	}
 	return s.updateMgr.UpdatesDir()
+}
+
+// UpdatesURL returns the active self-hosted LAN/HTTPS OTA update manifest URL, if configured.
+func (s *Server) UpdatesURL() string {
+	if s.updateMgr == nil {
+		return ""
+	}
+	return s.updateMgr.UpdatesURL()
 }
 
 // PushDispatcher returns the daemon remote push dispatcher.
@@ -1431,6 +1455,18 @@ func (s *Server) broadcastProjectsReordered(projects []protocol.Project) {
 	s.broadcastNotification(raw)
 }
 
+func resolveConfigUpdatesURL(homeDir string) string {
+	if trimmed := strings.TrimSpace(homeDir); trimmed != "" {
+		cfgPath := filepath.Join(trimmed, config.ConfigFileName)
+		if _, err := os.Stat(cfgPath); err == nil {
+			if mgr, _, loadErr := config.NewManager(trimmed); mgr != nil && loadErr == nil {
+				return strings.TrimSpace(mgr.Current().Config.Daemon.UpdatesURL)
+			}
+		}
+	}
+	return ""
+}
+
 func (s *Server) broadcastAppUpdateAvailable(releases []protocol.AppUpdateRelease, updatesDir string) {
 	select {
 	case <-s.shutdownCh:
@@ -1438,11 +1474,13 @@ func (s *Server) broadcastAppUpdateAvailable(releases []protocol.AppUpdateReleas
 	default:
 	}
 	source := protocol.UpdateSourceDaemon
+	updatesURL := ""
 	if s.updateMgr != nil {
 		source = s.updateMgr.Kind()
 		if updatesDir == "" {
 			updatesDir = s.updateMgr.UpdatesDir()
 		}
+		updatesURL = s.updateMgr.UpdatesURL()
 	}
 	list := make([]protocol.AppUpdateRelease, len(releases))
 	copy(list, releases)
@@ -1454,6 +1492,7 @@ func (s *Server) broadcastAppUpdateAvailable(releases []protocol.AppUpdateReleas
 			Source:     source,
 			Releases:   list,
 			UpdatesDir: updatesDir,
+			UpdatesURL: updatesURL,
 			UpdatedAt:  time.Now().UTC(),
 		},
 	)

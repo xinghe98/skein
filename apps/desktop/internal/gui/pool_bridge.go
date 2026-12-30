@@ -1461,7 +1461,7 @@ func hostsStateChanged(prev, next []client.HostState) bool {
 		if !harnessUpgradeStatesEqual(a.HarnessUpgrades, b.HarnessUpgrades) {
 			return true
 		}
-		if a.UpdatesDir != b.UpdatesDir || !appUpdateReleasesEqual(a.HostedUpdates, b.HostedUpdates) {
+		if a.UpdatesDir != b.UpdatesDir || a.UpdatesURL != b.UpdatesURL || !appUpdateReleasesEqual(a.HostedUpdates, b.HostedUpdates) {
 			return true
 		}
 		if !resolvedModelRolesEqual(a.Roles, b.Roles) {
@@ -6651,6 +6651,21 @@ func (app *App) activeHostedUpdates() (hostID string, updatesDir string, release
 		releases = append([]protocol.AppUpdateRelease(nil), hs.HostedUpdates...)
 	}
 	return hostID, updatesDir, releases
+}
+
+func (app *App) activeHostedUpdatesURL() string {
+	if app == nil {
+		return ""
+	}
+	hs, ok := app.activeHostState()
+	if !ok && len(app.hosts) > 0 {
+		hs = app.hosts[0]
+		ok = true
+	}
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(hs.UpdatesURL)
 }
 
 func (app *App) resolveUpdatesHostID(hostID string) string {

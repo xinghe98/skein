@@ -195,6 +195,7 @@ func TestSettingsAboutUpdatesRenderingAndReactiveHygiene(t *testing.T) {
 		ActiveMode: protocol.TransportLocal,
 		Phase:      client.PhaseLive,
 		UpdatesDir: `C:\Users\dev\.skein\updates`,
+		UpdatesURL: "http://192.168.31.9:8091",
 		HostedUpdates: []protocol.AppUpdateRelease{
 			{
 				Target:      protocol.UpdateTargetAndroid,
@@ -226,6 +227,8 @@ func TestSettingsAboutUpdatesRenderingAndReactiveHygiene(t *testing.T) {
 		"1 package ready",
 		"Updates Directory",
 		`C:\Users\dev\.skein\updates`,
+		"OTA Update Source",
+		"http://192.168.31.9:8091",
 		"Android Release",
 		"v0.2.0 (#12)",
 		"skein-android-release.apk",
@@ -249,6 +252,7 @@ func TestSettingsAboutUpdatesRenderingAndReactiveHygiene(t *testing.T) {
 		"托管更新包",
 		"已就绪 1 个更新包",
 		"更新包目录",
+		"局域网 OTA 源",
 		"检查更新",
 		"重新扫描并推送",
 		"Android 正式版",

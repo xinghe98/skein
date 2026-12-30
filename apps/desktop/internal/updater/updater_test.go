@@ -146,6 +146,92 @@ func TestResolveInstallTargetForExe_LayoutsAndGuards(t *testing.T) {
 		}
 	})
 
+	t.Run("macOS app bundle with owner 0555 dirs self-heals for in-place update", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("owner 0555 POSIX permission self-healing applies to non-root Unix")
+		}
+		root := t.TempDir()
+		bundle := filepath.Join(root, "skein.app")
+		macOSDir := filepath.Join(bundle, "Contents", "MacOS")
+		resourcesDir := filepath.Join(bundle, "Contents", "Resources")
+		mustMkdirAll(t, macOSDir)
+		mustMkdirAll(t, resourcesDir)
+
+		exePath := filepath.Join(macOSDir, "skein")
+		daemonPath := filepath.Join(resourcesDir, "skeind")
+		mustWriteFile(t, exePath, []byte("old-mac-app"))
+		mustWriteFile(t, daemonPath, []byte("old-mac-daemon"))
+
+		// Simulate historical DMG build produced with mkisofs -r (0555 directories).
+		if err := os.Chmod(macOSDir, 0o555); err != nil {
+			t.Fatalf("chmod macOSDir: %v", err)
+		}
+		if err := os.Chmod(resourcesDir, 0o555); err != nil {
+			t.Fatalf("chmod resourcesDir: %v", err)
+		}
+		defer func() {
+			_ = os.Chmod(macOSDir, 0o755)
+			_ = os.Chmod(resourcesDir, 0o755)
+		}()
+
+		target, err := ResolveInstallTargetForExe(exePath, "darwin", noEnv)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !target.CanSelfUpdate() || !target.Writable || target.BlockedReason != "" {
+			t.Fatalf("expected 0555 owner-owned macOS .app bundle to self-heal, got target=%+v", target)
+		}
+
+		// Verify ApplyArchive also succeeds end-to-end (including if dirs are 0555 again).
+		if err := os.Chmod(macOSDir, 0o555); err != nil {
+			t.Fatalf("re-chmod macOSDir: %v", err)
+		}
+		if err := os.Chmod(resourcesDir, 0o555); err != nil {
+			t.Fatalf("re-chmod resourcesDir: %v", err)
+		}
+		archivePath := filepath.Join(t.TempDir(), "skein-darwin.tar.gz")
+		archiveSHA := buildTarGzArchive(t, archivePath, []tarSpec{
+			{name: "skein", typeflag: tar.TypeReg, data: []byte("new-mac-app-v2")},
+			{name: "skeind", typeflag: tar.TypeReg, data: []byte("new-mac-daemon-v2")},
+		})
+		res, err := ApplyArchive(archivePath, archiveSHA, target)
+		if err != nil {
+			t.Fatalf("ApplyArchive after 0555 self-heal failed: %v", err)
+		}
+		if !res.AppReplaced || !res.DaemonReplaced {
+			t.Fatalf("expected both app and daemon replaced, got %+v", res)
+		}
+		if got, err := os.ReadFile(exePath); err != nil || string(got) != "new-mac-app-v2" {
+			t.Fatalf("app binary = (%q, %v), want new-mac-app-v2", string(got), err)
+		}
+		if got, err := os.ReadFile(daemonPath); err != nil || string(got) != "new-mac-daemon-v2" {
+			t.Fatalf("daemon binary = (%q, %v), want new-mac-daemon-v2", string(got), err)
+		}
+	})
+
+	t.Run("non-bundle 0555 dir is NOT auto-chmodded and remains not_writable", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("POSIX permission check applies to non-root Unix")
+		}
+		dir := filepath.Join(t.TempDir(), "readonly-bin")
+		mustMkdirAll(t, dir)
+		exePath := filepath.Join(dir, "skein")
+		mustWriteFile(t, exePath, []byte("plain-app"))
+
+		if err := os.Chmod(dir, 0o555); err != nil {
+			t.Fatalf("chmod dir: %v", err)
+		}
+		defer func() { _ = os.Chmod(dir, 0o755) }()
+
+		target, err := ResolveInstallTargetForExe(exePath, "darwin", noEnv)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if target.CanSelfUpdate() || target.Writable || target.BlockedReason != BlockedReasonNotWritable {
+			t.Fatalf("expected non-bundle 0555 dir to stay not_writable, got target=%+v", target)
+		}
+	})
+
 	t.Run("dev build detection: go-build inside temp dir", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "go-build123456", "b001", "exe")
 		mustMkdirAll(t, dir)

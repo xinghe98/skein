@@ -1197,6 +1197,9 @@ func (app *App) renderDesktopSelfUpdateGroup(m locales.Messages) {
 								if hostLabel != "" {
 									renderKV(m.DesktopUpdateSourceHost(), hostLabel, "desktop-self-update-host", spec.UI.Text, false)
 								}
+								if otaURL := strings.TrimSpace(cand.UpdatesURL); otaURL != "" && cand.Release.Source == protocol.UpdateSourceExternalManifest {
+									renderKV(m.SettingsUpdatesSourceLabel(), otaURL, "desktop-self-update-ota-url", spec.UI.TextMuted, false)
+								}
 								if shortSHA := shortUpdateSHA256(cand.Release.SHA256); shortSHA != "—" {
 									renderKV("SHA-256", shortSHA, "desktop-self-update-sha", spec.UI.TextMuted, false)
 								}

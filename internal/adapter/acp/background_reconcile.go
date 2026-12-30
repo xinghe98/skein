@@ -22,6 +22,8 @@ const (
 	defaultBgMaxWatchDuration     = 2 * time.Hour
 	defaultBgLoadCallTimeout      = 15 * time.Second
 	defaultBgStopWaitTimeout      = 3 * time.Second
+	defaultBgPendingNudgePolls    = 2
+	reactivePendingContinuePrompt = "Continue executing the pending tool and report the result."
 )
 
 type bgWatchTiming struct {
@@ -31,6 +33,7 @@ type bgWatchTiming struct {
 	settleTimeout     time.Duration
 	quietConfirm      time.Duration
 	maxWatchDuration  time.Duration
+	pendingNudgePolls int
 }
 
 func (s *sessionHandle) effectiveBgTiming() bgWatchTiming {
@@ -41,6 +44,7 @@ func (s *sessionHandle) effectiveBgTiming() bgWatchTiming {
 		settleTimeout:     defaultBgSettleTimeout,
 		quietConfirm:      defaultBgQuietConfirm,
 		maxWatchDuration:  defaultBgMaxWatchDuration,
+		pendingNudgePolls: defaultBgPendingNudgePolls,
 	}
 	if s.bgTimingOverride != nil {
 		o := s.bgTimingOverride
@@ -61,6 +65,9 @@ func (s *sessionHandle) effectiveBgTiming() bgWatchTiming {
 		}
 		if o.maxWatchDuration > 0 {
 			t.maxWatchDuration = o.maxWatchDuration
+		}
+		if o.pendingNudgePolls > 0 {
+			t.pendingNudgePolls = o.pendingNudgePolls
 		}
 	}
 	return t
@@ -222,6 +229,9 @@ type loadReconcileCapture struct {
 
 	// lastWasUser coalesces adjacent user_message_chunk fragments belonging to the same user prompt.
 	lastWasUser bool
+
+	// lastWasAgentMsg coalesces adjacent agent_message_chunk fragments replayed mid-stream.
+	lastWasAgentMsg bool
 }
 
 func newLoadReconcileCapture() *loadReconcileCapture {
@@ -234,6 +244,7 @@ func newLoadReconcileCapture() *loadReconcileCapture {
 func (c *loadReconcileCapture) recordUpdate(u acp.SessionUpdate) {
 	switch {
 	case u.UserMessageChunk != nil:
+		c.lastWasAgentMsg = false
 		if !c.lastWasUser {
 			// New user turn boundary: reset tail slices while preserving allTools.
 			c.tailMsgs = c.tailMsgs[:0]
@@ -245,14 +256,21 @@ func (c *loadReconcileCapture) recordUpdate(u acp.SessionUpdate) {
 	case u.AgentMessageChunk != nil:
 		c.lastWasUser = false
 		if tb := u.AgentMessageChunk.Content.Text; tb != nil && tb.Text != "" {
-			c.tailMsgs = append(c.tailMsgs, tb.Text)
+			if c.lastWasAgentMsg && len(c.tailMsgs) > 0 {
+				c.tailMsgs[len(c.tailMsgs)-1] += tb.Text
+			} else {
+				c.tailMsgs = append(c.tailMsgs, tb.Text)
+				c.lastWasAgentMsg = true
+			}
 		}
 
 	case u.AgentThoughtChunk != nil:
 		c.lastWasUser = false
+		c.lastWasAgentMsg = false
 
 	case u.ToolCall != nil:
 		c.lastWasUser = false
+		c.lastWasAgentMsg = false
 		tc := u.ToolCall
 		toolID := string(tc.ToolCallId)
 		title := normalizeACPTitle(tc.Title)
@@ -288,6 +306,7 @@ func (c *loadReconcileCapture) recordUpdate(u acp.SessionUpdate) {
 
 	case u.ToolCallUpdate != nil:
 		c.lastWasUser = false
+		c.lastWasAgentMsg = false
 		tu := u.ToolCallUpdate
 		toolID := string(tu.ToolCallId)
 		rt, ok := c.allTools[toolID]
@@ -367,18 +386,26 @@ func cloneTrackedTool(tc *trackedToolCall) *trackedToolCall {
 	return &cp
 }
 
-func (s *sessionHandle) collectOpenBackgroundToolsLocked() map[string]*trackedToolCall {
-	if len(s.tools) == 0 {
-		return nil
+func (s *sessionHandle) mergeAndCollectActiveBgToolsLocked() map[string]*trackedToolCall {
+	if s.activeBgTools == nil {
+		s.activeBgTools = make(map[string]*trackedToolCall)
 	}
-	var out map[string]*trackedToolCall
 	for id, tc := range s.tools {
 		if tc == nil || isTerminalACPStatus(tc.status) || isDaemonToolInput(tc.rawInput) {
 			continue
 		}
-		if out == nil {
-			out = make(map[string]*trackedToolCall, len(s.tools))
+		s.activeBgTools[id] = cloneTrackedTool(tc)
+	}
+	for id := range s.activeBgTools {
+		if st, seen := s.seenToolTerminal[id]; seen && isTerminalACPStatus(st) {
+			delete(s.activeBgTools, id)
 		}
+	}
+	if len(s.activeBgTools) == 0 {
+		return nil
+	}
+	out := make(map[string]*trackedToolCall, len(s.activeBgTools))
+	for id, tc := range s.activeBgTools {
 		out[id] = cloneTrackedTool(tc)
 	}
 	return out
@@ -426,8 +453,36 @@ func (s *sessionHandle) stopBackgroundWatchAndWait(ctx context.Context) {
 	done := s.bgWatchDone
 	s.bgWatchCancel = nil
 	s.bgWatchDone = nil
+
+	var (
+		contPermCancels []context.CancelFunc
+		contPromptStop  context.CancelFunc
+		contSID         acp.SessionId
+		hasReactiveCont bool
+	)
+	if s.activeTurn != nil && s.activeTurn.isReactiveContinuation {
+		hasReactiveCont = true
+		s.activeTurn.cancelRequested = true
+		contPromptStop = s.activeTurn.promptCancel
+		contSID = s.acpSessionID
+		for id, fn := range s.pendingPerms {
+			contPermCancels = append(contPermCancels, fn)
+			delete(s.pendingPerms, id)
+		}
+	}
 	s.mu.Unlock()
 
+	for _, fn := range contPermCancels {
+		fn()
+	}
+	if hasReactiveCont && contSID != "" && s.conn != nil {
+		cancelCtx, cancelTimeout := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		_ = s.conn.Cancel(cancelCtx, acp.CancelNotification{SessionId: contSID})
+		cancelTimeout()
+	}
+	if contPromptStop != nil {
+		contPromptStop()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -492,10 +547,14 @@ func (s *sessionHandle) runBackgroundReconciler(
 		reactiveTurnID       string
 		reactiveStartedAt    time.Time
 		reactiveMsgSeq       int
+		reactiveOpenMsgID    string
+		reactiveOpenMsgBuf   strings.Builder
 		postToolDeadline     time.Time
 		quietConfirmDeadline time.Time
 		reactiveCompleted    bool
 	)
+	pendingPolls := make(map[string]int)
+	pendingNudged := make(map[string]bool)
 
 	ensureReactiveTurn := func() string {
 		if reactiveTurnID == "" {
@@ -510,11 +569,37 @@ func (s *sessionHandle) runBackgroundReconciler(
 		return reactiveTurnID
 	}
 
+	flushReactiveOpenMsg := func() []queuedEmit {
+		if reactiveOpenMsgID == "" {
+			return nil
+		}
+		msgID := reactiveOpenMsgID
+		content := reactiveOpenMsgBuf.String()
+		tid := reactiveTurnID
+		reactiveOpenMsgID = ""
+		reactiveOpenMsgBuf.Reset()
+		if content == "" {
+			return nil
+		}
+		return []queuedEmit{{
+			typ:    protocol.EventMessageCompleted,
+			turnID: tid,
+			payload: protocol.MessageCompletedPayload{
+				MessageID: msgID,
+				Role:      protocol.RoleAssistant,
+				Content:   content,
+			},
+		}}
+	}
+
 	completeReactiveTurn := func() {
 		if reactiveTurnID == "" || reactiveCompleted {
 			return
 		}
 		reactiveCompleted = true
+		for _, ev := range flushReactiveOpenMsg() {
+			s.emit(context.Background(), ev.typ, ev.turnID, ev.payload)
+		}
 		s.mu.Lock()
 		resolvedModel := strings.TrimSpace(s.model)
 		if !s.closed && s.activeTurn == nil && len(s.pendingPerms) == 0 {
@@ -546,6 +631,11 @@ func (s *sessionHandle) runBackgroundReconciler(
 		}
 
 		if time.Now().After(maxDeadline) {
+			s.mu.Lock()
+			for id := range pendingTools {
+				delete(s.activeBgTools, id)
+			}
+			s.mu.Unlock()
 			return
 		}
 
@@ -593,6 +683,7 @@ func (s *sessionHandle) runBackgroundReconciler(
 		var emits []queuedEmit
 		hadProgress := false
 		emittedNewMsg := false
+		stuckPendingID := ""
 
 		// 1. Reconcile tracked pending background tools.
 		pendingIDs := make([]string, 0, len(pendingTools))
@@ -607,7 +698,11 @@ func (s *sessionHandle) runBackgroundReconciler(
 			if rt == nil {
 				// Tool disappeared from load replay: treat as completed so we can observe any reply.
 				delete(pendingTools, id)
+				delete(pendingPolls, id)
 				emittedToolStatus[id] = acp.ToolCallStatusCompleted
+				s.mu.Lock()
+				delete(s.activeBgTools, id)
+				s.mu.Unlock()
 				hadProgress = true
 				continue
 			}
@@ -621,6 +716,7 @@ func (s *sessionHandle) runBackgroundReconciler(
 			emittedToolBytes[id] = emittedCount
 
 			if isTerminalACPStatus(rt.status) {
+				emits = append(emits, flushReactiveOpenMsg()...)
 				tid := ensureReactiveTurn()
 				name := nonEmpty(rt.name, tracked.name, rt.title, tracked.title, id)
 				title := nonEmpty(rt.title, tracked.title, name)
@@ -680,25 +776,53 @@ func (s *sessionHandle) runBackgroundReconciler(
 					}
 				}
 				delete(pendingTools, id)
+				delete(pendingPolls, id)
 				emittedToolStatus[id] = rt.status
 				s.mu.Lock()
+				delete(s.activeBgTools, id)
 				if s.seenToolTerminal == nil {
 					s.seenToolTerminal = make(map[string]acp.ToolCallStatus)
 				}
 				s.seenToolTerminal[id] = rt.status
 				s.mu.Unlock()
 				hadProgress = true
-			} else if outDelta != "" && reactiveTurnID != "" {
-				emits = append(emits, queuedEmit{
-					typ:    protocol.EventToolCallUpdated,
-					turnID: reactiveTurnID,
-					payload: protocol.ToolCallUpdatePayload{
-						ToolCallID:  id,
-						Status:      mapToolCallStatus(rt.status, false),
-						OutputDelta: outDelta,
-					},
-				})
-				hadProgress = true
+			} else {
+				if rt.status == acp.ToolCallStatusPending && !pendingNudged[id] {
+					tracked.status = rt.status
+					if len(rt.rawInput) > 0 {
+						tracked.rawInput = cloneRawJSON(rt.rawInput)
+					}
+					if len(rt.locations) > 0 {
+						tracked.locations = slices.Clone(rt.locations)
+					}
+					if rt.title != "" {
+						tracked.title = rt.title
+					}
+					if rt.name != "" {
+						tracked.name = rt.name
+					}
+					if rt.acpKind != "" {
+						tracked.acpKind = rt.acpKind
+					}
+					pendingPolls[id]++
+					if pendingPolls[id] >= timing.pendingNudgePolls && stuckPendingID == "" {
+						stuckPendingID = id
+					}
+				} else {
+					delete(pendingPolls, id)
+				}
+				if outDelta != "" && reactiveTurnID != "" {
+					emits = append(emits, queuedEmit{
+						typ:    protocol.EventToolCallUpdated,
+						turnID: reactiveTurnID,
+						payload: protocol.ToolCallUpdatePayload{
+							ToolCallID:  id,
+							Status:      mapToolCallStatus(rt.status, false),
+							OutputDelta: outDelta,
+						},
+					})
+					hadProgress = true
+				}
 			}
 		}
 
@@ -714,6 +838,7 @@ func (s *sessionHandle) runBackgroundReconciler(
 			if rt == nil {
 				continue
 			}
+			emits = append(emits, flushReactiveOpenMsg()...)
 			tid := ensureReactiveTurn()
 			name := nonEmpty(rt.name, rt.title, id)
 			title := nonEmpty(rt.title, name)
@@ -763,13 +888,14 @@ func (s *sessionHandle) runBackgroundReconciler(
 				})
 				emittedToolStatus[id] = rt.status
 				s.mu.Lock()
+				delete(s.activeBgTools, id)
 				if s.seenToolTerminal == nil {
 					s.seenToolTerminal = make(map[string]acp.ToolCallStatus)
 				}
 				s.seenToolTerminal[id] = rt.status
 				s.mu.Unlock()
 			} else if !isDaemonToolInput(rt.rawInput) {
-				pendingTools[id] = &trackedToolCall{
+				trackedNew := &trackedToolCall{
 					id:         id,
 					name:       name,
 					title:      title,
@@ -781,8 +907,21 @@ func (s *sessionHandle) runBackgroundReconciler(
 					additions:  rt.additions,
 					deletions:  rt.deletions,
 				}
+				pendingTools[id] = trackedNew
+				s.mu.Lock()
+				if s.activeBgTools == nil {
+					s.activeBgTools = make(map[string]*trackedToolCall)
+				}
+				s.activeBgTools[id] = cloneTrackedTool(trackedNew)
+				s.mu.Unlock()
 				emittedToolStatus[id] = rt.status
 				emittedToolOutput[id] = rt.output
+				if rt.status == acp.ToolCallStatusPending && !pendingNudged[id] {
+					pendingPolls[id] = 1
+					if pendingPolls[id] >= timing.pendingNudgePolls && stuckPendingID == "" {
+						stuckPendingID = id
+					}
+				}
 			}
 			if len(rt.diffs) > 0 {
 				s.mu.Lock()
@@ -807,24 +946,19 @@ func (s *sessionHandle) runBackgroundReconciler(
 				continue
 			}
 			tid := ensureReactiveTurn()
-			reactiveMsgSeq++
-			msgID := fmt.Sprintf("%s-msg-%d", tid, reactiveMsgSeq)
+			if reactiveOpenMsgID == "" {
+				reactiveMsgSeq++
+				reactiveOpenMsgID = fmt.Sprintf("%s-msg-%d", tid, reactiveMsgSeq)
+				reactiveOpenMsgBuf.Reset()
+			}
+			reactiveOpenMsgBuf.WriteString(msg)
 			emits = append(emits, queuedEmit{
 				typ:    protocol.EventMessageDelta,
 				turnID: tid,
 				payload: protocol.MessageDeltaPayload{
-					MessageID: msgID,
+					MessageID: reactiveOpenMsgID,
 					Role:      protocol.RoleAssistant,
 					Delta:     msg,
-				},
-			})
-			emits = append(emits, queuedEmit{
-				typ:    protocol.EventMessageCompleted,
-				turnID: tid,
-				payload: protocol.MessageCompletedPayload{
-					MessageID: msgID,
-					Role:      protocol.RoleAssistant,
-					Content:   msg,
 				},
 			})
 			hadProgress = true
@@ -836,6 +970,60 @@ func (s *sessionHandle) runBackgroundReconciler(
 				return
 			}
 			s.emit(context.Background(), ev.typ, ev.turnID, ev.payload)
+		}
+
+		// 4. Unblock a reactive tool stuck in `pending` waiting for ACP RequestPermission.
+		// Antigravity ACP never dispatches session/request_permission during session/load or
+		// session/resume, so a reactive wakeup tool (e.g. from `schedule` in AccessAsk or an
+		// irreversible command in AccessFullAuto) would deadlock indefinitely unless we attach
+		// an internal continuation session/prompt so RequestPermission can flow through bridge.
+		if stuckPendingID != "" {
+			pendingNudged[stuckPendingID] = true
+			delete(pendingPolls, stuckPendingID)
+			for _, ev := range flushReactiveOpenMsg() {
+				if watchCtx.Err() != nil {
+					return
+				}
+				s.emit(context.Background(), ev.typ, ev.turnID, ev.payload)
+			}
+			tid := ensureReactiveTurn()
+			handled, nextBgTools, nextBaselineMsgs := s.runPendingToolContinuation(
+				watchCtx,
+				tid,
+				reactiveStartedAt,
+				reactiveMsgSeq,
+				stuckPendingID,
+				pendingTools,
+			)
+			if handled {
+				reactiveCompleted = true
+				if len(nextBgTools) == 0 || watchCtx.Err() != nil {
+					return
+				}
+				// Continuation turn itself armed new background tool(s) (e.g. another schedule):
+				// reset reconciler state in place to keep watching cleanly without spawning a racy goroutine.
+				pendingTools = nextBgTools
+				emittedMsgs = nextBaselineMsgs
+				emittedToolOutput = make(map[string]string, len(pendingTools))
+				emittedToolBytes = make(map[string]int, len(pendingTools))
+				for id, tc := range pendingTools {
+					emittedToolStatus[id] = tc.status
+					emittedToolOutput[id] = tc.prevOutput
+					emittedToolBytes[id] = tc.emittedOutputBytes
+				}
+				reactiveTurnID = ""
+				reactiveStartedAt = time.Time{}
+				reactiveMsgSeq = 0
+				reactiveOpenMsgID = ""
+				reactiveOpenMsgBuf.Reset()
+				postToolDeadline = time.Time{}
+				quietConfirmDeadline = time.Time{}
+				reactiveCompleted = false
+				clear(pendingPolls)
+				interval = timing.pollInitial
+				timer.Reset(interval)
+				continue
+			}
 		}
 
 		now := time.Now()
@@ -875,6 +1063,148 @@ func (s *sessionHandle) runBackgroundReconciler(
 
 		timer.Reset(interval)
 	}
+}
+
+func (s *sessionHandle) runPendingToolContinuation(
+	watchCtx context.Context,
+	turnID string,
+	startedAt time.Time,
+	msgSeq int,
+	stuckToolID string,
+	pendingTools map[string]*trackedToolCall,
+) (handled bool, nextBgTools map[string]*trackedToolCall, nextBaselineMsgs []string) {
+	s.mu.Lock()
+	if s.closed || s.activeTurn != nil || watchCtx.Err() != nil {
+		s.mu.Unlock()
+		return false, nil, nil
+	}
+	contCtx, contCancel := context.WithCancel(watchCtx)
+	ts := &turnState{
+		turnID:                 turnID,
+		startedAt:              startedAt,
+		promptCtx:              contCtx,
+		promptCancel:           contCancel,
+		done:                   make(chan struct{}),
+		isReactiveContinuation: true,
+		msgSeq:                 msgSeq,
+	}
+	s.activeTurn = ts
+	s.status = protocol.SessionRunning
+	s.turnReportedCostUSD = 0
+	s.hasTurnReportedCost = false
+	for id, tc := range pendingTools {
+		if tc == nil {
+			continue
+		}
+		if _, exists := s.tools[id]; !exists {
+			s.tools[id] = cloneTrackedTool(tc)
+		}
+	}
+	sid := s.acpSessionID
+	s.mu.Unlock()
+
+	defer func() {
+		contCancel()
+		close(ts.done)
+	}()
+
+	resp, promptErr := s.conn.Prompt(contCtx, acp.PromptRequest{
+		SessionId: sid,
+		Prompt: []acp.ContentBlock{
+			acp.TextBlock(reactivePendingContinuePrompt),
+		},
+	})
+
+	var (
+		pendingEvents []queuedEmit
+		usageDelta    *protocol.TokenUsage
+		wasCancelled  bool
+		resolvedModel string
+		permCancels   []context.CancelFunc
+	)
+
+	s.mu.Lock()
+	pendingEvents = append(pendingEvents, s.flushActiveThoughtLocked(ts)...)
+	pendingEvents = append(pendingEvents, s.flushActiveMessageLocked(ts, false)...)
+	wasCancelled = ts.cancelRequested || watchCtx.Err() != nil
+	if resp.Usage != nil {
+		u := s.computeTurnUsageDeltaLocked(*resp.Usage)
+		usageDelta = &u
+	}
+	if s.hasTurnReportedCost && s.turnReportedCostUSD > 0 {
+		if usageDelta == nil {
+			usageDelta = &protocol.TokenUsage{}
+		}
+		usageDelta.CostUSD = s.turnReportedCostUSD
+		usageDelta.CostSource = protocol.UsageCostSourceReported
+	}
+	if (s.lastContextUsed > 0 || s.lastContextSize > 0) && (usageDelta != nil || s.hasTurnContextUpdate) {
+		if usageDelta == nil {
+			usageDelta = &protocol.TokenUsage{}
+		}
+		if s.lastContextUsed > 0 {
+			usageDelta.ContextTokens = s.lastContextUsed
+		}
+		if s.lastContextSize > 0 {
+			usageDelta.ContextWindow = s.lastContextSize
+		}
+	}
+	s.turnReportedCostUSD = 0
+	s.hasTurnReportedCost = false
+	s.hasTurnContextUpdate = false
+	resolvedModel = strings.TrimSpace(s.model)
+	for id, cancel := range s.pendingPerms {
+		permCancels = append(permCancels, cancel)
+		delete(s.pendingPerms, id)
+	}
+	finalToolStatus := "done"
+	if promptErr != nil || wasCancelled {
+		finalToolStatus = "failed"
+	}
+	if !wasCancelled {
+		// Prevent re-watching the already-unblocked pending tool if upstream omitted its terminal update.
+		delete(s.tools, stuckToolID)
+		delete(s.activeBgTools, stuckToolID)
+	}
+	if promptErr == nil && !wasCancelled && resp.StopReason == acp.StopReasonEndTurn && s.canWatchAntigravityBackgroundLocked() {
+		nextBgTools = s.mergeAndCollectActiveBgToolsLocked()
+		if len(nextBgTools) > 0 {
+			nextBaselineMsgs = slices.Clone(ts.seenRawMsgs)
+		}
+	}
+	pendingEvents = append(pendingEvents, s.finalizeOpenToolsLocked(turnID, finalToolStatus)...)
+	if s.activeTurn == ts {
+		s.activeTurn = nil
+	}
+	stopReason := mapStopReason(resp.StopReason, promptErr, wasCancelled)
+	if !s.closed {
+		if stopReason == "error" {
+			s.status = protocol.SessionError
+		} else {
+			s.status = protocol.SessionIdle
+		}
+	}
+	s.mu.Unlock()
+
+	for _, cancel := range permCancels {
+		cancel()
+	}
+	for _, ev := range pendingEvents {
+		s.emit(context.Background(), ev.typ, ev.turnID, ev.payload)
+	}
+	if promptErr != nil && stopReason == "error" {
+		s.emitPromptError(turnID, promptErr)
+	}
+	durMs := max(int64(0), time.Since(startedAt).Milliseconds())
+	s.emit(context.Background(), protocol.EventTurnCompleted, turnID, protocol.TurnCompletedPayload{
+		TurnID:     turnID,
+		StopReason: stopReason,
+		DurationMs: durMs,
+		Harness:    s.profile.kind,
+		Model:      resolvedModel,
+		Usage:      usageDelta,
+	})
+	return true, nextBgTools, nextBaselineMsgs
 }
 
 func computeOutputDelta(prev, curr string) string {

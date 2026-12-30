@@ -872,6 +872,7 @@
   "update_current_build_label": "当前版本",
   "update_latest_build_label": "可用版本",
   "update_host_source_label": "更新来源",
+  "update_ota_source_label": "局域网 OTA 源",
   "update_no_package_hosted": "已连接主机上暂无更新的安装包。",
   "update_ios_external_hint": "iOS 更新将通过外部安装链接或 TestFlight 打开。",
   "update_signing_mismatch_warning": "安装包签名证书与当前已安装版本不一致，Android 可能需要先卸载旧版本再安装。",

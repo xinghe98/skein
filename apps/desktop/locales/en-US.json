@@ -2803,6 +2803,8 @@
     }
   },
   "settingsUpdatesDirLabel": "Updates Directory",
+  "settingsUpdatesSourceLabel": "OTA Update Source",
+  "settingsUpdatesCopyUrl": "Copy URL",
   "settingsUpdatesCheck": "Check Updates",
   "settingsUpdatesChecking": "Checking…",
   "settingsUpdatesRescan": "Rescan & Push",

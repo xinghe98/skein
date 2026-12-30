@@ -3,6 +3,7 @@ package protocol
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"runtime"
 	"strconv"
 	"strings"
@@ -88,6 +89,7 @@ type AppUpdateCheckResult struct {
 	Release    *AppUpdateRelease  `json:"release,omitempty"`
 	Releases   []AppUpdateRelease `json:"releases,omitempty"`
 	UpdatesDir string             `json:"updates_dir,omitempty"`
+	UpdatesURL string             `json:"updates_url,omitempty"`
 	CheckedAt  time.Time          `json:"checked_at"`
 }
 
@@ -118,6 +120,7 @@ type AppUpdateAvailablePayload struct {
 	Source     UpdateSourceKind   `json:"source"`
 	Releases   []AppUpdateRelease `json:"releases"`
 	UpdatesDir string             `json:"updates_dir,omitempty"`
+	UpdatesURL string             `json:"updates_url,omitempty"`
 	UpdatedAt  time.Time          `json:"updated_at"`
 }
 
@@ -175,6 +178,55 @@ func CurrentDesktopUpdateTarget() string {
 // IsDesktopUpdateTarget reports whether target names a desktop client release.
 func IsDesktopUpdateTarget(target string) bool {
 	return strings.HasPrefix(NormalizeUpdateTarget(target), "desktop-")
+}
+
+// IsCanonicalUpdateTarget reports whether target is a direct in-app update target
+// (android, ios, or desktop-*), excluding web-portal-only installer targets such as
+// windows-setup-amd64 or macos-dmg-arm64.
+func IsCanonicalUpdateTarget(target string) bool {
+	norm := NormalizeUpdateTarget(target)
+	if norm == UpdateTargetAndroid || norm == UpdateTargetIOS {
+		return true
+	}
+	return IsDesktopUpdateTarget(norm)
+}
+
+// NormalizeUpdatesURL validates and normalizes an optional self-hosted LAN/HTTPS
+// OTA update source URL (e.g. "http://192.168.31.9:8091" or
+// "http://192.168.31.9:8091/version.json"). An empty string is valid and disables
+// remote OTA polling.
+func NormalizeUpdatesURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < 0x20 || trimmed[i] == 0x7f {
+			return "", errors.New("updates_url must not contain control characters")
+		}
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid updates_url %q: %w", trimmed, err)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(parsed.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("updates_url scheme %q must be http or https", parsed.Scheme)
+	}
+	if strings.TrimSpace(parsed.Hostname()) == "" {
+		return "", errors.New("updates_url must include a host")
+	}
+	if parsed.User != nil {
+		return "", errors.New("updates_url must not embed credentials")
+	}
+	if parsed.Fragment != "" {
+		return "", errors.New("updates_url must not contain a URL fragment")
+	}
+	parsed.Scheme = scheme
+	if !strings.HasSuffix(strings.ToLower(parsed.Path), ".json") {
+		parsed.Path = strings.TrimRight(parsed.Path, "/")
+	}
+	return parsed.String(), nil
 }
 
 // CompareUpdateSemver compares two semver strings (major.minor.patch), returning

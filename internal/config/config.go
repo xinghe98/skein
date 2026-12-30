@@ -26,6 +26,7 @@ const (
 	DiagCodeInvalidEnum  = "ERR_CONFIG_INVALID_ENUM"
 	DiagCodeInvalidDim   = "ERR_CONFIG_INVALID_DIMENSION"
 	DiagCodeInvalidRange = "ERR_CONFIG_INVALID_RANGE"
+	DiagCodeInvalidURL   = "ERR_CONFIG_INVALID_URL"
 	DiagCodeIO           = "ERR_CONFIG_IO"
 )
 
@@ -201,7 +202,7 @@ func (c PeerConfig) ToProtocol() protocol.PeerPolicy {
 }
 
 // DaemonConfig configures local loopback, optional direct WSS, E2EE Relay,
-// and optional self-hosted app update package distribution directory.
+// and optional self-hosted app update package distribution directory / LAN Web OTA URL.
 type DaemonConfig struct {
 	LoopbackListen string `toml:"loopback_listen" json:"loopback_listen"`
 	WSSListen      string `toml:"wss_listen" json:"wss_listen"`
@@ -210,6 +211,7 @@ type DaemonConfig struct {
 	RelayKey       string `toml:"relay_key" json:"relay_key,omitempty"`
 	RelayAutoBind  bool   `toml:"relay_auto_bind" json:"relay_auto_bind"`
 	UpdatesDir     string `toml:"updates_dir" json:"updates_dir,omitempty"`
+	UpdatesURL     string `toml:"updates_url" json:"updates_url,omitempty"`
 }
 
 // HarnessConfig holds per-harness binary path and optional upgrade command overrides.
@@ -735,6 +737,11 @@ func (m *Manager) Reload() (*Snapshot, []Diagnostic, error) {
 	cfg.Roles = normalizeRoles(cfg.Roles, &cfg)
 	cfg.StarredModels = normalizeStarredModels(cfg.StarredModels)
 	cfg.Plugins.Disabled = normalizeDisabledPlugins(cfg.Plugins.Disabled)
+	if normURL, err := protocol.NormalizeUpdatesURL(cfg.Daemon.UpdatesURL); err == nil {
+		cfg.Daemon.UpdatesURL = normURL
+	} else {
+		cfg.Daemon.UpdatesURL = strings.TrimSpace(cfg.Daemon.UpdatesURL)
+	}
 
 	diags := validateUndecodedKeys(cfgPath, raw, md)
 	diags = append(diags, validateAppConfig(cfgPath, raw, cfg)...)
@@ -1078,6 +1085,19 @@ func validateAppConfig(file, raw string, cfg AppConfig) []Diagnostic {
 			Code:    DiagCodeInvalidDim,
 			Message: fmt.Sprintf("layout.terminal_height must be > 0, got %v", cfg.Layout.TerminalHeight),
 		})
+	}
+
+	if strings.TrimSpace(cfg.Daemon.UpdatesURL) != "" {
+		if _, err := protocol.NormalizeUpdatesURL(cfg.Daemon.UpdatesURL); err != nil {
+			line, col := findKeyLineCol(raw, "daemon", "updates_url")
+			diags = append(diags, Diagnostic{
+				File:    file,
+				Line:    line,
+				Column:  col,
+				Code:    DiagCodeInvalidURL,
+				Message: fmt.Sprintf("invalid daemon.updates_url: %v", err),
+			})
+		}
 	}
 
 	diags = append(diags, validateRolesConfig(file, raw, cfg.Roles)...)

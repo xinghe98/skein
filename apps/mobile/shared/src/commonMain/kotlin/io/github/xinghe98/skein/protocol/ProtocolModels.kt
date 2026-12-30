@@ -601,6 +601,7 @@ data class HostState(
     @SerialName("usage_quotas") val usageQuotas: UsageQuotasResult? = null,
     @SerialName("hosted_updates") val hostedUpdates: List<AppUpdateRelease> = emptyList(),
     @SerialName("updates_dir") val updatesDir: String = "",
+    @SerialName("updates_url") val updatesUrl: String = "",
 ) {
     val effectiveMode: String get() = activeMode.ifBlank { host.mode }
     val isLive: Boolean get() = phase == ProtocolConstants.PHASE_LIVE
@@ -2580,6 +2581,7 @@ data class AppUpdateCheckResult(
     val release: AppUpdateRelease? = null,
     val releases: List<AppUpdateRelease> = emptyList(),
     @SerialName("updates_dir") val updatesDir: String = "",
+    @SerialName("updates_url") val updatesUrl: String = "",
     @SerialName("checked_at") val checkedAt: String = "",
 )
 
