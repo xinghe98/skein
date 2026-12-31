@@ -220,18 +220,21 @@ GO_HASH_FILE="${CACHE_DIR}/skeincore.sha256"
 # Hash every transitive non-stdlib package directory inside this repository so edits in
 # internal/config, internal/transport, pkg/protocol, etc. invalidate the cache too.
 # External Go module cache dirs are excluded (covered by go.mod go.sum) and vendor is skipped.
-GO_LOCAL_DEP_LIST="$(go list -deps -f '{{if not .Standard}}{{.Dir}}{{end}}' ./pkg/mobile \
-  | while IFS= read -r d; do
-      case "${d}" in
-        "${REPO_ROOT}"/*)
-          rel="${d#"${REPO_ROOT}"/}"
-          case "/${rel}/" in
-            */vendor/*) continue ;;
-          esac
-          printf '%s\n' "${rel}"
-          ;;
-      esac
-    done | LC_ALL=C sort -u)"
+list_local_go_deps() {
+  go list -deps -f '{{if not .Standard}}{{.Dir}}{{end}}' ./pkg/mobile \
+    | while IFS= read -r d; do
+        case "${d}" in
+          "${REPO_ROOT}"/*)
+            rel="${d#"${REPO_ROOT}"/}"
+            case "/${rel}/" in
+              */vendor/*) continue ;;
+            esac
+            printf '%s\n' "${rel}"
+            ;;
+        esac
+      done | LC_ALL=C sort -u
+}
+GO_LOCAL_DEP_LIST="$(list_local_go_deps)"
 GO_HASH="$(
   set -- go.mod go.sum scripts/build-mobile-sdk.sh
   while IFS= read -r rel; do

@@ -130,7 +130,7 @@ public struct SkeinToastItem: Identifiable, Sendable, Equatable {
 
 @MainActor
 public final class SkeinAppStore: ObservableObject {
-    public static let appVersion = "0.1.44"
+    public static let appVersion = "0.1.45"
     public static let maxVisibleToasts = 4
     private static let seqPersistThrottleSeconds: TimeInterval = 2.0
     private static let draftPersistDebounceNanos: UInt64 = 300_000_000
