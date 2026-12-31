@@ -38,6 +38,7 @@ import io.github.xinghe98.skein.protocol.PeerPolicy
 import io.github.xinghe98.skein.protocol.PlanStep
 import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.ProtocolJson
 import io.github.xinghe98.skein.protocol.PtyClosedEvent
 import io.github.xinghe98.skein.protocol.PtyOutputEvent
 import io.github.xinghe98.skein.protocol.PushDeviceRecordDto
@@ -72,7 +73,9 @@ import io.github.xinghe98.skein.security.StoredHostRecord
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonObject
 
 data class IssuedTokenEvent(
     val hostId: String,
@@ -93,7 +96,34 @@ data class ClientBridgeState(
     val schemaVersion: String = ProtocolConstants.SCHEMA_VERSION,
     val liveActivitySnapshot: LiveActivitySnapshotDto? = null,
     val precomputedGroupedSessions: Map<Pair<SessionGroupMode, SessionSortOrder>, List<SidebarGroup>> = emptyMap(),
+    val partial: Boolean = false,
+    val changedSessionIds: Set<String> = emptySet(),
 )
+
+internal data class DecodedSnapshotDelta(
+    val partial: Boolean,
+    val revsJson: String,
+    val snapshot: StateSnapshot,
+    val changedSessionIds: Set<String> = emptySet(),
+)
+
+@Serializable
+private data class RawSnapshotDeltaEnvelope(
+    val partial: Boolean,
+    val revs: JsonObject? = null,
+    val snapshot: StateSnapshot,
+    val changed: List<String> = emptyList(),
+)
+
+internal fun decodeSnapshotDeltaEnvelope(raw: String): DecodedSnapshotDelta {
+    val env = ProtocolJson.decodeFromString<RawSnapshotDeltaEnvelope>(raw)
+    return DecodedSnapshotDelta(
+        partial = env.partial,
+        revsJson = env.revs?.toString() ?: "{}",
+        snapshot = env.snapshot,
+        changedSessionIds = env.changed.toSet(),
+    )
+}
 
 /**
  * Cross-platform abstraction over Go `pkg/mobile` Bridge
@@ -917,48 +947,190 @@ interface SkeinMobileClient {
     fun close()
 }
 
+private fun resolveDigestDiffCounts(
+    sid: String,
+    sess: Session,
+    snap: StateSnapshot,
+): Pair<Int, Int> {
+    val liveDiff = snap.diffs[sid] ?: snap.diffForWorktree(sess.worktreeId)
+    return if (liveDiff != null) {
+        val fileAdd = liveDiff.files.sumOf { it.additions.coerceAtLeast(0) }
+        val fileDel = liveDiff.files.sumOf { it.deletions.coerceAtLeast(0) }
+        val add = if (fileAdd > 0) fileAdd else liveDiff.totalAdditions.coerceAtLeast(0)
+        val del = if (fileDel > 0) fileDel else liveDiff.totalDeletions.coerceAtLeast(0)
+        add to del
+    } else {
+        sess.additions to sess.deletions
+    }
+}
+
+internal fun buildDigestForSession(
+    sid: String,
+    sess: Session,
+    snap: StateSnapshot,
+): SessionDigest {
+    val tl = snap.timelines[sid]
+    val lastMsg = tl?.messages?.lastOrNull()?.content.orEmpty()
+        .lineSequence()
+        .firstOrNull { it.isNotBlank() }
+        ?.take(96)
+        .orEmpty()
+    val activeTool = tl?.toolCalls?.lastOrNull { it.status == "running" }?.name.orEmpty()
+    val pendingAppr = snap.approvals[sid]?.firstOrNull()
+    val overlaps = snap.overlapsForSession(sid).size
+    val unreadPeers = tl?.peerMessages?.count { it.readAt == null } ?: 0
+    val (additions, deletions) = resolveDigestDiffCounts(sid, sess, snap)
+    return SessionDigest(
+        sessionId = sid,
+        lastSeq = sess.lastSeq,
+        status = sess.status,
+        title = sess.title,
+        summary = lastMsg,
+        activeTool = activeTool,
+        pendingApproval = pendingAppr,
+        additions = additions,
+        deletions = deletions,
+        updatedAt = sess.updatedAt,
+        overlapCount = overlaps,
+        unreadPeerCount = unreadPeers,
+        role = sess.role,
+        ephemeral = sess.ephemeral,
+        lastTurnHarness = sess.lastTurnHarness,
+        usedHarnesses = sess.usedHarnesses,
+        lastCompletedAt = sess.lastCompletedAt,
+    )
+}
+
 internal fun buildDigestsFromSnapshot(snap: StateSnapshot): Map<String, SessionDigest> =
-    snap.sessions.mapValues { (sid, sess) ->
-        val tl = snap.timelines[sid]
-        val lastMsg = tl?.messages?.lastOrNull()?.content.orEmpty()
-            .lineSequence()
-            .firstOrNull { it.isNotBlank() }
-            ?.take(96)
-            .orEmpty()
-        val activeTool = tl?.toolCalls?.lastOrNull { it.status == "running" }?.name.orEmpty()
+    snap.sessions.mapValues { (sid, sess) -> buildDigestForSession(sid, sess, snap) }
+
+internal fun buildDigestsForPresentTimelines(snap: StateSnapshot): Map<String, SessionDigest> {
+    if (snap.timelines.isEmpty() || snap.sessions.isEmpty()) return emptyMap()
+    val out = LinkedHashMap<String, SessionDigest>(snap.timelines.size)
+    for (sid in snap.timelines.keys) {
+        val sess = snap.sessions[sid] ?: continue
+        out[sid] = buildDigestForSession(sid, sess, snap)
+    }
+    return out
+}
+
+internal fun mergePartialDigests(
+    previousDigests: Map<String, SessionDigest>,
+    incomingDigests: Map<String, SessionDigest>,
+    snap: StateSnapshot,
+    rebuildSessionIds: Set<String>? = null,
+): Map<String, SessionDigest> {
+    if (snap.sessions.isEmpty()) return emptyMap()
+    val out = LinkedHashMap<String, SessionDigest>(snap.sessions.size)
+    for ((sid, sess) in snap.sessions) {
+        val rebuild = if (rebuildSessionIds != null) sid in rebuildSessionIds else sid in snap.timelines
+        if (rebuild) {
+            out[sid] = incomingDigests[sid] ?: buildDigestForSession(sid, sess, snap)
+            continue
+        }
+        val prev = previousDigests[sid]
+        if (prev == null) {
+            out[sid] = incomingDigests[sid] ?: buildDigestForSession(sid, sess, snap)
+            continue
+        }
         val pendingAppr = snap.approvals[sid]?.firstOrNull()
         val overlaps = snap.overlapsForSession(sid).size
-        val unreadPeers = tl?.peerMessages?.count { it.readAt == null } ?: 0
-        val liveDiff = snap.diffs[sid] ?: snap.diffForWorktree(sess.worktreeId)
-        val (additions, deletions) = if (liveDiff != null) {
-            val fileAdd = liveDiff.files.sumOf { it.additions.coerceAtLeast(0) }
-            val fileDel = liveDiff.files.sumOf { it.deletions.coerceAtLeast(0) }
-            val add = if (fileAdd > 0) fileAdd else liveDiff.totalAdditions.coerceAtLeast(0)
-            val del = if (fileDel > 0) fileDel else liveDiff.totalDeletions.coerceAtLeast(0)
-            add to del
+        val (additions, deletions) = resolveDigestDiffCounts(sid, sess, snap)
+        val unchanged = prev.lastSeq == sess.lastSeq &&
+            prev.status == sess.status &&
+            prev.title == sess.title &&
+            prev.pendingApproval == pendingAppr &&
+            prev.additions == additions &&
+            prev.deletions == deletions &&
+            prev.updatedAt == sess.updatedAt &&
+            prev.overlapCount == overlaps &&
+            prev.role == sess.role &&
+            prev.ephemeral == sess.ephemeral &&
+            prev.lastTurnHarness == sess.lastTurnHarness &&
+            prev.usedHarnesses == sess.usedHarnesses &&
+            prev.lastCompletedAt == sess.lastCompletedAt
+        out[sid] = if (unchanged) {
+            prev
         } else {
-            sess.additions to sess.deletions
+            prev.copy(
+                lastSeq = sess.lastSeq,
+                status = sess.status,
+                title = sess.title,
+                pendingApproval = pendingAppr,
+                additions = additions,
+                deletions = deletions,
+                updatedAt = sess.updatedAt,
+                overlapCount = overlaps,
+                role = sess.role,
+                ephemeral = sess.ephemeral,
+                lastTurnHarness = sess.lastTurnHarness,
+                usedHarnesses = sess.usedHarnesses,
+                lastCompletedAt = sess.lastCompletedAt,
+            )
         }
-        SessionDigest(
-            sessionId = sid,
-            lastSeq = sess.lastSeq,
-            status = sess.status,
-            title = sess.title,
-            summary = lastMsg,
-            activeTool = activeTool,
-            pendingApproval = pendingAppr,
-            additions = additions,
-            deletions = deletions,
-            updatedAt = sess.updatedAt,
-            overlapCount = overlaps,
-            unreadPeerCount = unreadPeers,
-            role = sess.role,
-            ephemeral = sess.ephemeral,
-            lastTurnHarness = sess.lastTurnHarness,
-            usedHarnesses = sess.usedHarnesses,
-            lastCompletedAt = sess.lastCompletedAt,
-        )
     }
+    return out
+}
+
+/**
+ * A delta snapshot lists every session but only the timelines and diffs that
+ * actually changed. Publishing it raw lets MutableStateFlow conflate the omitted
+ * entries away, so a later reader (hydration, digest counts) sees a session with
+ * no timeline. Fold the previous maps back in first. An empty [changedSessionIds]
+ * keeps every previous timeline; a changed id whose timeline was omitted is a real
+ * clear and is dropped.
+ */
+internal fun mergePartialBridgeSnapshot(
+    previous: StateSnapshot,
+    incoming: StateSnapshot,
+    changedSessionIds: Set<String>,
+): StateSnapshot {
+    val knownSessionIds = incoming.sessions.keys
+    val knownWorktreeIds = HashSet<String>()
+    val sessionWorktreeById = HashMap<String, String>(incoming.sessions.size)
+    for ((sid, sess) in incoming.sessions) {
+        val wt = sess.worktreeId.trim()
+        if (wt.isNotEmpty()) {
+            sessionWorktreeById[sid] = wt
+            knownWorktreeIds.add(wt)
+        }
+    }
+    val changedWorktrees = HashSet<String>()
+    for (sid in changedSessionIds) {
+        val wt = sessionWorktreeById[sid]
+        if (!wt.isNullOrEmpty()) changedWorktrees.add(wt)
+    }
+
+    val timelines = LinkedHashMap(previous.timelines)
+    if (incoming.sessions.isNotEmpty()) {
+        val droppedTimelines = ArrayList<String>()
+        for (sid in timelines.keys) {
+            val cleared = sid in changedSessionIds && sid !in incoming.timelines
+            if (sid !in knownSessionIds || cleared) droppedTimelines.add(sid)
+        }
+        for (sid in droppedTimelines) timelines.remove(sid)
+    }
+    timelines.putAll(incoming.timelines)
+
+    val diffs = LinkedHashMap<String, DiffUpdatedPayload>(previous.diffs.size + incoming.diffs.size)
+    for ((key, diff) in previous.diffs) {
+        if (key in incoming.diffs) continue
+        if (key in changedSessionIds || key in changedWorktrees) continue
+        val wtId = diff.worktreeId.trim()
+        val sessionKeyed = key in knownSessionIds
+        val worktreeKeyed = (wtId.isNotEmpty() && wtId in knownWorktreeIds) || key in knownWorktreeIds
+        if (!sessionKeyed && !worktreeKeyed) continue
+        diffs[key] = diff
+    }
+    diffs.putAll(incoming.diffs)
+
+    return incoming.copy(
+        timelines = timelines,
+        diffs = diffs,
+        sessionCommands = if (incoming.sessionCommands.isEmpty()) previous.sessionCommands else incoming.sessionCommands,
+        worktreeFiles = if (incoming.worktreeFiles.isEmpty()) previous.worktreeFiles else incoming.worktreeFiles,
+    )
+}
 
 /**
  * Pure Kotlin fallback implementation of shared Go protocol rules (`pkg/protocol/boundary.go`,

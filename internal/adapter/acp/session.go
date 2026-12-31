@@ -61,6 +61,7 @@ type turnState struct {
 	activeMsgID      string
 	activeMsg        strings.Builder
 	activeMsgEmitted bool
+	reconcileSkipBuf strings.Builder
 	seenRawMsgs      []string
 }
 
@@ -133,11 +134,15 @@ type sessionHandle struct {
 	bgWatchCancel        context.CancelFunc
 	bgWatchDone          chan struct{}
 	bgTimingOverride     *bgWatchTiming
-	pendingPerms         map[string]context.CancelFunc
-	tools                map[string]*trackedToolCall
-	activeBgTools        map[string]*trackedToolCall
-	seenToolTerminal     map[string]acp.ToolCallStatus
-	diffs                *diffTracker
+	pendingPerms            map[string]context.CancelFunc
+	tools                   map[string]*trackedToolCall
+	activeBgTools           map[string]*trackedToolCall
+	seenToolTerminal        map[string]acp.ToolCallStatus
+	pendingSubagentWakeups  int
+	processedBgControlTools map[string]struct{}
+	reconciledTools         map[string]struct{}
+	reconciledMsgs          []string
+	diffs                   *diffTracker
 }
 
 var (
@@ -176,11 +181,13 @@ func startACPSession(
 		reasoningEffort: strings.TrimSpace(cfg.ReasoningEffort),
 		promptSteers:    profile.kind == protocol.HarnessAntigravity,
 		caps:            baselineCapabilitiesFor(profile.kind),
-		pendingPerms:     make(map[string]context.CancelFunc),
-		tools:            make(map[string]*trackedToolCall),
-		activeBgTools:    make(map[string]*trackedToolCall),
-		seenToolTerminal: make(map[string]acp.ToolCallStatus),
-		diffs:            newDiffTracker(cwd),
+		pendingPerms:            make(map[string]context.CancelFunc),
+		tools:                   make(map[string]*trackedToolCall),
+		activeBgTools:           make(map[string]*trackedToolCall),
+		seenToolTerminal:        make(map[string]acp.ToolCallStatus),
+		processedBgControlTools: make(map[string]struct{}),
+		reconciledTools:         make(map[string]struct{}),
+		diffs:                   newDiffTracker(cwd),
 	}
 	s.bridge = &acpClientBridge{session: s}
 	stdoutTee := newACPStdoutTeeReader(transport.Stdout(), func(line []byte) {
@@ -666,6 +673,7 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 		var resolvedModel string
 		var permCancels []context.CancelFunc
 		var openBgTools map[string]*trackedToolCall
+		var pendingSubagentWakeups int
 		var baselineMsgs []string
 
 		s.mu.Lock()
@@ -734,12 +742,18 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 			if promptErr != nil || wasCancelled {
 				finalToolStatus = "failed"
 			}
-			if promptErr == nil && !wasCancelled && resp.StopReason == acp.StopReasonEndTurn && s.canWatchAntigravityBackgroundLocked() {
+			if wasCancelled {
+				clear(s.activeBgTools)
+				s.pendingSubagentWakeups = 0
+			} else if promptErr == nil && resp.StopReason == acp.StopReasonEndTurn && s.canWatchAntigravityBackgroundLocked() {
 				openBgTools = s.mergeAndCollectActiveBgToolsLocked()
-				if len(openBgTools) > 0 {
+				pendingSubagentWakeups = s.pendingSubagentWakeups
+				if len(openBgTools) > 0 || pendingSubagentWakeups > 0 {
 					baselineMsgs = slices.Clone(cur.seenRawMsgs)
 				}
 			}
+			clear(s.reconciledTools)
+			s.reconciledMsgs = nil
 			pendingEvents = append(pendingEvents, s.finalizeOpenToolsLocked(cur.turnID, finalToolStatus)...)
 		}
 		s.mu.Unlock()
@@ -794,8 +808,8 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 			Model:      resolvedModel,
 			Usage:      usageDelta,
 		})
-		if len(openBgTools) > 0 {
-			s.startBackgroundReconciler(openBgTools, baselineMsgs)
+		if len(openBgTools) > 0 || pendingSubagentWakeups > 0 {
+			s.startBackgroundReconciler(openBgTools, pendingSubagentWakeups, baselineMsgs)
 		}
 		return
 	}
@@ -1085,6 +1099,7 @@ func (s *sessionHandle) CancelTurn(ctx context.Context, turnID string) error {
 	ts := s.activeTurn
 	if ts == nil {
 		clear(s.activeBgTools)
+		s.pendingSubagentWakeups = 0
 		s.mu.Unlock()
 		s.stopBackgroundWatchAndWait(ctx)
 		s.flushAndClearUnsolicitedTurn("cancelled")

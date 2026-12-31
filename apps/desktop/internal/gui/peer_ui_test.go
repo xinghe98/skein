@@ -2702,3 +2702,85 @@ func TestPeerCardUnifiedChromeReplyQuoteFallbackAndReceiptJump(t *testing.T) {
 		t.Fatalf("expected receipt click to expand latest reply card and show its artifacts; texts=%v", tt.Texts())
 	}
 }
+
+func TestQueueTrayFormatsPeerAndSubagentXMLPreviewsCleanly(t *testing.T) {
+	mkEnv := func(seq uint64, typ protocol.EventType, payload any) protocol.EventEnvelope {
+		t.Helper()
+		env, err := protocol.NewEventEnvelope(seq, seq, "sess-alpha", "t1", time.Date(2026, 12, 31, 8, 0, int(seq), 0, time.UTC), typ, payload)
+		if err != nil {
+			t.Fatalf("NewEventEnvelope: %v", err)
+		}
+		return *env
+	}
+	mock := newPeerMockDaemon("host-local")
+	mock.sessions[0].Status = protocol.SessionRunning
+	mock.timelines["sess-alpha"] = []protocol.EventEnvelope{
+		mkEnv(1, protocol.EventTurnQueued, protocol.TurnQueuedPayload{
+			SessionID: "sess-alpha",
+			QueueID:   "q-subagent",
+			Action:    "queued",
+			Position:  1,
+			Prompt:    "<skein_subagent_completed child_session_id=\"child_1\" role=\"task\" harness=\"agy\" status=\"end_turn\">\n<title>Slice 2 Worker</title>\n<final_reply>Finished projection fix</final_reply>\n</skein_subagent_completed>",
+		}),
+		mkEnv(2, protocol.EventTurnQueued, protocol.TurnQueuedPayload{
+			SessionID: "sess-alpha",
+			QueueID:   "q-watch",
+			Action:    "queued",
+			Position:  2,
+			Prompt:    "<skein_peer_watch_triggered watch_id=\"pw_1\" target=\"sess-beta\" reason=\"reply\">\n<reply from=\"sess-beta\" id=\"pm_9\">Tests green on beta</reply>\n</skein_peer_watch_triggered>",
+		}),
+		mkEnv(3, protocol.EventTurnQueued, protocol.TurnQueuedPayload{
+			SessionID: "sess-alpha",
+			QueueID:   "q-overlap",
+			Action:    "queued",
+			Position:  3,
+			Prompt:    "[skein peer overlap] router.go is also touched by sess-beta",
+		}),
+		mkEnv(4, protocol.EventTurnQueued, protocol.TurnQueuedPayload{
+			SessionID: "sess-alpha",
+			QueueID:   "q-human",
+			Action:    "queued",
+			Position:  4,
+			Prompt:    "Follow-up line 1\nFollow-up line 2",
+		}),
+	}
+
+	pool := connectPeerMockPool(t, mock)
+	defer pool.Close()
+	hydratePeerWorkspace(t, pool, "host-local")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := pool.HydrateSessionTimeline(ctx, "host-local", "sess-alpha"); err != nil {
+		t.Fatalf("HydrateSessionTimeline: %v", err)
+	}
+
+	app := gui.New(gui.Options{
+		Headless:      true,
+		InitialLocale: "en-US",
+		Pool:          pool,
+	})
+	defer app.Close()
+
+	tt := ui.NewTester(app.View, 1380, 900)
+	app.SyncFromPool()
+	if !app.JumpToThread("host-local", "sess-alpha") {
+		t.Fatal("expected JumpToThread(sess-alpha) to succeed")
+	}
+	tt.Frame()
+
+	for _, want := range []string{
+		"[agy] Slice 2 Worker · Finished projection fix",
+		"[sess-beta] Tests green on beta",
+		"[overlap] router.go is also touched by sess-beta",
+		"Follow-up line 1 Follow-up line 2",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected queue tray to display %q; texts=%v", want, tt.Texts())
+		}
+	}
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, "<skein_") {
+			t.Fatalf("queue tray leaked raw XML tag in UI text: %q", txt)
+		}
+	}
+}

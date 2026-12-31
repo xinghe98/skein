@@ -942,10 +942,7 @@ private fun QueueTelescopingTray(
             verticalArrangement = Arrangement.spacedBy(SkeinSegmentedGap),
         ) {
             queuedTurns.forEachIndexed { idx, turn ->
-                val singleLinePreview = turn.prompt
-                    .replace("\r\n", " ")
-                    .replace('\n', ' ')
-                    .trim()
+                val singleLinePreview = formatQueuedTurnPreview(turn.prompt)
                 val shape = skeinSegmentShape(
                     index = idx,
                     count = queuedTurns.size,

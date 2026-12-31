@@ -134,6 +134,8 @@ class GomobileBridgeClient(
     private val scopeExceptionHandler = CoroutineExceptionHandler { _, _ -> }
     private val clientScope = CoroutineScope(SupervisorJob() + snapshotDispatcher + scopeExceptionHandler)
     private val snapshotSignals = Channel<Long>(Channel.CONFLATED)
+    private val snapshotImmediatePending = AtomicBoolean(true)
+    private var storedRevsJson: String = ""
     private val snapshotExecutor = SingleFlightSnapshotExecutor()
     private val jniBridgeLock = Any()
 
@@ -269,6 +271,7 @@ class GomobileBridgeClient(
                     hydratedHosts.remove(hostID)
                 } else if (phase == ProtocolConstants.PHASE_LIVE) {
                     triggerAutoHydrateOnce(hostID)
+                    snapshotImmediatePending.set(true)
                     snapshotSignals.trySend(-1L)
                 }
             } catch (_: Throwable) {
@@ -308,6 +311,9 @@ class GomobileBridgeClient(
     private val snapshotListener = object : SnapshotListener {
         override fun onSnapshotUpdated(revision: Long, immediate: Boolean) {
             try {
+                if (immediate) {
+                    snapshotImmediatePending.set(true)
+                }
                 snapshotSignals.trySend(revision)
             } catch (_: Throwable) {
             }
@@ -347,7 +353,8 @@ class GomobileBridgeClient(
     init {
         clientScope.launch {
             for (@Suppress("UNUSED_VARIABLE") revision in snapshotSignals) {
-                runCatching { refreshSnapshotInternal() }
+                val forceFull = snapshotImmediatePending.getAndSet(false)
+                runCatching { refreshSnapshotInternal(forceFull = forceFull) }
             }
         }
     }
@@ -910,8 +917,9 @@ class GomobileBridgeClient(
                         }
                     }
                 }
-                // Coalesce with Go Pool.SetSessionState -> notifySubscribers() -> snapshotListener
-                // instead of forcing a redundant synchronous full StateSnapshot decode.
+                // Pin/mute/archive must not ride the next partial delta: that envelope
+                // omits timelines, and a conflated StateFlow would publish the hole.
+                snapshotImmediatePending.set(true)
                 snapshotSignals.trySend(-1L)
                 sess
             }
@@ -2022,16 +2030,52 @@ class GomobileBridgeClient(
         }
     }
 
-    private suspend fun refreshSnapshotInternal() {
+    private suspend fun refreshSnapshotInternal(forceFull: Boolean = true) {
         if (closed.get()) return
         snapshotExecutor.runExclusive {
             if (closed.get()) return@runExclusive
-            applySnapshotJson(lockedJni { bridge.snapshotJSON() })
+            val wantsFull = forceFull || snapshotImmediatePending.getAndSet(false) || storedRevsJson.isEmpty()
+            if (!wantsFull) {
+                val deltaRaw = runCatching {
+                    lockedJni { bridge.snapshotDeltaJSON(storedRevsJson) }
+                }.getOrNull()
+                if (!deltaRaw.isNullOrBlank()) {
+                    val decoded = runCatching { decodeSnapshotDeltaEnvelope(deltaRaw) }.getOrNull()
+                    if (decoded != null) {
+                        storedRevsJson = if (decoded.revsJson == "{}") "" else decoded.revsJson
+                        applySnapshot(
+                            decoded.snapshot,
+                            partial = decoded.partial,
+                            changedSessionIds = decoded.changedSessionIds,
+                        )
+                        return@runExclusive
+                    }
+                }
+                storedRevsJson = ""
+                val fullRaw = lockedJni { bridge.snapshotJSON() }
+                applySnapshot(ProtocolJson.decodeFromString<StateSnapshot>(fullRaw), partial = false)
+                return@runExclusive
+            }
+            val fullEnvelope = runCatching {
+                val raw = lockedJni { bridge.snapshotDeltaJSON("{}") }
+                if (raw.isBlank()) null else decodeSnapshotDeltaEnvelope(raw)
+            }.getOrNull()
+            if (fullEnvelope != null) {
+                storedRevsJson = if (fullEnvelope.revsJson == "{}") "" else fullEnvelope.revsJson
+                applySnapshot(fullEnvelope.snapshot, partial = false)
+            } else {
+                storedRevsJson = ""
+                val fullRaw = lockedJni { bridge.snapshotJSON() }
+                applySnapshot(ProtocolJson.decodeFromString<StateSnapshot>(fullRaw), partial = false)
+            }
         }
     }
 
-    private fun applySnapshotJson(raw: String) {
-        val decoded = ProtocolJson.decodeFromString<StateSnapshot>(raw)
+    private fun applySnapshot(
+        decoded: StateSnapshot,
+        partial: Boolean,
+        changedSessionIds: Set<String> = emptySet(),
+    ) {
         val snap = if (hydratingHosts.isEmpty()) {
             decoded
         } else {
@@ -2044,6 +2088,22 @@ class GomobileBridgeClient(
                     }
                 },
             )
+        }
+        if (partial) {
+            val rebuildIds = changedSessionIds + snap.timelines.keys
+            _state.update { cur ->
+                val merged = mergePartialBridgeSnapshot(cur.snapshot, snap, changedSessionIds)
+                val presentDigests = buildDigestsForPresentTimelines(snap)
+                cur.copy(
+                    snapshot = merged,
+                    digests = mergePartialDigests(cur.digests, presentDigests, merged, rebuildIds),
+                    liveActivitySnapshot = null,
+                    precomputedGroupedSessions = emptyMap(),
+                    partial = true,
+                    changedSessionIds = rebuildIds,
+                )
+            }
+            return
         }
         val digests = buildDigestsFromSnapshot(snap)
         val (prefMode, prefSort) = currentPreferredGrouping()
@@ -2065,6 +2125,8 @@ class GomobileBridgeClient(
                 digests = digests,
                 liveActivitySnapshot = liveActivity,
                 precomputedGroupedSessions = mapOf((prefMode to prefSort) to grouped),
+                partial = false,
+                changedSessionIds = emptySet(),
             )
         }
     }

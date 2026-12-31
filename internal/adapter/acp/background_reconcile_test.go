@@ -1363,3 +1363,441 @@ func TestAntigravityAccessModeSyncAndTransitions(t *testing.T) {
 		}
 	}
 }
+
+func TestAntigravityBackgroundReconcileCapturesCompletedInvokeSubagentMultiWakeups(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+
+	var (
+		promptCount atomic.Int32
+		loadStep    atomic.Int32
+	)
+	agent := newMockACPAgent()
+
+	emitSyncCompletedTool := func(ctx context.Context, conn *acp.AgentSideConnection, sid acp.SessionId, id acp.ToolCallId, name, title, rawJSON string) {
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				ToolCall: &acp.SessionUpdateToolCall{
+					SessionUpdate: "tool_call",
+					ToolCallId:    id,
+					Name:          &name,
+					Title:         title,
+					Kind:          acp.ToolKindOther,
+					Status:        acp.ToolCallStatusInProgress,
+					RawInput:      json.RawMessage(rawJSON),
+				},
+			},
+		})
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.UpdateToolCall(
+				id,
+				acp.WithUpdateStatus(acp.ToolCallStatusCompleted),
+			),
+		})
+	}
+
+	replayCompletedTool := func(ctx context.Context, conn *acp.AgentSideConnection, sid acp.SessionId, id acp.ToolCallId, name, title, rawJSON, outText string) {
+		var contents []acp.ToolCallContent
+		if outText != "" {
+			contents = []acp.ToolCallContent{acp.ToolContent(acp.TextBlock(outText))}
+		}
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: sid,
+			Update: acp.SessionUpdate{
+				ToolCall: &acp.SessionUpdateToolCall{
+					SessionUpdate: "tool_call",
+					ToolCallId:    id,
+					Name:          &name,
+					Title:         title,
+					Kind:          acp.ToolKindOther,
+					Status:        acp.ToolCallStatusCompleted,
+					RawInput:      json.RawMessage(rawJSON),
+					Content:       contents,
+				},
+			},
+		})
+	}
+
+	agent.promptHandler = func(ctx context.Context, a *mockACPAgent, params acp.PromptRequest) (acp.PromptResponse, error) {
+		n := promptCount.Add(1)
+		conn := a.peer()
+		if n == 1 {
+			// Exact agy 1.5.9 behavior: invoke_subagent and manage_subagents complete
+			// synchronously with empty ACP output BEFORE end_turn, leaving 0 tools in_progress.
+			emitSyncCompletedTool(ctx, conn, params.SessionId, "call_sub_1", "invoke_subagent", "Run invoke_subagent", `{"TypeName":"self","Role":"Slice 1","Prompt":"Fix daemon"}`)
+			emitSyncCompletedTool(ctx, conn, params.SessionId, "call_sub_2", "invoke_subagent", "Run invoke_subagent", `{"TypeName":"self","Role":"Slice 2","Prompt":"Fix client"}`)
+			emitSyncCompletedTool(ctx, conn, params.SessionId, "call_sub_3", "invoke_subagent", "Run invoke_subagent", `{"TypeName":"self","Role":"Slice 3","Prompt":"Fix mobile"}`)
+			emitSyncCompletedTool(ctx, conn, params.SessionId, "call_list_0", "manage_subagents", "Run manage_subagents", `{"Action":"list"}`)
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateAgentMessageText("SPAWNED_3_SUBAGENTS"),
+			})
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+		}
+
+		// Turn 2: simulate agy 1.5.9 flushing buffered post-Turn-1 trajectory steps at the
+		// start of session/prompt before emitting Turn 2's actual reply.
+		replayCompletedTool(ctx, conn, params.SessionId, "call_list_1", "manage_subagents", "Run manage_subagents", `{"Action":"list"}`, "")
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: params.SessionId,
+			Update:    acp.UpdateAgentMessageText("WAKE_1_DONE"),
+		})
+		replayCompletedTool(ctx, conn, params.SessionId, "call_list_2", "manage_subagents", "Run manage_subagents", `{"Action":"list"}`, "")
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: params.SessionId,
+			Update:    acp.UpdateAgentMessageText("WAKE_2_DONE"),
+		})
+		replayCompletedTool(ctx, conn, params.SessionId, "call_kill_all", "manage_subagents", "Run manage_subagents", `{"Action":"kill_all"}`, "")
+		replayCompletedTool(ctx, conn, params.SessionId, "call_gate_cmd", "run_command", "verify gates", `{"CommandLine":"verify_gates.py"}`, "ALL_GATES_PASSED")
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: params.SessionId,
+			Update:    acp.UpdateAgentMessageText("RUNNING_FINAL_GATES"),
+		})
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: params.SessionId,
+			Update:    acp.UpdateAgentMessageText("ALL_3_SLICES_COMPLETE"),
+		})
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: params.SessionId,
+			Update:    acp.UpdateAgentThoughtText("Answering user follow-up"),
+		})
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: params.SessionId,
+			Update:    acp.UpdateAgentMessageText("TURN_2_REAL_REPLY"),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+	}
+
+	agent.loadHandler = func(ctx context.Context, a *mockACPAgent, params acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
+		step := loadStep.Add(1)
+		conn := a.peer()
+
+		// Replay Turn 1 baseline.
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: params.SessionId,
+			Update:    acp.UpdateUserMessageText("修复掉"),
+		})
+		replayCompletedTool(ctx, conn, params.SessionId, "call_sub_1", "invoke_subagent", "Run invoke_subagent", `{"TypeName":"self"}`, "")
+		replayCompletedTool(ctx, conn, params.SessionId, "call_sub_2", "invoke_subagent", "Run invoke_subagent", `{"TypeName":"self"}`, "")
+		replayCompletedTool(ctx, conn, params.SessionId, "call_sub_3", "invoke_subagent", "Run invoke_subagent", `{"TypeName":"self"}`, "")
+		replayCompletedTool(ctx, conn, params.SessionId, "call_list_0", "manage_subagents", "Run manage_subagents", `{"Action":"list"}`, "")
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: params.SessionId,
+			Update:    acp.UpdateAgentMessageText("SPAWNED_3_SUBAGENTS"),
+		})
+
+		// Steps 1..4 stay quiet (longer than settleTimeout=50ms!) to prove subagentTimeout governs waiting.
+		if step >= 5 {
+			// Wakeup 1 (even if <SYSTEM_MESSAGE> is replayed as a UserMessageChunk, baseline must stay intact).
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateUserMessageText("The following is a <SYSTEM_MESSAGE>\n[Message] sender=sub1"),
+			})
+			replayCompletedTool(ctx, conn, params.SessionId, "call_list_1", "manage_subagents", "Run manage_subagents", `{"Action":"list"}`, "")
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateAgentMessageText("WAKE_1_DONE"),
+			})
+		}
+		if step >= 8 {
+			// Wakeup 2
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateUserMessageText("<SYSTEM_MESSAGE>\n[Message] sender=sub2</SYSTEM_MESSAGE>"),
+			})
+			replayCompletedTool(ctx, conn, params.SessionId, "call_list_2", "manage_subagents", "Run manage_subagents", `{"Action":"list"}`, "")
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateAgentMessageText("WAKE_2_DONE"),
+			})
+		}
+		if step >= 11 {
+			// Wakeup 3: kills all subagents and launches an async verification run_command.
+			replayCompletedTool(ctx, conn, params.SessionId, "call_kill_all", "manage_subagents", "Run manage_subagents", `{"Action":"kill_all"}`, "")
+			cmdName := "run_command"
+			if step < 13 {
+				_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+					SessionId: params.SessionId,
+					Update: acp.SessionUpdate{
+						ToolCall: &acp.SessionUpdateToolCall{
+							SessionUpdate: "tool_call",
+							ToolCallId:    "call_gate_cmd",
+							Name:          &cmdName,
+							Title:         "verify gates",
+							Kind:          acp.ToolKindExecute,
+							Status:        acp.ToolCallStatusInProgress,
+							RawInput:      json.RawMessage(`{"CommandLine":"verify_gates.py"}`),
+						},
+					},
+				})
+				_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+					SessionId: params.SessionId,
+					Update:    acp.UpdateAgentMessageText("RUNNING_FINAL_GATES"),
+				})
+			} else {
+				replayCompletedTool(ctx, conn, params.SessionId, "call_gate_cmd", "run_command", "verify gates", `{"CommandLine":"verify_gates.py"}`, "ALL_GATES_PASSED")
+				_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+					SessionId: params.SessionId,
+					Update:    acp.UpdateAgentMessageText("RUNNING_FINAL_GATES"),
+				})
+				_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+					SessionId: params.SessionId,
+					Update:    acp.UpdateAgentThoughtText("Summarizing final report"),
+				})
+				_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+					SessionId: params.SessionId,
+					Update:    acp.UpdateAgentMessageText("ALL_3_SLICES_COMPLETE"),
+				})
+			}
+		}
+
+		a.mu.Lock()
+		opts := a.buildConfigOptionsLocked()
+		a.mu.Unlock()
+		return acp.LoadSessionResponse{ConfigOptions: opts}, nil
+	}
+
+	sink := newRecordingSink()
+	drv := NewAntigravityDriver("").(*Driver)
+	drv.testTransportFactory = func(_ context.Context, _ adapter.SessionConfig, _ []string) (sessionTransport, error) {
+		return newPipeTransport(agent), nil
+	}
+
+	hRaw, err := drv.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-agy-subagent-multiwake",
+		WorktreePath: t.TempDir(),
+		Sink:         sink,
+	})
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer func() { _ = hRaw.Close() }()
+
+	sh := hRaw.(*sessionHandle)
+	sh.mu.Lock()
+	sh.bgTimingOverride = &bgWatchTiming{
+		pollInitial:     15 * time.Millisecond,
+		pollMax:         20 * time.Millisecond,
+		settleTimeout:   50 * time.Millisecond,
+		subagentTimeout: 3 * time.Second,
+		quietConfirm:    25 * time.Millisecond,
+	}
+	sh.mu.Unlock()
+
+	if err := hRaw.StartTurn(ctx, adapter.TurnRequest{TurnID: "turn-1", Prompt: "修复掉"}); err != nil {
+		t.Fatalf("StartTurn 1: %v", err)
+	}
+
+	// Wait for all 3 staggered background wakeups to stream autonomously without any user Turn 2!
+	waitForMatchingEvent(t, sink, 5*time.Second, func(ev recordedEvent) bool {
+		if ev.typ != protocol.EventMessageCompleted {
+			return false
+		}
+		p, ok := ev.payload.(protocol.MessageCompletedPayload)
+		return ok && p.Content == "ALL_3_SLICES_COMPLETE"
+	})
+
+	// Wait for the final ext-turn-* completion after ALL_3_SLICES_COMPLETE settles.
+	sink.waitFor(t, 3*time.Second, func(evs []recordedEvent) bool {
+		sawFinalMsg := false
+		for _, ev := range evs {
+			if ev.typ == protocol.EventMessageCompleted {
+				if p, ok := ev.payload.(protocol.MessageCompletedPayload); ok && p.Content == "ALL_3_SLICES_COMPLETE" {
+					sawFinalMsg = true
+				}
+			} else if sawFinalMsg && ev.typ == protocol.EventTurnCompleted && strings.HasPrefix(ev.turnID, "ext-turn-") {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Reconciler must stop polling once all subagents were killed and pending tools settled.
+	time.Sleep(80 * time.Millisecond)
+	loadsAtSettle := loadStep.Load()
+	time.Sleep(80 * time.Millisecond)
+	if later := loadStep.Load(); later != loadsAtSettle {
+		t.Fatalf("reconciler kept polling after all subagents and tools settled: %d -> %d", loadsAtSettle, later)
+	}
+
+	// Now send Turn 2 ("好了没，怎么又停掉了") where upstream replays buffered background steps:
+	// reconciled tools and messages MUST NOT be duplicated!
+	if err := hRaw.StartTurn(ctx, adapter.TurnRequest{TurnID: "turn-2", Prompt: "好了没，怎么又停掉了"}); err != nil {
+		t.Fatalf("StartTurn 2: %v", err)
+	}
+	waitForMatchingEvent(t, sink, 3*time.Second, func(ev recordedEvent) bool {
+		return ev.typ == protocol.EventTurnCompleted && ev.turnID == "turn-2"
+	})
+
+	msgCounts := make(map[string]int)
+	toolStartCounts := make(map[string]int)
+	for _, ev := range sink.snapshot() {
+		switch ev.typ {
+		case protocol.EventMessageCompleted:
+			p := ev.payload.(protocol.MessageCompletedPayload)
+			msgCounts[p.Content]++
+		case protocol.EventToolCallStarted:
+			p := ev.payload.(protocol.ToolCallPayload)
+			toolStartCounts[p.ToolCallID]++
+		}
+	}
+
+	for _, wantMsg := range []string{
+		"SPAWNED_3_SUBAGENTS",
+		"WAKE_1_DONE",
+		"WAKE_2_DONE",
+		"RUNNING_FINAL_GATES",
+		"ALL_3_SLICES_COMPLETE",
+		"TURN_2_REAL_REPLY",
+	} {
+		if msgCounts[wantMsg] != 1 {
+			t.Fatalf("message %q emitted %d times, want exactly 1 (all counts=%v)", wantMsg, msgCounts[wantMsg], msgCounts)
+		}
+	}
+	for _, wantTool := range []string{"call_list_1", "call_list_2", "call_kill_all", "call_gate_cmd"} {
+		if toolStartCounts[wantTool] != 1 {
+			t.Fatalf("reconciled tool %q started %d times, want exactly 1 (counts=%v)", wantTool, toolStartCounts[wantTool], toolStartCounts)
+		}
+	}
+}
+
+func TestAntigravityBackgroundReconcileResumesSubagentWatchAcrossStatusTurn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var (
+		promptCount   atomic.Int32
+		turn2Done     atomic.Bool
+		postTurn2Poll atomic.Int32
+	)
+	agent := newMockACPAgent()
+	agent.promptHandler = func(ctx context.Context, a *mockACPAgent, params acp.PromptRequest) (acp.PromptResponse, error) {
+		n := promptCount.Add(1)
+		conn := a.peer()
+		if n == 1 {
+			name := "invoke_subagent"
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update: acp.SessionUpdate{
+					ToolCall: &acp.SessionUpdateToolCall{
+						SessionUpdate: "tool_call",
+						ToolCallId:    "call_sub_resume",
+						Name:          &name,
+						Title:         "Run invoke_subagent",
+						Kind:          acp.ToolKindOther,
+						Status:        acp.ToolCallStatusCompleted,
+						RawInput:      json.RawMessage(`{"TypeName":"research","Role":"Explorer","Prompt":"Audit repo"}`),
+					},
+				},
+			})
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateAgentMessageText("Subagent launched."),
+			})
+			return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+		}
+		_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+			SessionId: params.SessionId,
+			Update:    acp.UpdateAgentMessageText("Subagent still running..."),
+		})
+		return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+	}
+
+	agent.loadHandler = func(ctx context.Context, a *mockACPAgent, params acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
+		conn := a.peer()
+		if !turn2Done.Load() {
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateUserMessageText("audit"),
+			})
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateAgentMessageText("Subagent launched."),
+			})
+		} else {
+			p := postTurn2Poll.Add(1)
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateUserMessageText("好了吗"),
+			})
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+				SessionId: params.SessionId,
+				Update:    acp.UpdateAgentMessageText("Subagent still running..."),
+			})
+			if p >= 2 {
+				_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+					SessionId: params.SessionId,
+					Update:    acp.UpdateAgentThoughtText("Subagent replied"),
+				})
+				_ = conn.SessionUpdate(ctx, acp.SessionNotification{
+					SessionId: params.SessionId,
+					Update:    acp.UpdateAgentMessageText("Subagent audit finished!"),
+				})
+			}
+		}
+		a.mu.Lock()
+		opts := a.buildConfigOptionsLocked()
+		a.mu.Unlock()
+		return acp.LoadSessionResponse{ConfigOptions: opts}, nil
+	}
+
+	sink := newRecordingSink()
+	drv := NewAntigravityDriver("").(*Driver)
+	drv.testTransportFactory = func(_ context.Context, _ adapter.SessionConfig, _ []string) (sessionTransport, error) {
+		return newPipeTransport(agent), nil
+	}
+
+	hRaw, err := drv.StartSession(ctx, adapter.SessionConfig{
+		SessionID:    "sess-agy-subagent-resume",
+		WorktreePath: t.TempDir(),
+		Sink:         sink,
+	})
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer func() { _ = hRaw.Close() }()
+
+	sh := hRaw.(*sessionHandle)
+	sh.mu.Lock()
+	sh.bgTimingOverride = &bgWatchTiming{
+		pollInitial:     15 * time.Millisecond,
+		pollMax:         30 * time.Millisecond,
+		settleTimeout:   50 * time.Millisecond,
+		subagentTimeout: 2 * time.Second,
+		quietConfirm:    30 * time.Millisecond,
+	}
+	sh.mu.Unlock()
+
+	if err := hRaw.StartTurn(ctx, adapter.TurnRequest{TurnID: "turn-1", Prompt: "audit"}); err != nil {
+		t.Fatalf("StartTurn 1: %v", err)
+	}
+	waitForMatchingEvent(t, sink, 3*time.Second, func(ev recordedEvent) bool {
+		return ev.typ == protocol.EventTurnCompleted && ev.turnID == "turn-1"
+	})
+
+	if err := hRaw.StartTurn(ctx, adapter.TurnRequest{TurnID: "turn-2", Prompt: "好了吗"}); err != nil {
+		t.Fatalf("StartTurn 2: %v", err)
+	}
+	waitForMatchingEvent(t, sink, 3*time.Second, func(ev recordedEvent) bool {
+		return ev.typ == protocol.EventTurnCompleted && ev.turnID == "turn-2"
+	})
+	turn2Done.Store(true)
+
+	reactiveDone := waitForMatchingEvent(t, sink, 4*time.Second, func(ev recordedEvent) bool {
+		return ev.typ == protocol.EventTurnCompleted && strings.HasPrefix(ev.turnID, "ext-turn-")
+	})
+
+	var sawFinish bool
+	for _, ev := range sink.snapshot() {
+		if ev.typ == protocol.EventMessageCompleted && ev.turnID == reactiveDone.turnID {
+			if p, ok := ev.payload.(protocol.MessageCompletedPayload); ok && p.Content == "Subagent audit finished!" {
+				sawFinish = true
+			}
+		}
+	}
+	if !sawFinish {
+		t.Fatalf("expected resumed subagent reconciler to emit 'Subagent audit finished!' on %s", reactiveDone.turnID)
+	}
+}

@@ -668,6 +668,8 @@ class TimelineLiveStatusParityTest {
         assertEquals("streaming", streamingSig.liveStatusPhase)
         assertNotEquals(hiddenSig, workingSig)
         assertNotEquals(workingSig, streamingSig)
+        assertNotEquals(hiddenSig.toStructuralSignature(), workingSig.toStructuralSignature())
+        assertNotEquals(workingSig.toStructuralSignature(), streamingSig.toStructuralSignature())
     }
 
     @Test
@@ -759,6 +761,7 @@ class TimelineLiveStatusParityTest {
             liveStatusDetailKey = "gradlew testDebugUnitTest#2",
         )
         assertNotEquals(sigCmd1, sigCmd2)
+        assertNotEquals(sigCmd1.toStructuralSignature(), sigCmd2.toStructuralSignature())
         assertEquals("gradlew testDebugUnitTest#2", sigCmd2.liveStatusDetailKey)
 
         // LazyColumn contentType mapping is distinct across item kinds

@@ -21,6 +21,7 @@ import io.github.xinghe98.skein.bridge.NotificationBridge
 import io.github.xinghe98.skein.bridge.PlatformPushTokens
 import io.github.xinghe98.skein.bridge.PushTokenSource
 import io.github.xinghe98.skein.bridge.SkeinMobileClient
+import io.github.xinghe98.skein.bridge.mergePartialDigests
 import io.github.xinghe98.skein.i18n.SkeinErrorLocalizer
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.SkeinStringCatalog
@@ -1393,6 +1394,9 @@ class SkeinAppViewModel(
     private var prevSessionErrorKeyById: Map<String, String> = emptyMap()
     private var prevHostPhaseById: Map<String, String> = emptyMap()
     private var prevPeerAlertIds: Set<String> = emptySet()
+    private var lastSessionActivitySignature: SessionActivitySignature? = null
+    private var lastGroupedMode: SessionGroupMode? = null
+    private var lastGroupedSort: SessionSortOrder? = null
     private var wasLiveActivityActive = false
     private var lastKeepAliveState: BackgroundKeepAliveState? = null
     private var lastBadgeCount: Int = -1
@@ -7999,6 +8003,9 @@ class SkeinAppViewModel(
         prevSessionErrorKeyById = emptyMap()
         prevHostPhaseById = emptyMap()
         prevPeerAlertIds = emptySet()
+        lastSessionActivitySignature = null
+        lastGroupedMode = null
+        lastGroupedSort = null
         lastBadgeCount = -1
         pairedHostByConsumedCode = null
         activePairingAttemptCode = null
@@ -8679,6 +8686,7 @@ class SkeinAppViewModel(
     }
 
     private fun applyBridgeState(bridgeState: ClientBridgeState) {
+        val isPartial = bridgeState.partial
         val snap = bridgeState.snapshot
         val orderedSessions = snap.sessions.values
             .sortedWith(
@@ -8689,9 +8697,23 @@ class SkeinAppViewModel(
         val allApprovals = snap.allApprovals()
         val currentApprovalIds = allApprovals.map { it.approvalId }.toSet()
         val currentSessionStatuses = snap.sessions.mapValues { (_, s) -> s.status }
-        val currentSessionErrors = snap.timelines.mapValues { (_, tl) ->
-            val err = tl.lastError?.error
-            if (err != null) "${err.errorCode}:${err.message}" else ""
+        val currentSessionErrors = if (isPartial) {
+            LinkedHashMap<String, String>(maxOf(prevSessionErrorKeyById.size, snap.timelines.size)).apply {
+                for ((sid, errKey) in prevSessionErrorKeyById) {
+                    if (sid in snap.sessions && sid !in snap.timelines) {
+                        put(sid, errKey)
+                    }
+                }
+                for ((sid, tl) in snap.timelines) {
+                    val err = tl.lastError?.error
+                    put(sid, if (err != null) "${err.errorCode}:${err.message}" else "")
+                }
+            }
+        } else {
+            snap.timelines.mapValues { (_, tl) ->
+                val err = tl.lastError?.error
+                if (err != null) "${err.errorCode}:${err.message}" else ""
+            }
         }
         val currentHostPhases = snap.hosts.associate { it.host.id to it.phase }
         val currentPeerAlerts = LinkedHashMap<String, Pair<String, PeerMessage>>()
@@ -9078,22 +9100,42 @@ class SkeinAppViewModel(
         prevSessionStatusById = currentSessionStatuses
         prevSessionErrorKeyById = currentSessionErrors
         prevHostPhaseById = currentHostPhases
-        prevPeerAlertIds = currentPeerAlertIds
+        prevPeerAlertIds = if (isPartial) {
+            prevPeerAlertIds + currentPeerAlertIds
+        } else {
+            currentPeerAlertIds
+        }
 
         // Never call synchronous JNI (`computeLiveActivityState` / `groupedSessions`) here:
-        // applyBridgeState runs on Main for every 50ms streaming snapshot, and these JNI calls
-        // bypass snapshotExecutor's single-flight serialization. GomobileBridgeClient already
-        // precomputes both off-main; pure-Kotlin fallbacks keep Main free of JNI pool locks.
+        // applyBridgeState runs on Main for every streaming snapshot. Reuse the previous
+        // groups and live activity unless pin, mute, archive, project, host, harness,
+        // parent, unread, title, status, or the approval set changed. updatedAt moves on
+        // every streaming token and must not rebuild groups.
+        val currentActivitySig = buildSessionActivitySignature(orderedSessions, currentApprovalIds)
+        val activitySigUnchanged = lastSessionActivitySignature != null &&
+            currentActivitySig == lastSessionActivitySignature
         val liveSnap = bridgeState.liveActivitySnapshot
-            ?: LocalPresenterRules.computeLiveActivityState(snap)
+            ?: if (isPartial && activitySigUnchanged) {
+                curUiState.liveActivitySnapshot
+            } else {
+                LocalPresenterRules.computeLiveActivityState(snap)
+            }
 
         val optKeys = mapLock.withLock { optimisticPeerPolicyKeys.toSet() }
         val curMode = _uiState.value.groupMode
         val curSort = _uiState.value.sortOrder
         val precomputedGroups = bridgeState.precomputedGroupedSessions[curMode to curSort]
-        val computedGroups = precomputedGroups ?: SidebarGroupingFallback.sanitizeGroups(
-            SidebarGroupingFallback.groupSessions(snap, curMode, curSort, ""),
-        )
+        val computedGroups = precomputedGroups
+            ?: if (isPartial && activitySigUnchanged && lastGroupedMode == curMode && lastGroupedSort == curSort) {
+                curUiState.groupedSessions
+            } else {
+                SidebarGroupingFallback.sanitizeGroups(
+                    SidebarGroupingFallback.groupSessions(snap, curMode, curSort, ""),
+                )
+            }
+        lastSessionActivitySignature = currentActivitySig
+        lastGroupedMode = curMode
+        lastGroupedSort = curSort
 
         val liveHostIdsNow = snap.hosts
             .filter { it.host.id.isNotBlank() && it.phase == ProtocolConstants.PHASE_LIVE }
@@ -9309,13 +9351,20 @@ class SkeinAppViewModel(
             val mergedTimelines = snap.timelines.toMutableMap()
             val finalSessionById = finalOrderedSessions.associateBy { it.id }
             cur.timelines.forEach { (sid, prevTl) ->
+                val snapTl = snap.timelines[sid]
+                if (isPartial && sid in bridgeState.changedSessionIds && snapTl == null) {
+                    return@forEach
+                }
+                if (isPartial && snapTl == null && (sid in snap.sessions || sid in pendingReactivatingIds)) {
+                    mergedTimelines[sid] = prevTl
+                    return@forEach
+                }
                 val keepOnDisconnectOrTransient = sid in snap.sessions ||
                     sid in pendingReactivatingIds ||
                     (sid == effectiveDetailSid && cur.findSession(sid)?.let { prevSess ->
                         prevSess.hostId in activeHostIds || (prevSess.hostId.isBlank() && activeHostIds.isNotEmpty())
                     } == true)
                 if (keepOnDisconnectOrTransient && prevTl.hasConversationHistory()) {
-                    val snapTl = snap.timelines[sid]
                     val nextSession = snap.sessions[sid] ?: finalSessionById[sid]
                     val canPreserveError = nextSession?.status == ProtocolConstants.SESSION_ERROR
                     if (snapTl == null || snapTl.isTranscriptBlank()) {
@@ -9425,12 +9474,43 @@ class SkeinAppViewModel(
                 activeDetailSession?.worktreeId?.takeIf { it.isNotBlank() }?.let(::add)
                 effectiveDetailSid?.takeIf { it.isNotBlank() }?.let(::add)
             }
-            val mergedDiffs = mergeBoundedDiffs(
-                previousDiffs = cur.diffs,
-                incomingDiffs = snap.diffs,
-                priorityKeys = activeDiffPriorityKeys,
-                maxCarriedPatchBytes = MAX_RETAINED_DIFF_PATCH_BYTES,
-            )
+            val mergedDiffs = if (isPartial) {
+                val knownWorktreeIds = HashSet<String>().apply {
+                    snap.worktrees.values.forEach { wtList ->
+                        wtList.forEach { wt -> if (wt.id.isNotBlank()) add(wt.id) }
+                    }
+                    finalOrderedSessions.forEach { s ->
+                        if (s.worktreeId.isNotBlank()) add(s.worktreeId)
+                    }
+                    nextArchivedSessions.forEach { s ->
+                        if (s.worktreeId.isNotBlank()) add(s.worktreeId)
+                    }
+                }
+                val knownSessionIds = HashSet<String>(
+                    finalSessionById.size + nextArchivedSessions.size + pendingReactivatingIds.size,
+                ).apply {
+                    addAll(finalSessionById.keys)
+                    nextArchivedSessions.forEach { add(it.id) }
+                    addAll(pendingReactivatingIds)
+                }
+                mergePartialDiffs(
+                    previousDiffs = cur.diffs,
+                    incomingDiffs = snap.diffs,
+                    knownWorktreeIds = knownWorktreeIds,
+                    knownSessionIds = knownSessionIds,
+                    priorityKeys = activeDiffPriorityKeys,
+                    maxCarriedPatchBytes = MAX_RETAINED_DIFF_PATCH_BYTES,
+                    changedSessionIds = bridgeState.changedSessionIds,
+                    sessionWorktreeById = buildSessionWorktreeById(finalOrderedSessions, nextArchivedSessions),
+                )
+            } else {
+                mergeBoundedDiffs(
+                    previousDiffs = cur.diffs,
+                    incomingDiffs = snap.diffs,
+                    priorityKeys = activeDiffPriorityKeys,
+                    maxCarriedPatchBytes = MAX_RETAINED_DIFF_PATCH_BYTES,
+                )
+            }
             val activeWorktreeFileKeys = HashSet<String>().apply {
                 snap.worktrees.values.forEach { wtList ->
                     wtList.forEach { wt ->
@@ -9509,7 +9589,7 @@ class SkeinAppViewModel(
                 archivedSessions = nextArchivedSessions,
                 detailRoute = nextDetailRoute,
                 groupedSessions = groupsForState,
-                sessionCommands = snap.sessionCommands,
+                sessionCommands = if (isPartial) cur.sessionCommands else snap.sessionCommands,
                 timelines = mergedTimelines,
                 dismissedSessionErrorKeys = nextDismissedSessionErrorKeys,
                 sessionDrafts = nextSessionDrafts,
@@ -9517,7 +9597,16 @@ class SkeinAppViewModel(
                 pendingAnnotationsBySession = nextPendingAnnotationsBySession,
                 diffs = mergedDiffs,
                 plans = snap.plans,
-                digests = bridgeState.digests,
+                digests = if (isPartial) {
+                    mergePartialDigests(
+                        cur.digests,
+                        bridgeState.digests,
+                        snap,
+                        bridgeState.changedSessionIds,
+                    )
+                } else {
+                    bridgeState.digests
+                },
                 approvals = allApprovals,
                 deferredApprovalIds = prunedDeferredApprovalIds,
                 peekSheetOpen = nextPeekOpen,
@@ -10320,6 +10409,119 @@ class SkeinAppViewModel(
                 if (bytes > maxBytes) return maxBytes + 1
             }
             return bytes
+        }
+
+        internal data class SessionMetaKey(
+            val id: String,
+            val status: String,
+            val unread: Boolean,
+            val title: String,
+            val pinned: Boolean,
+            val muted: Boolean,
+            val archived: Boolean,
+            val ephemeral: Boolean,
+            val projectId: String,
+            val hostId: String,
+            val harness: String,
+            val parentSessionId: String,
+            val unreadApprovals: Int,
+        )
+
+        internal data class SessionActivitySignature(
+            val sessions: List<SessionMetaKey>,
+            val approvalIds: Set<String>,
+        )
+
+        private fun buildSessionActivitySignature(
+            sessions: List<Session>,
+            approvalIds: Set<String>,
+        ): SessionActivitySignature = SessionActivitySignature(
+            sessions = sessions
+                .map {
+                    SessionMetaKey(
+                        id = it.id,
+                        status = it.status,
+                        unread = it.unread,
+                        title = it.title,
+                        pinned = it.pinned,
+                        muted = it.muted,
+                        archived = it.archived,
+                        ephemeral = it.ephemeral,
+                        projectId = it.projectId,
+                        hostId = it.hostId,
+                        harness = it.harness,
+                        parentSessionId = it.parentSessionId,
+                        unreadApprovals = it.unreadApprovals,
+                    )
+                }
+                .sortedBy { it.id },
+            approvalIds = approvalIds,
+        )
+
+        private fun buildSessionWorktreeById(
+            active: List<Session>,
+            archived: List<Session>,
+        ): Map<String, String> {
+            if (active.isEmpty() && archived.isEmpty()) return emptyMap()
+            val out = LinkedHashMap<String, String>(active.size + archived.size)
+            for (sess in active) {
+                if (sess.id.isNotBlank() && sess.worktreeId.isNotBlank()) out[sess.id] = sess.worktreeId
+            }
+            for (sess in archived) {
+                if (sess.id.isNotBlank() && sess.worktreeId.isNotBlank() && sess.id !in out) {
+                    out[sess.id] = sess.worktreeId
+                }
+            }
+            return out
+        }
+
+        internal fun mergePartialDiffs(
+            previousDiffs: Map<String, DiffUpdatedPayload>,
+            incomingDiffs: Map<String, DiffUpdatedPayload>,
+            knownWorktreeIds: Set<String>,
+            knownSessionIds: Set<String>,
+            priorityKeys: Set<String> = emptySet(),
+            maxCarriedPatchBytes: Int = MAX_RETAINED_DIFF_PATCH_BYTES,
+            changedSessionIds: Set<String> = emptySet(),
+            sessionWorktreeById: Map<String, String> = emptyMap(),
+        ): Map<String, DiffUpdatedPayload> {
+            val changedWorktrees = HashSet<String>()
+            for (sid in changedSessionIds) {
+                val wt = sessionWorktreeById[sid]?.trim().orEmpty()
+                if (wt.isNotEmpty()) changedWorktrees.add(wt)
+            }
+            val sessionWorktreeIds = HashSet<String>()
+            for (wt in sessionWorktreeById.values) {
+                val trimmed = wt.trim()
+                if (trimmed.isNotEmpty()) sessionWorktreeIds.add(trimmed)
+            }
+            fun retainPrevious(key: String, diff: DiffUpdatedPayload): Boolean {
+                if (key in changedSessionIds || key in changedWorktrees) return false
+                val wtId = diff.worktreeId.trim()
+                val sessionKeyed = key in knownSessionIds
+                val sessionWorktreeKeyed = key in sessionWorktreeIds
+                if (!sessionKeyed && !sessionWorktreeKeyed) return false
+                return key in knownWorktreeIds || key in knownSessionIds ||
+                    (wtId.isNotEmpty() && wtId in knownWorktreeIds)
+            }
+            val carriedIncoming = if (incomingDiffs.isEmpty()) {
+                emptyMap()
+            } else {
+                mergeBoundedDiffs(
+                    previousDiffs = previousDiffs,
+                    incomingDiffs = incomingDiffs,
+                    priorityKeys = priorityKeys,
+                    maxCarriedPatchBytes = maxCarriedPatchBytes,
+                )
+            }
+            val kept = LinkedHashMap<String, DiffUpdatedPayload>(previousDiffs.size + carriedIncoming.size)
+            for ((key, diff) in previousDiffs) {
+                if (retainPrevious(key, diff)) kept[key] = diff
+            }
+            if (kept.isEmpty() && carriedIncoming.isEmpty()) return emptyMap()
+            if (carriedIncoming.isEmpty() && kept.size == previousDiffs.size) return previousDiffs
+            kept.putAll(carriedIncoming)
+            return kept
         }
 
         internal fun mergeBoundedDiffs(

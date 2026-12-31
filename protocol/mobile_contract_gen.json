@@ -3070,6 +3070,24 @@
       "throws": true
     },
     {
+      "go_name": "SnapshotDeltaJSON",
+      "kotlin_name": "snapshotDeltaJSON",
+      "source_file": "pkg/mobile/bridge.go",
+      "params": [
+        {
+          "name": "knownRevsJSON",
+          "go_type": "string",
+          "kotlin_type": "String"
+        }
+      ],
+      "go_returns": [
+        "string",
+        "error"
+      ],
+      "kotlin_return": "String",
+      "throws": true
+    },
+    {
       "go_name": "SnapshotJSON",
       "kotlin_name": "snapshotJSON",
       "source_file": "pkg/mobile/bridge.go",

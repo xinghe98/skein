@@ -244,6 +244,7 @@ class IosNotificationBridge(
 }
 
 private const val RAW_STRING_OK_PREFIX = "\u0001"
+private const val SNAPSHOT_SIGNAL_COALESCED_PREFIX = "\u0002"
 
 /**
  * iOS Go XCFramework client dispatching every `pkg/mobile.Bridge` call through Swift
@@ -274,6 +275,9 @@ class IosBridgeClient(
         SupervisorJob() + ioDispatcher + scopeExceptionHandler,
     )
     private val snapshotSignals = Channel<Long>(Channel.CONFLATED)
+    private val snapshotSignalLock = PlatformLock()
+    private var snapshotImmediatePending: Boolean = true
+    private var storedRevsJson: String = ""
     private val pushedSnapshotPayloads = Channel<String>(Channel.CONFLATED)
     private val snapshotExecutor = SingleFlightSnapshotExecutor()
     private val closeLock = PlatformLock()
@@ -393,6 +397,7 @@ class IosBridgeClient(
                 hydrateLock.withLock { hydratedHosts.remove(hostId) }
             } else if (phase == ProtocolConstants.PHASE_LIVE) {
                 triggerAutoHydrateOnce(hostId)
+                snapshotSignalLock.withLock { snapshotImmediatePending = true }
                 snapshotSignals.trySend(-1L)
             }
         }
@@ -428,10 +433,18 @@ class IosBridgeClient(
 
         override fun onSnapshotJSON(snapshotJson: String) {
             if (isClosed()) return
-            if (snapshotJson.isBlank()) {
-                snapshotSignals.trySend(-1L)
-            } else {
-                pushedSnapshotPayloads.trySend(snapshotJson)
+            when {
+                snapshotJson.isBlank() -> {
+                    snapshotSignalLock.withLock { snapshotImmediatePending = true }
+                    snapshotSignals.trySend(-1L)
+                }
+                snapshotJson.startsWith(SNAPSHOT_SIGNAL_COALESCED_PREFIX) -> {
+                    val rev = snapshotJson.substring(SNAPSHOT_SIGNAL_COALESCED_PREFIX.length).toLongOrNull() ?: -1L
+                    snapshotSignals.trySend(rev)
+                }
+                else -> {
+                    pushedSnapshotPayloads.trySend(snapshotJson)
+                }
             }
         }
 
@@ -460,7 +473,12 @@ class IosBridgeClient(
         clientScope.launch {
             for (@Suppress("UNUSED_VARIABLE") signal in snapshotSignals) {
                 if (isClosed()) break
-                runCatching { refreshSnapshotInternal() }
+                val forceFull = snapshotSignalLock.withLock {
+                    val pending = snapshotImmediatePending
+                    snapshotImmediatePending = false
+                    pending
+                }
+                runCatching { refreshSnapshotInternal(forceFull = forceFull) }
             }
         }
         clientScope.launch {
@@ -469,7 +487,8 @@ class IosBridgeClient(
                 runCatching {
                     snapshotExecutor.runExclusive {
                         if (!isClosed()) {
-                            applySnapshotJson(raw)
+                            storedRevsJson = ""
+                            applySnapshot(ProtocolJson.decodeFromString<StateSnapshot>(raw), partial = false)
                         }
                     }
                 }
@@ -517,8 +536,11 @@ class IosBridgeClient(
     private fun arg(value: Boolean): JsonElement = JsonPrimitive(value)
     private fun arg(value: Long): JsonElement = JsonPrimitive(value)
 
-    private fun applySnapshotJson(raw: String) {
-        val decoded = ProtocolJson.decodeFromString<StateSnapshot>(raw)
+    private fun applySnapshot(
+        decoded: StateSnapshot,
+        partial: Boolean,
+        changedSessionIds: Set<String> = emptySet(),
+    ) {
         val activeHydrating = hydrateLock.withLock { hydratingHosts.toSet() }
         val snap = if (activeHydrating.isEmpty()) {
             decoded
@@ -532,6 +554,22 @@ class IosBridgeClient(
                     }
                 },
             )
+        }
+        if (partial) {
+            val rebuildIds = changedSessionIds + snap.timelines.keys
+            _state.update { cur ->
+                val merged = mergePartialBridgeSnapshot(cur.snapshot, snap, changedSessionIds)
+                val presentDigests = buildDigestsForPresentTimelines(snap)
+                cur.copy(
+                    snapshot = merged,
+                    digests = mergePartialDigests(cur.digests, presentDigests, merged, rebuildIds),
+                    liveActivitySnapshot = null,
+                    precomputedGroupedSessions = emptyMap(),
+                    partial = true,
+                    changedSessionIds = rebuildIds,
+                )
+            }
+            return
         }
         val (prefMode, prefSort) = currentPreferredGrouping()
         val liveActivity = runCatching {
@@ -556,15 +594,53 @@ class IosBridgeClient(
                 digests = buildDigestsFromSnapshot(snap),
                 liveActivitySnapshot = liveActivity,
                 precomputedGroupedSessions = mapOf((prefMode to prefSort) to grouped),
+                partial = false,
+                changedSessionIds = emptySet(),
             )
         }
     }
 
-    private suspend fun refreshSnapshotInternal() {
+    private suspend fun refreshSnapshotInternal(forceFull: Boolean = true) {
         if (isClosed()) return
         snapshotExecutor.runExclusive {
             if (isClosed()) return@runExclusive
-            applySnapshotJson(invokeString("SnapshotJSON"))
+            val immediatePending = snapshotSignalLock.withLock {
+                val pending = snapshotImmediatePending
+                snapshotImmediatePending = false
+                pending
+            }
+            val wantsFull = forceFull || immediatePending || storedRevsJson.isEmpty()
+            if (!wantsFull) {
+                val deltaRaw = runCatching {
+                    invokeString("SnapshotDeltaJSON", arg(storedRevsJson))
+                }.getOrNull()
+                if (!deltaRaw.isNullOrBlank()) {
+                    val decoded = runCatching { decodeSnapshotDeltaEnvelope(deltaRaw) }.getOrNull()
+                    if (decoded != null) {
+                        storedRevsJson = if (decoded.revsJson == "{}") "" else decoded.revsJson
+                        applySnapshot(
+                            decoded.snapshot,
+                            partial = decoded.partial,
+                            changedSessionIds = decoded.changedSessionIds,
+                        )
+                        return@runExclusive
+                    }
+                }
+                storedRevsJson = ""
+                applySnapshot(ProtocolJson.decodeFromString<StateSnapshot>(invokeString("SnapshotJSON")), partial = false)
+                return@runExclusive
+            }
+            val fullEnvelope = runCatching {
+                val raw = invokeString("SnapshotDeltaJSON", arg("{}"))
+                if (raw.isBlank()) null else decodeSnapshotDeltaEnvelope(raw)
+            }.getOrNull()
+            if (fullEnvelope != null) {
+                storedRevsJson = if (fullEnvelope.revsJson == "{}") "" else fullEnvelope.revsJson
+                applySnapshot(fullEnvelope.snapshot, partial = false)
+            } else {
+                storedRevsJson = ""
+                applySnapshot(ProtocolJson.decodeFromString<StateSnapshot>(invokeString("SnapshotJSON")), partial = false)
+            }
         }
     }
 
@@ -1250,8 +1326,8 @@ class IosBridgeClient(
                         }
                     }
                 }
-                // Coalesce with Go Pool.SetSessionState -> notifySubscribers() -> snapshotListener
-                // instead of forcing a redundant synchronous full StateSnapshot decode.
+                // Pin/mute/archive must not ride the next partial delta.
+                snapshotSignalLock.withLock { snapshotImmediatePending = true }
                 snapshotSignals.trySend(-1L)
                 sess
             }

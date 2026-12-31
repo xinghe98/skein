@@ -2,7 +2,10 @@ package client_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1235,4 +1238,452 @@ func TestP0_1_EndToEndHydrateSessionTimelinePreservesHistoryAfter600LiveDeltas(t
 	if lastMsg.ID != "live-msg" || len(lastMsg.Content) != liveDeltas-1 {
 		t.Fatalf("expected live streaming message preserved at tail with %d chars, got id=%q len=%d", liveDeltas-1, lastMsg.ID, len(lastMsg.Content))
 	}
+}
+
+type inMemFrameStream struct {
+	mode     protocol.TransportMode
+	readCh   <-chan []byte
+	writeCh  chan<- []byte
+	closedCh chan struct{}
+	closeFn  func()
+}
+
+func newInMemFrameStreamPair(mode protocol.TransportMode) (*inMemFrameStream, *inMemFrameStream) {
+	c2s := make(chan []byte, 256)
+	s2c := make(chan []byte, 256)
+	closed := make(chan struct{})
+	var once sync.Once
+	closeBoth := func() {
+		once.Do(func() { close(closed) })
+	}
+	cli := &inMemFrameStream{mode: mode, readCh: s2c, writeCh: c2s, closedCh: closed, closeFn: closeBoth}
+	srv := &inMemFrameStream{mode: mode, readCh: c2s, writeCh: s2c, closedCh: closed, closeFn: closeBoth}
+	return cli, srv
+}
+
+func (s *inMemFrameStream) Mode() protocol.TransportMode { return s.mode }
+func (s *inMemFrameStream) Close() error                 { s.closeFn(); return nil }
+func (s *inMemFrameStream) CloseNow() error              { s.closeFn(); return nil }
+
+func (s *inMemFrameStream) ReadFrame(ctx context.Context) ([]byte, error) {
+	select {
+	case <-s.closedCh:
+		return nil, io.EOF
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case frame := <-s.readCh:
+		return slices.Clone(frame), nil
+	}
+}
+
+func (s *inMemFrameStream) WriteFrame(ctx context.Context, frame []byte) error {
+	cp := slices.Clone(frame)
+	select {
+	case <-s.closedCh:
+		return io.ErrClosedPipe
+	case <-ctx.Done():
+		return ctx.Err()
+	case s.writeCh <- cp:
+		return nil
+	}
+}
+
+type inMemMockDialer struct {
+	mock *mockDaemonServer
+	ctx  context.Context
+}
+
+func (d *inMemMockDialer) Mode() protocol.TransportMode { return protocol.TransportLocal }
+
+func (d *inMemMockDialer) Dial(_ context.Context, _ transport.EndpointConfig) (transport.Stream, error) {
+	cli, srv := newInMemFrameStreamPair(protocol.TransportLocal)
+	go d.mock.serveStream(d.ctx, srv)
+	return cli, nil
+}
+
+func TestColdStartInitialSeqMidTurnKeepsTimelineIncompleteUntilBackfilled(t *testing.T) {
+	runScenario := func(t *testing.T, healViaResume bool) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		token, err := transport.GenerateBearerToken()
+		if err != nil {
+			t.Fatalf("GenerateBearerToken: %v", err)
+		}
+
+		const (
+			hostID     = "host-crash-midturn"
+			sid        = "sess-crash-midturn"
+			sidUpdated = "sess-crash-updated"
+			initialSeq = uint64(10)
+			latestSeq  = uint64(16)
+		)
+		now := time.Date(2026, 12, 31, 8, 0, 0, 0, time.UTC)
+
+		mock := newMockDaemonServer(hostID, "crash-box", token, nil)
+		mock.projects["proj-crash"] = protocol.Project{
+			ID:            "proj-crash",
+			HostID:        hostID,
+			Name:          "skein",
+			RootPath:      "/repo/skein",
+			DefaultBranch: "main",
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+		mock.worktrees["proj-crash"] = []protocol.WorktreeInfo{
+			{ID: "wt-crash", ProjectID: "proj-crash", Name: "main", Branch: "main", IsMain: true, UpdatedAt: now},
+		}
+
+		// Pre-crash history (seq 1..10) persisted on daemon prior to client crash at InitialSeq=10.
+		preCrashEvents := []protocol.EventEnvelope{
+			mustStatusTestEnvelope(t, 1, sid, "", now, protocol.EventSessionCreated, protocol.Session{
+				ID:         sid,
+				ProjectID:  "proj-crash",
+				WorktreeID: "wt-crash",
+				HostID:     hostID,
+				Title:      "Mid-Turn Crash Session",
+				Harness:    protocol.HarnessAntigravity,
+				Status:     protocol.SessionRunning,
+				CreatedAt:  now,
+				UpdatedAt:  now,
+			}),
+			mustStatusTestEnvelope(t, 2, sid, "turn-1", now.Add(1*time.Second), protocol.EventTurnStarted, protocol.TurnStartedPayload{
+				TurnID:  "turn-1",
+				Prompt:  "Historical prompt 1",
+				Harness: protocol.HarnessAntigravity,
+			}),
+			mustStatusTestEnvelope(t, 3, sid, "turn-1", now.Add(2*time.Second), protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+				MessageID: "msg-1",
+				Role:      protocol.RoleAssistant,
+				Content:   "Historical answer 1",
+			}),
+			mustStatusTestEnvelope(t, 4, sid, "turn-1", now.Add(3*time.Second), protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+				TurnID:     "turn-1",
+				StopReason: "end_turn",
+			}),
+			mustStatusTestEnvelope(t, 5, sid, "turn-2", now.Add(4*time.Second), protocol.EventTurnStarted, protocol.TurnStartedPayload{
+				TurnID:  "turn-2",
+				Prompt:  "Historical prompt 2",
+				Harness: protocol.HarnessAntigravity,
+			}),
+			mustStatusTestEnvelope(t, 6, sid, "turn-2", now.Add(5*time.Second), protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+				ThoughtID: "th-2",
+				Delta:     "Completed turn 2 reasoning.",
+				Completed: true,
+			}),
+			mustStatusTestEnvelope(t, 7, sid, "turn-2", now.Add(6*time.Second), protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+				MessageID: "msg-2",
+				Role:      protocol.RoleAssistant,
+				Content:   "Historical answer 2",
+			}),
+			mustStatusTestEnvelope(t, 8, sid, "turn-2", now.Add(7*time.Second), protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+				TurnID:     "turn-2",
+				StopReason: "end_turn",
+			}),
+			mustStatusTestEnvelope(t, 9, sid, "turn-3", now.Add(8*time.Second), protocol.EventTurnStarted, protocol.TurnStartedPayload{
+				TurnID:  "turn-3",
+				Prompt:  "Active turn-3 prompt before crash",
+				Harness: protocol.HarnessAntigravity,
+			}),
+			mustStatusTestEnvelope(t, 10, sid, "turn-3", now.Add(9*time.Second), protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+				ThoughtID: "th-3",
+				Delta:     "Pre-crash thought... ",
+				Completed: false,
+			}),
+		}
+
+		// Companion session pre-crash history to also exercise touchSession placeholder -> EventSessionUpdated.
+		preCrashCompanion := []protocol.EventEnvelope{
+			mustStatusTestEnvelope(t, 1, sidUpdated, "", now, protocol.EventSessionCreated, protocol.Session{
+				ID:         sidUpdated,
+				ProjectID:  "proj-crash",
+				WorktreeID: "wt-crash",
+				HostID:     hostID,
+				Title:      "Companion Session",
+				Harness:    protocol.HarnessCodex,
+				Status:     protocol.SessionRunning,
+				CreatedAt:  now,
+				UpdatedAt:  now,
+			}),
+			mustStatusTestEnvelope(t, 2, sidUpdated, "c-turn-1", now.Add(time.Second), protocol.EventTurnStarted, protocol.TurnStartedPayload{
+				TurnID:  "c-turn-1",
+				Prompt:  "Companion pre-crash prompt",
+				Harness: protocol.HarnessCodex,
+			}),
+		}
+
+		// Post-crash delta events (seq 11..16) emitted while mobile app was dead:
+		// NO session.created or session.updated for `sid` (only peer.message, thought.delta,
+		// tool.started, message.completed, turn.queued), plus a delta + session.updated on `sidUpdated`.
+		postCrashHostEvents := []protocol.EventEnvelope{
+			mustStatusTestEnvelope(t, 11, sid, "turn-3", now.Add(11*time.Second), protocol.EventPeerMessage, protocol.PeerMessage{
+				ID:            "pmsg-11",
+				ProjectID:     "proj-crash",
+				FromSessionID: "sess-sibling",
+				FromTitle:     "Sibling Reviewer",
+				FromHarness:   protocol.HarnessCodex,
+				ToSessionID:   sid,
+				Kind:          protocol.PeerMsgInfo,
+				Body:          "Router interface frozen.",
+				DeliveredSeq:  11,
+				CreatedAt:     now.Add(11 * time.Second),
+			}),
+			mustStatusTestEnvelope(t, 12, sid, "turn-3", now.Add(12*time.Second), protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+				ThoughtID: "th-3",
+				Delta:     "post-crash thought done.",
+				Completed: true,
+			}),
+			mustStatusTestEnvelope(t, 13, sid, "turn-3", now.Add(13*time.Second), protocol.EventToolCallStarted, protocol.ToolCallPayload{
+				ToolCallID: "tc-3",
+				Name:       "read_file",
+				Kind:       "read",
+				Input:      json.RawMessage(`{"path":"internal/client/projection.go"}`),
+				Status:     "running",
+			}),
+			mustStatusTestEnvelope(t, 14, sid, "turn-3", now.Add(14*time.Second), protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+				MessageID: "msg-3",
+				Role:      protocol.RoleAssistant,
+				Content:   "Post-crash interim progress message",
+			}),
+			mustStatusTestEnvelope(t, 15, sid, "turn-3", now.Add(15*time.Second), protocol.EventTurnQueued, protocol.TurnQueuedPayload{
+				SessionID: sid,
+				QueueID:   "q-post-crash",
+				Action:    "queued",
+				Position:  1,
+				Prompt:    "<skein_subagent_completed child_session_id=\"child-1\" harness=\"agy\" status=\"end_turn\">\n<title>Scout</title>\n<final_reply>Checked projection paths</final_reply>\n</skein_subagent_completed>",
+			}),
+			mustStatusTestEnvelope(t, 16, sidUpdated, "c-turn-1", now.Add(16*time.Second), protocol.EventThoughtDelta, protocol.ThoughtDeltaPayload{
+				ThoughtID: "c-th-1",
+				Delta:     "Companion post-crash delta",
+				Completed: false,
+			}),
+		}
+		postCrashUpdatedEvent := mustStatusTestEnvelope(t, 17, sidUpdated, "", now.Add(17*time.Second), protocol.EventSessionUpdated, protocol.Session{
+			ID:         sidUpdated,
+			ProjectID:  "proj-crash",
+			WorktreeID: "wt-crash",
+			HostID:     hostID,
+			Title:      "Companion Session",
+			Harness:    protocol.HarnessCodex,
+			Status:     protocol.SessionRunning,
+			LastSeq:    17,
+			CreatedAt:  now,
+			UpdatedAt:  now.Add(17 * time.Second),
+		})
+		postCrashHostEvents = append(postCrashHostEvents, postCrashUpdatedEvent)
+		finalHostSeq := uint64(17)
+
+		allSidEvents := make([]protocol.EventEnvelope, 0, len(preCrashEvents)+5)
+		allSidEvents = append(allSidEvents, preCrashEvents...)
+		for _, ev := range postCrashHostEvents {
+			if ev.SessionID == sid {
+				allSidEvents = append(allSidEvents, ev)
+			}
+		}
+		allCompanionEvents := make([]protocol.EventEnvelope, 0, len(preCrashCompanion)+2)
+		allCompanionEvents = append(allCompanionEvents, preCrashCompanion...)
+		for _, ev := range postCrashHostEvents {
+			if ev.SessionID == sidUpdated {
+				allCompanionEvents = append(allCompanionEvents, ev)
+			}
+		}
+
+		mock.mu.Lock()
+		mock.nextSeq = finalHostSeq
+		mock.sessions[sid] = protocol.Session{
+			ID:         sid,
+			ProjectID:  "proj-crash",
+			WorktreeID: "wt-crash",
+			HostID:     hostID,
+			Title:      "Mid-Turn Crash Session",
+			Harness:    protocol.HarnessAntigravity,
+			Status:     protocol.SessionRunning,
+			LastSeq:    latestSeq - 1, // seq 15
+			CreatedAt:  now,
+			UpdatedAt:  now.Add(15 * time.Second),
+		}
+		mock.sessions[sidUpdated] = protocol.Session{
+			ID:         sidUpdated,
+			ProjectID:  "proj-crash",
+			WorktreeID: "wt-crash",
+			HostID:     hostID,
+			Title:      "Companion Session",
+			Harness:    protocol.HarnessCodex,
+			Status:     protocol.SessionRunning,
+			LastSeq:    finalHostSeq,
+			CreatedAt:  now,
+			UpdatedAt:  now.Add(17 * time.Second),
+		}
+		mock.mu.Unlock()
+
+		mock.onDaemonPing = func(_ context.Context) (any, *protocol.RPCError, bool) {
+			return map[string]any{"current_seq": finalHostSeq}, nil, false
+		}
+		mock.customReplay = func(p protocol.ReplayEventsParams) (protocol.ReplayEventsResult, *protocol.RPCError, bool) {
+			switch p.SessionID {
+			case "":
+				var out []protocol.EventEnvelope
+				for _, ev := range postCrashHostEvents {
+					if ev.Seq > p.AfterSeq {
+						out = append(out, ev)
+					}
+				}
+				return protocol.ReplayEventsResult{
+					CurrentSeq: finalHostSeq,
+					Events:     out,
+					HasMore:    false,
+				}, nil, false
+			case sid:
+				var out []protocol.EventEnvelope
+				for _, ev := range allSidEvents {
+					if ev.Seq > p.AfterSeq {
+						out = append(out, ev)
+					}
+				}
+				return protocol.ReplayEventsResult{
+					CurrentSeq: finalHostSeq,
+					Events:     out,
+					HasMore:    false,
+				}, nil, false
+			case sidUpdated:
+				var out []protocol.EventEnvelope
+				for _, ev := range allCompanionEvents {
+					if ev.Seq > p.AfterSeq {
+						out = append(out, ev)
+					}
+				}
+				return protocol.ReplayEventsResult{
+					CurrentSeq: finalHostSeq,
+					Events:     out,
+					HasMore:    false,
+				}, nil, false
+			default:
+				return protocol.ReplayEventsResult{CurrentSeq: finalHostSeq}, nil, false
+			}
+		}
+
+		pool := client.NewPool(client.PoolOptions{
+			DisableAutoReconnect: true,
+			LocalDialer:          &inMemMockDialer{mock: mock, ctx: ctx},
+		})
+		defer func() { _ = pool.Close() }()
+
+		if err := pool.RegisterHost(client.HostRegistration{
+			Host: protocol.HostInfo{
+				ID:      hostID,
+				Name:    "crash-box",
+				Mode:    protocol.TransportLocal,
+				Address: "mock://crash-box",
+			},
+			Token:      token,
+			InitialSeq: initialSeq,
+		}); err != nil {
+			t.Fatalf("RegisterHost: %v", err)
+		}
+
+		// Step 1: ConnectHost replays post-crash seq 11..17 BEFORE ListSessions runs.
+		if err := pool.ConnectHost(ctx, hostID); err != nil {
+			t.Fatalf("ConnectHost: %v", err)
+		}
+		// Even before ListSessions runs, synthetic placeholder + EventSessionUpdated MUST flag missing history!
+		preListSnap := pool.Snapshot()
+		if preListSnap.Timelines[sid] == nil || !preListSnap.Timelines[sid].TimelineIncomplete {
+			t.Fatalf("expected %s TimelineIncomplete=true right after post-crash ConnectHost replay, got %+v", sid, preListSnap.Timelines[sid])
+		}
+		if preListSnap.Timelines[sidUpdated] == nil || !preListSnap.Timelines[sidUpdated].TimelineIncomplete {
+			t.Fatalf("expected %s TimelineIncomplete=true after placeholder -> EventSessionUpdated, got %+v", sidUpdated, preListSnap.Timelines[sidUpdated])
+		}
+
+		// Step 2: ListSessions runs (simulating Phase 1 of HydrateHostWorkspace before Phase 3).
+		if _, err := pool.ListSessions(ctx, hostID, "", false); err != nil {
+			t.Fatalf("ListSessions: %v", err)
+		}
+
+		snapBefore := pool.Snapshot()
+		tlBefore := snapBefore.Timelines[sid]
+		if tlBefore == nil {
+			t.Fatalf("expected projected timeline for %s", sid)
+		}
+		if !tlBefore.TimelineIncomplete {
+			t.Fatalf("expected TimelineIncomplete=true before HydrateSessionTimeline when InitialSeq=%d skipped seq 1..10", initialSeq)
+		}
+		if !pool.HasIncompleteSessionTimelines(hostID) {
+			t.Fatal("expected pool.HasIncompleteSessionTimelines=true before backfill")
+		}
+		if !pool.NeedsSessionTimelineBackfill(sid) {
+			t.Fatalf("expected pool.NeedsSessionTimelineBackfill(%s)=true before backfill", sid)
+		}
+		if !pool.NeedsSessionTimelineBackfill(sidUpdated) {
+			t.Fatalf("expected pool.NeedsSessionTimelineBackfill(%s)=true before backfill", sidUpdated)
+		}
+		if !client.IsSessionEffectivelyRunning(snapBefore.Sessions[sid], tlBefore) {
+			t.Fatalf("expected running session %s to report IsSessionEffectivelyRunning=true while incomplete", sid)
+		}
+
+		// Step 3: Backfill via explicit HydrateSessionTimeline OR automatic ResumeConnections healing.
+		if healViaResume {
+			pool.ResumeConnections(ctx)
+			waitForCondition(t, 5*time.Second, func() bool {
+				return !pool.HasIncompleteSessionTimelines(hostID)
+			})
+		} else {
+			if err := pool.HydrateSessionTimeline(ctx, hostID, sid); err != nil {
+				t.Fatalf("HydrateSessionTimeline(%s): %v", sid, err)
+			}
+			if err := pool.HydrateSessionTimeline(ctx, hostID, sidUpdated); err != nil {
+				t.Fatalf("HydrateSessionTimeline(%s): %v", sidUpdated, err)
+			}
+		}
+
+		snapAfter := pool.Snapshot()
+		tlAfter := snapAfter.Timelines[sid]
+		if tlAfter == nil {
+			t.Fatalf("expected timeline after backfill for %s", sid)
+		}
+		if tlAfter.TimelineIncomplete {
+			t.Fatal("expected TimelineIncomplete=false after historical backfill")
+		}
+		if pool.HasIncompleteSessionTimelines(hostID) {
+			t.Fatal("expected HasIncompleteSessionTimelines=false after historical backfill")
+		}
+		if pool.NeedsSessionTimelineBackfill(sid) {
+			t.Fatal("expected NeedsSessionTimelineBackfill=false after historical backfill")
+		}
+
+		// Verify all historical messages (seq 2, 3, 5, 7, 9) precede post-crash message (seq 14) in strict order.
+		wantContents := []string{
+			"Historical prompt 1",
+			"Historical answer 1",
+			"Historical prompt 2",
+			"Historical answer 2",
+			"Active turn-3 prompt before crash",
+			"Post-crash interim progress message",
+		}
+		wantSeqs := []uint64{2, 3, 5, 7, 9, 14}
+		if len(tlAfter.Messages) != len(wantContents) {
+			t.Fatalf("messages count = %d, want %d: %+v", len(tlAfter.Messages), len(wantContents), tlAfter.Messages)
+		}
+		for i := range wantContents {
+			if tlAfter.Messages[i].Seq != wantSeqs[i] || tlAfter.Messages[i].Content != wantContents[i] {
+				t.Fatalf("message[%d] = (seq=%d, content=%q), want (seq=%d, content=%q)",
+					i, tlAfter.Messages[i].Seq, tlAfter.Messages[i].Content, wantSeqs[i], wantContents[i])
+			}
+		}
+		if len(tlAfter.Thoughts) != 2 ||
+			tlAfter.Thoughts[0].Content != "Completed turn 2 reasoning." ||
+			tlAfter.Thoughts[1].Content != "Pre-crash thought... post-crash thought done." ||
+			!tlAfter.Thoughts[1].Completed {
+			t.Fatalf("unexpected merged thoughts after backfill: %+v", tlAfter.Thoughts)
+		}
+		if len(tlAfter.QueuedTurns) != 1 || tlAfter.QueuedTurns[0].QueueID != "q-post-crash" {
+			t.Fatalf("expected post-crash queued turn preserved, got %+v", tlAfter.QueuedTurns)
+		}
+	}
+
+	t.Run("explicit_hydrate_session_timeline", func(t *testing.T) {
+		runScenario(t, false)
+	})
+	t.Run("resume_connections_auto_heals_incomplete_timelines", func(t *testing.T) {
+		runScenario(t, true)
+	})
 }

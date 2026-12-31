@@ -53,6 +53,8 @@ import io.github.xinghe98.skein.ui.components.PeerTurnTrigger
 import io.github.xinghe98.skein.ui.components.buildQuestionAnswers
 import io.github.xinghe98.skein.ui.components.detectAutocompleteTrigger
 import io.github.xinghe98.skein.ui.components.formatPeerTriggerTag
+import io.github.xinghe98.skein.ui.components.formatQueuedTurnPreview
+import io.github.xinghe98.skein.ui.components.isLikelyPeerTurnPrompt
 import io.github.xinghe98.skein.ui.components.isQuestionStepAnswered
 import io.github.xinghe98.skein.ui.components.parsePeerTurnPrompt
 import io.github.xinghe98.skein.ui.components.rankFileAutocompleteCandidates
@@ -75,6 +77,7 @@ import io.github.xinghe98.skein.ui.screens.TimelineDisplayItem
 import io.github.xinghe98.skein.bridge.LocalPresenterRules
 import io.github.xinghe98.skein.ui.screens.buildInterleavedTimelineItems
 import io.github.xinghe98.skein.ui.screens.computeTimelineAutoScrollSignature
+import io.github.xinghe98.skein.ui.screens.ensureUniqueTimelineDisplayKeys
 import io.github.xinghe98.skein.ui.screens.formatThinkingElapsed
 import io.github.xinghe98.skein.ui.screens.defaultSquashCommitMessage
 import io.github.xinghe98.skein.ui.screens.resolveApprovalReasonStringKey
@@ -700,6 +703,64 @@ class ThreadWorkspaceParityTest {
         assertEquals(2, s10.itemCount)
         assertTrue(s10.tailContentWeight > s9.tailContentWeight)
         assertNotEquals(s9, s10)
+        // Structural signature must NOT change when only streaming content grows with identical keys.
+        assertEquals(s9.toStructuralSignature(), s10.toStructuralSignature())
+        assertEquals(s1.toStructuralSignature(), s10.toStructuralSignature())
+        // Structural changes still produce a distinct structural signature.
+        val queuedSig = computeTimelineAutoScrollSignature(
+            sessionId = "sess-stream",
+            items = buildInterleavedTimelineItems(
+                timeline = SessionTimeline(
+                    sessionId = "sess-stream",
+                    messages = listOf(
+                        userPrompt,
+                        TimelineMessage(
+                            id = "a1",
+                            seq = 4,
+                            turnId = "turn-1",
+                            role = ProtocolConstants.ROLE_ASSISTANT,
+                            content = "Here is how streaming auto-scroll stays locked to the bottom anchor.",
+                            streaming = true,
+                        ),
+                    ),
+                    thoughts = completedThought,
+                    toolCalls = completedTools,
+                    activitySummary = finishedSummary,
+                ),
+                sessionHarness = ProtocolConstants.HARNESS_CODEX,
+                isSessionRunning = true,
+            ),
+            queuedCount = 1,
+            isRunning = true,
+        )
+        assertNotEquals(s10.toStructuralSignature(), queuedSig.toStructuralSignature())
+        val stoppedSig = computeTimelineAutoScrollSignature(
+            sessionId = "sess-stream",
+            items = buildInterleavedTimelineItems(
+                timeline = SessionTimeline(
+                    sessionId = "sess-stream",
+                    messages = listOf(
+                        userPrompt,
+                        TimelineMessage(
+                            id = "a1",
+                            seq = 4,
+                            turnId = "turn-1",
+                            role = ProtocolConstants.ROLE_ASSISTANT,
+                            content = "Here is how streaming auto-scroll stays locked to the bottom anchor.",
+                            streaming = false,
+                        ),
+                    ),
+                    thoughts = completedThought,
+                    toolCalls = completedTools,
+                    activitySummary = finishedSummary,
+                ),
+                sessionHarness = ProtocolConstants.HARNESS_CODEX,
+                isSessionRunning = false,
+            ),
+            queuedCount = 0,
+            isRunning = false,
+        )
+        assertNotEquals(s10.toStructuralSignature(), stoppedSig.toStructuralSignature())
     }
 
     @Test
@@ -2332,5 +2393,196 @@ class ThreadWorkspaceParityTest {
         assertEquals("t2", settledTurn2Block.turnId)
         assertFalse(settledTurn2Block.isStreaming)
         assertEquals(AssistantHeaderVisual.Brand, resolveAssistantHeaderVisual(settledTurn2Block))
+    }
+
+    @Test
+    fun `parsePeerTurnPrompt parses subagent_completed and peer_watch_triggered wakes while rejecting mid-sentence prose`() {
+        // 1. <skein_subagent_completed> normal handoff with note, title, final_reply, and (+N more) changed_files suffix
+        val subagentHandoffXml = """
+            <skein_subagent_completed child_session_id="sess_child_1" role="scout" harness="codex" model="gpt-5" status="end_turn">
+            <note>Inspect auth middleware</note>
+            <title>Auth Scout</title>
+            <final_reply>Verified <error> path and token refresh rules.</final_reply>
+            <changed_files>internal/auth/middleware.go, internal/auth/token.go (+3 more)</changed_files>
+            </skein_subagent_completed>
+        """.trimIndent()
+        assertTrue(isLikelyPeerTurnPrompt(subagentHandoffXml))
+        val subHandoff = parsePeerTurnPrompt(subagentHandoffXml, steered = false)
+        assertNotNull(subHandoff)
+        assertEquals("sess_child_1", subHandoff!!.fromSessionId)
+        assertEquals("Auth Scout", subHandoff.fromTitle)
+        assertEquals(ProtocolConstants.HARNESS_CODEX, subHandoff.fromHarness)
+        assertEquals(ProtocolConstants.PEER_MSG_HANDOFF, subHandoff.kind)
+        assertEquals(
+            "Inspect auth middleware\n\nVerified <error> path and token refresh rules.",
+            subHandoff.body,
+        )
+        assertEquals(
+            listOf("internal/auth/middleware.go", "internal/auth/token.go"),
+            subHandoff.artifacts,
+        )
+        assertFalse(subHandoff.steered)
+
+        // 2. <skein_subagent_completed> error/cancelled alert + role fallback + body fallback
+        val subagentErrXml = """
+            <skein_subagent_completed child_session_id="sess_child_2" role="task" harness="agy" status="error">
+            <error>Context window exceeded</error>
+            <final_reply>Partial patch written.</final_reply>
+            </skein_subagent_completed>
+        """.trimIndent()
+        val subErr = parsePeerTurnPrompt(subagentErrXml, steered = true)
+        assertNotNull(subErr)
+        assertEquals("sess_child_2", subErr!!.fromSessionId)
+        assertEquals("task", subErr.fromTitle)
+        assertEquals(ProtocolConstants.HARNESS_AGY, subErr.fromHarness)
+        assertEquals(ProtocolConstants.PEER_MSG_ALERT, subErr.kind)
+        assertEquals("Context window exceeded\n\nPartial patch written.", subErr.body)
+        assertTrue(subErr.steered)
+
+        val subagentCancelledMinimal = """<skein_subagent_completed child_session_id="sess_child_3" status="cancelled"></skein_subagent_completed>"""
+        val subCancelled = parsePeerTurnPrompt(subagentCancelledMinimal)
+        assertNotNull(subCancelled)
+        assertEquals(ProtocolConstants.PEER_MSG_ALERT, subCancelled!!.kind)
+        assertEquals("cancelled", subCancelled.body)
+
+        // 3. <skein_peer_watch_triggered> with <reply> deduplicating identical final_reply and prepending <note>
+        val watchReplyXml = """
+            <skein_peer_watch_triggered watch_id="pw_1" target="sess_worker" reason="reply" reply_to="pmsg_req_1">
+            <note>Resume merge once worker confirms</note>
+            <reply from="sess_worker_override" id="pmsg_ans_1">All parity checks green.</reply>
+            <final_reply>All parity checks green.</final_reply>
+            <changed_files>pkg/mobile/bridge.go (+1 more)</changed_files>
+            </skein_peer_watch_triggered>
+        """.trimIndent()
+        assertTrue(isLikelyPeerTurnPrompt(watchReplyXml))
+        val watchReply = parsePeerTurnPrompt(watchReplyXml)
+        assertNotNull(watchReply)
+        assertEquals("pmsg_ans_1", watchReply!!.messageId)
+        assertEquals("sess_worker_override", watchReply.fromSessionId)
+        assertEquals("pmsg_req_1", watchReply.replyToId)
+        assertEquals(ProtocolConstants.PEER_MSG_ANSWER, watchReply.kind)
+        assertEquals("Resume merge once worker confirms\n\nAll parity checks green.", watchReply.body)
+        assertEquals(listOf("pkg/mobile/bridge.go"), watchReply.artifacts)
+
+        // 4. <skein_peer_watch_triggered> lifecycle alert / handoff / info fallbacks
+        val watchApprovalXml = """
+            <skein_peer_watch_triggered watch_id="pw_2" target="sess_worker" reason="waiting_approval">
+            </skein_peer_watch_triggered>
+        """.trimIndent()
+        val watchApproval = parsePeerTurnPrompt(watchApprovalXml)
+        assertNotNull(watchApproval)
+        assertEquals("pw_2", watchApproval!!.messageId)
+        assertEquals("sess_worker", watchApproval.fromSessionId)
+        assertEquals(ProtocolConstants.PEER_MSG_ALERT, watchApproval.kind)
+        assertEquals("waiting_approval", watchApproval.body)
+
+        val watchIdleHandoffXml = """
+            <skein_peer_watch_triggered watch_id="pw_3" target="sess_worker" reason="idle">
+            <final_reply>Completed slice 2.</final_reply>
+            </skein_peer_watch_triggered>
+        """.trimIndent()
+        val watchHandoff = parsePeerTurnPrompt(watchIdleHandoffXml)
+        assertNotNull(watchHandoff)
+        assertEquals(ProtocolConstants.PEER_MSG_HANDOFF, watchHandoff!!.kind)
+        assertEquals("Completed slice 2.", watchHandoff.body)
+
+        val watchIdleInfoXml = """<skein_peer_watch_triggered watch_id="pw_4" target="sess_worker" reason="idle"></skein_peer_watch_triggered>"""
+        val watchInfo = parsePeerTurnPrompt(watchIdleInfoXml)
+        assertNotNull(watchInfo)
+        assertEquals(ProtocolConstants.PEER_MSG_INFO, watchInfo!!.kind)
+        assertEquals("idle", watchInfo.body)
+
+        // 5. Reject normal user prompts & mid-sentence / multi-block prose mentioning <skein_subagent_completed>
+        assertFalse(isLikelyPeerTurnPrompt("Fix the timeline scroll bounce"))
+        assertNull(parsePeerTurnPrompt("Fix the timeline scroll bounce"))
+        assertNull(
+            parsePeerTurnPrompt(
+                "Why did <skein_subagent_completed child_session_id=\"c1\" status=\"end_turn\"><title>A</title></skein_subagent_completed> show up?",
+            ),
+        )
+        assertNull(
+            parsePeerTurnPrompt(
+                "<skein_subagent_completed child_session_id=\"c1\" status=\"end_turn\"><title>A</title></skein_subagent_completed> please summarize this",
+            ),
+        )
+        assertNull(
+            parsePeerTurnPrompt(
+                "<skein_subagent_completed child_session_id=\"c1\" status=\"end_turn\"><title>A</title></skein_subagent_completed> vs <skein_subagent_completed child_session_id=\"c2\" status=\"error\"><title>B</title></skein_subagent_completed>",
+            ),
+        )
+    }
+
+    @Test
+    fun `formatQueuedTurnPreview renders clean single-line previews for peer wakes and normal user prompts`() {
+        val subagentXml = """
+            <skein_subagent_completed child_session_id="sess_child_1" role="scout" harness="codex" status="end_turn">
+            <title>Auth Scout</title>
+            <final_reply>Found 3 token leaks in middleware.
+            Second line omitted from single-line summary.</final_reply>
+            </skein_subagent_completed>
+        """.trimIndent()
+        assertEquals(
+            "[Codex] Auth Scout · Found 3 token leaks in middleware.",
+            formatQueuedTurnPreview(subagentXml),
+        )
+
+        val watchXml = """
+            <skein_peer_watch_triggered watch_id="pw_1" target="sess_worker" reason="reply">
+            <reply from="sess_worker" id="pmsg_9">Ready to merge branch.</reply>
+            </skein_peer_watch_triggered>
+        """.trimIndent()
+        assertEquals(
+            "[sess_worker] Ready to merge branch.",
+            formatQueuedTurnPreview(watchXml),
+        )
+
+        val peerMsgXml = """
+            <skein_peer_message id="pmsg_2" from="sess_a" from_title="Alpha" from_harness="agy" from_branch="feat/ui" kind="handoff">
+            Updated PeerCard parser.
+            <artifacts>PeerCard.kt</artifacts>
+            </skein_peer_message>
+        """.trimIndent()
+        assertEquals(
+            "[Antigravity · feat/ui] Alpha · Updated PeerCard parser.",
+            formatQueuedTurnPreview(peerMsgXml),
+        )
+
+        val overlapPrompt = "[skein peer overlap] PeerCard.kt is also touched by sess_b; coordinate before editing."
+        assertEquals(
+            "[overlap] PeerCard.kt is also touched by sess_b; coordinate before editing.",
+            formatQueuedTurnPreview(overlapPrompt),
+        )
+        assertEquals(
+            "[overlap]",
+            formatQueuedTurnPreview("[skein peer overlap]"),
+        )
+
+        val normalUserPrompt = "First line of user prompt\r\nSecond line\nThird line"
+        assertEquals(
+            "First line of user prompt Second line Third line",
+            formatQueuedTurnPreview(normalUserPrompt),
+        )
+
+        val proseWithXmlMention = "Please parse <skein_subagent_completed>\nand show a clean preview"
+        assertEquals(
+            "Please parse <skein_subagent_completed> and show a clean preview",
+            formatQueuedTurnPreview(proseWithXmlMention),
+        )
+
+        // Verify reserved hydrating LazyColumn keys never collide with timeline display item keys
+        val collidedItems = ensureUniqueTimelineDisplayKeys(
+            listOf(
+                TimelineDisplayItem.UserTurnItem(
+                    key = "hydrating-older-history",
+                    message = TimelineMessage(id = "u-collide-1", role = ProtocolConstants.ROLE_USER, content = "Hi"),
+                ),
+                TimelineDisplayItem.UserTurnItem(
+                    key = "hydrating-timeline",
+                    message = TimelineMessage(id = "u-collide-2", role = ProtocolConstants.ROLE_USER, content = "Hello"),
+                ),
+            ),
+        )
+        assertNotEquals("hydrating-older-history", collidedItems[0].key)
+        assertNotEquals("hydrating-timeline", collidedItems[1].key)
     }
 }

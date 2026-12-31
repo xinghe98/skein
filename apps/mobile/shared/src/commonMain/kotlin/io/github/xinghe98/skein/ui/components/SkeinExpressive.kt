@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsTopHeight
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -58,11 +59,15 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.State
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -139,6 +144,7 @@ import io.github.xinghe98.skein.ui.theme.ensureContrastOnSurfaces
 import io.github.xinghe98.skein.ui.theme.mixOklab
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import io.github.xinghe98.skein.ui.theme.skeinPressScale
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -1310,10 +1316,37 @@ internal fun shouldEnableNavBackdropBlur(
     inDetail: Boolean,
     detailTransitionActive: Boolean,
     interactivePopDragging: Boolean,
+    mainTabScrollInProgress: Boolean = false,
 ): Boolean = platformBlurSupported &&
     !inDetail &&
     !detailTransitionActive &&
-    !interactivePopDragging
+    !interactivePopDragging &&
+    !mainTabScrollInProgress
+
+/**
+ * Observes [LazyListState.isScrollInProgress] via [snapshotFlow] + [distinctUntilChanged] so
+ * callers react strictly on scroll start/stop transitions rather than every frame or pixel offset.
+ */
+@Composable
+internal fun ReportListScrollInProgress(
+    listState: LazyListState,
+    onScrollInProgressChanged: ((Boolean) -> Unit)?,
+) {
+    if (onScrollInProgressChanged == null) return
+    val latestCallback by rememberUpdatedState(onScrollInProgressChanged)
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                latestCallback(scrolling)
+            }
+    }
+    DisposableEffect(listState) {
+        onDispose {
+            latestCallback(false)
+        }
+    }
+}
 
 /**
  * Derives WCAG-compliant frosted-glass chrome and focused/unfocused navigation tab tokens
@@ -1788,6 +1821,7 @@ fun SkeinFloatingNavBar(
     modifier: Modifier = Modifier,
     hazeState: HazeState? = null,
     blurEnabled: Boolean = true,
+    blurEnabledState: State<Boolean>? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     if (items.isEmpty()) return
@@ -1826,8 +1860,11 @@ fun SkeinFloatingNavBar(
                 .skeinFloatingHalo(navStyle.barHalo)
                 .clip(barShape)
                 .then(
-                    if (hazeState != null && blurEnabled && platformBackdropBlurSupported) {
-                        Modifier.hazeEffect(state = hazeState, style = glassHazeStyle)
+                    if (hazeState != null && platformBackdropBlurSupported) {
+                        val enabled = blurEnabledState?.value ?: blurEnabled
+                        Modifier.hazeEffect(state = hazeState, style = glassHazeStyle) {
+                            this.blurEnabled = enabled
+                        }
                     } else {
                         Modifier.background(navStyle.barFallbackSurface)
                     },

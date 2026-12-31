@@ -1701,8 +1701,14 @@ func (ps *projectionStore) upsertAuthoritativeSession(sess protocol.Session, for
 		ps.sessionLatestStatus[sess.ID] != ""
 
 	existing, hadExisting := ps.sessions[sess.ID]
-	if !hadExisting && !ps.sessionBackfilled[sess.ID] && !ps.sessionSawCreate[sess.ID] && authLastSeq > 0 && ps.sessionLastProjectedSeq[sess.ID] == 0 {
-		ps.sessionMissingHistory[sess.ID] = true
+	wasPlaceholder := ps.sessionSyntheticPlaceholder[sess.ID]
+	if (!hadExisting || wasPlaceholder) && !ps.sessionBackfilled[sess.ID] && !ps.sessionSawCreate[sess.ID] {
+		if ps.sessionLastProjectedSeq[sess.ID] == 0 && authLastSeq > 0 {
+			ps.sessionMissingHistory[sess.ID] = true
+		} else if ps.sessionLastProjectedSeq[sess.ID] > 0 &&
+			(ps.sessionFirstSeq[sess.ID].seq > 1 || ps.sessionLiveStartSeq[sess.ID] > 1) {
+			ps.sessionMissingHistory[sess.ID] = true
+		}
 	}
 	if hadExisting {
 		if strings.TrimSpace(sess.Role) == "" && strings.TrimSpace(existing.Role) != "" {
@@ -2321,7 +2327,8 @@ func (ps *projectionStore) applyEventWithFPAndMode(hostID string, ev protocol.Ev
 				ps.evictSessionProjection(sess.ID)
 				break
 			}
-			if ev.Type == protocol.EventSessionUpdated && !isHistoricalBackfill && !hadExisting && !ps.sessionBackfilled[sess.ID] && !ps.sessionSawCreate[sess.ID] {
+			wasPlaceholder := ps.sessionSyntheticPlaceholder[sess.ID]
+			if ev.Type == protocol.EventSessionUpdated && !isHistoricalBackfill && (!hadExisting || wasPlaceholder) && !ps.sessionBackfilled[sess.ID] && !ps.sessionSawCreate[sess.ID] {
 				ps.sessionMissingHistory[sess.ID] = true
 			}
 			ps.sessions[sess.ID] = cloneSession(sess)
@@ -4340,6 +4347,9 @@ func (ps *projectionStore) touchSession(
 			initialStatus = protocol.SessionRunning
 		}
 		ps.sessionSyntheticPlaceholder[sessionID] = true
+		if !ps.sessionBackfilled[sessionID] && !ps.sessionSawCreate[sessionID] && seq > 1 {
+			ps.sessionMissingHistory[sessionID] = true
+		}
 		sess = protocol.Session{
 			ID:        sessionID,
 			HostID:    hostID,

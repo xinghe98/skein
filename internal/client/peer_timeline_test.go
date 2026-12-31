@@ -600,3 +600,246 @@ func TestIndexPeerRepliesByParentID(t *testing.T) {
 		t.Fatalf("seq fallback summary mismatch: %+v", gotSeq)
 	}
 }
+
+func TestParsePeerTurnPrompt_SubagentCompleted(t *testing.T) {
+	// 1. Standard subagent completion handoff with (+N more) changed_files suffix and HTML tags in prose.
+	handoffRaw := `
+<skein_subagent_completed child_session_id="child_01" role="research" harness="agy" model="gemini-3.1-pro" status="end_turn">
+<title>Codebase Scout</title>
+<final_reply>Verified <title> and <error> handling; fixed </final_reply> edge case.</final_reply>
+<changed_files>internal/client/projection.go, internal/client/peer_timeline.go (+3 more)</changed_files>
+</skein_subagent_completed>
+`
+	got, ok := client.ParsePeerTurnPrompt(handoffRaw, false)
+	if !ok || got == nil {
+		t.Fatalf("expected subagent_completed XML to parse, got ok=%v trig=%+v", ok, got)
+	}
+	if got.FromSessionID != "child_01" ||
+		got.FromTitle != "Codebase Scout" ||
+		got.FromHarness != protocol.HarnessAntigravity ||
+		got.Kind != protocol.PeerMsgHandoff ||
+		got.Steered ||
+		got.OverlapNotice {
+		t.Fatalf("unexpected subagent_completed metadata: %+v", got)
+	}
+	wantBody := "Verified <title> and <error> handling; fixed </final_reply> edge case."
+	if got.Body != wantBody {
+		t.Fatalf("Body = %q, want %q", got.Body, wantBody)
+	}
+	wantFiles := []string{"internal/client/projection.go", "internal/client/peer_timeline.go"}
+	if !slices.Equal(got.Artifacts, wantFiles) {
+		t.Fatalf("Artifacts = %#v, want %#v", got.Artifacts, wantFiles)
+	}
+
+	// 2. Error / cancelled subagent with <note>, <error>, <final_reply>, and role fallback when <title> omitted.
+	errRaw := `<skein_subagent_completed child_session_id="child_err" role="worker-db" harness="codex" status="error">
+<note>Investigate migration failure</note>
+<final_reply>Rolled back partial schema migration.</final_reply>
+<error>pq: relation "sessions" already exists</error>
+</skein_subagent_completed>`
+	gotErr, ok := client.ParsePeerTurnPrompt(errRaw, true)
+	if !ok || gotErr == nil {
+		t.Fatalf("expected error subagent_completed XML to parse")
+	}
+	if gotErr.FromSessionID != "child_err" ||
+		gotErr.FromTitle != "worker-db" ||
+		gotErr.FromHarness != protocol.HarnessCodex ||
+		gotErr.Kind != protocol.PeerMsgAlert ||
+		!gotErr.Steered {
+		t.Fatalf("unexpected error subagent trigger: %+v", gotErr)
+	}
+	wantErrBody := "Investigate migration failure\n\npq: relation \"sessions\" already exists\n\nRolled back partial schema migration."
+	if gotErr.Body != wantErrBody {
+		t.Fatalf("error Body = %q, want %q", gotErr.Body, wantErrBody)
+	}
+
+	// 3. Cancelled status without <error> still classifies as alert; empty inner tags fall back to <title> or status.
+	cancelRaw := `<skein_subagent_completed child_session_id="child_cancel" harness="omp" status="cancelled"></skein_subagent_completed>`
+	gotCancel, ok := client.ParsePeerTurnPrompt(cancelRaw, false)
+	if !ok || gotCancel == nil || gotCancel.Kind != protocol.PeerMsgAlert || gotCancel.Body != "cancelled" {
+		t.Fatalf("unexpected cancelled subagent trigger: ok=%v trig=%+v", ok, gotCancel)
+	}
+
+	titleFallbackRaw := `<skein_subagent_completed child_session_id="child_t" harness="agy" status="end_turn"><title>Quiet Worker</title></skein_subagent_completed>`
+	gotTitleFallback, ok := client.ParsePeerTurnPrompt(titleFallbackRaw, false)
+	if !ok || gotTitleFallback == nil || gotTitleFallback.Kind != protocol.PeerMsgHandoff || gotTitleFallback.Body != "Quiet Worker" {
+		t.Fatalf("unexpected title-fallback subagent trigger: ok=%v trig=%+v", ok, gotTitleFallback)
+	}
+}
+
+func TestParsePeerTurnPrompt_PeerWatchTriggered(t *testing.T) {
+	// 1. Reply watch trigger with <note>, <reply from="..." id="...">, distinct <final_reply>, and <changed_files>.
+	replyRaw := `<skein_peer_watch_triggered watch_id="pw_101" target="sess_target" reason="reply" reply_to="pmsg_req_1">
+<note>Resume router integration once peer answers</note>
+<reply from="sess_replier" id="pmsg_ans_9">RPC schema is locked and ready.</reply>
+<final_reply>Completed router handler wiring.</final_reply>
+<changed_files>internal/daemon/router.go, pkg/protocol/rpc.go (+1 more)</changed_files>
+</skein_peer_watch_triggered>`
+	gotReply, ok := client.ParsePeerTurnPrompt(replyRaw, false)
+	if !ok || gotReply == nil {
+		t.Fatalf("expected peer_watch_triggered reply XML to parse")
+	}
+	if gotReply.MessageID != "pmsg_ans_9" ||
+		gotReply.FromSessionID != "sess_replier" ||
+		gotReply.ReplyToID != "pmsg_req_1" ||
+		gotReply.Kind != protocol.PeerMsgAnswer ||
+		gotReply.Steered {
+		t.Fatalf("unexpected peer_watch_triggered reply metadata: %+v", gotReply)
+	}
+	wantReplyBody := "Resume router integration once peer answers\n\nRPC schema is locked and ready.\n\nCompleted router handler wiring."
+	if gotReply.Body != wantReplyBody {
+		t.Fatalf("reply Body = %q, want %q", gotReply.Body, wantReplyBody)
+	}
+	if !slices.Equal(gotReply.Artifacts, []string{"internal/daemon/router.go", "pkg/protocol/rpc.go"}) {
+		t.Fatalf("Artifacts = %#v", gotReply.Artifacts)
+	}
+
+	// 2. Duplicate replyBody == finalReply is deduplicated cleanly.
+	dupRaw := `<skein_peer_watch_triggered watch_id="pw_dup" target="sess_b" reason="reply">
+<reply from="sess_b" id="pmsg_dup">Exact same text</reply>
+<final_reply>Exact same text</final_reply>
+</skein_peer_watch_triggered>`
+	gotDup, ok := client.ParsePeerTurnPrompt(dupRaw, false)
+	if !ok || gotDup == nil || gotDup.Body != "Exact same text" {
+		t.Fatalf("expected duplicate reply/final_reply deduplicated, got %+v", gotDup)
+	}
+
+	// 3. Alert watch trigger (waiting_approval / error) falls back to watch_id, target, and reason.
+	alertRaw := `<skein_peer_watch_triggered watch_id="pw_alert" target="sess_blocked" reason="waiting_approval"></skein_peer_watch_triggered>`
+	gotAlert, ok := client.ParsePeerTurnPrompt(alertRaw, true)
+	if !ok || gotAlert == nil ||
+		gotAlert.MessageID != "pw_alert" ||
+		gotAlert.FromSessionID != "sess_blocked" ||
+		gotAlert.Kind != protocol.PeerMsgAlert ||
+		gotAlert.Body != "waiting_approval" ||
+		!gotAlert.Steered {
+		t.Fatalf("unexpected waiting_approval watch trigger: ok=%v trig=%+v", ok, gotAlert)
+	}
+
+	// 4. Handoff watch trigger (idle with <final_reply> or <changed_files>) vs Info watch trigger (no reply/final_reply/files).
+	handoffRaw := `<skein_peer_watch_triggered watch_id="pw_idle" target="sess_worker" reason="idle">
+<final_reply>All migrations committed.</final_reply>
+</skein_peer_watch_triggered>`
+	gotHandoff, ok := client.ParsePeerTurnPrompt(handoffRaw, false)
+	if !ok || gotHandoff == nil || gotHandoff.Kind != protocol.PeerMsgHandoff || gotHandoff.Body != "All migrations committed." {
+		t.Fatalf("unexpected handoff watch trigger: ok=%v trig=%+v", ok, gotHandoff)
+	}
+
+	infoRaw := `<skein_peer_watch_triggered watch_id="pw_info" target="sess_worker" reason="turn_completed">
+<note>Check build status</note>
+</skein_peer_watch_triggered>`
+	gotInfo, ok := client.ParsePeerTurnPrompt(infoRaw, false)
+	if !ok || gotInfo == nil || gotInfo.Kind != protocol.PeerMsgInfo || gotInfo.Body != "Check build status" {
+		t.Fatalf("unexpected info watch trigger: ok=%v trig=%+v", ok, gotInfo)
+	}
+}
+
+func TestParsePeerTurnPrompt_ProseMentioningSystemTagsRejected(t *testing.T) {
+	prosePrompts := []string{
+		"Why does `<skein_subagent_completed>` appear in internal/daemon/peer_watch.go?",
+		"Please parse `<skein_peer_watch_triggered watch_id=\"1\">` in peer_timeline.go.",
+		"<skein_subagent_completed child_session_id=\"c1\" status=\"end_turn\">done</skein_subagent_completed>\nCan you explain the XML above?",
+		"<skein_subagent_completed child_session_id=\"c1\">a</skein_subagent_completed> and <skein_subagent_completed child_session_id=\"c2\">b</skein_subagent_completed>",
+		"<skein_peer_watch_triggered watch_id=\"w1\">a</skein_peer_watch_triggered> extra <skein_peer_watch_triggered watch_id=\"w2\">b</skein_peer_watch_triggered>",
+		"<skein_subagent_completed_extra child_session_id=\"c1\">body</skein_subagent_completed>",
+		"<skein_peer_watch_triggered_extra watch_id=\"w1\">body</skein_peer_watch_triggered>",
+	}
+	for _, p := range prosePrompts {
+		if trig, ok := client.ParsePeerTurnPrompt(p, false); ok || trig != nil {
+			t.Fatalf("expected human prompt mentioning XML %q to return (nil, false), got (%+v, %v)", p, trig, ok)
+		}
+	}
+}
+
+func TestFormatQueuedTurnPreview(t *testing.T) {
+	tests := []struct {
+		name   string
+		prompt string
+		want   string
+	}{
+		{
+			name: "subagent completed with harness, title, and final_reply",
+			prompt: `<skein_subagent_completed child_session_id="c1" role="task" harness="agy" status="end_turn">
+<title>Slice 2 Worker</title>
+<final_reply>Implemented TimelineIncomplete fix and XML parsers.
+Second line omitted from single-line summary.</final_reply>
+<changed_files>internal/client/projection.go, internal/client/peer_timeline.go (+1 more)</changed_files>
+</skein_subagent_completed>`,
+			want: "[agy] Slice 2 Worker · Implemented TimelineIncomplete fix and XML parsers.",
+		},
+		{
+			name:   "subagent completed where summary equals title avoids duplicate title",
+			prompt: `<skein_subagent_completed child_session_id="c2" harness="agy" status="end_turn"><title>Quiet Scout</title></skein_subagent_completed>`,
+			want:   "[agy] Quiet Scout",
+		},
+		{
+			name:   "subagent completed without title or role",
+			prompt: `<skein_subagent_completed child_session_id="c3" harness="codex" status="end_turn"><final_reply>Finished linter pass</final_reply></skein_subagent_completed>`,
+			want:   "[codex] Finished linter pass",
+		},
+		{
+			name:   "subagent completed without harness uses role as tag without duplicating",
+			prompt: `<skein_subagent_completed child_session_id="c4" role="reviewer" status="end_turn"><final_reply>LGTM with zero findings</final_reply></skein_subagent_completed>`,
+			want:   "[reviewer] LGTM with zero findings",
+		},
+		{
+			name: "peer watch triggered reply",
+			prompt: `<skein_peer_watch_triggered watch_id="pw_1" target="sess_b" reason="reply" reply_to="pm_0">
+<reply from="sess_b" id="pm_2">Ready for merge</reply>
+</skein_peer_watch_triggered>`,
+			want: "[sess_b] Ready for merge",
+		},
+		{
+			name: "peer message with harness, branch, and title",
+			prompt: `<skein_peer_message id="pm_1" from="sess_a" from_title="Alpha Router" from_harness="codex" from_branch="feat/alpha" kind="question">
+Are you modifying router.go?
+<reply_hint>skeind peer send ...</reply_hint>
+</skein_peer_message>`,
+			want: "[codex · feat/alpha] Alpha Router · Are you modifying router.go?",
+		},
+		{
+			name:   "overlap notice with detail",
+			prompt: "  [skein peer overlap] internal/daemon/router.go is also touched by sess_b  ",
+			want:   "[overlap] internal/daemon/router.go is also touched by sess_b",
+		},
+		{
+			name:   "overlap notice with empty detail",
+			prompt: "[skein peer overlap]",
+			want:   "[overlap]",
+		},
+		{
+			name:   "normal multiline user prompt matches exact legacy whitespace normalization",
+			prompt: "  First line\r\nSecond line\nThird line  ",
+			want:   "First line Second line Third line",
+		},
+		{
+			name:   "normal user prompt mentioning skein tag in backticks is not treated as envelope",
+			prompt: "Please check `<skein_subagent_completed>` formatting\nin queue tray",
+			want:   "Please check `<skein_subagent_completed>` formatting in queue tray",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := client.FormatQueuedTurnPreview(tc.prompt)
+			if got != tc.want {
+				t.Fatalf("FormatQueuedTurnPreview() = %q, want %q", got, tc.want)
+			}
+			if strings.ContainsAny(got, "\r\n") {
+				t.Fatalf("FormatQueuedTurnPreview() must be single-line, got %q", got)
+			}
+		})
+	}
+
+	// Verify 140-rune body truncation and complete absence of raw <skein_...> XML tags.
+	longBody := strings.Repeat("队列预览摘要测试", 30) // 240 runes
+	longXML := "<skein_subagent_completed child_session_id=\"c9\" harness=\"agy\" status=\"end_turn\"><title>Worker</title><final_reply>" + longBody + "</final_reply></skein_subagent_completed>"
+	gotLong := client.FormatQueuedTurnPreview(longXML)
+	if strings.Contains(gotLong, "<skein_") || !strings.HasPrefix(gotLong, "[agy] Worker · ") || !strings.HasSuffix(gotLong, "…") {
+		t.Fatalf("unexpected truncated preview: %q", gotLong)
+	}
+	summaryPart := strings.TrimPrefix(gotLong, "[agy] Worker · ")
+	if utf8.RuneCountInString(summaryPart) != 140 {
+		t.Fatalf("summary rune count = %d, want 140 (%q)", utf8.RuneCountInString(summaryPart), summaryPart)
+	}
+}

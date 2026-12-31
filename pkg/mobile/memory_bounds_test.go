@@ -502,3 +502,235 @@ func TestBridgeTrimMemorySetEventListenerCloseAndHydrationCoalescing(t *testing.
 	bridge.SetEventListener(nil)
 	bridge.TrimMemory()
 }
+
+func TestBridgeSnapshotDeltaJSONOmitsUnchangedTimelines(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	var (
+		subMu   sync.Mutex
+		subStr  transport.Stream
+		writeMu sync.Mutex
+	)
+	writeFrame := func(ctx context.Context, s transport.Stream, payload []byte) {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = s.WriteFrame(ctx, payload)
+	}
+	pushNotif := func(method string, params any) {
+		subMu.Lock()
+		s := subStr
+		subMu.Unlock()
+		if s == nil {
+			return
+		}
+		n, _ := protocol.NewNotification(method, params)
+		b, _ := json.Marshal(n)
+		writeFrame(context.Background(), s, b)
+	}
+
+	var seq uint64
+	var seedEvents []protocol.EventEnvelope
+	addSeed := func(sid, turnID string, typ protocol.EventType, payload any) {
+		seq++
+		ev, err := protocol.NewEventEnvelope(seq, seq, sid, turnID, now.Add(time.Duration(seq)*time.Millisecond), typ, payload)
+		if err != nil {
+			t.Fatalf("NewEventEnvelope: %v", err)
+		}
+		seedEvents = append(seedEvents, *ev)
+	}
+	for _, sid := range []string{"sess-d1", "sess-d2"} {
+		addSeed(sid, "", protocol.EventSessionCreated, protocol.Session{
+			ID:        sid,
+			HostID:    "host-delta",
+			ProjectID: "proj-delta",
+			Title:     "Session " + sid,
+			Harness:   protocol.HarnessCodex,
+			Status:    protocol.SessionIdle,
+		})
+		addSeed(sid, "t1", protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+			MessageID: "m-" + sid,
+			Role:      protocol.RoleAssistant,
+			Content:   "Initial message for " + sid,
+		})
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		stream := transport.NewWSStream(ws, protocol.TransportLocal, nil)
+		defer stream.Close()
+		ctx := r.Context()
+		for {
+			raw, err := stream.ReadFrame(ctx)
+			if err != nil {
+				return
+			}
+			var req protocol.Request
+			if err := json.Unmarshal(raw, &req); err != nil || req.ID == nil {
+				continue
+			}
+			var resp *protocol.Response
+			switch req.Method {
+			case protocol.MethodAuthHandshake:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.AuthHandshakeResponse{
+					HostID: "host-delta", HostName: "delta-box", DaemonVersion: "0.2.0",
+					SchemaVersion: protocol.SchemaVersion, CurrentSeq: seq, ZeroTelemetry: true,
+				})
+			case protocol.MethodEventsReplay:
+				var p protocol.ReplayEventsParams
+				_ = json.Unmarshal(req.Params, &p)
+				var page []protocol.EventEnvelope
+				for _, ev := range seedEvents {
+					if ev.Seq > p.AfterSeq {
+						page = append(page, ev)
+					}
+				}
+				resp, _ = protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{
+					Events: page, CurrentSeq: seq, HasMore: false,
+				})
+			case protocol.MethodEventsSubscribe:
+				subMu.Lock()
+				subStr = stream
+				subMu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			default:
+				resp = protocol.NewErrorResponse(*req.ID, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, req.Method, nil))
+			}
+			out, _ := json.Marshal(resp)
+			writeFrame(ctx, stream, out)
+		}
+	}))
+	defer srv.Close()
+
+	bridge := mobile.NewBridge(&captureListener{})
+	bridge.SetEventStreamEnabled(false)
+	defer bridge.Close()
+
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+	hostBytes, _ := json.Marshal(protocol.HostInfo{
+		ID: "host-delta", Name: "delta-box", Mode: protocol.TransportLocal, Address: wsAddr,
+	})
+	if err := bridge.AddLocalOrSSHHostJSON(string(hostBytes), "tok"); err != nil {
+		t.Fatalf("AddLocalOrSSHHostJSON: %v", err)
+	}
+	if err := bridge.ConnectHost("host-delta"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	type deltaEnvelope struct {
+		Partial  bool                 `json:"partial"`
+		Revs     map[string]uint64    `json:"revs"`
+		Changed  []string             `json:"changed"`
+		Snapshot client.StateSnapshot `json:"snapshot"`
+	}
+
+	// 1. Empty / "{}" / "null" returns partial=false and matches SnapshotJSON() exactly.
+	fullJSON, err := bridge.SnapshotJSON()
+	if err != nil {
+		t.Fatalf("SnapshotJSON: %v", err)
+	}
+	var env0 deltaEnvelope
+	for _, emptyInput := range []string{"", "{}", "null"} {
+		raw, err := bridge.SnapshotDeltaJSON(emptyInput)
+		if err != nil {
+			t.Fatalf("SnapshotDeltaJSON(%q): %v", emptyInput, err)
+		}
+		var env deltaEnvelope
+		if err := json.Unmarshal([]byte(raw), &env); err != nil {
+			t.Fatalf("unmarshal SnapshotDeltaJSON(%q): %v", emptyInput, err)
+		}
+		if env.Partial {
+			t.Fatalf("SnapshotDeltaJSON(%q): expected partial=false, got true", emptyInput)
+		}
+		if len(env.Snapshot.Timelines) != 2 {
+			t.Fatalf("SnapshotDeltaJSON(%q): expected 2 timelines, got %d", emptyInput, len(env.Snapshot.Timelines))
+		}
+		if len(env.Revs) != 2 || env.Revs["sess-d1"] == 0 || env.Revs["sess-d2"] == 0 {
+			t.Fatalf("SnapshotDeltaJSON(%q): unexpected revs %+v", emptyInput, env.Revs)
+		}
+		snapBytes, _ := json.Marshal(env.Snapshot)
+		if string(snapBytes) != fullJSON {
+			t.Fatalf("SnapshotDeltaJSON(%q).snapshot must match SnapshotJSON() exactly", emptyInput)
+		}
+		env0 = env
+	}
+
+	// 2. Invalid JSON returns an error.
+	if _, err := bridge.SnapshotDeltaJSON("{not-json"); err == nil {
+		t.Fatal("expected error for invalid knownRevsJSON")
+	}
+
+	// 3. Stream a message delta on sess-d1 only -> second SnapshotDeltaJSON returns partial=true,
+	// includes sess-d1 with the full streamed text, and omits unchanged sess-d2.
+	revsBytes, _ := json.Marshal(env0.Revs)
+	evNext, _ := protocol.NewEventEnvelope(seq+1, seq+1, "sess-d1", "t2", now.Add(time.Second), protocol.EventMessageDelta, protocol.MessageDeltaPayload{
+		MessageID: "m-stream-1",
+		Role:      protocol.RoleAssistant,
+		Delta:     "streaming chunk payload",
+	})
+	pushNotif(protocol.NotifyEvent, evNext)
+
+	var env1 deltaEnvelope
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		raw, err := bridge.SnapshotDeltaJSON(string(revsBytes))
+		if err != nil {
+			t.Fatalf("SnapshotDeltaJSON(delta): %v", err)
+		}
+		if err := json.Unmarshal([]byte(raw), &env1); err != nil {
+			t.Fatalf("unmarshal delta env1: %v", err)
+		}
+		if len(env1.Snapshot.Timelines) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !env1.Partial {
+		t.Fatal("expected partial=true for non-empty knownRevsJSON")
+	}
+	if env1.Snapshot.Timelines["sess-d1"] == nil {
+		t.Fatalf("expected mutated sess-d1 timeline present in delta, got keys=%v", env1.Snapshot.Timelines)
+	}
+	if _, leaked := env1.Snapshot.Timelines["sess-d2"]; leaked {
+		t.Fatalf("expected unchanged sess-d2 timeline omitted from delta")
+	}
+	if env1.Revs["sess-d1"] <= env0.Revs["sess-d1"] || env1.Revs["sess-d2"] != env0.Revs["sess-d2"] {
+		t.Fatalf("unexpected rev progression: prev=%+v next=%+v", env0.Revs, env1.Revs)
+	}
+	if len(env1.Changed) != 1 || env1.Changed[0] != "sess-d1" {
+		t.Fatalf("expected changed=[sess-d1], got %v", env1.Changed)
+	}
+	if len(env1.Snapshot.Sessions) != 2 {
+		t.Fatalf("expected complete sessions map (2) on delta, got %d", len(env1.Snapshot.Sessions))
+	}
+	var sawChunk bool
+	for _, m := range env1.Snapshot.Timelines["sess-d1"].Messages {
+		if m.ID == "m-stream-1" && m.Content == "streaming chunk payload" {
+			sawChunk = true
+		}
+	}
+	if !sawChunk {
+		t.Fatalf("expected streamed chunk intact in sess-d1, got messages=%+v", env1.Snapshot.Timelines["sess-d1"].Messages)
+	}
+
+	// 4. Subsequent delta with updated revs and no new mutations returns partial=true and 0 timelines.
+	revs1Bytes, _ := json.Marshal(env1.Revs)
+	idleRaw, err := bridge.SnapshotDeltaJSON(string(revs1Bytes))
+	if err != nil {
+		t.Fatalf("SnapshotDeltaJSON(idle): %v", err)
+	}
+	var envIdle deltaEnvelope
+	if err := json.Unmarshal([]byte(idleRaw), &envIdle); err != nil {
+		t.Fatalf("unmarshal envIdle: %v", err)
+	}
+	if !envIdle.Partial {
+		t.Fatal("expected partial=true for idle delta")
+	}
+	if len(envIdle.Snapshot.Timelines) != 0 {
+		t.Fatalf("expected 0 timelines when nothing changed, got %d", len(envIdle.Snapshot.Timelines))
+	}
+	if len(envIdle.Changed) != 0 {
+		t.Fatalf("expected no changed sessions on idle delta, got %v", envIdle.Changed)
+	}
+}

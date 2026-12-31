@@ -11,13 +11,18 @@ import (
 )
 
 const (
-	peerMessageOpenPrefix = "<skein_peer_message"
-	peerMessageCloseTag   = "</skein_peer_message>"
-	peerOverlapPrefix     = "[skein peer overlap]"
+	peerMessageOpenPrefix        = "<skein_peer_message"
+	peerMessageCloseTag          = "</skein_peer_message>"
+	subagentCompletedOpenPrefix  = "<skein_subagent_completed"
+	subagentCompletedCloseTag    = "</skein_subagent_completed>"
+	peerWatchTriggeredOpenPrefix = "<skein_peer_watch_triggered"
+	peerWatchTriggeredCloseTag   = "</skein_peer_watch_triggered>"
+	peerOverlapPrefix            = "[skein peer overlap]"
 
 	defaultPeerSummaryMaxChars = 96
 	defaultPeerPreviewMaxChars = 180
 	defaultPeerReplyPreviewMax = 72
+	queuedPeerPreviewMaxChars  = 140
 )
 
 // PeerDirection describes the directional relationship between a PeerMessage and
@@ -87,9 +92,11 @@ var xmlEntityReplacer = strings.NewReplacer(
 )
 
 // ParsePeerTurnPrompt parses a peer-injected turn prompt or mid-turn steer
-// instruction. It recognizes both `<skein_peer_message ...>...</skein_peer_message>`
-// XML envelopes and `[skein peer overlap] <detail>` conflict-steer notices,
-// returning (nil, false) for normal human prompts.
+// instruction. It recognizes `<skein_peer_message ...>...</skein_peer_message>`,
+// `<skein_subagent_completed ...>...</skein_subagent_completed>`,
+// `<skein_peer_watch_triggered ...>...</skein_peer_watch_triggered>`, and
+// `[skein peer overlap] <detail>` conflict-steer notices, returning (nil, false)
+// for normal human prompts.
 func ParsePeerTurnPrompt(content string, steered bool) (*PeerTurnTrigger, bool) {
 	trimmed := strings.TrimSpace(content)
 	if trimmed == "" {
@@ -108,28 +115,16 @@ func ParsePeerTurnPrompt(content string, steered bool) (*PeerTurnTrigger, bool) 
 		}
 	}
 
-	if !strings.HasPrefix(trimmed, peerMessageOpenPrefix) {
-		return nil, false
+	if strings.HasPrefix(trimmed, subagentCompletedOpenPrefix) {
+		return parseSubagentCompletedPrompt(trimmed, steered)
 	}
-	attrs, innerStart, selfClosing, ok := parsePeerMessageOpenTag(trimmed)
-	if !ok {
-		return nil, false
+	if strings.HasPrefix(trimmed, peerWatchTriggeredOpenPrefix) {
+		return parsePeerWatchTriggeredPrompt(trimmed, steered)
 	}
 
-	var inner string
-	if selfClosing {
-		if innerStart != len(trimmed) {
-			return nil, false
-		}
-	} else {
-		if !strings.HasSuffix(trimmed, peerMessageCloseTag) {
-			return nil, false
-		}
-		closeStart := len(trimmed) - len(peerMessageCloseTag)
-		if closeStart < innerStart {
-			return nil, false
-		}
-		inner = trimmed[innerStart:closeStart]
+	attrs, inner, ok := parseWrappedXMLBlock(trimmed, peerMessageOpenPrefix, peerMessageCloseTag, true)
+	if !ok {
+		return nil, false
 	}
 
 	// Strip optional trailing <reply_hint>...</reply_hint> and extract optional
@@ -167,12 +162,7 @@ func ParsePeerTurnPrompt(content string, steered bool) (*PeerTurnTrigger, bool) 
 		kind = protocol.PeerMsgInfo
 	}
 
-	hopDepth := 0
-	if rawDepth := strings.TrimSpace(attrs["hop_depth"]); rawDepth != "" {
-		if parsed, err := strconv.Atoi(rawDepth); err == nil && parsed > 0 {
-			hopDepth = parsed
-		}
-	}
+	hopDepth := parseHopDepthAttr(attrs["hop_depth"])
 
 	return &PeerTurnTrigger{
 		MessageID:     strings.TrimSpace(attrs["id"]),
@@ -188,6 +178,61 @@ func ParsePeerTurnPrompt(content string, steered bool) (*PeerTurnTrigger, bool) 
 		Steered:       steered,
 		OverlapNotice: false,
 	}, true
+}
+
+// FormatQueuedTurnPreview formats a queued follow-up prompt into a clean single-line
+// preview for composer queue trays, summarizing peer/subagent/watch XML envelopes and
+// conflict-steer notices without ever exposing raw `<skein_*>` XML tags.
+func FormatQueuedTurnPreview(prompt string) string {
+	trig, ok := ParsePeerTurnPrompt(prompt, false)
+	if !ok || trig == nil {
+		return strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(prompt, "\r\n", " "), "\n", " "))
+	}
+
+	summary := SummarizePeerBody(trig.Body, queuedPeerPreviewMaxChars)
+	if trig.OverlapNotice {
+		if summary != "" {
+			return "[overlap] " + summary
+		}
+		return "[overlap]"
+	}
+
+	cleanHarness := protocol.HarnessKind(collapseInlineSpaces(string(trig.FromHarness)))
+	cleanBranch := collapseInlineSpaces(trig.FromBranch)
+	cleanTitle := collapseInlineSpaces(trig.FromTitle)
+	cleanSID := collapseInlineSpaces(trig.FromSessionID)
+
+	tag := formatCompactPeerSenderTag(cleanHarness, cleanBranch, cleanTitle, cleanSID)
+	titleNotInTag := cleanHarness != "" || cleanBranch != ""
+
+	var detail string
+	if cleanTitle != "" && titleNotInTag {
+		if summary != "" && summary != cleanTitle {
+			detail = cleanTitle + " · " + summary
+		} else {
+			detail = cleanTitle
+		}
+	} else {
+		detail = summary
+	}
+
+	switch {
+	case tag != "" && detail != "":
+		return tag + " " + detail
+	case tag != "":
+		return tag
+	case detail != "":
+		return detail
+	default:
+		if msgID := collapseInlineSpaces(trig.MessageID); msgID != "" {
+			return "[" + msgID + "]"
+		}
+		kind := trig.Kind
+		if !kind.Valid() {
+			kind = protocol.PeerMsgInfo
+		}
+		return "[" + string(kind) + "]"
+	}
 }
 
 // IsPeerDirectionOutgoing reports whether dir represents a message authored by
@@ -701,8 +746,346 @@ func isASCIISpace(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
+func parseHopDepthAttr(raw string) int {
+	if trimmed := strings.TrimSpace(raw); trimmed != "" {
+		if parsed, err := strconv.Atoi(trimmed); err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+	return 0
+}
+
+type parsedInnerXMLElement struct {
+	name    string
+	attrs   map[string]string
+	content string
+}
+
+var subagentCompletedInnerTags = map[string]bool{
+	"note":          true,
+	"title":         true,
+	"final_reply":   true,
+	"error":         true,
+	"changed_files": true,
+}
+
+var peerWatchTriggeredInnerTags = map[string]bool{
+	"note":          true,
+	"reply":         true,
+	"final_reply":   true,
+	"changed_files": true,
+}
+
+func parseSubagentCompletedPrompt(trimmed string, steered bool) (*PeerTurnTrigger, bool) {
+	attrs, inner, ok := parseWrappedXMLBlock(trimmed, subagentCompletedOpenPrefix, subagentCompletedCloseTag, true)
+	if !ok {
+		return nil, false
+	}
+
+	var (
+		noteText   string
+		titleText  string
+		finalReply string
+		errText    string
+		artifacts  []string
+	)
+	for _, elem := range parseInnerXMLElements(inner, subagentCompletedInnerTags) {
+		switch elem.name {
+		case "note":
+			noteText = strings.TrimSpace(elem.content)
+		case "title":
+			titleText = strings.TrimSpace(elem.content)
+		case "final_reply":
+			finalReply = strings.TrimSpace(elem.content)
+		case "error":
+			errText = strings.TrimSpace(elem.content)
+		case "changed_files":
+			artifacts = parseChangedFilesList(elem.content)
+		}
+	}
+
+	childSessionID := strings.TrimSpace(attrs["child_session_id"])
+	role := strings.TrimSpace(attrs["role"])
+	fromTitle := titleText
+	if fromTitle == "" {
+		fromTitle = role
+	}
+	fromHarness := protocol.HarnessKind(strings.TrimSpace(attrs["harness"]))
+	rawStatus := strings.TrimSpace(attrs["status"])
+	statusLower := strings.ToLower(rawStatus)
+
+	kind := protocol.PeerMsgHandoff
+	if statusLower == "error" || statusLower == "cancelled" || statusLower == "canceled" || errText != "" {
+		kind = protocol.PeerMsgAlert
+	}
+
+	var body string
+	switch {
+	case errText != "" && finalReply != "":
+		body = errText + "\n\n" + finalReply
+	case errText != "":
+		body = errText
+	default:
+		body = finalReply
+	}
+	if noteText != "" {
+		if body != "" {
+			body = noteText + "\n\n" + body
+		} else {
+			body = noteText
+		}
+	}
+	if body == "" {
+		switch {
+		case titleText != "":
+			body = titleText
+		case rawStatus != "":
+			body = rawStatus
+		default:
+			body = "completed"
+		}
+	}
+
+	return &PeerTurnTrigger{
+		FromSessionID: childSessionID,
+		FromTitle:     fromTitle,
+		FromHarness:   fromHarness,
+		Kind:          kind,
+		Body:          body,
+		Artifacts:     artifacts,
+		HopDepth:      parseHopDepthAttr(attrs["hop_depth"]),
+		Steered:       steered,
+		OverlapNotice: false,
+	}, true
+}
+
+func parsePeerWatchTriggeredPrompt(trimmed string, steered bool) (*PeerTurnTrigger, bool) {
+	attrs, inner, ok := parseWrappedXMLBlock(trimmed, peerWatchTriggeredOpenPrefix, peerWatchTriggeredCloseTag, true)
+	if !ok {
+		return nil, false
+	}
+
+	var (
+		noteText    string
+		hasReplyTag bool
+		replyFrom   string
+		replyID     string
+		replyBody   string
+		finalReply  string
+		artifacts   []string
+	)
+	for _, elem := range parseInnerXMLElements(inner, peerWatchTriggeredInnerTags) {
+		switch elem.name {
+		case "note":
+			noteText = strings.TrimSpace(elem.content)
+		case "reply":
+			hasReplyTag = true
+			replyFrom = strings.TrimSpace(elem.attrs["from"])
+			replyID = strings.TrimSpace(elem.attrs["id"])
+			replyBody = strings.TrimSpace(elem.content)
+		case "final_reply":
+			finalReply = strings.TrimSpace(elem.content)
+		case "changed_files":
+			artifacts = parseChangedFilesList(elem.content)
+		}
+	}
+
+	watchID := strings.TrimSpace(attrs["watch_id"])
+	target := strings.TrimSpace(attrs["target"])
+	reason := strings.TrimSpace(attrs["reason"])
+	reasonLower := strings.ToLower(reason)
+	replyToID := strings.TrimSpace(attrs["reply_to"])
+
+	msgID := replyID
+	if msgID == "" {
+		msgID = watchID
+	}
+	fromSessionID := replyFrom
+	if fromSessionID == "" {
+		fromSessionID = target
+	}
+
+	var kind protocol.PeerMessageKind
+	switch {
+	case hasReplyTag || reasonLower == "reply":
+		kind = protocol.PeerMsgAnswer
+	case reasonLower == "error" || reasonLower == "waiting_approval":
+		kind = protocol.PeerMsgAlert
+	case finalReply != "" || len(artifacts) > 0:
+		kind = protocol.PeerMsgHandoff
+	default:
+		kind = protocol.PeerMsgInfo
+	}
+
+	var bodyParts []string
+	if noteText != "" {
+		bodyParts = append(bodyParts, noteText)
+	}
+	if replyBody != "" {
+		bodyParts = append(bodyParts, replyBody)
+	}
+	if finalReply != "" && finalReply != replyBody {
+		bodyParts = append(bodyParts, finalReply)
+	}
+	body := strings.Join(bodyParts, "\n\n")
+	if body == "" && reason != "" {
+		body = reason
+	}
+
+	return &PeerTurnTrigger{
+		MessageID:     msgID,
+		FromSessionID: fromSessionID,
+		Kind:          kind,
+		ReplyToID:     replyToID,
+		Body:          body,
+		Artifacts:     artifacts,
+		HopDepth:      parseHopDepthAttr(attrs["hop_depth"]),
+		Steered:       steered,
+		OverlapNotice: false,
+	}, true
+}
+
+func parseWrappedXMLBlock(trimmed, openPrefix, closeTag string, forbidNestedCloseTag bool) (attrs map[string]string, inner string, ok bool) {
+	if !strings.HasPrefix(trimmed, openPrefix) {
+		return nil, "", false
+	}
+	attrs, innerStart, selfClosing, ok := parseXMLOpenTagWithPrefix(trimmed, openPrefix)
+	if !ok {
+		return nil, "", false
+	}
+	if selfClosing {
+		if innerStart != len(trimmed) {
+			return nil, "", false
+		}
+		return attrs, "", true
+	}
+	if !strings.HasSuffix(trimmed, closeTag) {
+		return nil, "", false
+	}
+	closeStart := len(trimmed) - len(closeTag)
+	if closeStart < innerStart {
+		return nil, "", false
+	}
+	inner = trimmed[innerStart:closeStart]
+	if forbidNestedCloseTag && strings.Contains(inner, closeTag) {
+		return nil, "", false
+	}
+	return attrs, inner, true
+}
+
+func isXMLTagNameByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func hasXMLOpenTagAfter(s, tagName string) bool {
+	lower := strings.ToLower(s)
+	needle := "<" + tagName
+	offset := 0
+	for offset < len(lower) {
+		idx := strings.Index(lower[offset:], needle)
+		if idx < 0 {
+			return false
+		}
+		after := offset + idx + len(needle)
+		if after < len(lower) {
+			b := lower[after]
+			if isASCIISpace(b) || b == '>' || (b == '/' && after+1 < len(lower) && lower[after+1] == '>') {
+				return true
+			}
+		}
+		offset = after
+	}
+	return false
+}
+
+func findXMLCloseTag(s, tagName string, start int) int {
+	if start < 0 || start >= len(s) {
+		return -1
+	}
+	closeMarker := "</" + tagName + ">"
+	tailLower := strings.ToLower(s[start:])
+	firstIdx := strings.Index(tailLower, closeMarker)
+	if firstIdx < 0 {
+		return -1
+	}
+	afterFirst := start + firstIdx + len(closeMarker)
+	if !hasXMLOpenTagAfter(s[afterFirst:], tagName) {
+		if lastIdx := strings.LastIndex(tailLower, closeMarker); lastIdx >= 0 {
+			return start + lastIdx
+		}
+	}
+	return start + firstIdx
+}
+
+func parseInnerXMLElements(inner string, knownTags map[string]bool) []parsedInnerXMLElement {
+	if strings.TrimSpace(inner) == "" {
+		return nil
+	}
+	out := make([]parsedInnerXMLElement, 0, 4)
+	i := 0
+	for i < len(inner) {
+		for i < len(inner) && isASCIISpace(inner[i]) {
+			i++
+		}
+		if i >= len(inner) {
+			break
+		}
+		if inner[i] != '<' {
+			nextLt := strings.IndexByte(inner[i:], '<')
+			if nextLt < 0 {
+				break
+			}
+			i += nextLt
+		}
+		nameEnd := i + 1
+		for nameEnd < len(inner) && isXMLTagNameByte(inner[nameEnd]) {
+			nameEnd++
+		}
+		rawTagName := inner[i+1 : nameEnd]
+		tagName := strings.ToLower(rawTagName)
+		if !knownTags[tagName] {
+			i++
+			continue
+		}
+		attrs, innerStart, selfClosing, ok := parseXMLOpenTagWithPrefix(inner[i:], "<"+rawTagName)
+		if !ok {
+			i++
+			continue
+		}
+		if selfClosing {
+			out = append(out, parsedInnerXMLElement{
+				name:    tagName,
+				attrs:   attrs,
+				content: "",
+			})
+			i += innerStart
+			continue
+		}
+		contentStart := i + innerStart
+		closeIdx := findXMLCloseTag(inner, tagName, contentStart)
+		if closeIdx < 0 {
+			i = contentStart
+			continue
+		}
+		out = append(out, parsedInnerXMLElement{
+			name:    tagName,
+			attrs:   attrs,
+			content: inner[contentStart:closeIdx],
+		})
+		i = closeIdx + len("</") + len(tagName) + len(">")
+	}
+	return out
+}
+
 func parsePeerMessageOpenTag(s string) (attrs map[string]string, innerStart int, selfClosing bool, ok bool) {
-	i := len(peerMessageOpenPrefix)
+	return parseXMLOpenTagWithPrefix(s, peerMessageOpenPrefix)
+}
+
+func parseXMLOpenTagWithPrefix(s, prefix string) (attrs map[string]string, innerStart int, selfClosing bool, ok bool) {
+	if !strings.HasPrefix(s, prefix) {
+		return nil, 0, false, false
+	}
+	i := len(prefix)
 	if i >= len(s) {
 		return nil, 0, false, false
 	}
@@ -879,6 +1262,59 @@ func parsePeerArtifactsList(raw string) []string {
 		return nil
 	}
 	return out
+}
+
+func parseChangedFilesList(raw string) []string {
+	trimmed := stripTrailingMoreCount(strings.TrimSpace(raw))
+	if trimmed == "" {
+		return nil
+	}
+	parts := strings.Split(trimmed, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		cleaned := stripTrailingMoreCount(strings.TrimSpace(part))
+		if cleaned != "" {
+			out = append(out, cleaned)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func stripTrailingMoreCount(s string) string {
+	s = strings.TrimSpace(s)
+	const suffix = " more)"
+	if !strings.HasSuffix(s, suffix) {
+		return s
+	}
+	if strings.HasPrefix(s, "(+") {
+		digits := s[2 : len(s)-len(suffix)]
+		if isAllASCIIDigits(digits) {
+			return ""
+		}
+	}
+	idx := strings.LastIndex(s, "(+")
+	if idx > 0 && isASCIISpace(s[idx-1]) {
+		digits := s[idx+2 : len(s)-len(suffix)]
+		if isAllASCIIDigits(digits) {
+			return strings.TrimSpace(s[:idx])
+		}
+	}
+	return s
+}
+
+func isAllASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // PeerSelvedgeMark is the gutter glyph a peer card hangs on the Shuttle Column.

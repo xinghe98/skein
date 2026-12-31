@@ -190,7 +190,7 @@ final class SkeinSnapshotListenerAdapter: NSObject, @unchecked Sendable {
 
     @objc func onSnapshotUpdated(_ revision: Int64, immediate: Bool) {
         guard let sink = sinkProvider() else { return }
-        sink.onSnapshotJSON(snapshotJson: "")
+        sink.onSnapshotJSON(snapshotJson: immediate ? "" : "\u{0002}\(revision)")
     }
 }
 
@@ -224,7 +224,7 @@ extension SkeinSnapshotListenerAdapter: MobileSnapshotListenerProtocol {}
 extension SkeinPTYListenerAdapter: MobilePTYListenerProtocol {}
 #endif
 
-// MARK: - GomobileSwiftBridge (141/141 Bridge Methods + 6/6 Callback Interfaces)
+// MARK: - GomobileSwiftBridge (142/142 Bridge Methods + 6/6 Callback Interfaces)
 
 /// Native Swift bridge binding `pkg/mobile` (`SkeinCore.xcframework` / `Mobile`) to KMP's
 /// `IosNativeBridgeDelegate` JSON RPC dispatch surface.
@@ -239,7 +239,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "TokenListener"
     ]
 
-    /// Complete registry of all 141 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
+    /// Complete registry of all 142 Go `*Bridge` methods from `protocol/mobile_contract_gen.json`.
     public static let supportedBridgeMethods: Set<String> = [
         "AddLocalOrSSHHostJSON",
         "AllApprovalsJSON",
@@ -363,6 +363,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         "SetSyncProgressListener",
         "SetTokenListener",
         "SleepSessionJSON",
+        "SnapshotDeltaJSON",
         "SnapshotJSON",
         "StageWorkspaceAttachmentJSON",
         "StartAppUpdateDownloadJSON",
@@ -1481,6 +1482,13 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                             sessionID: stringArg(args, 1),
                             error: $0
                         )
+                    }
+                )
+
+            case "SnapshotDeltaJSON":
+                return encodeRawStringResult(
+                    try callGoString {
+                        try bridge.snapshotDeltaJSON(stringArg(args, 0), error: $0)
                     }
                 )
 

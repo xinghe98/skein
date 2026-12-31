@@ -108,6 +108,7 @@ import io.github.xinghe98.skein.state.SkeinToastTone
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.BrandLogo
+import io.github.xinghe98.skein.ui.components.ReportListScrollInProgress
 import io.github.xinghe98.skein.ui.components.SkeinActionPill
 import io.github.xinghe98.skein.ui.components.SkeinBrandId
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
@@ -674,6 +675,7 @@ fun UsageScreen(
     uiState: SkeinUiState,
     actions: SkeinUiActions,
     modifier: Modifier = Modifier,
+    onScrollInProgressChanged: ((Boolean) -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -734,6 +736,7 @@ fun UsageScreen(
         .let { if (it >= 0) it else 2 }
 
     val listState = rememberLazyListState()
+    ReportListScrollInProgress(listState, onScrollInProgressChanged)
     val scrolled by remember(listState) {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
     }

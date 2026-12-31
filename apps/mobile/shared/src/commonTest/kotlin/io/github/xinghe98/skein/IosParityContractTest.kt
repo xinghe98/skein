@@ -32,6 +32,9 @@ import io.github.xinghe98.skein.security.StoredHostRecord
 import io.github.xinghe98.skein.state.InMemoryAppPreferences
 import io.github.xinghe98.skein.state.SettingsCategory
 import io.github.xinghe98.skein.state.SkeinAppViewModel
+import io.github.xinghe98.skein.ui.components.formatQueuedTurnPreview
+import io.github.xinghe98.skein.ui.components.isLikelyPeerTurnPrompt
+import io.github.xinghe98.skein.ui.components.parsePeerTurnPrompt
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -550,4 +553,48 @@ class IosParityContractTest {
 
             vm.close()
         }
+
+    @Test
+    fun subagentAndPeerWatchXmlParseAndQueuePreviewParity() {
+        val subagentXml = """
+            <skein_subagent_completed child_session_id="sess_9d16d" harness="agy" model="gemini-helium" status="end_turn">
+            <note>Review child diff</note>
+            <title>Mobile Streaming Jank Fix</title>
+            <final_reply>Eliminated 50ms main-thread structural equality overhead.</final_reply>
+            <changed_files>apps/mobile/shared/SkeinAppViewModel.kt (+2 more)</changed_files>
+            </skein_subagent_completed>
+        """.trimIndent()
+        assertTrue(isLikelyPeerTurnPrompt(subagentXml))
+        val parsedSub = parsePeerTurnPrompt(subagentXml, steered = true)
+        assertTrue(parsedSub != null)
+        assertEquals("sess_9d16d", parsedSub.fromSessionId)
+        assertEquals("Mobile Streaming Jank Fix", parsedSub.fromTitle)
+        assertEquals(ProtocolConstants.HARNESS_AGY, parsedSub.fromHarness)
+        assertEquals(ProtocolConstants.PEER_MSG_HANDOFF, parsedSub.kind)
+        assertTrue(parsedSub.steered)
+        assertEquals(listOf("apps/mobile/shared/SkeinAppViewModel.kt"), parsedSub.artifacts)
+        assertEquals(
+            "[Antigravity] Mobile Streaming Jank Fix · Review child diff",
+            formatQueuedTurnPreview(subagentXml),
+        )
+
+        val watchXml = """
+            <skein_peer_watch_triggered watch_id="pwatch_aad75ba9" target="sess_9d16d" reason="idle">
+            <final_reply>Streaming fix complete.</final_reply>
+            </skein_peer_watch_triggered>
+        """.trimIndent()
+        assertTrue(isLikelyPeerTurnPrompt(watchXml))
+        val parsedWatch = parsePeerTurnPrompt(watchXml)
+        assertTrue(parsedWatch != null)
+        assertEquals("pwatch_aad75ba9", parsedWatch.messageId)
+        assertEquals("sess_9d16d", parsedWatch.fromSessionId)
+        assertEquals(ProtocolConstants.PEER_MSG_HANDOFF, parsedWatch.kind)
+        assertEquals("[sess_9d16d] Streaming fix complete.", formatQueuedTurnPreview(watchXml))
+
+        assertEquals(
+            "[overlap] File touched by sibling.",
+            formatQueuedTurnPreview("[skein peer overlap] File touched by sibling."),
+        )
+        assertNull(parsePeerTurnPrompt("Why did <skein_subagent_completed> queue?"))
+    }
 }

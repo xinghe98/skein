@@ -80,6 +80,7 @@ import io.github.xinghe98.skein.state.SettingsCategory
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
+import io.github.xinghe98.skein.ui.components.ReportListScrollInProgress
 import io.github.xinghe98.skein.ui.components.SkeinFloatingChromeBottomPadding
 import io.github.xinghe98.skein.ui.components.SkeinScreenHeader
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedGroup
@@ -140,6 +141,7 @@ fun SettingsScreen(
     uiState: SkeinUiState,
     actions: SkeinUiActions,
     modifier: Modifier = Modifier,
+    onScrollInProgressChanged: ((Boolean) -> Unit)? = null,
 ) {
     SettingsCategoryIndexList(
         uiState = uiState,
@@ -147,6 +149,7 @@ fun SettingsScreen(
         showChevron = true,
         reserveFloatingNavBar = true,
         onSelectCategory = actions.onOpenSettingsCategory,
+        onScrollInProgressChanged = onScrollInProgressChanged,
         modifier = modifier,
     )
 }
@@ -584,11 +587,13 @@ private fun SettingsCategoryIndexList(
     reserveFloatingNavBar: Boolean,
     onSelectCategory: (SettingsCategory) -> Unit,
     modifier: Modifier = Modifier,
+    onScrollInProgressChanged: ((Boolean) -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
     val listState = rememberLazyListState()
+    ReportListScrollInProgress(listState, onScrollInProgressChanged)
     val scrolled by remember(listState) {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
     }

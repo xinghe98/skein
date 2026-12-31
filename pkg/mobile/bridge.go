@@ -17,6 +17,7 @@ import (
 	"os"
 	"runtime"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1253,6 +1254,74 @@ func (b *Bridge) SnapshotJSON() (_ string, err error) {
 		return "", err
 	}
 	return string(out), nil
+}
+
+type snapshotDeltaEnvelope struct {
+	Partial  bool                 `json:"partial"`
+	Revs     map[string]uint64    `json:"revs"`
+	Changed  []string             `json:"changed,omitempty"`
+	Snapshot client.StateSnapshot `json:"snapshot"`
+}
+
+// SnapshotDeltaJSON returns a serialized mobile-compacted snapshot delta envelope
+// `{"partial":bool,"revs":{...},"changed":[...],"snapshot":{...}}`.
+// When knownRevsJSON is empty, null, or `{}`, it performs a full SnapshotDelta(nil)
+// matching SnapshotJSON() with partial=false and no changed set. Otherwise it passes
+// the parsed sessionID -> uint64 revision map to Pool.SnapshotDelta, compacts only the
+// timelines present in the resulting partial snapshot with partial=true, and lists the
+// session IDs whose revision appeared, disappeared, or changed so the client can drop
+// deleted timelines and diffs instead of retaining the previous copy.
+func (b *Bridge) SnapshotDeltaJSON(knownRevsJSON string) (_ string, err error) {
+	defer recoverErr(&err, "Bridge.SnapshotDeltaJSON")
+	var (
+		knownRevs map[string]uint64
+		partial   bool
+	)
+	trimmed := strings.TrimSpace(knownRevsJSON)
+	if trimmed != "" && trimmed != "null" {
+		if err := json.Unmarshal([]byte(trimmed), &knownRevs); err != nil {
+			return "", err
+		}
+		if len(knownRevs) > 0 {
+			partial = true
+		} else {
+			knownRevs = nil
+		}
+	}
+	snap, currentRevs := b.pool.SnapshotDelta(knownRevs)
+	if currentRevs == nil {
+		currentRevs = map[string]uint64{}
+	}
+	env := snapshotDeltaEnvelope{
+		Partial:  partial,
+		Revs:     currentRevs,
+		Changed:  changedSessionIDs(partial, knownRevs, currentRevs),
+		Snapshot: client.CompactSnapshotForMobile(snap),
+	}
+	out, err := json.Marshal(env)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
+func changedSessionIDs(partial bool, known, current map[string]uint64) []string {
+	if !partial || len(known) == 0 {
+		return nil
+	}
+	changed := make([]string, 0)
+	for sid, rev := range current {
+		if known[sid] != rev {
+			changed = append(changed, sid)
+		}
+	}
+	for sid := range known {
+		if _, ok := current[sid]; !ok {
+			changed = append(changed, sid)
+		}
+	}
+	sort.Strings(changed)
+	return changed
 }
 
 // SessionActivitySummaryJSON returns the serialized client.ActivitySummary JSON

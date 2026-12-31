@@ -85,10 +85,11 @@ type PeerCoordinator struct {
 	wakeLeases       map[peerWakePair]peerWakeLease
 	spawnGrants      map[peerSpawnGrantKey]bool
 	inFlightSpawns   map[*inFlightSpawnSlot]struct{}
-	leafWorkers      map[string]bool
-	subagentWatchers map[string]*subagentWatcher
-	peerWatches      map[string]*peerWatchEntry
-	nowFn            func() time.Time
+	leafWorkers          map[string]bool
+	subagentWatchers     map[string]*subagentWatcher
+	peerWatches          map[string]*peerWatchEntry
+	settledSubagentTurns map[string]string
+	nowFn                func() time.Time
 
 	bgCtx     context.Context
 	bgCancel  context.CancelFunc
@@ -131,10 +132,11 @@ func NewPeerCoordinator(cfg PeerCoordinatorConfig) *PeerCoordinator {
 		wakeLeases:       make(map[peerWakePair]peerWakeLease),
 		spawnGrants:      make(map[peerSpawnGrantKey]bool),
 		inFlightSpawns:   make(map[*inFlightSpawnSlot]struct{}),
-		leafWorkers:      make(map[string]bool),
-		subagentWatchers: make(map[string]*subagentWatcher),
-		peerWatches:      make(map[string]*peerWatchEntry),
-		nowFn:            func() time.Time { return time.Now().UTC() },
+		leafWorkers:          make(map[string]bool),
+		subagentWatchers:     make(map[string]*subagentWatcher),
+		peerWatches:          make(map[string]*peerWatchEntry),
+		settledSubagentTurns: make(map[string]string),
+		nowFn:                func() time.Time { return time.Now().UTC() },
 		bgCtx:            bgCtx,
 		bgCancel:         bgCancel,
 	}
@@ -263,6 +265,11 @@ func (c *PeerCoordinator) ClearSessionState(sessionID string) {
 	for key := range c.spawnGrants {
 		if key.fromSessionID == sessionID {
 			delete(c.spawnGrants, key)
+		}
+	}
+	for turnID, parentID := range c.settledSubagentTurns {
+		if parentID == sessionID {
+			delete(c.settledSubagentTurns, turnID)
 		}
 	}
 	var cancelWatches []*peerWatchEntry
@@ -2457,14 +2464,17 @@ func (c *PeerCoordinator) spawnPeerSessionInternal(
 			}
 		}
 		onSettled := opts.onWatcherSettled
+		notifyParent := false
 		if onSettled == nil && opts.notifyParentOnSettled && fromSessionID != "" && !opts.bypassPeerPolicy {
+			notifyParent = true
 			childSnap := child
+			childTurnSnap := childTurnID
 			notifyHop := nextHop
 			onSettled = func(out subagentTurnOutcome) {
-				c.scheduleAsyncSubagentParentNotify(fromSessionID, childSnap, notifyHop, out)
+				c.scheduleAsyncSubagentParentNotify(fromSessionID, childSnap, childTurnSnap, notifyHop, out)
 			}
 		}
-		c.startSubagentWatcher(watchSub, cancelWatchSub, fromSessionID, parentTurnID, entryID, child, childTurnID, boundedPrompt, onSettled)
+		c.startSubagentWatcher(watchSub, cancelWatchSub, fromSessionID, parentTurnID, entryID, child, childTurnID, boundedPrompt, notifyParent, onSettled)
 	} else {
 		if cancelWatchSub != nil {
 			cancelWatchSub()
@@ -2592,6 +2602,7 @@ func (c *PeerCoordinator) startSubagentWatcher(
 	child protocol.Session,
 	childTurnID string,
 	prompt string,
+	notifyParent bool,
 	onSettled func(subagentTurnOutcome),
 ) {
 	if sub == nil {
@@ -2623,6 +2634,7 @@ func (c *PeerCoordinator) startSubagentWatcher(
 		child:        child,
 		childTurnID:  childTurnID,
 		prompt:       prompt,
+		notifyParent: notifyParent,
 		sub:          sub,
 		subCancel:    cancelSub,
 		tracker:      newSubagentTurnTracker(child.Harness, child.Model, wtPath, projRoot, resolver, time.Now().UTC()),

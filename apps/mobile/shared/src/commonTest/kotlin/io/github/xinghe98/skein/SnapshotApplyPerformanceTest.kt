@@ -56,4 +56,49 @@ class SnapshotApplyPerformanceTest {
         )
         assertEquals(cjkPatch, merged["wt-cjk"]?.patch)
     }
+
+    @Test
+    fun mergePartialDiffsDropsChangedSessionDiffsAndKeepsUnchangedOnes() {
+        val unchanged = diff("keep")
+        val deleted = diff("gone")
+        val replaced = diff("next")
+        val global = DiffUpdatedPayload(
+            worktreeId = "global",
+            patch = "global",
+            files = stat,
+            totalAdditions = 1,
+            totalDeletions = 0,
+        )
+        val merged = SkeinAppViewModel.mergePartialDiffs(
+            previousDiffs = mapOf(
+                "sess-keep" to unchanged,
+                "sess-drop" to deleted,
+                "wt-changed" to deleted,
+                "global" to global,
+            ),
+            incomingDiffs = mapOf("sess-drop" to replaced),
+            knownWorktreeIds = setOf("wt", "wt-changed"),
+            knownSessionIds = setOf("sess-keep", "sess-drop"),
+            changedSessionIds = setOf("sess-drop"),
+            sessionWorktreeById = mapOf("sess-drop" to "wt-changed", "sess-keep" to "wt"),
+        )
+        assertEquals("keep", merged["sess-keep"]?.patch)
+        assertEquals("next", merged["sess-drop"]?.patch)
+        assertEquals(null, merged["wt-changed"])
+        assertEquals(null, merged["global"])
+    }
+
+    @Test
+    fun mergePartialDiffsKeepsOmittedSessionDiffWhenRevisionUnchanged() {
+        val previous = mapOf("sess-keep" to diff("keep"))
+        val merged = SkeinAppViewModel.mergePartialDiffs(
+            previousDiffs = previous,
+            incomingDiffs = emptyMap(),
+            knownWorktreeIds = setOf("wt"),
+            knownSessionIds = setOf("sess-keep"),
+            changedSessionIds = emptySet(),
+            sessionWorktreeById = mapOf("sess-keep" to "wt"),
+        )
+        assertEquals(previous, merged)
+    }
 }

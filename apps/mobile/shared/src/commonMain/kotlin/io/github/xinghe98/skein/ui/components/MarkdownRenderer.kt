@@ -708,10 +708,37 @@ private val NAMED_HTML_ENTITIES = mapOf(
 object MarkdownParser {
     internal const val PARSE_CACHE_MAX_ENTRIES: Int = 160
     internal const val PARSE_CACHE_MAX_INPUT_CHARS: Int = 65_536
+    private const val STREAMING_SNAPSHOT_MAX_ENTRIES: Int = 8
     private val parseCache = BoundedLruCache<String, List<MarkdownBlock>>(PARSE_CACHE_MAX_ENTRIES)
+    private val streamingSnapshotLock = PlatformLock()
+    private val streamingSnapshots = ArrayList<StreamingParseSnapshot>(STREAMING_SNAPSHOT_MAX_ENTRIES)
+
+    private data class StreamingParseSnapshot(
+        val markdown: String,
+        val blocks: List<MarkdownBlock>,
+        val splitBlockIndex: Int,
+        val splitCharOffset: Int,
+        val hasCarriageReturn: Boolean,
+        val containsComment: Boolean,
+        val hasLinkRefsOrFootnotes: Boolean,
+        val sawUnclosedBlockOpener: Boolean,
+    )
+
+    private data class ParsedDocument(
+        val blocks: List<MarkdownBlock>,
+        val lastTopLevelBlockIndex: Int,
+        val lastTopLevelBlockStartOffset: Int,
+        val hasCarriageReturn: Boolean,
+        val containsComment: Boolean,
+        val hasLinkRefsOrFootnotes: Boolean,
+        val sawUnclosedBlockOpener: Boolean,
+    )
 
     internal fun parseCacheSize(): Int = parseCache.size()
-    internal fun clearParseCache() = parseCache.clear()
+    internal fun clearParseCache() {
+        parseCache.clear()
+        streamingSnapshotLock.withLock { streamingSnapshots.clear() }
+    }
 
     fun parse(markdown: String): List<MarkdownBlock> {
         if (markdown.isBlank()) return emptyList()
@@ -727,10 +754,122 @@ object MarkdownParser {
     /**
      * Uncached parse path for actively streaming messages so transient partial frames never
      * evict settled conversation blocks from [parseCache].
+     *
+     * Append-only fast path: when [markdown] is a pure append to a recent streaming snapshot and
+     * the last top-level block boundary can be reused safely (no CRLF normalization shift, no HTML
+     * comments, no reference-link/footnote definitions, and no unclosed multi-line `<details>` or
+     * `$$` opener), reuse the unchanged prefix block instances verbatim and reparse only the tail.
      */
     fun parseStreaming(markdown: String): List<MarkdownBlock> {
         if (markdown.isBlank()) return emptyList()
-        return parseUncached(markdown)
+
+        val matched = streamingSnapshotLock.withLock {
+            var best: StreamingParseSnapshot? = null
+            for (snapshot in streamingSnapshots) {
+                if (markdown.startsWith(snapshot.markdown) &&
+                    (best == null || snapshot.markdown.length > best.markdown.length)
+                ) {
+                    best = snapshot
+                }
+            }
+            best
+        }
+
+        if (matched != null && matched.markdown.length == markdown.length) {
+            return matched.blocks
+        }
+
+        if (matched != null &&
+            !matched.hasCarriageReturn &&
+            !matched.containsComment &&
+            !matched.hasLinkRefsOrFootnotes &&
+            !matched.sawUnclosedBlockOpener &&
+            matched.splitBlockIndex > 0 &&
+            matched.splitCharOffset > 0 &&
+            matched.splitCharOffset <= matched.markdown.length
+        ) {
+            val appended = markdown.substring(matched.markdown.length)
+            if (!appended.contains('\r') &&
+                !appended.contains("<!--") &&
+                !boundaryContains(matched.markdown, appended, "<!--")
+            ) {
+                val tail = markdown.substring(matched.splitCharOffset)
+                val tailParsed = parseUncachedWithMeta(tail)
+                if (!tailParsed.hasLinkRefsOrFootnotes) {
+                    val combined = ArrayList<MarkdownBlock>(matched.splitBlockIndex + tailParsed.blocks.size)
+                    for (i in 0 until matched.splitBlockIndex) {
+                        combined.add(matched.blocks[i])
+                    }
+                    combined.addAll(tailParsed.blocks)
+                    val newSplitBlockIndex = if (tailParsed.lastTopLevelBlockIndex >= 0) {
+                        matched.splitBlockIndex + tailParsed.lastTopLevelBlockIndex
+                    } else {
+                        -1
+                    }
+                    val newSplitCharOffset = if (tailParsed.lastTopLevelBlockIndex >= 0) {
+                        matched.splitCharOffset + tailParsed.lastTopLevelBlockStartOffset
+                    } else {
+                        0
+                    }
+                    storeStreamingSnapshot(
+                        replaced = matched,
+                        next = StreamingParseSnapshot(
+                            markdown = markdown,
+                            blocks = combined,
+                            splitBlockIndex = newSplitBlockIndex,
+                            splitCharOffset = newSplitCharOffset,
+                            hasCarriageReturn = false,
+                            containsComment = false,
+                            hasLinkRefsOrFootnotes = false,
+                            sawUnclosedBlockOpener = tailParsed.sawUnclosedBlockOpener,
+                        ),
+                    )
+                    return combined
+                }
+            }
+        }
+
+        val full = parseUncachedWithMeta(markdown)
+        storeStreamingSnapshot(
+            replaced = matched,
+            next = StreamingParseSnapshot(
+                markdown = markdown,
+                blocks = full.blocks,
+                splitBlockIndex = full.lastTopLevelBlockIndex,
+                splitCharOffset = full.lastTopLevelBlockStartOffset,
+                hasCarriageReturn = full.hasCarriageReturn,
+                containsComment = full.containsComment,
+                hasLinkRefsOrFootnotes = full.hasLinkRefsOrFootnotes,
+                sawUnclosedBlockOpener = full.sawUnclosedBlockOpener,
+            ),
+        )
+        return full.blocks
+    }
+
+    private fun storeStreamingSnapshot(
+        replaced: StreamingParseSnapshot?,
+        next: StreamingParseSnapshot,
+    ) {
+        streamingSnapshotLock.withLock {
+            if (replaced != null) {
+                val idx = streamingSnapshots.indexOfFirst { it === replaced }
+                if (idx >= 0) {
+                    streamingSnapshots.removeAt(idx)
+                }
+            }
+            streamingSnapshots.add(next)
+            while (streamingSnapshots.size > STREAMING_SNAPSHOT_MAX_ENTRIES) {
+                streamingSnapshots.removeAt(0)
+            }
+        }
+    }
+
+    private fun boundaryContains(prev: String, appended: String, needle: String): Boolean {
+        val windowRadius = needle.length - 1
+        if (windowRadius <= 0 || prev.isEmpty() || appended.isEmpty()) return false
+        val prevStart = (prev.length - windowRadius).coerceAtLeast(0)
+        val appEnd = windowRadius.coerceAtMost(appended.length)
+        return (prev.substring(prevStart) + appended.substring(0, appEnd)).contains(needle)
     }
 
     private const val MAX_MARKDOWN_NESTING_DEPTH = 12
@@ -739,16 +878,46 @@ object MarkdownParser {
         markdown: String,
         inheritedLinkRefs: Map<String, String> = emptyMap(),
         depth: Int = 0,
-    ): List<MarkdownBlock> {
-        if (markdown.isBlank()) return emptyList()
-        val normalized = stripHtmlCommentsOutsideFences(markdown.replace("\r\n", "\n").replace("\r", "\n"))
+    ): List<MarkdownBlock> = parseUncachedWithMeta(markdown, inheritedLinkRefs, depth).blocks
+
+    private fun parseUncachedWithMeta(
+        markdown: String,
+        inheritedLinkRefs: Map<String, String> = emptyMap(),
+        depth: Int = 0,
+    ): ParsedDocument {
+        if (markdown.isBlank()) {
+            return ParsedDocument(
+                blocks = emptyList(),
+                lastTopLevelBlockIndex = -1,
+                lastTopLevelBlockStartOffset = 0,
+                hasCarriageReturn = false,
+                containsComment = false,
+                hasLinkRefsOrFootnotes = false,
+                sawUnclosedBlockOpener = false,
+            )
+        }
+        val hasCarriageReturn = markdown.contains('\r')
+        val crNormalized = if (hasCarriageReturn) {
+            markdown.replace("\r\n", "\n").replace("\r", "\n")
+        } else {
+            markdown
+        }
+        val containsComment = crNormalized.contains("<!--")
+        val normalized = if (containsComment) stripHtmlCommentsOutsideFences(crNormalized) else crNormalized
         val rawLines = normalized.lines()
+        val lineStartOffsets = IntArray(rawLines.size)
+        var runningOffset = 0
+        for (li in rawLines.indices) {
+            lineStartOffsets[li] = runningOffset
+            runningOffset += rawLines[li].length + 1
+        }
 
         // Pre-pass: extract reference-style link definitions ([id]: url) and footnote definitions ([^id]: text)
         // outside fenced & 4-space indented code blocks.
         val linkRefs = LinkedHashMap<String, String>(inheritedLinkRefs)
         val footnotes = ArrayList<Pair<String, String>>()
         val lines = ArrayList<String>(rawLines.size)
+        val keptRawIndices = ArrayList<Int>(rawLines.size)
         run {
             var inFence = false
             var fenceChar = '\u0000'
@@ -764,6 +933,7 @@ object MarkdownParser {
                     inIndented = true
                     prevBlank = false
                     lines.add(raw)
+                    keptRawIndices.add(i)
                     i++
                     continue
                 }
@@ -771,6 +941,7 @@ object MarkdownParser {
                     inIndented = false
                     prevBlank = true
                     lines.add(raw)
+                    keptRawIndices.add(i)
                     i++
                     continue
                 }
@@ -782,6 +953,7 @@ object MarkdownParser {
                     fenceLen = fence.length
                     prevBlank = false
                     lines.add(raw)
+                    keptRawIndices.add(i)
                     i++
                     continue
                 }
@@ -793,6 +965,7 @@ object MarkdownParser {
                     }
                     prevBlank = false
                     lines.add(raw)
+                    keptRawIndices.add(i)
                     i++
                     continue
                 }
@@ -836,15 +1009,27 @@ object MarkdownParser {
 
                 prevBlank = false
                 lines.add(raw)
+                keptRawIndices.add(i)
                 i++
             }
         }
 
+        val hasLinkRefsOrFootnotes = linkRefs.isNotEmpty() || footnotes.isNotEmpty()
         val blocks = mutableListOf<MarkdownBlock>()
         var idx = 0
         val paragraphBuf = mutableListOf<Pair<String, Boolean>>()
         // Stack of (markerIndentSpaces, contentIndentSpaces) for active nested list context
         val listIndentStack = ArrayList<Pair<Int, Int>>()
+        var lastTopLevelBlockIndex = -1
+        var lastTopLevelBlockStartLine = 0
+        var paragraphStartLine = -1
+        var paragraphStartAtTopLevel = false
+        var sawUnclosedBlockOpener = false
+
+        fun markTopLevelBlock(startLine: Int) {
+            lastTopLevelBlockIndex = blocks.size
+            lastTopLevelBlockStartLine = startLine
+        }
 
         fun resolveRefs(text: String): String =
             if (linkRefs.isEmpty()) text else resolveReferenceLinksInLine(text, linkRefs)
@@ -860,9 +1045,14 @@ object MarkdownParser {
                 }
                 val content = resolveRefs(sb.toString().trim())
                 if (content.isNotEmpty()) {
+                    if (paragraphStartAtTopLevel && paragraphStartLine >= 0) {
+                        markTopLevelBlock(paragraphStartLine)
+                    }
                     blocks += MarkdownBlock.Paragraph(content)
                 }
                 paragraphBuf.clear()
+                paragraphStartLine = -1
+                paragraphStartAtTopLevel = false
             }
         }
 
@@ -891,9 +1081,16 @@ object MarkdownParser {
             ) {
                 val level = if (trimmed[0] == '=') 1 else 2
                 val headingText = resolveRefs(joinLinesWithHardBreaks(paragraphBuf))
+                val startLine = paragraphStartLine
+                val topLevel = paragraphStartAtTopLevel && startLine >= 0
                 paragraphBuf.clear()
+                paragraphStartLine = -1
+                paragraphStartAtTopLevel = false
                 listIndentStack.clear()
                 if (headingText.isNotEmpty()) {
+                    if (topLevel) {
+                        markTopLevelBlock(startLine)
+                    }
                     blocks += MarkdownBlock.Heading(level = level, text = headingText)
                 }
                 idx++
@@ -904,6 +1101,8 @@ object MarkdownParser {
             //    Supports both top-level and list-indented fenced blocks!
             val fence = parseOpeningFence(trimmed)
             if (fence != null && (indentSpaces < 4 || listIndentStack.isNotEmpty())) {
+                val blockStartLine = idx
+                val startedAtTopLevel = indentSpaces == 0 || (listIndentStack.isEmpty() && indentSpaces < 4)
                 flushParagraph()
                 val blockIndentLevel = if (listIndentStack.isNotEmpty() && indentSpaces >= 2) {
                     nestedBlockIndentFor(indentSpaces)
@@ -917,6 +1116,9 @@ object MarkdownParser {
                 while (idx < lines.size && !isClosingFence(lines[idx].trimStart(), fence.char, fence.length)) {
                     codeLines += if (stripCols > 0) stripLeadingIndentColumns(lines[idx], stripCols) else lines[idx]
                     idx++
+                }
+                if (startedAtTopLevel && blockIndentLevel == 0) {
+                    markTopLevelBlock(blockStartLine)
                 }
                 if (isCarouselFenceInfo(fence.language)) {
                     val carouselImages = extractCarouselImages(codeLines.joinToString("\n"))
@@ -953,6 +1155,8 @@ object MarkdownParser {
                         !trimmed.startsWith(">"))
                 )
             if (isIndentedCode) {
+                val blockStartLine = idx
+                val startedAtTopLevel = listIndentStack.isEmpty()
                 val blockIndentLevel = if (listIndentStack.isNotEmpty()) listIndentStack.size.coerceIn(0, 3) else 0
                 val stripCols = if (blockIndentLevel > 0) listContentIndent + 4 else 4
                 val codeLines = mutableListOf<String>()
@@ -974,6 +1178,9 @@ object MarkdownParser {
                     codeLines.removeAt(codeLines.lastIndex)
                 }
                 if (codeLines.isNotEmpty()) {
+                    if (startedAtTopLevel && blockIndentLevel == 0) {
+                        markTopLevelBlock(blockStartLine)
+                    }
                     blocks += MarkdownBlock.CodeBlock(
                         language = "",
                         lines = codeLines,
@@ -985,12 +1192,17 @@ object MarkdownParser {
 
             // 4. Display math block $$...$$ (single-line or multi-line)
             if (indentSpaces < 4 && trimmed.startsWith("$$")) {
+                val blockStartLine = idx
+                val startedAtTopLevel = indentSpaces == 0 || listIndentStack.isEmpty()
                 val afterOpen = trimmed.substring(2)
                 if (afterOpen.trim().endsWith("$$") && afterOpen.trim().length > 2) {
                     flushParagraph()
                     listIndentStack.clear()
                     val expr = afterOpen.trim().removeSuffix("$$").trim()
                     if (expr.isNotEmpty()) {
+                        if (startedAtTopLevel) {
+                            markTopLevelBlock(blockStartLine)
+                        }
                         blocks += MarkdownBlock.MathBlock(expr)
                     }
                     idx++
@@ -1012,10 +1224,15 @@ object MarkdownParser {
                         listIndentStack.clear()
                         val expr = mathLines.joinToString("\n").trim()
                         if (expr.isNotEmpty()) {
+                            if (startedAtTopLevel) {
+                                markTopLevelBlock(blockStartLine)
+                            }
                             blocks += MarkdownBlock.MathBlock(expr)
                         }
                         idx = scan + 1
                         continue
+                    } else {
+                        sawUnclosedBlockOpener = true
                     }
                 }
             }
@@ -1024,6 +1241,8 @@ object MarkdownParser {
             if (indentSpaces < 4 && trimmed.startsWith("<details", ignoreCase = true)) {
                 val openMatch = DETAILS_OPEN_REGEX.matchEntire(trimmed)
                 if (openMatch != null) {
+                    val blockStartLine = idx
+                    val startedAtTopLevel = indentSpaces == 0 || listIndentStack.isEmpty()
                     val openByDefault = trimmed.substringBefore('>').contains("open", ignoreCase = true)
                     val innerLines = mutableListOf<String>()
                     val firstRemainder = openMatch.groupValues[1]
@@ -1066,6 +1285,9 @@ object MarkdownParser {
                         } else {
                             parseUncached(bodyMarkdown, linkRefs, depth + 1)
                         }
+                        if (startedAtTopLevel) {
+                            markTopLevelBlock(blockStartLine)
+                        }
                         blocks += MarkdownBlock.Details(
                             summary = resolveRefs(summaryText),
                             blocks = innerBlocks,
@@ -1073,14 +1295,21 @@ object MarkdownParser {
                         )
                         idx = scan
                         continue
+                    } else {
+                        sawUnclosedBlockOpener = true
                     }
                 }
             }
 
             // 6. Horizontal rule (---, ***, ___) — checked before bullet lists
             if (indentSpaces < 4 && isHorizontalRuleLine(trimmed)) {
+                val blockStartLine = idx
+                val startedAtTopLevel = indentSpaces == 0 || listIndentStack.isEmpty()
                 flushParagraph()
                 listIndentStack.clear()
+                if (startedAtTopLevel) {
+                    markTopLevelBlock(blockStartLine)
+                }
                 blocks += MarkdownBlock.HorizontalRule
                 idx++
                 continue
@@ -1089,6 +1318,8 @@ object MarkdownParser {
             // 7. Headings H1–H6
             val headingMatch = if (indentSpaces < 4) HEADING_LINE_REGEX.matchEntire(trimmed) else null
             if (headingMatch != null) {
+                val blockStartLine = idx
+                val startedAtTopLevel = indentSpaces == 0 || listIndentStack.isEmpty()
                 flushParagraph()
                 listIndentStack.clear()
                 val level = headingMatch.groupValues[1].length
@@ -1097,6 +1328,9 @@ object MarkdownParser {
                         .replace(HEADING_TRAILING_HASH_REGEX, "")
                         .trim(),
                 )
+                if (startedAtTopLevel) {
+                    markTopLevelBlock(blockStartLine)
+                }
                 blocks += MarkdownBlock.Heading(level = level, text = title)
                 idx++
                 continue
@@ -1104,6 +1338,8 @@ object MarkdownParser {
 
             // 8. Blockquotes & GitHub Alerts (supports nested under list items)
             if (trimmed.startsWith(">")) {
+                val blockStartLine = idx
+                val startedAtTopLevel = indentSpaces == 0 || listIndentStack.isEmpty()
                 flushParagraph()
                 val quoteIndentLevel = if (listIndentStack.isNotEmpty() && indentSpaces >= 2) {
                     nestedBlockIndentFor(indentSpaces)
@@ -1151,6 +1387,9 @@ object MarkdownParser {
                 } else {
                     parseUncached(innerLines.joinToString("\n"), linkRefs, depth + 1)
                 }
+                if (startedAtTopLevel && quoteIndentLevel == 0) {
+                    markTopLevelBlock(blockStartLine)
+                }
                 blocks += MarkdownBlock.Blockquote(
                     alertKind = alertKind,
                     blocks = innerBlocks,
@@ -1162,8 +1401,13 @@ object MarkdownParser {
             // 8b. Standalone Markdown Image line `![alt](url)` (single or multi-image row)
             val standaloneImage = parseStandaloneImageBlock(resolveRefs(trimmed))
             if (standaloneImage != null) {
+                val blockStartLine = idx
+                val startedAtTopLevel = indentSpaces == 0 || listIndentStack.isEmpty()
                 flushParagraph()
                 if (indentSpaces == 0) listIndentStack.clear()
+                if (startedAtTopLevel) {
+                    markTopLevelBlock(blockStartLine)
+                }
                 blocks += standaloneImage
                 idx++
                 continue
@@ -1175,6 +1419,8 @@ object MarkdownParser {
                 if (alignments != null) {
                     val headers = splitTableCells(line).map(::resolveRefs)
                     if (headers.isNotEmpty() && headers.size == alignments.size) {
+                        val blockStartLine = idx
+                        val startedAtTopLevel = indentSpaces == 0 || listIndentStack.isEmpty()
                         flushParagraph()
                         val tableIndentLevel = if (listIndentStack.isNotEmpty() && indentSpaces >= 2) {
                             nestedBlockIndentFor(indentSpaces)
@@ -1199,6 +1445,9 @@ object MarkdownParser {
                             rows += List(headers.size) { col -> resolveRefs(rawCells.getOrElse(col) { "" }) }
                             idx++
                         }
+                        if (startedAtTopLevel && tableIndentLevel == 0) {
+                            markTopLevelBlock(blockStartLine)
+                        }
                         blocks += MarkdownBlock.Table(
                             headers = headers,
                             alignments = alignments,
@@ -1213,6 +1462,7 @@ object MarkdownParser {
             // 10. Unordered / Task / Ordered (`1.` and `1)`) lists with clean 2-or-4 space nesting
             val listStart = parseListItemStart(trimmed)
             if (listStart != null) {
+                val blockStartLine = idx
                 flushParagraph()
                 while (listIndentStack.isNotEmpty() && indentSpaces < listIndentStack.last().first) {
                     listIndentStack.removeAt(listIndentStack.lastIndex)
@@ -1236,6 +1486,9 @@ object MarkdownParser {
                     idx++
                 }
                 val itemText = resolveRefs(joinLinesWithHardBreaks(itemParts))
+                if (indentSpaces == 0 && indentLevel == 0) {
+                    markTopLevelBlock(blockStartLine)
+                }
                 blocks += MarkdownBlock.BulletItem(
                     marker = listStart.marker,
                     text = itemText,
@@ -1249,6 +1502,10 @@ object MarkdownParser {
             if (indentSpaces == 0) {
                 listIndentStack.clear()
             }
+            if (paragraphBuf.isEmpty()) {
+                paragraphStartLine = idx
+                paragraphStartAtTopLevel = listIndentStack.isEmpty()
+            }
             paragraphBuf += extractLineTextAndHardBreak(line)
             idx++
         }
@@ -1259,7 +1516,28 @@ object MarkdownParser {
                 items = footnotes.map { (id, body) -> id to resolveRefs(body) },
             )
         }
-        return blocks
+        val rawSplitLine = keptRawIndices.getOrNull(lastTopLevelBlockStartLine) ?: -1
+        val safeSplitBlockIndex = if (lastTopLevelBlockIndex in blocks.indices &&
+            rawSplitLine in lineStartOffsets.indices
+        ) {
+            lastTopLevelBlockIndex
+        } else {
+            -1
+        }
+        val safeSplitOffset = if (safeSplitBlockIndex >= 0) {
+            lineStartOffsets[rawSplitLine]
+        } else {
+            0
+        }
+        return ParsedDocument(
+            blocks = blocks,
+            lastTopLevelBlockIndex = safeSplitBlockIndex,
+            lastTopLevelBlockStartOffset = safeSplitOffset,
+            hasCarriageReturn = hasCarriageReturn,
+            containsComment = containsComment,
+            hasLinkRefsOrFootnotes = hasLinkRefsOrFootnotes,
+            sawUnclosedBlockOpener = sawUnclosedBlockOpener,
+        )
     }
 
     private data class FenceHeader(
@@ -1958,6 +2236,7 @@ private fun MarkdownBlockList(
                     blockKey = "$blockKey|code",
                     compactMuted = compactScale,
                     insideSelectionContainer = inSelection,
+                    isStreaming = isStreaming,
                     modifier = if (indentStart > 0.dp) Modifier.padding(start = indentStart) else Modifier,
                 )
             }
@@ -2053,31 +2332,38 @@ private fun MarkdownBlockList(
     }
 
     Column(modifier = modifier) {
-        if (insideSelectionContainer) {
-            blocks.forEachIndexed { index, block ->
-                if (index > 0) {
-                    Spacer(modifier = Modifier.height(gapBefore(blocks[index - 1], block)))
-                }
-                RenderSingleBlock(index = index, block = block, inSelection = true)
+        // One walk for streaming and settled text. Standalone blocks (code, table,
+        // image, details) stay direct children of this Column, so flipping
+        // isStreaming does not remount them. Only the prose run swaps between a
+        // plain Column and SelectionContainer.
+        var i = 0
+        while (i < blocks.size) {
+            if (i > 0) {
+                Spacer(modifier = Modifier.height(gapBefore(blocks[i - 1], blocks[i])))
             }
-        } else {
-            // Group consecutive non-scrollable prose blocks into a SINGLE SelectionContainer,
-            // keeping scrollable blocks (tables/code/images/details) outside so horizontalScroll
-            // never sits inside SelectionContainer.
-            var i = 0
-            while (i < blocks.size) {
-                if (i > 0) {
-                    Spacer(modifier = Modifier.height(gapBefore(blocks[i - 1], blocks[i])))
+            if (isScrollableOrStandaloneContainerBlock(blocks[i])) {
+                RenderSingleBlock(index = i, block = blocks[i], inSelection = false)
+                i++
+            } else {
+                val runStart = i
+                var runEnd = i + 1
+                while (runEnd < blocks.size && !isScrollableOrStandaloneContainerBlock(blocks[runEnd])) {
+                    runEnd++
                 }
-                if (isScrollableOrStandaloneContainerBlock(blocks[i])) {
-                    RenderSingleBlock(index = i, block = blocks[i], inSelection = false)
-                    i++
-                } else {
-                    val runStart = i
-                    var runEnd = i + 1
-                    while (runEnd < blocks.size && !isScrollableOrStandaloneContainerBlock(blocks[runEnd])) {
-                        runEnd++
+                if (isStreaming || insideSelectionContainer) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        for (idx in runStart until runEnd) {
+                            if (idx > runStart) {
+                                Spacer(modifier = Modifier.height(gapBefore(blocks[idx - 1], blocks[idx])))
+                            }
+                            RenderSingleBlock(
+                                index = idx,
+                                block = blocks[idx],
+                                inSelection = insideSelectionContainer,
+                            )
+                        }
                     }
+                } else {
                     SelectionContainer(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             for (idx in runStart until runEnd) {
@@ -2088,8 +2374,8 @@ private fun MarkdownBlockList(
                             }
                         }
                     }
-                    i = runEnd
                 }
+                i = runEnd
             }
         }
     }
@@ -3739,6 +4025,7 @@ private fun MarkdownCodeBlock(
     blockKey: String = "",
     compactMuted: Boolean = false,
     insideSelectionContainer: Boolean = false,
+    isStreaming: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
@@ -3759,9 +4046,11 @@ private fun MarkdownCodeBlock(
     val wrapContentDesc = skeinString(SkeinStr.markdown_code_toggle_wrap)
     val copyContentDesc = skeinString(if (copied) SkeinStr.common_copied else SkeinStr.common_copy)
     val isDiff = block.language.equals("diff", ignoreCase = true)
-    val highlightedDocument = remember(block.lines, block.language, mdPalette, isDiff) {
+    val highlightedDocument = remember(block.lines, block.language, mdPalette, isDiff, isStreaming) {
         if (isDiff) {
             AnnotatedString("")
+        } else if (isStreaming) {
+            AnnotatedString(block.lines.joinToString("\n"))
         } else {
             val highlightedLines = highlightMarkdownCodeLines(block.lines, block.language, mdPalette)
             buildAnnotatedString {

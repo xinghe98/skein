@@ -316,6 +316,7 @@ import io.github.xinghe98.skein.ui.components.harnessShortName
 import io.github.xinghe98.skein.ui.components.indexPeerRepliesByParentId
 import io.github.xinghe98.skein.ui.components.isAgentArtifactSubpath
 import io.github.xinghe98.skein.ui.components.isDocumentPreviewExtension
+import io.github.xinghe98.skein.ui.components.isLikelyPeerTurnPrompt
 import io.github.xinghe98.skein.ui.components.isMentionPrefixBoundary
 import io.github.xinghe98.skein.ui.components.isOfficeDeliverableExtension
 import io.github.xinghe98.skein.ui.components.isPreviewableArtifactExtension
@@ -488,9 +489,11 @@ internal fun timelineDisplayItemContentType(item: TimelineDisplayItem): String =
 
 internal fun ensureUniqueTimelineDisplayKeys(items: List<TimelineDisplayItem>): List<TimelineDisplayItem> {
     if (items.isEmpty()) return items
-    val used = HashSet<String>(items.size + 4)
+    val used = HashSet<String>(items.size + 6)
     used.add(TIMELINE_BOTTOM_ANCHOR_KEY)
     used.add("empty-timeline")
+    used.add("hydrating-timeline")
+    used.add("hydrating-older-history")
     used.add("legacy-empty")
     val dupCounts = HashMap<String, Int>()
     var anyRewritten = false
@@ -1939,6 +1942,17 @@ internal fun buildInterleavedTimelineItems(
 
 internal const val TIMELINE_BOTTOM_ANCHOR_KEY = "__timeline_bottom_anchor__"
 
+internal data class TimelineAutoScrollStructuralSignature(
+    val sessionId: String,
+    val itemCount: Int,
+    val lastItemKey: String,
+    val userAndOptimisticCount: Int,
+    val queuedCount: Int,
+    val isRunning: Boolean,
+    val liveStatusPhase: String = "",
+    val liveStatusDetailKey: String = "",
+)
+
 internal data class TimelineAutoScrollSignature(
     val sessionId: String,
     val itemCount: Int,
@@ -1949,7 +1963,19 @@ internal data class TimelineAutoScrollSignature(
     val isRunning: Boolean,
     val liveStatusPhase: String = "",
     val liveStatusDetailKey: String = "",
-)
+) {
+    fun toStructuralSignature(): TimelineAutoScrollStructuralSignature =
+        TimelineAutoScrollStructuralSignature(
+            sessionId = sessionId,
+            itemCount = itemCount,
+            lastItemKey = lastItemKey,
+            userAndOptimisticCount = userAndOptimisticCount,
+            queuedCount = queuedCount,
+            isRunning = isRunning,
+            liveStatusPhase = liveStatusPhase,
+            liveStatusDetailKey = liveStatusDetailKey,
+        )
+}
 
 private fun timelineItemContentWeight(item: TimelineDisplayItem): Int =
     when (item) {
@@ -2070,6 +2096,7 @@ private fun rememberTimelineAutoScrollController(
     reducedMotion: Boolean = false,
     liveStatusPhase: String = "",
     liveStatusDetailKey: String = "",
+    headerItemCount: Int = 0,
 ): TimelineAutoScrollController {
     val autoScrollSig = remember(
         sessionKey,
@@ -2089,6 +2116,10 @@ private fun rememberTimelineAutoScrollController(
         )
     }
 
+    val autoScrollStructuralSig = remember(autoScrollSig) {
+        autoScrollSig.toStructuralSignature()
+    }
+
     var autoFollow by remember(sessionKey) { mutableStateOf(true) }
     var hasInitialScrolled by remember(sessionKey) { mutableStateOf(false) }
     var sendScrollTrigger by remember(sessionKey) { mutableIntStateOf(0) }
@@ -2098,6 +2129,7 @@ private fun rememberTimelineAutoScrollController(
     var userScrollingTowardLatest by remember(sessionKey) { mutableStateOf(false) }
 
     val currentItemCount by rememberUpdatedState(items.size)
+    val currentHeaderItemCount by rememberUpdatedState(headerItemCount)
     val currentReducedMotion by rememberUpdatedState(reducedMotion)
     val currentSig by rememberUpdatedState(autoScrollSig)
     val currentIsChatPaneActive by rememberUpdatedState(isChatPaneActive)
@@ -2150,10 +2182,19 @@ private fun rememberTimelineAutoScrollController(
         }
     }
 
+    fun fallbackBottomAnchorIndex(): Int = (currentItemCount + currentHeaderItemCount).coerceAtLeast(0)
+
+    fun resolvedBottomAnchorIndex(): Int {
+        val total = listState.layoutInfo.totalItemsCount
+        val fallback = fallbackBottomAnchorIndex()
+        val maxIdx = if (total > 0) total - 1 else fallback
+        return fallback.coerceAtMost(maxIdx).coerceAtLeast(0)
+    }
+
     // 1) Initial Session Entry Scroll
     LaunchedEffect(sessionKey, isChatPaneActive, items.isNotEmpty()) {
         if (isChatPaneActive && items.isNotEmpty() && !hasInitialScrolled) {
-            val targetIdx = currentItemCount
+            val targetIdx = fallbackBottomAnchorIndex()
             val anchorVisible = listState.layoutInfo.visibleItemsInfo
                 .lastOrNull()?.key == TIMELINE_BOTTOM_ANCHOR_KEY
             val alreadyAtTail = listState.firstVisibleItemIndex >= targetIdx ||
@@ -2186,7 +2227,7 @@ private fun rememberTimelineAutoScrollController(
             autoFollow = true
             userScrollingTowardLatest = true
             withFrameNanos { }
-            val anchorIdx = currentItemCount.coerceAtLeast(
+            val anchorIdx = fallbackBottomAnchorIndex().coerceAtLeast(
                 (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0),
             )
             if (currentReducedMotion) {
@@ -2199,20 +2240,38 @@ private fun rememberTimelineAutoScrollController(
                     isSendAnimating = false
                 }
                 if (autoFollow && currentItemCount > 0) {
-                    listState.scrollToItem(currentItemCount)
+                    listState.scrollToItem(resolvedBottomAnchorIndex())
                 }
             }
         }
     }
 
-    fun resolvedBottomAnchorIndex(): Int {
-        val total = listState.layoutInfo.totalItemsCount
-        val maxIdx = if (total > 0) total - 1 else currentItemCount
-        return currentItemCount.coerceAtMost(maxIdx).coerceAtLeast(0)
+    // Growth that arrived while a fling was still decaying is dropped by the
+    // per-frame follower. Catch up once the scroll settles, if the user is
+    // still pinned to the tail.
+    LaunchedEffect(sessionKey, listState) {
+        var wasScrolling = false
+        snapshotFlow { listState.isScrollInProgress }
+            .collect { scrolling ->
+                val ended = wasScrolling && !scrolling
+                wasScrolling = scrolling
+                if (!ended || !hasInitialScrolled || currentItemCount == 0) return@collect
+                if (autoFollow &&
+                    listState.canScrollForward &&
+                    !isSendAnimating &&
+                    !isJumpAnimating &&
+                    currentIsChatPaneActive &&
+                    !currentIsSearchActive
+                ) {
+                    listState.scrollToItem(resolvedBottomAnchorIndex())
+                }
+            }
     }
 
-    // 3) Continuous Agent Streaming Follow (immediate pre-frame scroll + post-layout catch-up eliminates 1-frame sawtooth bounce)
-    LaunchedEffect(sessionKey, isChatPaneActive, autoScrollSig) {
+    // 3) Structural Timeline Follow (immediate pre-frame scroll + post-layout catch-up).
+    // Streaming content growth is excluded from this key so tokens don't restart the double
+    // scrollToItem effect; onBottomContentHeightIncreased handles coalesced per-frame follow.
+    LaunchedEffect(sessionKey, isChatPaneActive, autoScrollStructuralSig) {
         if (hasInitialScrolled &&
             autoFollow &&
             !isSendAnimating &&
@@ -2350,7 +2409,7 @@ private fun rememberTimelineAutoScrollController(
                                 isJumpAnimating = false
                             }
                             if (autoFollow && currentItemCount > 0) {
-                                val latestIdx = currentItemCount.coerceAtLeast(
+                                val latestIdx = fallbackBottomAnchorIndex().coerceAtLeast(
                                     (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0),
                                 )
                                 if (listState.canScrollForward) {
@@ -3830,7 +3889,7 @@ fun ThreadWorkspaceScreen(
             timeline.peerMessages.isNotEmpty() ||
                 timeline.messages.any {
                     it.role == ProtocolConstants.ROLE_USER &&
-                        (it.content.contains("<skein_peer_message") || it.content.contains("[skein peer overlap]"))
+                        isLikelyPeerTurnPrompt(it.content)
                 }
         }
     }
@@ -3981,7 +4040,13 @@ fun ThreadWorkspaceScreen(
             isStartingSession = isDraftMode && draft?.isSubmitting == true,
         )
     }
-    val initialTailIndex = if (renderableTimelineItems.isNotEmpty()) renderableTimelineItems.size else 0
+    val showOlderHistoryHeader = renderableTimelineItems.isNotEmpty() && timeline?.timelineIncomplete == true
+    val timelineHeaderItemCount = if (showOlderHistoryHeader) 1 else 0
+    val initialTailIndex = if (renderableTimelineItems.isNotEmpty()) {
+        renderableTimelineItems.size + timelineHeaderItemCount
+    } else {
+        0
+    }
     val listState = key(activeSessionKey) {
         rememberLazyListState(initialFirstVisibleItemIndex = initialTailIndex)
     }
@@ -4005,6 +4070,7 @@ fun ThreadWorkspaceScreen(
         } else {
             ""
         },
+        headerItemCount = timelineHeaderItemCount,
     )
 
     val chatCanvasBg = if (colors.isDark) colors.background else colors.surface
@@ -4025,11 +4091,11 @@ fun ThreadWorkspaceScreen(
     )
     val hasAttachedHeaderSubBar = session != null && (showReviewTabs || searchOpen)
 
-    LaunchedEffect(searchMatchedIndices, searchMatchCursor) {
+    LaunchedEffect(searchMatchedIndices, searchMatchCursor, timelineHeaderItemCount) {
         if (searchMatchedIndices.isNotEmpty()) {
             val safeIdx = searchMatchCursor.coerceIn(0, searchMatchedIndices.lastIndex)
             if (safeIdx != searchMatchCursor) searchMatchCursor = safeIdx
-            listState.animateScrollToItem(searchMatchedIndices[safeIdx])
+            listState.animateScrollToItem(searchMatchedIndices[safeIdx] + timelineHeaderItemCount)
         }
     }
 
@@ -4379,6 +4445,7 @@ fun ThreadWorkspaceScreen(
                         }
                         val jumpToPeerMessage: (String) -> Unit = remember(
                             renderableTimelineItems,
+                            timelineHeaderItemCount,
                             expandedPeerKeys,
                             listState,
                             autoScrollController,
@@ -4393,7 +4460,7 @@ fun ThreadWorkspaceScreen(
                                     autoScrollController.disengageAutoFollow()
                                     expandedPeerKeys[renderableTimelineItems[targetIdx].key] = true
                                     coroutineScope.launch {
-                                        listState.animateScrollToItem(targetIdx)
+                                        listState.animateScrollToItem(targetIdx + timelineHeaderItemCount)
                                     }
                                 }
                             }
@@ -4526,6 +4593,30 @@ fun ThreadWorkspaceScreen(
                                     }
                                 }
 
+                                if (renderableTimelineItems.isNotEmpty() && timeline?.timelineIncomplete == true) {
+                                    item(
+                                        key = "hydrating-older-history",
+                                        contentType = "hydrating_header",
+                                    ) {
+                                        Row(
+                                            modifier = itemMeasureModifier.padding(vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 1.75.dp,
+                                                color = colors.textMuted,
+                                            )
+                                            Text(
+                                                text = skeinString(SkeinStr.timeline_loading_history),
+                                                color = colors.textMuted,
+                                                style = MaterialTheme.typography.bodySmall,
+                                            )
+                                        }
+                                    }
+                                }
+
                                 itemsIndexed(
                                     items = renderableTimelineItems,
                                     key = { _, it -> it.key },
@@ -4567,9 +4658,10 @@ fun ThreadWorkspaceScreen(
                                                 nextTrigger = item.peerTrigger,
                                                 nextDone = !item.isStreaming,
                                             ).coupled
-                                            val isTailStreamingTurn = idx == renderableTimelineItems.lastIndex && item.isStreaming
+                                            val tailGrowthWindowStart = (renderableTimelineItems.lastIndex - 2).coerceAtLeast(0)
+                                            val isTailGrowthItem = idx >= tailGrowthWindowStart
                                             var tailTurnHeightPx by remember(item.key) { mutableIntStateOf(-1) }
-                                            val tailGrowthModifier = if (isTailStreamingTurn) {
+                                            val tailGrowthModifier = if (isTailGrowthItem) {
                                                 Modifier.onSizeChanged { size ->
                                                     val prev = tailTurnHeightPx
                                                     tailTurnHeightPx = size.height
@@ -10440,9 +10532,10 @@ fun ThreadTimelineScreen(
                                 nextTrigger = item.peerTrigger,
                                 nextDone = !item.isStreaming,
                             ).coupled
-                            val isTailStreamingTurn = idx == items.lastIndex && item.isStreaming
+                            val tailGrowthWindowStart = (items.lastIndex - 2).coerceAtLeast(0)
+                            val isTailGrowthItem = idx >= tailGrowthWindowStart
                             var tailTurnHeightPx by remember(item.key) { mutableIntStateOf(-1) }
-                            val tailGrowthModifier = if (isTailStreamingTurn) {
+                            val tailGrowthModifier = if (isTailGrowthItem) {
                                 Modifier.onSizeChanged { size ->
                                     val prev = tailTurnHeightPx
                                     tailTurnHeightPx = size.height

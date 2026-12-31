@@ -90,12 +90,20 @@ import kotlin.math.sin
 import kotlin.time.TimeSource
 
 private val INLINE_WHITESPACE_REGEX = Regex("\\s+")
+private val CHANGED_FILES_MORE_SUFFIX_REGEX = Regex("""(?:^|\s+)\(\+\d+\s+more\)$""")
 private const val PEER_MESSAGE_OPEN_PREFIX = "<skein_peer_message"
 private const val PEER_MESSAGE_CLOSE_TAG = "</skein_peer_message>"
+private const val SUBAGENT_COMPLETED_OPEN_PREFIX = "<skein_subagent_completed"
+private const val SUBAGENT_COMPLETED_CLOSE_TAG = "</skein_subagent_completed>"
+private const val PEER_WATCH_OPEN_PREFIX = "<skein_peer_watch_triggered"
+private const val PEER_WATCH_CLOSE_TAG = "</skein_peer_watch_triggered>"
 private const val PEER_OVERLAP_PREFIX = "[skein peer overlap]"
 private const val DEFAULT_PEER_SUMMARY_MAX_CHARS = 96
 private const val DEFAULT_PEER_PREVIEW_MAX_CHARS = 180
 private const val DEFAULT_PEER_REPLY_PREVIEW_MAX = 72
+private const val QUEUED_PEER_PREVIEW_MAX_CHARS = 140
+private val SUBAGENT_COMPLETED_INNER_TAGS = setOf("note", "title", "final_reply", "error", "changed_files")
+private val PEER_WATCH_INNER_TAGS = setOf("note", "reply", "final_reply", "changed_files")
 
 enum class PeerDirection {
     INCOMING,
@@ -258,8 +266,20 @@ private fun decodePeerAttrValue(rawQuoted: String, quote: Char): String {
     return unescapeXmlEntities(sb.toString())
 }
 
-private fun parsePeerMessageOpenTag(s: String): ParsedOpenTag? {
-    var i = PEER_MESSAGE_OPEN_PREFIX.length
+private data class ParsedWrappedXml(
+    val attrs: Map<String, String>,
+    val inner: String,
+)
+
+private data class ParsedInnerXmlElement(
+    val name: String,
+    val attrs: Map<String, String>,
+    val content: String,
+)
+
+private fun parseXmlOpenTag(s: String, openPrefix: String): ParsedOpenTag? {
+    if (!s.startsWith(openPrefix)) return null
+    var i = openPrefix.length
     if (i >= s.length) return null
     val boundary = s[i]
     val startsSelfClose = boundary == '/' && i + 1 < s.length && s[i + 1] == '>'
@@ -322,6 +342,77 @@ private fun parsePeerMessageOpenTag(s: String): ParsedOpenTag? {
     return null
 }
 
+private fun parseWrappedXmlBlock(
+    trimmed: String,
+    openPrefix: String,
+    closeTag: String,
+    forbidNestedCloseTag: Boolean = false,
+): ParsedWrappedXml? {
+    if (!trimmed.startsWith(openPrefix)) return null
+    val parsedTag = parseXmlOpenTag(trimmed, openPrefix) ?: return null
+    val inner = if (parsedTag.selfClosing) {
+        if (parsedTag.innerStart != trimmed.length) return null
+        ""
+    } else {
+        if (!trimmed.endsWith(closeTag)) return null
+        val closeStart = trimmed.length - closeTag.length
+        if (closeStart < parsedTag.innerStart) return null
+        val slice = trimmed.substring(parsedTag.innerStart, closeStart)
+        if (forbidNestedCloseTag && slice.contains(closeTag)) return null
+        slice
+    }
+    return ParsedWrappedXml(attrs = parsedTag.attrs, inner = inner)
+}
+
+private fun parseInnerXmlElements(
+    inner: String,
+    knownTags: Set<String>,
+): List<ParsedInnerXmlElement> {
+    if (inner.isBlank()) return emptyList()
+    val elements = ArrayList<ParsedInnerXmlElement>(4)
+    var i = 0
+    while (i < inner.length) {
+        while (i < inner.length && isAsciiSpace(inner[i])) i++
+        if (i >= inner.length) break
+        if (inner[i] != '<') {
+            val nextLt = inner.indexOf('<', i)
+            if (nextLt < 0) break
+            i = nextLt
+        }
+        var nameEnd = i + 1
+        while (nameEnd < inner.length && (inner[nameEnd].isLetterOrDigit() || inner[nameEnd] == '_')) {
+            nameEnd++
+        }
+        val rawTagName = inner.substring(i + 1, nameEnd)
+        val tagName = rawTagName.lowercase()
+        if (tagName !in knownTags) {
+            i++
+            continue
+        }
+        val openTag = parseXmlOpenTag(inner.substring(i), "<$rawTagName")
+        if (openTag == null) {
+            i++
+            continue
+        }
+        if (openTag.selfClosing) {
+            elements.add(ParsedInnerXmlElement(name = tagName, attrs = openTag.attrs, content = ""))
+            i += openTag.innerStart
+            continue
+        }
+        val contentStart = i + openTag.innerStart
+        val closeMarker = "</$tagName>"
+        val closeIdx = inner.indexOf(closeMarker, contentStart, ignoreCase = true)
+        if (closeIdx < 0) {
+            i = contentStart
+            continue
+        }
+        val rawContent = inner.substring(contentStart, closeIdx)
+        elements.add(ParsedInnerXmlElement(name = tagName, attrs = openTag.attrs, content = rawContent))
+        i = closeIdx + closeMarker.length
+    }
+    return elements
+}
+
 internal fun cutLastTagBlock(s: String, tag: String): Pair<String, String>? {
     val trimmedRight = s.trimEnd()
     val closeTag = "</$tag>"
@@ -345,8 +436,162 @@ private fun parsePeerArtifactsList(raw: String): List<String> {
     return raw.split(',').mapNotNull { part -> part.trim().takeIf { it.isNotEmpty() } }
 }
 
+private fun parsePeerChangedFilesList(raw: String): List<String> {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return emptyList()
+    val parts = trimmed.split(',')
+    return parts.mapIndexedNotNull { index, part ->
+        val cleaned = if (index == parts.lastIndex) {
+            part.trim().replace(CHANGED_FILES_MORE_SUFFIX_REGEX, "").trim()
+        } else {
+            part.trim()
+        }
+        cleaned.takeIf { it.isNotEmpty() }
+    }
+}
+
+private fun parseSubagentCompletedPrompt(trimmed: String, steered: Boolean): PeerTurnTrigger? {
+    val wrapped = parseWrappedXmlBlock(
+        trimmed = trimmed,
+        openPrefix = SUBAGENT_COMPLETED_OPEN_PREFIX,
+        closeTag = SUBAGENT_COMPLETED_CLOSE_TAG,
+        forbidNestedCloseTag = true,
+    ) ?: return null
+
+    var noteText = ""
+    var titleText = ""
+    var finalReply = ""
+    var errorText = ""
+    var artifacts = emptyList<String>()
+    for (elem in parseInnerXmlElements(wrapped.inner, SUBAGENT_COMPLETED_INNER_TAGS)) {
+        when (elem.name) {
+            "note" -> noteText = elem.content.trim()
+            "title" -> titleText = elem.content.trim()
+            "final_reply" -> finalReply = elem.content.trim()
+            "error" -> errorText = elem.content.trim()
+            "changed_files" -> artifacts = parsePeerChangedFilesList(elem.content)
+        }
+    }
+
+    val childSessionId = wrapped.attrs["child_session_id"]?.trim().orEmpty()
+    val role = wrapped.attrs["role"]?.trim().orEmpty()
+    val harness = wrapped.attrs["harness"]?.trim().orEmpty()
+    val status = wrapped.attrs["status"]?.trim().orEmpty()
+    val statusLower = status.lowercase()
+
+    val kind = if (statusLower == "error" || statusLower == "cancelled" || errorText.isNotBlank()) {
+        ProtocolConstants.PEER_MSG_ALERT
+    } else {
+        ProtocolConstants.PEER_MSG_HANDOFF
+    }
+
+    val mainBody = listOf(errorText, finalReply)
+        .filter { it.isNotBlank() }
+        .joinToString("\n\n")
+    val combinedBody = if (noteText.isNotBlank()) {
+        listOf(noteText, mainBody)
+            .filter { it.isNotBlank() }
+            .joinToString("\n\n")
+    } else {
+        mainBody
+    }
+    val body = combinedBody.ifBlank {
+        titleText.ifBlank { status.ifBlank { "completed" } }
+    }
+
+    return PeerTurnTrigger(
+        fromSessionId = childSessionId,
+        fromTitle = titleText.ifBlank { role },
+        fromHarness = harness,
+        kind = kind,
+        body = body,
+        artifacts = artifacts,
+        steered = steered,
+        overlapNotice = false,
+    )
+}
+
+private fun parsePeerWatchTriggeredPrompt(trimmed: String, steered: Boolean): PeerTurnTrigger? {
+    val wrapped = parseWrappedXmlBlock(
+        trimmed = trimmed,
+        openPrefix = PEER_WATCH_OPEN_PREFIX,
+        closeTag = PEER_WATCH_CLOSE_TAG,
+        forbidNestedCloseTag = true,
+    ) ?: return null
+
+    var noteText = ""
+    var hasReplyTag = false
+    var replyFrom = ""
+    var replyId = ""
+    var replyBody = ""
+    var finalReply = ""
+    var artifacts = emptyList<String>()
+    for (elem in parseInnerXmlElements(wrapped.inner, PEER_WATCH_INNER_TAGS)) {
+        when (elem.name) {
+            "note" -> noteText = elem.content.trim()
+            "reply" -> {
+                hasReplyTag = true
+                replyFrom = elem.attrs["from"]?.trim().orEmpty()
+                replyId = elem.attrs["id"]?.trim().orEmpty()
+                replyBody = elem.content.trim()
+            }
+            "final_reply" -> finalReply = elem.content.trim()
+            "changed_files" -> artifacts = parsePeerChangedFilesList(elem.content)
+        }
+    }
+
+    val watchId = wrapped.attrs["watch_id"]?.trim().orEmpty()
+    val target = wrapped.attrs["target"]?.trim().orEmpty()
+    val reason = wrapped.attrs["reason"]?.trim().orEmpty()
+    val replyTo = wrapped.attrs["reply_to"]?.trim().orEmpty()
+    val reasonLower = reason.lowercase()
+
+    val kind = when {
+        hasReplyTag || reasonLower == "reply" -> ProtocolConstants.PEER_MSG_ANSWER
+        reasonLower == "error" || reasonLower == "waiting_approval" -> ProtocolConstants.PEER_MSG_ALERT
+        finalReply.isNotBlank() || artifacts.isNotEmpty() -> ProtocolConstants.PEER_MSG_HANDOFF
+        else -> ProtocolConstants.PEER_MSG_INFO
+    }
+
+    val mainBody = listOf(replyBody, finalReply)
+        .filter { it.isNotBlank() }
+        .distinct()
+        .joinToString("\n\n")
+    val combinedBody = if (noteText.isNotBlank()) {
+        listOf(noteText, mainBody)
+            .filter { it.isNotBlank() }
+            .joinToString("\n\n")
+    } else {
+        mainBody
+    }
+    val body = combinedBody.ifBlank { reason }
+
+    return PeerTurnTrigger(
+        messageId = replyId.ifBlank { watchId },
+        fromSessionId = replyFrom.ifBlank { target },
+        kind = kind,
+        replyToId = replyTo,
+        body = body,
+        artifacts = artifacts,
+        steered = steered,
+        overlapNotice = false,
+    )
+}
+
 /**
- * Parses a peer-woken or peer-steered turn prompt (`<skein_peer_message ...>...</skein_peer_message>`
+ * Fast substring pre-check reporting whether [content] may contain a peer-woken,
+ * subagent-completion, peer-watch, or peer-overlap turn prompt.
+ */
+internal fun isLikelyPeerTurnPrompt(content: String): Boolean =
+    content.contains(PEER_MESSAGE_OPEN_PREFIX) ||
+        content.contains(SUBAGENT_COMPLETED_OPEN_PREFIX) ||
+        content.contains(PEER_WATCH_OPEN_PREFIX) ||
+        content.contains(PEER_OVERLAP_PREFIX)
+
+/**
+ * Parses a peer-woken or peer-steered turn prompt (`<skein_peer_message ...>...</skein_peer_message>`,
+ * `<skein_subagent_completed ...>...</skein_subagent_completed>`,
+ * `<skein_peer_watch_triggered ...>...</skein_peer_watch_triggered>`,
  * or `[skein peer overlap] ...`), mirroring Go `client.ParsePeerTurnPrompt`.
  * Returns `null` for normal human prompts and malformed inputs.
  */
@@ -366,20 +611,21 @@ internal fun parsePeerTurnPrompt(content: String, steered: Boolean = false): Pee
         }
     }
 
-    if (!trimmed.startsWith(PEER_MESSAGE_OPEN_PREFIX)) return null
-    val parsedTag = parsePeerMessageOpenTag(trimmed) ?: return null
-
-    val inner = if (parsedTag.selfClosing) {
-        if (parsedTag.innerStart != trimmed.length) return null
-        ""
-    } else {
-        if (!trimmed.endsWith(PEER_MESSAGE_CLOSE_TAG)) return null
-        val closeStart = trimmed.length - PEER_MESSAGE_CLOSE_TAG.length
-        if (closeStart < parsedTag.innerStart) return null
-        trimmed.substring(parsedTag.innerStart, closeStart)
+    if (trimmed.startsWith(SUBAGENT_COMPLETED_OPEN_PREFIX)) {
+        return parseSubagentCompletedPrompt(trimmed, steered)
+    }
+    if (trimmed.startsWith(PEER_WATCH_OPEN_PREFIX)) {
+        return parsePeerWatchTriggeredPrompt(trimmed, steered)
     }
 
-    var body = inner
+    val wrapped = parseWrappedXmlBlock(
+        trimmed = trimmed,
+        openPrefix = PEER_MESSAGE_OPEN_PREFIX,
+        closeTag = PEER_MESSAGE_CLOSE_TAG,
+        forbidNestedCloseTag = true,
+    ) ?: return null
+
+    var body = wrapped.inner
     var artifacts = emptyList<String>()
     var strippedReplyHint = false
     var strippedArtifacts = false
@@ -405,24 +651,78 @@ internal fun parsePeerTurnPrompt(content: String, steered: Boolean = false): Pee
     }
     body = body.trim()
 
-    val rawKind = parsedTag.attrs["kind"]?.trim().orEmpty()
+    val rawKind = wrapped.attrs["kind"]?.trim().orEmpty()
     val kind = if (isValidPeerMessageKind(rawKind)) rawKind else ProtocolConstants.PEER_MSG_INFO
-    val hopDepth = parsedTag.attrs["hop_depth"]?.trim()?.toIntOrNull()?.takeIf { it > 0 } ?: 0
+    val hopDepth = wrapped.attrs["hop_depth"]?.trim()?.toIntOrNull()?.takeIf { it > 0 } ?: 0
 
     return PeerTurnTrigger(
-        messageId = parsedTag.attrs["id"]?.trim().orEmpty(),
-        fromSessionId = parsedTag.attrs["from"]?.trim().orEmpty(),
-        fromTitle = parsedTag.attrs["from_title"]?.trim().orEmpty(),
-        fromHarness = parsedTag.attrs["from_harness"]?.trim().orEmpty(),
-        fromBranch = parsedTag.attrs["from_branch"]?.trim().orEmpty(),
+        messageId = wrapped.attrs["id"]?.trim().orEmpty(),
+        fromSessionId = wrapped.attrs["from"]?.trim().orEmpty(),
+        fromTitle = wrapped.attrs["from_title"]?.trim().orEmpty(),
+        fromHarness = wrapped.attrs["from_harness"]?.trim().orEmpty(),
+        fromBranch = wrapped.attrs["from_branch"]?.trim().orEmpty(),
         kind = kind,
-        replyToId = parsedTag.attrs["reply_to"]?.trim().orEmpty(),
+        replyToId = wrapped.attrs["reply_to"]?.trim().orEmpty(),
         body = body,
         artifacts = artifacts,
         hopDepth = hopDepth,
         steered = steered,
         overlapNotice = false,
     )
+}
+
+/**
+ * Formats a queued turn prompt into a clean single-line human-readable preview for
+ * queue trays (never rendering raw `<skein_*>` XML wrappers).
+ */
+internal fun formatQueuedTurnPreview(prompt: String): String {
+    val trig = parsePeerTurnPrompt(prompt, steered = false)
+        ?: return prompt
+            .replace("\r\n", " ")
+            .replace('\n', ' ')
+            .trim()
+
+    val summary = summarizePeerBody(trig.body, maxChars = QUEUED_PEER_PREVIEW_MAX_CHARS)
+    if (trig.overlapNotice) {
+        return if (summary.isNotEmpty()) "[overlap] $summary" else "[overlap]"
+    }
+
+    val cleanHarness = trig.fromHarness.replace(INLINE_WHITESPACE_REGEX, " ").trim()
+    val cleanBranch = trig.fromBranch.replace(INLINE_WHITESPACE_REGEX, " ").trim()
+    val cleanTitle = trig.fromTitle.replace(INLINE_WHITESPACE_REGEX, " ").trim()
+    val cleanSid = trig.fromSessionId.replace(INLINE_WHITESPACE_REGEX, " ").trim()
+
+    val tag = formatPeerIdentityTag(
+        harness = cleanHarness,
+        branch = cleanBranch,
+        title = cleanTitle,
+        sessionId = cleanSid,
+        fallbackLabel = "",
+    )
+    val titleNotInTag = cleanHarness.isNotEmpty() || cleanBranch.isNotEmpty()
+    val detail = if (cleanTitle.isNotEmpty() && titleNotInTag) {
+        if (summary.isNotEmpty() && summary != cleanTitle) {
+            "$cleanTitle · $summary"
+        } else {
+            cleanTitle
+        }
+    } else {
+        summary
+    }
+    return when {
+        tag.isNotEmpty() && detail.isNotEmpty() -> "$tag $detail"
+        tag.isNotEmpty() -> tag
+        detail.isNotEmpty() -> detail
+        else -> {
+            val cleanMsgId = trig.messageId.replace(INLINE_WHITESPACE_REGEX, " ").trim()
+            if (cleanMsgId.isNotEmpty()) {
+                "[$cleanMsgId]"
+            } else {
+                val cleanKind = trig.kind.trim().takeIf { isValidPeerMessageKind(it) } ?: ProtocolConstants.PEER_MSG_INFO
+                "[$cleanKind]"
+            }
+        }
+    }
 }
 
 internal fun enrichTriggerFromPeerMessage(

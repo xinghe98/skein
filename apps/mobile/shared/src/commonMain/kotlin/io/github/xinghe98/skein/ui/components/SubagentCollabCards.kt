@@ -4,13 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -57,6 +51,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -106,6 +101,7 @@ import io.github.xinghe98.skein.protocol.TurnMetricsFallback
 import io.github.xinghe98.skein.ui.screens.formatCompactTokens
 import io.github.xinghe98.skein.ui.screens.formatCostUsd
 import io.github.xinghe98.skein.ui.theme.ActivityCategoryLoader
+import io.github.xinghe98.skein.ui.theme.LocalSkeinAnimationsActive
 import io.github.xinghe98.skein.ui.theme.SkeinChatTypography
 import io.github.xinghe98.skein.ui.theme.SkeinColors
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
@@ -121,10 +117,12 @@ import io.github.xinghe98.skein.ui.theme.mixOklab
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import io.github.xinghe98.skein.ui.theme.skeinPressScale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.time.TimeSource
 
 private const val COLLAB_PHONE_MIN_PAIR_WIDTH_DP = 300f
 private const val COLLAB_TABLET_MIN_WIDTH_DP = 600f
@@ -1332,20 +1330,22 @@ private fun ColleagueAvatarRing(
         }
     }
 
-    val orbitAngle = if (live && !reducedMotion) {
-        val transition = rememberInfiniteTransition(label = "collab-presence-ring")
-        val angle by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1600, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "collab-orbit-angle",
-        )
-        angle
-    } else {
-        -55f
+    val animationsActive = LocalSkeinAnimationsActive.current
+    val orbitAngle = remember { mutableFloatStateOf(-55f) }
+    LaunchedEffect(live, reducedMotion, animationsActive) {
+        if (!live || reducedMotion) {
+            orbitAngle.floatValue = -55f
+            return@LaunchedEffect
+        }
+        if (!animationsActive) {
+            return@LaunchedEffect
+        }
+        val start = TimeSource.Monotonic.markNow()
+        while (isActive) {
+            val elapsedMs = start.elapsedNow().inWholeMilliseconds
+            orbitAngle.floatValue = ((elapsedMs % 1600L) / 1600f) * 360f
+            delay(SkeinMotion.ThinkingFrameIntervalMs)
+        }
     }
 
     Box(
@@ -1470,16 +1470,17 @@ private fun ColleagueAvatarRing(
                         style = Stroke(width = strokePx),
                     )
                     val sweepDeg = 110f
+                    val angle = orbitAngle.floatValue
                     drawArc(
                         color = tone.copy(alpha = 0.92f),
-                        startAngle = orbitAngle,
+                        startAngle = angle,
                         sweepAngle = sweepDeg,
                         useCenter = false,
                         topLeft = Offset(cx - outerR, cy - outerR),
                         size = Size(outerR * 2f, outerR * 2f),
                         style = Stroke(width = strokePx * 1.08f, cap = StrokeCap.Round),
                     )
-                    val tipRad = ((orbitAngle + sweepDeg) * PI / 180.0)
+                    val tipRad = ((angle + sweepDeg) * PI / 180.0)
                     val tipX = cx + outerR * cos(tipRad).toFloat()
                     val tipY = cy + outerR * sin(tipRad).toFloat()
                     drawCircle(

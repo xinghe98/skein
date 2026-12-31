@@ -18,6 +18,7 @@ const (
 	defaultBgPollInitial          = 1500 * time.Millisecond
 	defaultBgPollMax              = 5 * time.Second
 	defaultBgSettleTimeout        = 2 * time.Minute
+	defaultBgSubagentTimeout      = 45 * time.Minute
 	defaultBgQuietConfirm         = 2500 * time.Millisecond
 	defaultBgMaxWatchDuration     = 2 * time.Hour
 	defaultBgLoadCallTimeout      = 15 * time.Second
@@ -31,6 +32,7 @@ type bgWatchTiming struct {
 	pollInitial       time.Duration
 	pollMax           time.Duration
 	settleTimeout     time.Duration
+	subagentTimeout   time.Duration
 	quietConfirm      time.Duration
 	maxWatchDuration  time.Duration
 	pendingNudgePolls int
@@ -42,6 +44,7 @@ func (s *sessionHandle) effectiveBgTiming() bgWatchTiming {
 		pollInitial:       defaultBgPollInitial,
 		pollMax:           defaultBgPollMax,
 		settleTimeout:     defaultBgSettleTimeout,
+		subagentTimeout:   defaultBgSubagentTimeout,
 		quietConfirm:      defaultBgQuietConfirm,
 		maxWatchDuration:  defaultBgMaxWatchDuration,
 		pendingNudgePolls: defaultBgPendingNudgePolls,
@@ -59,6 +62,9 @@ func (s *sessionHandle) effectiveBgTiming() bgWatchTiming {
 		}
 		if o.settleTimeout > 0 {
 			t.settleTimeout = o.settleTimeout
+		}
+		if o.subagentTimeout > 0 {
+			t.subagentTimeout = o.subagentTimeout
 		}
 		if o.quietConfirm > 0 {
 			t.quietConfirm = o.quietConfirm
@@ -228,7 +234,9 @@ type loadReconcileCapture struct {
 	tailMsgs []string
 
 	// lastWasUser coalesces adjacent user_message_chunk fragments belonging to the same user prompt.
-	lastWasUser bool
+	lastWasUser    bool
+	hasPendingUser bool
+	pendingUserBuf strings.Builder
 
 	// lastWasAgentMsg coalesces adjacent agent_message_chunk fragments replayed mid-stream.
 	lastWasAgentMsg bool
@@ -241,20 +249,46 @@ func newLoadReconcileCapture() *loadReconcileCapture {
 	}
 }
 
+func isAntigravitySystemWakeupChunk(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	return strings.HasPrefix(trimmed, "<SYSTEM_MESSAGE>") ||
+		strings.HasPrefix(trimmed, "The following is a <SYSTEM_MESSAGE>")
+}
+
+func (c *loadReconcileCapture) flushUserBoundary() {
+	if !c.hasPendingUser {
+		return
+	}
+	userText := c.pendingUserBuf.String()
+	c.pendingUserBuf.Reset()
+	c.hasPendingUser = false
+	c.lastWasUser = false
+	c.lastWasAgentMsg = false
+	if isAntigravitySystemWakeupChunk(userText) {
+		return
+	}
+	// Human user turn boundary: reset tail slices while preserving allTools.
+	c.tailMsgs = c.tailMsgs[:0]
+	c.tailToolOrder = c.tailToolOrder[:0]
+	clear(c.tailToolSeen)
+}
+
+func (c *loadReconcileCapture) finalize() {
+	c.flushUserBoundary()
+}
+
 func (c *loadReconcileCapture) recordUpdate(u acp.SessionUpdate) {
 	switch {
 	case u.UserMessageChunk != nil:
 		c.lastWasAgentMsg = false
-		if !c.lastWasUser {
-			// New user turn boundary: reset tail slices while preserving allTools.
-			c.tailMsgs = c.tailMsgs[:0]
-			c.tailToolOrder = c.tailToolOrder[:0]
-			clear(c.tailToolSeen)
-			c.lastWasUser = true
+		c.lastWasUser = true
+		c.hasPendingUser = true
+		if tb := u.UserMessageChunk.Content.Text; tb != nil && tb.Text != "" {
+			c.pendingUserBuf.WriteString(tb.Text)
 		}
 
 	case u.AgentMessageChunk != nil:
-		c.lastWasUser = false
+		c.flushUserBoundary()
 		if tb := u.AgentMessageChunk.Content.Text; tb != nil && tb.Text != "" {
 			if c.lastWasAgentMsg && len(c.tailMsgs) > 0 {
 				c.tailMsgs[len(c.tailMsgs)-1] += tb.Text
@@ -265,11 +299,11 @@ func (c *loadReconcileCapture) recordUpdate(u acp.SessionUpdate) {
 		}
 
 	case u.AgentThoughtChunk != nil:
-		c.lastWasUser = false
+		c.flushUserBoundary()
 		c.lastWasAgentMsg = false
 
 	case u.ToolCall != nil:
-		c.lastWasUser = false
+		c.flushUserBoundary()
 		c.lastWasAgentMsg = false
 		tc := u.ToolCall
 		toolID := string(tc.ToolCallId)
@@ -305,7 +339,7 @@ func (c *loadReconcileCapture) recordUpdate(u acp.SessionUpdate) {
 		}
 
 	case u.ToolCallUpdate != nil:
-		c.lastWasUser = false
+		c.flushUserBoundary()
 		c.lastWasAgentMsg = false
 		tu := u.ToolCallUpdate
 		toolID := string(tu.ToolCallId)
@@ -418,11 +452,181 @@ func (s *sessionHandle) canWatchAntigravityBackgroundLocked() bool {
 	return s.agentCaps.LoadSession
 }
 
+func canonicalAntigravityToolName(name, title string) string {
+	for _, raw := range []string{name, title} {
+		n := strings.ToLower(strings.TrimSpace(raw))
+		if strings.HasPrefix(n, "run ") {
+			n = strings.TrimSpace(n[4:])
+		}
+		if n != "" {
+			return n
+		}
+	}
+	return ""
+}
+
+func parseJSONObjectMap(rawInput json.RawMessage) map[string]any {
+	if len(rawInput) == 0 {
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(rawInput, &m); err != nil {
+		return nil
+	}
+	return m
+}
+
+func stringFieldCI(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func countSliceFieldCI(m map[string]any, keys ...string) int {
+	for _, k := range keys {
+		if arr, ok := m[k].([]any); ok && len(arr) > 0 {
+			return len(arr)
+		}
+	}
+	return 0
+}
+
+func intFieldCI(m map[string]any, keys ...string) int {
+	for _, k := range keys {
+		switch v := m[k].(type) {
+		case float64:
+			if int(v) > 0 {
+				return int(v)
+			}
+		case int:
+			if v > 0 {
+				return v
+			}
+		}
+	}
+	return 0
+}
+
+func parseRunningSubagentCountFromListOutput(output string) (int, bool) {
+	trimmed := strings.TrimSpace(output)
+	if trimmed == "" {
+		return 0, false
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(lower, "0 active subagent") || strings.Contains(lower, "no active subagent") {
+		return 0, true
+	}
+	start := strings.IndexByte(trimmed, '[')
+	end := strings.LastIndexByte(trimmed, ']')
+	if start < 0 || end <= start {
+		return 0, false
+	}
+	var items []map[string]any
+	if err := json.Unmarshal([]byte(trimmed[start:end+1]), &items); err != nil {
+		return 0, false
+	}
+	running := 0
+	for _, item := range items {
+		state := strings.ToLower(stringFieldCI(item, "state", "status"))
+		switch state {
+		case "idle", "killed", "stopped", "completed", "done", "failed":
+		default:
+			running++
+		}
+	}
+	return running, true
+}
+
+// observeBgControlToolLocked tracks Antigravity agent/subagent control tools that return
+// ToolCallStatusCompleted synchronously at launch time while leaving background subagents
+// or swarm workers active to wake the parent session reactively after end_turn.
+func (s *sessionHandle) observeBgControlToolLocked(
+	toolID string,
+	name string,
+	title string,
+	status acp.ToolCallStatus,
+	rawInput json.RawMessage,
+	output string,
+) {
+	if s.profile.kind != protocol.HarnessAntigravity || status != acp.ToolCallStatusCompleted || toolID == "" {
+		return
+	}
+	toolName := canonicalAntigravityToolName(name, title)
+	switch toolName {
+	case "invoke_subagent", "send_message", "manage_subagents", "swarm":
+	default:
+		return
+	}
+	if s.processedBgControlTools == nil {
+		s.processedBgControlTools = make(map[string]struct{})
+	}
+	if _, already := s.processedBgControlTools[toolID]; already {
+		return
+	}
+	s.processedBgControlTools[toolID] = struct{}{}
+
+	switch toolName {
+	case "invoke_subagent", "send_message":
+		s.pendingSubagentWakeups++
+
+	case "manage_subagents":
+		m := parseJSONObjectMap(rawInput)
+		action := strings.ToLower(stringFieldCI(m, "Action", "action"))
+		switch action {
+		case "kill_all":
+			s.pendingSubagentWakeups = 0
+		case "kill":
+			killed := max(1, countSliceFieldCI(m, "ConversationIds", "conversationIds", "conversation_ids"))
+			s.pendingSubagentWakeups = max(0, s.pendingSubagentWakeups-killed)
+		case "list":
+			// Only clamp downward when list output proves 0 subagents are still running
+			// (a subagent that just messaged the parent can transiently still appear as
+			// state="running" during the parent's immediate list call).
+			if running, ok := parseRunningSubagentCountFromListOutput(output); ok && running == 0 {
+				s.pendingSubagentWakeups = 0
+			}
+		}
+
+	case "swarm":
+		m := parseJSONObjectMap(rawInput)
+		action := strings.ToLower(stringFieldCI(m, "action", "Action"))
+		switch action {
+		case "add":
+			added := countSliceFieldCI(m, "tasks", "Tasks")
+			if added <= 0 {
+				added = max(1, intFieldCI(m, "n", "N"))
+			}
+			s.pendingSubagentWakeups += added
+		case "kill":
+			s.pendingSubagentWakeups = max(0, s.pendingSubagentWakeups-1)
+		}
+	}
+}
+
+func (s *sessionHandle) recordReconciledToolTerminalLocked(toolID string, st acp.ToolCallStatus) {
+	if toolID == "" {
+		return
+	}
+	delete(s.activeBgTools, toolID)
+	if s.seenToolTerminal == nil {
+		s.seenToolTerminal = make(map[string]acp.ToolCallStatus)
+	}
+	s.seenToolTerminal[toolID] = st
+	if s.reconciledTools == nil {
+		s.reconciledTools = make(map[string]struct{})
+	}
+	s.reconciledTools[toolID] = struct{}{}
+}
+
 func (s *sessionHandle) startBackgroundReconciler(
 	openBgTools map[string]*trackedToolCall,
+	pendingSubagents int,
 	baselineMsgs []string,
 ) {
-	if len(openBgTools) == 0 {
+	if len(openBgTools) == 0 && pendingSubagents <= 0 {
 		return
 	}
 	s.mu.Lock()
@@ -444,7 +648,7 @@ func (s *sessionHandle) startBackgroundReconciler(
 	}
 	s.mu.Unlock()
 
-	go s.runBackgroundReconciler(watchCtx, watchCancel, doneCh, openBgTools, slices.Clone(baselineMsgs), seenTerminalCopy)
+	go s.runBackgroundReconciler(watchCtx, watchCancel, doneCh, openBgTools, pendingSubagents, slices.Clone(baselineMsgs), seenTerminalCopy)
 }
 
 func (s *sessionHandle) stopBackgroundWatchAndWait(ctx context.Context) {
@@ -511,6 +715,7 @@ func (s *sessionHandle) runBackgroundReconciler(
 	watchCancel context.CancelFunc,
 	doneCh chan struct{},
 	openBgTools map[string]*trackedToolCall,
+	initialPendingSubagents int,
 	baselineMsgs []string,
 	knownTerminal map[string]acp.ToolCallStatus,
 ) {
@@ -530,7 +735,12 @@ func (s *sessionHandle) runBackgroundReconciler(
 	interval := timing.pollInitial
 
 	pendingTools := openBgTools
+	if pendingTools == nil {
+		pendingTools = make(map[string]*trackedToolCall)
+	}
+	pendingSubagents := max(0, initialPendingSubagents)
 	emittedMsgs := baselineMsgs
+	prevTailMsgCount := len(baselineMsgs)
 	emittedToolStatus := knownTerminal
 	if emittedToolStatus == nil {
 		emittedToolStatus = make(map[string]acp.ToolCallStatus)
@@ -544,14 +754,16 @@ func (s *sessionHandle) runBackgroundReconciler(
 	}
 
 	var (
-		reactiveTurnID       string
-		reactiveStartedAt    time.Time
-		reactiveMsgSeq       int
-		reactiveOpenMsgID    string
-		reactiveOpenMsgBuf   strings.Builder
-		postToolDeadline     time.Time
-		quietConfirmDeadline time.Time
-		reactiveCompleted    bool
+		reactiveTurnID              string
+		reactiveStartedAt           time.Time
+		reactiveMsgSeq              int
+		reactiveOpenMsgID           string
+		reactiveOpenMsgBuf          strings.Builder
+		postToolDeadline            time.Time
+		quietConfirmDeadline        time.Time
+		subagentDeadline            time.Time
+		reactiveCompleted           bool
+		completedPendingToolInCycle bool
 	)
 	pendingPolls := make(map[string]int)
 	pendingNudged := make(map[string]bool)
@@ -560,7 +772,14 @@ func (s *sessionHandle) runBackgroundReconciler(
 		if reactiveTurnID == "" {
 			reactiveTurnID = fmt.Sprintf("ext-turn-%d", s.turnSeq.Add(1))
 			reactiveStartedAt = time.Now()
+			reactiveCompleted = false
 			s.mu.Lock()
+			if !completedPendingToolInCycle && pendingSubagents > 0 {
+				pendingSubagents--
+				if s.pendingSubagentWakeups > 0 {
+					s.pendingSubagentWakeups--
+				}
+			}
 			if !s.closed && s.activeTurn == nil && s.status != protocol.SessionWaitingApproval {
 				s.status = protocol.SessionRunning
 			}
@@ -581,6 +800,9 @@ func (s *sessionHandle) runBackgroundReconciler(
 		if content == "" {
 			return nil
 		}
+		s.mu.Lock()
+		s.reconciledMsgs = append(s.reconciledMsgs, content)
+		s.mu.Unlock()
 		return []queuedEmit{{
 			typ:    protocol.EventMessageCompleted,
 			turnID: tid,
@@ -616,6 +838,19 @@ func (s *sessionHandle) runBackgroundReconciler(
 		})
 	}
 
+	resetSettledReactiveCycle := func() {
+		completeReactiveTurn()
+		reactiveTurnID = ""
+		reactiveStartedAt = time.Time{}
+		reactiveMsgSeq = 0
+		reactiveOpenMsgID = ""
+		reactiveOpenMsgBuf.Reset()
+		reactiveCompleted = false
+		completedPendingToolInCycle = false
+		postToolDeadline = time.Time{}
+		quietConfirmDeadline = time.Time{}
+	}
+
 	defer completeReactiveTurn()
 
 	timer := time.NewTimer(interval)
@@ -635,6 +870,7 @@ func (s *sessionHandle) runBackgroundReconciler(
 			for id := range pendingTools {
 				delete(s.activeBgTools, id)
 			}
+			s.pendingSubagentWakeups = 0
 			s.mu.Unlock()
 			return
 		}
@@ -667,6 +903,7 @@ func (s *sessionHandle) runBackgroundReconciler(
 			s.reconcileCapture = nil
 		}
 		if err == nil && !s.closed {
+			cap.finalize()
 			modelsChanged, updatedModels = s.applyConfigStateLocked(resp.ConfigOptions, resp.Modes)
 			onModelsChanged = s.onModelsChanged
 		}
@@ -697,6 +934,7 @@ func (s *sessionHandle) runBackgroundReconciler(
 			rt := cap.allTools[id]
 			if rt == nil {
 				// Tool disappeared from load replay: treat as completed so we can observe any reply.
+				completedPendingToolInCycle = true
 				delete(pendingTools, id)
 				delete(pendingPolls, id)
 				emittedToolStatus[id] = acp.ToolCallStatusCompleted
@@ -716,6 +954,7 @@ func (s *sessionHandle) runBackgroundReconciler(
 			emittedToolBytes[id] = emittedCount
 
 			if isTerminalACPStatus(rt.status) {
+				completedPendingToolInCycle = true
 				emits = append(emits, flushReactiveOpenMsg()...)
 				tid := ensureReactiveTurn()
 				name := nonEmpty(rt.name, tracked.name, rt.title, tracked.title, id)
@@ -779,11 +1018,11 @@ func (s *sessionHandle) runBackgroundReconciler(
 				delete(pendingPolls, id)
 				emittedToolStatus[id] = rt.status
 				s.mu.Lock()
-				delete(s.activeBgTools, id)
-				if s.seenToolTerminal == nil {
-					s.seenToolTerminal = make(map[string]acp.ToolCallStatus)
+				s.recordReconciledToolTerminalLocked(id, rt.status)
+				if rt.status == acp.ToolCallStatusCompleted {
+					s.observeBgControlToolLocked(id, name, title, rt.status, rawIn, rt.output)
+					pendingSubagents = s.pendingSubagentWakeups
 				}
-				s.seenToolTerminal[id] = rt.status
 				s.mu.Unlock()
 				hadProgress = true
 			} else {
@@ -888,11 +1127,11 @@ func (s *sessionHandle) runBackgroundReconciler(
 				})
 				emittedToolStatus[id] = rt.status
 				s.mu.Lock()
-				delete(s.activeBgTools, id)
-				if s.seenToolTerminal == nil {
-					s.seenToolTerminal = make(map[string]acp.ToolCallStatus)
+				s.recordReconciledToolTerminalLocked(id, rt.status)
+				if rt.status == acp.ToolCallStatusCompleted {
+					s.observeBgControlToolLocked(id, name, title, rt.status, rt.rawInput, rt.output)
+					pendingSubagents = s.pendingSubagentWakeups
 				}
-				s.seenToolTerminal[id] = rt.status
 				s.mu.Unlock()
 			} else if !isDaemonToolInput(rt.rawInput) {
 				trackedNew := &trackedToolCall{
@@ -940,8 +1179,13 @@ func (s *sessionHandle) runBackgroundReconciler(
 
 		// 3. Diff new reactive assistant messages beyond the Turn-N baseline.
 		newMsgs := diffReplayedMessages(cap.tailMsgs, emittedMsgs)
-		for _, msg := range newMsgs {
+		newDistinctOffset := len(newMsgs) - max(0, len(cap.tailMsgs)-prevTailMsgCount)
+		prevTailMsgCount = max(prevTailMsgCount, len(cap.tailMsgs))
+		for i, msg := range newMsgs {
 			emittedMsgs = append(emittedMsgs, msg)
+			if i >= newDistinctOffset && reactiveOpenMsgID != "" {
+				emits = append(emits, flushReactiveOpenMsg()...)
+			}
 			if strings.TrimSpace(msg) == "" || adapter.IsDegenerateToolFiller(msg) {
 				continue
 			}
@@ -987,7 +1231,7 @@ func (s *sessionHandle) runBackgroundReconciler(
 				s.emit(context.Background(), ev.typ, ev.turnID, ev.payload)
 			}
 			tid := ensureReactiveTurn()
-			handled, nextBgTools, nextBaselineMsgs := s.runPendingToolContinuation(
+			handled, nextBgTools, nextPendingSubagents, nextBaselineMsgs := s.runPendingToolContinuation(
 				watchCtx,
 				tid,
 				reactiveStartedAt,
@@ -997,13 +1241,18 @@ func (s *sessionHandle) runBackgroundReconciler(
 			)
 			if handled {
 				reactiveCompleted = true
-				if len(nextBgTools) == 0 || watchCtx.Err() != nil {
+				if (len(nextBgTools) == 0 && nextPendingSubagents <= 0) || watchCtx.Err() != nil {
 					return
 				}
-				// Continuation turn itself armed new background tool(s) (e.g. another schedule):
+				// Continuation turn itself armed or still has pending background tool(s)/subagent(s):
 				// reset reconciler state in place to keep watching cleanly without spawning a racy goroutine.
 				pendingTools = nextBgTools
+				if pendingTools == nil {
+					pendingTools = make(map[string]*trackedToolCall)
+				}
+				pendingSubagents = max(0, nextPendingSubagents)
 				emittedMsgs = nextBaselineMsgs
+				prevTailMsgCount = len(nextBaselineMsgs)
 				emittedToolOutput = make(map[string]string, len(pendingTools))
 				emittedToolBytes = make(map[string]int, len(pendingTools))
 				for id, tc := range pendingTools {
@@ -1018,7 +1267,9 @@ func (s *sessionHandle) runBackgroundReconciler(
 				reactiveOpenMsgBuf.Reset()
 				postToolDeadline = time.Time{}
 				quietConfirmDeadline = time.Time{}
+				subagentDeadline = time.Time{}
 				reactiveCompleted = false
+				completedPendingToolInCycle = false
 				clear(pendingPolls)
 				interval = timing.pollInitial
 				timer.Reset(interval)
@@ -1027,37 +1278,80 @@ func (s *sessionHandle) runBackgroundReconciler(
 		}
 
 		now := time.Now()
-		if len(pendingTools) > 0 {
+		switch {
+		case len(pendingTools) > 0:
 			postToolDeadline = time.Time{}
 			quietConfirmDeadline = time.Time{}
+			subagentDeadline = time.Time{}
 			if hadProgress {
 				interval = timing.pollInitial
 			} else {
 				interval = min(interval+interval/2, timing.pollMax)
 			}
-		} else {
+
+		case reactiveTurnID != "":
+			subagentDeadline = time.Time{}
 			if emittedNewMsg {
 				quietConfirmDeadline = now.Add(timing.quietConfirm)
 				postToolDeadline = time.Time{}
 				interval = timing.quietConfirm
-			} else if !quietConfirmDeadline.IsZero() && !hadProgress && !now.Before(quietConfirmDeadline) {
-				// All background tools finished and reactive assistant output has settled cleanly.
-				return
+			} else if hadProgress {
+				// Reactive wakeup executed synchronous tool(s); wait for post-tool output.
+				quietConfirmDeadline = time.Time{}
+				postToolDeadline = now.Add(timing.settleTimeout)
+				interval = timing.pollInitial
+			} else if !quietConfirmDeadline.IsZero() && !now.Before(quietConfirmDeadline) {
+				// Current reactive wakeup turn has settled cleanly.
+				resetSettledReactiveCycle()
+				if pendingSubagents <= 0 {
+					return
+				}
+				subagentDeadline = now.Add(timing.subagentTimeout)
+				interval = timing.pollInitial
 			} else if !quietConfirmDeadline.IsZero() {
 				interval = max(25*time.Millisecond, time.Until(quietConfirmDeadline))
 			} else {
-				// All tracked background tools finished, awaiting Antigravity's reactive wakeup reply.
 				if postToolDeadline.IsZero() {
 					postToolDeadline = now.Add(timing.settleTimeout)
 				}
 				if now.After(postToolDeadline) {
-					return
-				}
-				if hadProgress {
+					resetSettledReactiveCycle()
+					if pendingSubagents <= 0 {
+						return
+					}
+					subagentDeadline = now.Add(timing.subagentTimeout)
 					interval = timing.pollInitial
 				} else {
 					interval = min(interval+interval/2, timing.pollMax)
 				}
+			}
+
+		case pendingSubagents > 0:
+			// Awaiting asynchronous completion/reply from spawned background subagent(s)/worker(s).
+			if subagentDeadline.IsZero() {
+				subagentDeadline = now.Add(timing.subagentTimeout)
+			}
+			if now.After(subagentDeadline) {
+				s.mu.Lock()
+				s.pendingSubagentWakeups = 0
+				s.mu.Unlock()
+				return
+			}
+			interval = min(interval+interval/2, timing.pollMax)
+
+		default:
+			// No active reactive turn and no pending subagents (e.g. pending tool disappeared from load):
+			// wait up to settleTimeout for any post-tool reply before concluding.
+			if postToolDeadline.IsZero() {
+				postToolDeadline = now.Add(timing.settleTimeout)
+			}
+			if now.After(postToolDeadline) {
+				return
+			}
+			if hadProgress {
+				interval = timing.pollInitial
+			} else {
+				interval = min(interval+interval/2, timing.pollMax)
 			}
 		}
 
@@ -1072,11 +1366,11 @@ func (s *sessionHandle) runPendingToolContinuation(
 	msgSeq int,
 	stuckToolID string,
 	pendingTools map[string]*trackedToolCall,
-) (handled bool, nextBgTools map[string]*trackedToolCall, nextBaselineMsgs []string) {
+) (handled bool, nextBgTools map[string]*trackedToolCall, nextPendingSubagents int, nextBaselineMsgs []string) {
 	s.mu.Lock()
 	if s.closed || s.activeTurn != nil || watchCtx.Err() != nil {
 		s.mu.Unlock()
-		return false, nil, nil
+		return false, nil, 0, nil
 	}
 	contCtx, contCancel := context.WithCancel(watchCtx)
 	ts := &turnState{
@@ -1168,10 +1462,13 @@ func (s *sessionHandle) runPendingToolContinuation(
 	}
 	if promptErr == nil && !wasCancelled && resp.StopReason == acp.StopReasonEndTurn && s.canWatchAntigravityBackgroundLocked() {
 		nextBgTools = s.mergeAndCollectActiveBgToolsLocked()
-		if len(nextBgTools) > 0 {
+		nextPendingSubagents = s.pendingSubagentWakeups
+		if len(nextBgTools) > 0 || nextPendingSubagents > 0 {
 			nextBaselineMsgs = slices.Clone(ts.seenRawMsgs)
 		}
 	}
+	clear(s.reconciledTools)
+	s.reconciledMsgs = nil
 	pendingEvents = append(pendingEvents, s.finalizeOpenToolsLocked(turnID, finalToolStatus)...)
 	if s.activeTurn == ts {
 		s.activeTurn = nil
@@ -1204,7 +1501,7 @@ func (s *sessionHandle) runPendingToolContinuation(
 		Model:      resolvedModel,
 		Usage:      usageDelta,
 	})
-	return true, nextBgTools, nextBaselineMsgs
+	return true, nextBgTools, nextPendingSubagents, nextBaselineMsgs
 }
 
 func computeOutputDelta(prev, curr string) string {

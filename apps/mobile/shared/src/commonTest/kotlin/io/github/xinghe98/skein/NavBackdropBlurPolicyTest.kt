@@ -54,4 +54,26 @@ class NavBackdropBlurPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun backdropBlurDisengagesWhileMainTabScrollsAndDefaultsOff() {
+        assertTrue(
+            shouldEnableNavBackdropBlur(
+                platformBlurSupported = true,
+                inDetail = false,
+                detailTransitionActive = false,
+                interactivePopDragging = false,
+                mainTabScrollInProgress = false,
+            ),
+        )
+        assertFalse(
+            shouldEnableNavBackdropBlur(
+                platformBlurSupported = true,
+                inDetail = false,
+                detailTransitionActive = false,
+                interactivePopDragging = false,
+                mainTabScrollInProgress = true,
+            ),
+        )
+    }
 }

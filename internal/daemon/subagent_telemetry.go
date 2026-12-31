@@ -435,6 +435,11 @@ type subagentWatcher struct {
 	childTurnID  string
 	prompt       string
 
+	// Protected by coord.mu for race-free deduplication with peer.watch.
+	notifyParent   bool
+	watchNote      string
+	parentNotified bool
+
 	sub       *Subscription
 	subCancel func()
 

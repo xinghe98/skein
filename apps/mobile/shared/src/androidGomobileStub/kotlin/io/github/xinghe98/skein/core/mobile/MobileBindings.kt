@@ -1294,6 +1294,10 @@ class Bridge internal constructor(
     fun isSyncing(hostID: String): Boolean = false
 
     @Throws(Exception::class)
+    fun snapshotDeltaJSON(@Suppress("UNUSED_PARAMETER") knownRevsJSON: String): String =
+        """{"partial":false,"revs":{},"snapshot":${snapshotJSON()}}"""
+
+    @Throws(Exception::class)
     fun snapshotJSON(): String =
         buildJsonObject {
             put(

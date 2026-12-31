@@ -73,6 +73,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -152,6 +153,8 @@ import io.github.xinghe98.skein.ui.theme.Space4
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.ui.tooling.preview.Preview
 
@@ -603,15 +606,40 @@ private fun CompactPhoneShell(
     val isDetailFullyOpen by remember {
         derivedStateOf { detailProgress.value >= 0.999f }
     }
-    val shouldEnableNavBlur = shouldEnableNavBackdropBlur(
-        platformBlurSupported = platformBackdropBlurSupported,
-        inDetail = inDetail,
-        detailTransitionActive = isDetailTransitionActive,
-        interactivePopDragging = isInteractivePopDragging,
-    )
-    // Keep HazeState's own blurEnabled untouched during composition (rememberHazeState writes
-    // state.blurEnabled on every recomposition). Blur is toggled purely by mounting/unmounting
-    // the hazeSource and hazeEffect modifiers below.
+    val navBlurGate = remember { NavBlurGate() }
+    val onScrollInProgressForTab: (MainTab, Boolean) -> Unit = remember(navBlurGate) {
+        { tab, scrolling ->
+            val current = navBlurGate.scrollingTabs
+            if (scrolling && tab !in current) {
+                navBlurGate.scrollingTabs = current + tab
+            } else if (!scrolling && tab in current) {
+                navBlurGate.scrollingTabs = current - tab
+            }
+        }
+    }
+    val onHostsScrollChanged = remember { { scrolling: Boolean -> onScrollInProgressForTab(MainTab.HOSTS, scrolling) } }
+    val onSessionsScrollChanged = remember { { scrolling: Boolean -> onScrollInProgressForTab(MainTab.SESSIONS, scrolling) } }
+    val onUsageScrollChanged = remember { { scrolling: Boolean -> onScrollInProgressForTab(MainTab.USAGE, scrolling) } }
+    val onSettingsScrollChanged = remember { { scrolling: Boolean -> onScrollInProgressForTab(MainTab.SETTINGS, scrolling) } }
+    val structuralBlurBlocked = inDetail ||
+        isDetailTransitionActive ||
+        isInteractivePopDragging ||
+        !platformBackdropBlurSupported
+    LaunchedEffect(structuralBlurBlocked) {
+        if (structuralBlurBlocked) {
+            navBlurGate.blurEnabled = false
+            return@LaunchedEffect
+        }
+        snapshotFlow { navBlurGate.scrollingTabs.isNotEmpty() }
+            .collectLatest { scrolling ->
+                if (scrolling) {
+                    navBlurGate.blurEnabled = false
+                } else {
+                    delay(200)
+                    navBlurGate.blurEnabled = true
+                }
+            }
+    }
     val navBackdropState = rememberHazeState()
 
     // Keep Layer 0 (MainTabs) mounted and warm across push/pop so popping back never triggers
@@ -789,7 +817,7 @@ private fun CompactPhoneShell(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
-                        if (shouldEnableNavBlur) {
+                        if (!structuralBlurBlocked) {
                             Modifier.hazeSource(state = navBackdropState)
                         } else {
                             Modifier
@@ -805,10 +833,26 @@ private fun CompactPhoneShell(
                 label = "compact-tab",
             ) { tab ->
                 when (tab) {
-                    MainTab.HOSTS -> HostsScreen(uiState = mainTabsUiState, actions = actions)
-                    MainTab.SESSIONS -> SessionsScreen(uiState = mainTabsUiState, actions = actions)
-                    MainTab.USAGE -> UsageScreen(uiState = mainTabsUiState, actions = actions)
-                    MainTab.SETTINGS -> SettingsScreen(uiState = mainTabsUiState, actions = actions)
+                    MainTab.HOSTS -> HostsScreen(
+                        uiState = mainTabsUiState,
+                        actions = actions,
+                        onScrollInProgressChanged = onHostsScrollChanged,
+                    )
+                    MainTab.SESSIONS -> SessionsScreen(
+                        uiState = mainTabsUiState,
+                        actions = actions,
+                        onScrollInProgressChanged = onSessionsScrollChanged,
+                    )
+                    MainTab.USAGE -> UsageScreen(
+                        uiState = mainTabsUiState,
+                        actions = actions,
+                        onScrollInProgressChanged = onUsageScrollChanged,
+                    )
+                    MainTab.SETTINGS -> SettingsScreen(
+                        uiState = mainTabsUiState,
+                        actions = actions,
+                        onScrollInProgressChanged = onSettingsScrollChanged,
+                    )
                 }
             }
 
@@ -816,7 +860,7 @@ private fun CompactPhoneShell(
             // smoothly over it without real-time full-screen blur churn).
             SkeinFloatingNavBar(
                 hazeState = navBackdropState,
-                blurEnabled = shouldEnableNavBlur,
+                blurEnabledState = navBlurGate.blurEnabledState,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth(),
@@ -2037,4 +2081,14 @@ private fun SkeinAppScaffoldPreview() {
             actions = SkeinUiActions(),
         )
     }
+}
+
+private class NavBlurGate {
+    val blurEnabledState = mutableStateOf(false)
+    var scrollingTabs by mutableStateOf(emptySet<MainTab>())
+    var blurEnabled: Boolean
+        get() = blurEnabledState.value
+        set(value) {
+            blurEnabledState.value = value
+        }
 }

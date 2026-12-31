@@ -2,6 +2,8 @@ package daemon_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -504,5 +506,541 @@ func TestPeerSpawnAsyncNotifyParentOnCompletion(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 	if len(hParent.TurnRequests()) != parentTurnsBeforeNoNotify {
 		t.Fatalf("NotifyParent=false unexpectedly woke parent: %d -> %d", parentTurnsBeforeNoNotify, len(hParent.TurnRequests()))
+	}
+}
+
+func TestPeerAsyncWakeAutoSteersRunningSessionWhenCanSteer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	drv := newPeerTestDriver(protocol.HarnessCodex, true)
+	drv.SetModels([]protocol.ModelInfo{
+		{ID: "gpt-5-codex", DisplayName: "GPT-5 Codex", Efforts: []string{"low", "medium", "high"}, Default: true},
+	})
+	autoPol := protocol.DefaultPeerPolicy()
+	autoPol.Policy = protocol.PeerPolicyAutoCollaborate
+	autoPol.WakeCooldownSec = 0
+
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers:            []adapter.Driver{drv},
+		PeerPolicy:         &autoPol,
+		SkipCatalogPrewarm: true,
+	})
+	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t)
+
+	var proj daemon.ProjectOpenResult
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo, Name: "auto-steer-proj"}, &proj); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+
+	var parent, sibling protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID, Title: "Running-Parent", Harness: protocol.HarnessCodex,
+	}, &parent); err != nil {
+		t.Fatalf("create parent: %v", err)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID, Title: "Watched-Sibling", Harness: protocol.HarnessCodex,
+	}, &sibling); err != nil {
+		t.Fatalf("create sibling: %v", err)
+	}
+
+	hParent := drv.HandleForSession(parent.ID)
+	hSibling := drv.HandleForSession(sibling.ID)
+	peerParent := dialLocalRPC(t, ctx, srv, hParent.extraEnv["SKEIN_PEER_TOKEN"])
+
+	sub, cancelSub := srv.EventHub().Subscribe([]string{parent.ID})
+	t.Cleanup(cancelSub)
+
+	// 1. While parent is actively running on a CanSteer=true harness, peer.watch trigger MUST auto-steer mid-turn.
+	hParent.SetHoldTurns(true)
+	hSibling.SetHoldTurns(true)
+	t.Cleanup(func() {
+		drv.SetHoldNewTurns(false)
+		hParent.SetHoldTurns(false)
+		hParent.ReleaseAllTurns()
+		hSibling.SetHoldTurns(false)
+		hSibling.ReleaseAllTurns()
+	})
+
+	var tParent1, tSibling daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: parent.ID, Prompt: "Coordinate parallel slices"},
+	}, &tParent1); err != nil {
+		t.Fatalf("turn.start parent 1: %v", err)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: sibling.ID, Prompt: "Build API schema"},
+	}, &tSibling); err != nil {
+		t.Fatalf("turn.start sibling: %v", err)
+	}
+	srv.PeerPresence().Sync(ctx)
+
+	var watchRes protocol.PeerWatchResult
+	if err := peerParent.Call(ctx, protocol.MethodPeerWatch, protocol.PeerWatchParams{
+		TargetSessionID: sibling.ID,
+		Until:           "idle",
+		Note:            "Integrate sibling API schema now",
+	}, &watchRes); err != nil {
+		t.Fatalf("peer.watch sibling: %v", err)
+	}
+
+	hSibling.SetHoldTurns(false)
+	hSibling.ReleaseAllTurns()
+	waitForTurnCompletedEvent(t, ctx, srv, sibling.ID, tSibling.TurnID)
+
+	waitForCondition(t, 5*time.Second, "running parent auto-steered by peer.watch trigger", func() bool {
+		return len(hParent.SteerRequests()) == 1
+	})
+	steer1 := hParent.SteerRequests()[0]
+	if steer1.TurnID != tParent1.TurnID {
+		t.Fatalf("expected steer on active turn %q, got %q", tParent1.TurnID, steer1.TurnID)
+	}
+	for _, want := range []string{
+		"<skein_peer_watch_triggered",
+		sibling.ID,
+		"<note>Integrate sibling API schema now</note>",
+	} {
+		if !strings.Contains(steer1.Instruction, want) {
+			t.Fatalf("peer.watch steer instruction missing %q:\n%s", want, steer1.Instruction)
+		}
+	}
+
+	// Release parent's first turn and confirm 0 queued turns were left behind.
+	hParent.SetHoldTurns(false)
+	hParent.ReleaseAllTurns()
+	waitForTurnCompletedEvent(t, ctx, srv, parent.ID, tParent1.TurnID)
+	waitForCondition(t, 4*time.Second, "parent returns to idle after turn 1", func() bool {
+		return !srv.Orchestrator().IsSessionRunning(parent.ID)
+	})
+	time.Sleep(100 * time.Millisecond)
+	if len(hParent.TurnRequests()) != 1 {
+		t.Fatalf("expected strictly 1 turn on parent (0 queued turns), got %d", len(hParent.TurnRequests()))
+	}
+
+	// 2. While parent is actively running on a CanSteer=true harness, async peer.spawn completion MUST auto-steer mid-turn.
+	hParent.SetHoldTurns(true)
+	drv.SetHoldNewTurns(true)
+	var tParent2 daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: parent.ID, Prompt: "Supervise spawned worker"},
+	}, &tParent2); err != nil {
+		t.Fatalf("turn.start parent 2: %v", err)
+	}
+
+	notifyTrue := true
+	var spawnRes protocol.PeerSpawnResult
+	if err := peerParent.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Harness:      protocol.HarnessCodex,
+		Title:        "Steer Subagent",
+		Prompt:       "Verify subagent auto-steer",
+		NotifyParent: &notifyTrue,
+	}, &spawnRes); err != nil {
+		t.Fatalf("peer.spawn: %v", err)
+	}
+	hChild := drv.HandleForSession(spawnRes.Session.ID)
+	waitForCondition(t, 3*time.Second, "child turn started", func() bool {
+		return hChild != nil && len(hChild.TurnRequests()) == 1
+	})
+	drv.SetHoldNewTurns(false)
+	hChild.SetHoldTurns(false)
+	hChild.ReleaseAllTurns()
+
+	waitForCondition(t, 5*time.Second, "running parent auto-steered by async subagent completion", func() bool {
+		return len(hParent.SteerRequests()) == 2
+	})
+	steer2 := hParent.SteerRequests()[1]
+	if steer2.TurnID != tParent2.TurnID {
+		t.Fatalf("expected steer on active turn %q, got %q", tParent2.TurnID, steer2.TurnID)
+	}
+	for _, want := range []string{
+		"<skein_subagent_completed",
+		spawnRes.Session.ID,
+		"ack: Verify subagent auto-steer",
+	} {
+		if !strings.Contains(steer2.Instruction, want) {
+			t.Fatalf("subagent completion steer instruction missing %q:\n%s", want, steer2.Instruction)
+		}
+	}
+
+	hParent.SetHoldTurns(false)
+	hParent.ReleaseAllTurns()
+	waitForTurnCompletedEvent(t, ctx, srv, parent.ID, tParent2.TurnID)
+	waitForCondition(t, 4*time.Second, "parent returns to idle after turn 2", func() bool {
+		return !srv.Orchestrator().IsSessionRunning(parent.ID)
+	})
+	time.Sleep(100 * time.Millisecond)
+	if len(hParent.TurnRequests()) != 2 {
+		t.Fatalf("expected strictly 2 turns on parent (0 queued follow-ups), got %d", len(hParent.TurnRequests()))
+	}
+
+	// Verify EventTurnSteered was emitted for both mid-turn deliveries and EventTurnQueued was never emitted.
+	steeredEvents := 0
+	queuedEvents := 0
+drainLoop:
+	for {
+		select {
+		case env := <-sub.Events():
+			switch env.Type {
+			case protocol.EventTurnSteered:
+				steeredEvents++
+			case protocol.EventTurnQueued:
+				queuedEvents++
+			}
+		default:
+			break drainLoop
+		}
+	}
+	if steeredEvents != 2 {
+		t.Fatalf("expected 2 EventTurnSteered events on parent, got %d", steeredEvents)
+	}
+	if queuedEvents != 0 {
+		t.Fatalf("expected 0 EventTurnQueued events on CanSteer=true parent, got %d", queuedEvents)
+	}
+}
+
+func TestPeerAsyncWakeFallsBackToQueueWhenCannotSteer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	drv := newPeerTestDriver(protocol.HarnessCodex, false)
+	drv.SetModels([]protocol.ModelInfo{
+		{ID: "gpt-5-codex", DisplayName: "GPT-5 Codex", Efforts: []string{"low", "medium", "high"}, Default: true},
+	})
+	autoPol := protocol.DefaultPeerPolicy()
+	autoPol.Policy = protocol.PeerPolicyAutoCollaborate
+	autoPol.WakeCooldownSec = 0
+
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers:            []adapter.Driver{drv},
+		PeerPolicy:         &autoPol,
+		SkipCatalogPrewarm: true,
+	})
+	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t)
+
+	var proj daemon.ProjectOpenResult
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo, Name: "queue-fallback-proj"}, &proj); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+
+	var parent, sibling protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID, Title: "NonSteerable-Parent", Harness: protocol.HarnessCodex,
+	}, &parent); err != nil {
+		t.Fatalf("create parent: %v", err)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID, Title: "Watched-Sibling", Harness: protocol.HarnessCodex,
+	}, &sibling); err != nil {
+		t.Fatalf("create sibling: %v", err)
+	}
+
+	hParent := drv.HandleForSession(parent.ID)
+	hSibling := drv.HandleForSession(sibling.ID)
+	peerParent := dialLocalRPC(t, ctx, srv, hParent.extraEnv["SKEIN_PEER_TOKEN"])
+
+	sub, cancelSub := srv.EventHub().Subscribe([]string{parent.ID})
+	t.Cleanup(cancelSub)
+
+	t.Cleanup(func() {
+		drv.SetHoldNewTurns(false)
+		hParent.SetHoldTurns(false)
+		hParent.ReleaseAllTurns()
+		hSibling.SetHoldTurns(false)
+		hSibling.ReleaseAllTurns()
+	})
+
+	waitForQueuedEvent := func(wantSubstr string) {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case env := <-sub.Events():
+				if env.Type != protocol.EventTurnQueued {
+					continue
+				}
+				var p protocol.TurnQueuedPayload
+				if json.Unmarshal(env.Payload, &p) == nil && p.Action == "queued" && strings.Contains(p.Prompt, wantSubstr) {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for EventTurnQueued containing %q", wantSubstr)
+			}
+		}
+	}
+
+	// 1. Async peer.spawn completion while CanSteer=false parent is running -> queues and drains after turn ends.
+	hParent.SetHoldTurns(true)
+	drv.SetHoldNewTurns(true)
+	var tParent1 daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: parent.ID, Prompt: "Long non-steerable turn"},
+	}, &tParent1); err != nil {
+		t.Fatalf("turn.start parent 1: %v", err)
+	}
+
+	notifyTrue := true
+	var spawnRes protocol.PeerSpawnResult
+	if err := peerParent.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Harness:      protocol.HarnessCodex,
+		Title:        "Queued Subagent",
+		Prompt:       "Run background check",
+		NotifyParent: &notifyTrue,
+	}, &spawnRes); err != nil {
+		t.Fatalf("peer.spawn: %v", err)
+	}
+	hChild := drv.HandleForSession(spawnRes.Session.ID)
+	waitForCondition(t, 3*time.Second, "child turn started", func() bool {
+		return hChild != nil && len(hChild.TurnRequests()) == 1
+	})
+	drv.SetHoldNewTurns(false)
+	hChild.SetHoldTurns(false)
+	hChild.ReleaseAllTurns()
+
+	waitForQueuedEvent("<skein_subagent_completed")
+	if len(hParent.SteerRequests()) != 0 {
+		t.Fatalf("expected 0 steer requests on CanSteer=false driver, got %d", len(hParent.SteerRequests()))
+	}
+	if len(hParent.TurnRequests()) != 1 {
+		t.Fatalf("expected queued turn to wait while parent turn 1 is held, got %d turns", len(hParent.TurnRequests()))
+	}
+
+	hParent.SetHoldTurns(false)
+	hParent.ReleaseAllTurns()
+	waitForCondition(t, 5*time.Second, "queued subagent completion drains after parent finishes turn 1", func() bool {
+		return len(hParent.TurnRequests()) == 2 && !srv.Orchestrator().IsSessionRunning(parent.ID)
+	})
+	if !strings.Contains(hParent.TurnRequests()[1].Prompt, "<skein_subagent_completed") {
+		t.Fatalf("drained turn 2 missing <skein_subagent_completed:\n%s", hParent.TurnRequests()[1].Prompt)
+	}
+
+	// 2. peer.watch trigger while CanSteer=false parent is running -> queues and drains after turn ends.
+	hParent.SetHoldTurns(true)
+	hSibling.SetHoldTurns(true)
+	var tParent2, tSibling daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: parent.ID, Prompt: "Second non-steerable turn"},
+	}, &tParent2); err != nil {
+		t.Fatalf("turn.start parent 2: %v", err)
+	}
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: sibling.ID, Prompt: "Sibling task"},
+	}, &tSibling); err != nil {
+		t.Fatalf("turn.start sibling: %v", err)
+	}
+	srv.PeerPresence().Sync(ctx)
+
+	var watchRes protocol.PeerWatchResult
+	if err := peerParent.Call(ctx, protocol.MethodPeerWatch, protocol.PeerWatchParams{
+		TargetSessionID: sibling.ID,
+		Until:           "idle",
+		Note:            "Queue fallback watch note",
+	}, &watchRes); err != nil {
+		t.Fatalf("peer.watch: %v", err)
+	}
+
+	hSibling.SetHoldTurns(false)
+	hSibling.ReleaseAllTurns()
+	waitForQueuedEvent("<skein_peer_watch_triggered")
+	if len(hParent.SteerRequests()) != 0 {
+		t.Fatalf("expected 0 steer requests on CanSteer=false driver, got %d", len(hParent.SteerRequests()))
+	}
+
+	hParent.SetHoldTurns(false)
+	hParent.ReleaseAllTurns()
+	waitForCondition(t, 5*time.Second, "queued peer.watch trigger drains after parent finishes turn 3", func() bool {
+		return len(hParent.TurnRequests()) == 4 && !srv.Orchestrator().IsSessionRunning(parent.ID)
+	})
+	drainedWatchPrompt := hParent.TurnRequests()[3].Prompt
+	for _, want := range []string{
+		"<skein_peer_watch_triggered",
+		"<note>Queue fallback watch note</note>",
+	} {
+		if !strings.Contains(drainedWatchPrompt, want) {
+			t.Fatalf("drained watch turn missing %q:\n%s", want, drainedWatchPrompt)
+		}
+	}
+}
+
+func TestPeerSpawnAndPeerWatchDeduplicateCompletionWithNote(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	drv := newPeerTestDriver(protocol.HarnessCodex, true)
+	drv.SetModels([]protocol.ModelInfo{
+		{ID: "gpt-5-codex", DisplayName: "GPT-5 Codex", Efforts: []string{"low", "medium", "high"}, Default: true},
+	})
+	autoPol := protocol.DefaultPeerPolicy()
+	autoPol.Policy = protocol.PeerPolicyAutoCollaborate
+	autoPol.WakeCooldownSec = 0
+
+	srv, _ := startTestServer(t, daemon.Config{
+		Drivers:            []adapter.Driver{drv},
+		PeerPolicy:         &autoPol,
+		SkipCatalogPrewarm: true,
+	})
+	adminCli := dialLocalRPC(t, ctx, srv, srv.LocalToken())
+	repo := initGitRepo(t)
+
+	var proj daemon.ProjectOpenResult
+	if err := adminCli.Call(ctx, protocol.MethodProjectOpen, daemon.ProjectOpenParams{Path: repo, Name: "dedup-watch-proj"}, &proj); err != nil {
+		t.Fatalf("project.open: %v", err)
+	}
+	var parent protocol.Session
+	if err := adminCli.Call(ctx, protocol.MethodSessionCreate, protocol.CreateSessionParams{
+		ProjectID: proj.ID, Title: "Dedup-Parent", Harness: protocol.HarnessCodex,
+	}, &parent); err != nil {
+		t.Fatalf("create parent: %v", err)
+	}
+
+	hParent := drv.HandleForSession(parent.ID)
+	peerParent := dialLocalRPC(t, ctx, srv, hParent.extraEnv["SKEIN_PEER_TOKEN"])
+
+	t.Cleanup(func() {
+		drv.SetHoldNewTurns(false)
+		hParent.SetHoldTurns(false)
+		hParent.ReleaseAllTurns()
+	})
+
+	// Case A: Parent is IDLE when child (spawned with NotifyParent=true AND watched via peer.watch) settles.
+	drv.SetHoldNewTurns(true)
+	notifyTrue := true
+	var spawnIdle protocol.PeerSpawnResult
+	if err := peerParent.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+		Harness:      protocol.HarnessCodex,
+		Title:        "Idle-Watched Child",
+		Prompt:       "Refactor diff parser",
+		NotifyParent: &notifyTrue,
+	}, &spawnIdle); err != nil {
+		t.Fatalf("peer.spawn idle case: %v", err)
+	}
+	childIdleID := spawnIdle.Session.ID
+	hChildIdle := drv.HandleForSession(childIdleID)
+	waitForCondition(t, 3*time.Second, "idle-case child turn started", func() bool {
+		return hChildIdle != nil && len(hChildIdle.TurnRequests()) == 1
+	})
+	srv.PeerPresence().Sync(ctx)
+
+	var watchIdle protocol.PeerWatchResult
+	if err := peerParent.Call(ctx, protocol.MethodPeerWatch, protocol.PeerWatchParams{
+		TargetSessionID: childIdleID,
+		Until:           "idle",
+		Note:            "Review child diff",
+	}, &watchIdle); err != nil {
+		t.Fatalf("peer.watch idle case: %v", err)
+	}
+	if watchIdle.AlreadyMatched || watchIdle.WatchID == "" {
+		t.Fatalf("expected armed watch on running child, got %+v", watchIdle)
+	}
+
+	drv.SetHoldNewTurns(false)
+	hChildIdle.SetHoldTurns(false)
+	hChildIdle.ReleaseAllTurns()
+
+	waitForCondition(t, 5*time.Second, "idle parent woken once by combined subagent completion", func() bool {
+		return len(hParent.TurnRequests()) == 1 && !srv.Orchestrator().IsSessionRunning(parent.ID)
+	})
+	time.Sleep(200 * time.Millisecond)
+	if len(hParent.TurnRequests()) != 1 {
+		t.Fatalf("expected STRICTLY 1 wake turn on idle parent (no duplicate watch wake), got %d", len(hParent.TurnRequests()))
+	}
+	if len(hParent.SteerRequests()) != 0 {
+		t.Fatalf("expected 0 steers while parent was idle, got %d", len(hParent.SteerRequests()))
+	}
+	idlePrompt := hParent.TurnRequests()[0].Prompt
+	for _, want := range []string{
+		"<skein_subagent_completed",
+		childIdleID,
+		"<note>Review child diff</note>",
+		"ack: Refactor diff parser",
+	} {
+		if !strings.Contains(idlePrompt, want) {
+			t.Fatalf("idle parent completion prompt missing %q:\n%s", want, idlePrompt)
+		}
+	}
+	if strings.Contains(idlePrompt, "<skein_peer_watch_triggered") {
+		t.Fatalf("unexpected <skein_peer_watch_triggered> in deduplicated prompt:\n%s", idlePrompt)
+	}
+
+	// Case B: Parent is ACTIVELY RUNNING when children (NotifyParent=true + peer.watch) settle.
+	// Run multiple rounds to exercise concurrent EventHub delivery orderings between subagentWatcher and peerWatchEntry.
+	hParent.SetHoldTurns(true)
+	var tParentRun daemon.StartTurnRPCResult
+	if err := adminCli.Call(ctx, protocol.MethodTurnStart, daemon.StartTurnRPCParams{
+		StartTurnParams: protocol.StartTurnParams{SessionID: parent.ID, Prompt: "Coordinate multi-slice verification"},
+	}, &tParentRun); err != nil {
+		t.Fatalf("turn.start running parent: %v", err)
+	}
+
+	const rounds = 4
+	for i := 0; i < rounds; i++ {
+		drv.SetHoldNewTurns(true)
+		noteText := fmt.Sprintf("Review child diff #%d", i+1)
+		var sp protocol.PeerSpawnResult
+		if err := peerParent.Call(ctx, protocol.MethodPeerSpawn, protocol.PeerSpawnParams{
+			Harness:      protocol.HarnessCodex,
+			Title:        fmt.Sprintf("Running-Watched Child %d", i+1),
+			Prompt:       fmt.Sprintf("Execute slice %d", i+1),
+			NotifyParent: &notifyTrue,
+		}, &sp); err != nil {
+			t.Fatalf("round %d peer.spawn: %v", i+1, err)
+		}
+		hChild := drv.HandleForSession(sp.Session.ID)
+		waitForCondition(t, 3*time.Second, "round child turn started", func() bool {
+			return hChild != nil && len(hChild.TurnRequests()) == 1
+		})
+		srv.PeerPresence().Sync(ctx)
+
+		var pw protocol.PeerWatchResult
+		if err := peerParent.Call(ctx, protocol.MethodPeerWatch, protocol.PeerWatchParams{
+			TargetSessionID: sp.Session.ID,
+			Until:           "idle",
+			Note:            noteText,
+		}, &pw); err != nil {
+			t.Fatalf("round %d peer.watch: %v", i+1, err)
+		}
+
+		drv.SetHoldNewTurns(false)
+		hChild.SetHoldTurns(false)
+		hChild.ReleaseAllTurns()
+
+		wantSteers := i + 1
+		waitForCondition(t, 5*time.Second, fmt.Sprintf("round %d single auto-steer delivered", i+1), func() bool {
+			return len(hParent.SteerRequests()) == wantSteers
+		})
+		time.Sleep(120 * time.Millisecond)
+		if len(hParent.SteerRequests()) != wantSteers {
+			t.Fatalf("round %d expected STRICTLY %d steers (no duplicate peer.watch steer), got %d",
+				i+1, wantSteers, len(hParent.SteerRequests()))
+		}
+		inst := hParent.SteerRequests()[i].Instruction
+		for _, want := range []string{
+			"<skein_subagent_completed",
+			sp.Session.ID,
+			"<note>" + noteText + "</note>",
+		} {
+			if !strings.Contains(inst, want) {
+				t.Fatalf("round %d steer instruction missing %q:\n%s", i+1, want, inst)
+			}
+		}
+		if strings.Contains(inst, "<skein_peer_watch_triggered") {
+			t.Fatalf("round %d unexpected <skein_peer_watch_triggered> in steer instruction:\n%s", i+1, inst)
+		}
+	}
+
+	// Release running parent and verify zero queued duplicate wakes were enqueued behind the active turn.
+	turnsBeforeRelease := len(hParent.TurnRequests())
+	hParent.SetHoldTurns(false)
+	hParent.ReleaseAllTurns()
+	waitForTurnCompletedEvent(t, ctx, srv, parent.ID, tParentRun.TurnID)
+	waitForCondition(t, 4*time.Second, "running parent settles to idle", func() bool {
+		return !srv.Orchestrator().IsSessionRunning(parent.ID)
+	})
+	time.Sleep(150 * time.Millisecond)
+	if len(hParent.TurnRequests()) != turnsBeforeRelease {
+		t.Fatalf("expected 0 queued turns after releasing running parent, turns went %d -> %d",
+			turnsBeforeRelease, len(hParent.TurnRequests()))
 	}
 }

@@ -5321,7 +5321,7 @@ func (app *App) renderQueueTray(_ ThemeSpec, _ *threadItem, maxW float32) {
 								return e.turn.QueueID
 							}, func(e indexedQueuedTurn) {
 								q := e.turn
-								preview := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(q.Prompt, "\r\n", " "), "\n", " "))
+								preview := client.FormatQueuedTurnPreview(q.Prompt)
 								ui.Row().Key("queue-item-"+q.QueueID).
 									Style(
 										style.Width(style.Fill),

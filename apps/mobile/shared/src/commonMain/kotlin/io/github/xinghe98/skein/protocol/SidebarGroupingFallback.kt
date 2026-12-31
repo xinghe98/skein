@@ -330,13 +330,22 @@ fun computeRelativeAgeBucket(
     completedAtIso: String?,
     nowEpochMs: Long,
 ): RelativeAgeBucket {
+    val completedAtMs = parseCompletedAtEpochMillis(completedAtIso) ?: return RelativeAgeBucket(RelativeAgeUnit.NONE, 0)
+    return computeRelativeAgeBucketFromEpoch(completedAtMs, nowEpochMs)
+}
+
+/** ISO parse of a completion timestamp, or null when blank, zero, or unparseable. */
+fun parseCompletedAtEpochMillis(completedAtIso: String?): Long? {
     val trimmed = completedAtIso?.trim().orEmpty()
-    if (trimmed.isEmpty() || trimmed.startsWith(GO_ZERO_TIMESTAMP_PREFIX)) {
-        return RelativeAgeBucket(RelativeAgeUnit.NONE, 0)
-    }
-    val tsMs = IsoTimeParser.parseEpochMillis(trimmed)
-        ?: return RelativeAgeBucket(RelativeAgeUnit.NONE, 0)
-    val diffMs = nowEpochMs - tsMs
+    if (trimmed.isEmpty() || trimmed.startsWith(GO_ZERO_TIMESTAMP_PREFIX)) return null
+    return IsoTimeParser.parseEpochMillis(trimmed)
+}
+
+fun computeRelativeAgeBucketFromEpoch(
+    completedAtMs: Long,
+    nowEpochMs: Long,
+): RelativeAgeBucket {
+    val diffMs = nowEpochMs - completedAtMs
     if (diffMs < 1_000L) {
         return RelativeAgeBucket(RelativeAgeUnit.JUST_NOW, 0)
     }

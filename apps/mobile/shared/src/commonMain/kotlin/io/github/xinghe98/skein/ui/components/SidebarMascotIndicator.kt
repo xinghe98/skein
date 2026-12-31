@@ -233,7 +233,7 @@ fun SidebarMascotIndicator(
             srcSize = srcSize,
             dstOffset = IntOffset(0, dyPx),
             dstSize = dstSize,
-            filterQuality = FilterQuality.High,
+            filterQuality = FilterQuality.Low,
         )
     }
 }

@@ -525,6 +525,71 @@ func (c *PeerCoordinator) cancelWatchesSupersededByDirectWake(
 	}
 }
 
+// supersedeOrDeferLifecycleWatchForSubagent atomically claims a matched peerWatchEntry
+// under c.mu. It returns false if the watch was already cancelled/superseded, or if the
+// matched lifecycle transition is owned by an active (or already-settled) subagentWatcher
+// that will notify the same parent via <skein_subagent_completed> (carrying over w.note).
+func (c *PeerCoordinator) supersedeOrDeferLifecycleWatchForSubagent(
+	w *peerWatchEntry,
+	env protocol.EventEnvelope,
+	res protocol.PeerWaitResult,
+) bool {
+	if c == nil || w == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.closing || c.bgCtx.Err() != nil {
+		return false
+	}
+	cur, exists := c.peerWatches[w.id]
+	if !exists || cur != w {
+		return false
+	}
+	delete(c.peerWatches, w.id)
+
+	if res.Reply == nil && w.targetID != "" {
+		if env.Type == protocol.EventTurnCompleted && env.TurnID != "" && c.settledSubagentTurns[env.TurnID] == w.callerID {
+			return false
+		}
+		if sw := c.subagentWatchers[w.targetID]; sw != nil &&
+			sw.parentID == w.callerID &&
+			sw.notifyParent &&
+			subagentWatcherSettlesOnEvent(sw, env) {
+			if w.note != "" && sw.watchNote == "" {
+				sw.watchNote = w.note
+			}
+			return false
+		}
+	}
+	return true
+}
+
+func subagentWatcherSettlesOnEvent(sw *subagentWatcher, env protocol.EventEnvelope) bool {
+	if sw == nil {
+		return false
+	}
+	switch env.Type {
+	case protocol.EventTurnCompleted:
+		if sw.childTurnID != "" && env.TurnID != "" && env.TurnID != sw.childTurnID {
+			return false
+		}
+		return true
+	case protocol.EventSessionError:
+		var p protocol.SessionErrorPayload
+		if json.Unmarshal(env.Payload, &p) == nil && p.Recoverable {
+			return false
+		}
+		return true
+	case protocol.EventSessionUpdated:
+		var sess protocol.Session
+		return json.Unmarshal(env.Payload, &sess) == nil && sess.Status == protocol.SessionStopped
+	default:
+		return false
+	}
+}
+
 func (w *peerWatchEntry) run(ttl time.Duration) {
 	defer w.coord.bgWG.Done()
 	defer w.coord.unregisterPeerWatch(w.id, w)
@@ -553,7 +618,9 @@ func (w *peerWatchEntry) run(ttl time.Duration) {
 			if !matched {
 				continue
 			}
-			w.coord.unregisterPeerWatch(w.id, w)
+			if !w.coord.supersedeOrDeferLifecycleWatchForSubagent(w, env, res) {
+				return
+			}
 			wakeCtx, cancel := context.WithTimeout(w.coord.bgCtx, 10*time.Second)
 			if w.targetID != "" && res.Reply == nil {
 				w.coord.enrichWaitResult(wakeCtx, w.targetID, &res)
@@ -671,6 +738,12 @@ func (c *PeerCoordinator) deliverAsyncWakeToSession(ctx context.Context, session
 	}
 
 	if c.orch.IsSessionRunning(sessionID) {
+		if _, steerErr := c.orch.SteerPeerTurn(ctx, protocol.SteerTurnParams{
+			SessionID:   sessionID,
+			Instruction: prompt,
+		}, hopDepth); steerErr == nil {
+			return true
+		}
 		if _, qErr := c.orch.QueuePeerTurn(ctx, protocol.QueueTurnParams{
 			SessionID: sessionID,
 			Prompt:    prompt,
@@ -686,6 +759,12 @@ func (c *PeerCoordinator) deliverAsyncWakeToSession(ctx context.Context, session
 	}, hopDepth); startErr != nil {
 		var rpcErr *protocol.RPCError
 		if errors.As(startErr, &rpcErr) && rpcErr.ErrorCode == protocol.ErrSessionBusy {
+			if _, steerErr := c.orch.SteerPeerTurn(ctx, protocol.SteerTurnParams{
+				SessionID:   sessionID,
+				Instruction: prompt,
+			}, hopDepth); steerErr == nil {
+				return true
+			}
 			if _, qErr := c.orch.QueuePeerTurn(ctx, protocol.QueueTurnParams{
 				SessionID: sessionID,
 				Prompt:    prompt,
@@ -701,31 +780,68 @@ func (c *PeerCoordinator) deliverAsyncWakeToSession(ctx context.Context, session
 func (c *PeerCoordinator) scheduleAsyncSubagentParentNotify(
 	parentID string,
 	child protocol.Session,
+	childTurnID string,
 	hopDepth int,
 	outcome subagentTurnOutcome,
 ) {
-	if c == nil || strings.TrimSpace(parentID) == "" {
+	parentID = strings.TrimSpace(parentID)
+	if c == nil || parentID == "" {
 		return
 	}
-	// Do not wake a parent that was itself closing/cancelling its children.
+	// Do not wake a parent that was itself closing/cancelling its children, while still
+	// cleaning up any armed lifecycle peer.watch on (parentID, child.ID) so it cannot orphan-fire.
 	stopReason := strings.ToLower(strings.TrimSpace(outcome.StopReason))
 	errLower := strings.ToLower(strings.TrimSpace(outcome.ErrorMessage))
-	if stopReason == "cancelled" && (errLower == "" || strings.Contains(errLower, "parent_closed") || strings.Contains(errLower, "parent_cancelled")) {
-		return
-	}
-	if strings.Contains(errLower, "parent_closed") || strings.Contains(errLower, "parent_cancelled") {
-		return
-	}
+	suppressParentWake := (stopReason == "cancelled" &&
+		(errLower == "" || strings.Contains(errLower, "parent_closed") || strings.Contains(errLower, "parent_cancelled"))) ||
+		strings.Contains(errLower, "parent_closed") ||
+		strings.Contains(errLower, "parent_cancelled")
+
+	var (
+		watchNote string
+		toCancel  []*peerWatchEntry
+		shouldRun bool
+	)
 
 	c.mu.Lock()
-	if c.closing || c.bgCtx.Err() != nil {
-		c.mu.Unlock()
-		return
+	if trimmedTurnID := strings.TrimSpace(childTurnID); trimmedTurnID != "" {
+		if c.settledSubagentTurns == nil {
+			c.settledSubagentTurns = make(map[string]string)
+		} else if len(c.settledSubagentTurns) >= 256 {
+			clear(c.settledSubagentTurns)
+		}
+		c.settledSubagentTurns[trimmedTurnID] = parentID
 	}
-	c.bgWG.Add(1)
+	if sw := c.subagentWatchers[child.ID]; sw != nil && sw.parentID == parentID {
+		sw.parentNotified = true
+		watchNote = sw.watchNote
+	}
+	for id, pw := range c.peerWatches {
+		if pw.callerID != parentID || pw.targetID != child.ID {
+			continue
+		}
+		if pw.until == "idle" || pw.until == "turn_completed" || (pw.until == "any" && pw.replyToID == "") {
+			if watchNote == "" && pw.note != "" {
+				watchNote = pw.note
+			}
+			toCancel = append(toCancel, pw)
+			delete(c.peerWatches, id)
+		}
+	}
+	if !suppressParentWake && !c.closing && c.bgCtx.Err() == nil {
+		c.bgWG.Add(1)
+		shouldRun = true
+	}
 	c.mu.Unlock()
 
-	prompt := formatSubagentCompletedPrompt(child, outcome)
+	for _, pw := range toCancel {
+		pw.cancel()
+	}
+	if !shouldRun {
+		return
+	}
+
+	prompt := formatSubagentCompletedPrompt(child, outcome, watchNote)
 	go func() {
 		defer c.bgWG.Done()
 		wakeCtx, cancel := context.WithTimeout(c.bgCtx, 10*time.Second)
@@ -785,7 +901,7 @@ func formatPeerWatchTriggeredPrompt(w *peerWatchEntry, res protocol.PeerWaitResu
 	return b.String()
 }
 
-func formatSubagentCompletedPrompt(child protocol.Session, out subagentTurnOutcome) string {
+func formatSubagentCompletedPrompt(child protocol.Session, out subagentTurnOutcome, note string) string {
 	var b strings.Builder
 	attrs := []string{
 		fmt.Sprintf("child_session_id=%q", sanitizeXMLAttr(child.ID)),
@@ -815,6 +931,11 @@ func formatSubagentCompletedPrompt(child protocol.Session, out subagentTurnOutco
 	b.WriteString("<skein_subagent_completed ")
 	b.WriteString(strings.Join(attrs, " "))
 	b.WriteString(">\n")
+	if trimmedNote := strings.TrimSpace(note); trimmedNote != "" {
+		b.WriteString("<note>")
+		b.WriteString(sanitizeHandoffText(trimmedNote))
+		b.WriteString("</note>\n")
+	}
 	if title := strings.TrimSpace(child.Title); title != "" {
 		b.WriteString("<title>")
 		b.WriteString(sanitizeHandoffText(title))

@@ -97,12 +97,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
@@ -172,7 +174,8 @@ import io.github.xinghe98.skein.protocol.SidebarTreeRowMeta
 import io.github.xinghe98.skein.protocol.buildActiveSubagentsByParent
 import io.github.xinghe98.skein.protocol.buildSidebarTreeRows
 import io.github.xinghe98.skein.protocol.canonicalHarnessKind
-import io.github.xinghe98.skein.protocol.computeRelativeAgeBucket
+import io.github.xinghe98.skein.protocol.computeRelativeAgeBucketFromEpoch
+import io.github.xinghe98.skein.protocol.parseCompletedAtEpochMillis
 import io.github.xinghe98.skein.protocol.draftProjectStorageKey
 import io.github.xinghe98.skein.protocol.effectiveLastTurnHarness
 import io.github.xinghe98.skein.protocol.effectiveSessionCompletedAtEpochMillis
@@ -199,6 +202,7 @@ import io.github.xinghe98.skein.state.matchesSessionFilter
 import io.github.xinghe98.skein.ui.components.BrandLogo
 import io.github.xinghe98.skein.ui.components.DiffStatsText
 import io.github.xinghe98.skein.ui.components.LocalSkeinWindowHeightDp
+import io.github.xinghe98.skein.ui.components.ReportListScrollInProgress
 import io.github.xinghe98.skein.ui.components.SidebarMascotWithHarnessOverlap
 import io.github.xinghe98.skein.ui.components.SidebarUnreadCornerBadge
 import io.github.xinghe98.skein.ui.components.sidebarMascotCompositeWidth
@@ -258,10 +262,56 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal class SessionAgeClockState(initialMs: Long = currentEpochMillis()) {
-    var nowEpochMs by mutableStateOf(initialMs)
+    var fastEpochMs by mutableLongStateOf(initialMs)
+        private set
+    var coarseEpochMs by mutableLongStateOf(initialMs)
+        private set
+
+    var nowEpochMs: Long
+        get() = fastEpochMs
+        set(value) {
+            fastEpochMs = value
+        }
+
+    fun advance(now: Long) {
+        fastEpochMs = now
+        if (now - coarseEpochMs >= 30_000L || now < coarseEpochMs) {
+            coarseEpochMs = now
+        }
+    }
 }
 
 internal val LocalSessionAgeClock = compositionLocalOf { SessionAgeClockState() }
+
+/**
+ * Pure helper determining whether a session row actually renders an elapsed/escalation/age label
+ * that depends on [LocalSessionAgeClock]. Rows returning `false` must never read
+ * `LocalSessionAgeClock.current.nowEpochMs`, preventing 1s clock ticks from recomposing idle rows.
+ */
+internal fun shouldSessionRowSubscribeToAgeClock(
+    trailingKind: SidebarTrailingKind,
+    waitingSinceEpochMs: Long?,
+    workingSinceEpochMs: Long?,
+    completedAtIso: String,
+): Boolean = when (trailingKind) {
+    SidebarTrailingKind.APPROVAL_QUESTION,
+    SidebarTrailingKind.APPROVAL,
+    -> waitingSinceEpochMs != null
+    SidebarTrailingKind.WORKING,
+    SidebarTrailingKind.SUBAGENT_WORKING,
+    -> workingSinceEpochMs != null
+    SidebarTrailingKind.COMPLETED_AGE -> {
+        val trimmed = completedAtIso.trim()
+        trimmed.isNotEmpty() &&
+            !trimmed.startsWith("0001-01-01") &&
+            IsoTimeParser.parseEpochMillis(trimmed) != null
+    }
+    SidebarTrailingKind.ERROR,
+    SidebarTrailingKind.UNREAD_DONE,
+    SidebarTrailingKind.SLEEPING,
+    SidebarTrailingKind.NONE,
+    -> false
+}
 
 private val SearchActionBarHeight = 44.dp
 
@@ -411,6 +461,7 @@ fun SessionsScreen(
     modifier: Modifier = Modifier,
     selectedSessionId: String? = null,
     compactPane: Boolean = false,
+    onScrollInProgressChanged: ((Boolean) -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -620,6 +671,7 @@ fun SessionsScreen(
         initialFirstVisibleItemIndex = uiState.sessionsScrollPosition.firstVisibleItemIndex.coerceAtLeast(0),
         initialFirstVisibleItemScrollOffset = uiState.sessionsScrollPosition.firstVisibleItemScrollOffset.coerceAtLeast(0),
     )
+    ReportListScrollInProgress(listState, onScrollInProgressChanged)
     val latestOnSaveScrollPosition by rememberUpdatedState(actions.onSaveSessionsScrollPosition)
     val captureScrollPosition: () -> Unit = {
         latestOnSaveScrollPosition(
@@ -903,24 +955,22 @@ fun SessionsScreen(
 
     val animationsActive = LocalSkeinAnimationsActive.current
     val sessionAgeClock = remember { SessionAgeClockState(currentEpochMillis()) }
-    LaunchedEffect(
-        animationsActive,
-        allUnarchived,
-        uiState.digests,
-        approvalsBySession,
-        uiState.timelines,
-        activeSubagentsByParent,
-    ) {
+    val ageClockSessions by rememberUpdatedState(allUnarchived)
+    val ageClockDigests by rememberUpdatedState(uiState.digests)
+    val ageClockApprovals by rememberUpdatedState(approvalsBySession)
+    val ageClockTimelines by rememberUpdatedState(uiState.timelines)
+    val ageClockSubagents by rememberUpdatedState(activeSubagentsByParent)
+    LaunchedEffect(animationsActive) {
         if (!animationsActive) return@LaunchedEffect
-        sessionAgeClock.nowEpochMs = currentEpochMillis()
+        sessionAgeClock.advance(currentEpochMillis())
         while (true) {
             val now = currentEpochMillis()
             var needsFastTick = false
             var hasAnyActive = false
-            for (s in allUnarchived) {
-                val digest = uiState.digests[s.id]
-                val pending = approvalsBySession[s.id].orEmpty()
-                val childSubs = activeSubagentsByParent[s.id].orEmpty()
+            for (s in ageClockSessions) {
+                val digest = ageClockDigests[s.id]
+                val pending = ageClockApprovals[s.id].orEmpty()
+                val childSubs = ageClockSubagents[s.id].orEmpty()
                 val isWaiting = s.status == ProtocolConstants.SESSION_WAITING_APPROVAL ||
                     pending.isNotEmpty() ||
                     s.unreadApprovals > 0 ||
@@ -932,9 +982,9 @@ fun SessionsScreen(
                         needsFastTick = true
                         break
                     }
-                } else if (isSessionEffectivelyRunning(s, uiState.timelines[s.id]) || childSubs.isNotEmpty()) {
+                } else if (isSessionEffectivelyRunning(s, ageClockTimelines[s.id]) || childSubs.isNotEmpty()) {
                     hasAnyActive = true
-                    val workMs = effectiveSessionWorkingSinceEpochMillis(s, uiState.timelines[s.id], childSubs)
+                    val workMs = effectiveSessionWorkingSinceEpochMillis(s, ageClockTimelines[s.id], childSubs)
                     if (workMs != null && (now - workMs) < 60_000L) {
                         needsFastTick = true
                         break
@@ -953,7 +1003,7 @@ fun SessionsScreen(
                 else -> 30_000L
             }
             delay(nextDelayMs)
-            sessionAgeClock.nowEpochMs = currentEpochMillis()
+            sessionAgeClock.advance(currentEpochMillis())
         }
     }
 
@@ -4000,35 +4050,10 @@ internal fun SkeinSessionRow(
     ) {
         effectiveSessionCompletedAtIso(session, digest)
     }
-    val nowEpochMs = LocalSessionAgeClock.current.nowEpochMs
-    val waitingElapsedMs = if (effectiveNeedsApproval && waitingSinceEpochMs != null) {
-        (nowEpochMs - waitingSinceEpochMs).coerceAtLeast(0L)
-    } else {
-        null
-    }
-    val workingElapsedMs = if (effectiveWorking && workingSinceEpochMs != null) {
-        (nowEpochMs - workingSinceEpochMs).coerceAtLeast(0L)
-    } else {
-        null
-    }
-    val escalationTier = if (waitingEscalationEnabled && waitingElapsedMs != null) {
-        evaluateEscalationTier(waitingElapsedMs)
-    } else {
-        EscalationTier.NONE
-    }
-    val escalationBorderModifier = when (escalationTier) {
-        EscalationTier.NUDGE -> Modifier.border(
-            width = 1.dp,
-            color = tokens.statusApproval.copy(alpha = 0.72f),
-            shape = shape,
-        )
-        EscalationTier.RING -> Modifier.border(
-            width = 0.75.dp,
-            color = tokens.statusApproval.copy(alpha = 0.45f),
-            shape = shape,
-        )
-        EscalationTier.NONE -> Modifier
-    }
+    val needsWaitingEscalationBorder =
+        (trailingKind == SidebarTrailingKind.APPROVAL_QUESTION || trailingKind == SidebarTrailingKind.APPROVAL) &&
+            waitingEscalationEnabled &&
+            waitingSinceEpochMs != null
 
     val additions = digest?.additions ?: session.additions
     val deletions = digest?.deletions ?: session.deletions
@@ -4052,7 +4077,6 @@ internal fun SkeinSessionRow(
             shape = shape,
             modifier = Modifier
                 .defaultMinSize(minHeight = 48.dp)
-                .then(escalationBorderModifier)
                 .then(
                     if (hasInlineNestedChildren) {
                         Modifier.drawWithContent {
@@ -4199,9 +4223,9 @@ internal fun SkeinSessionRow(
                             pendingApprovalCount = effectivePendingApprovalCount,
                             activeSubagentCount = visibleSubagentCount,
                             completedAtIso = completedAtIso,
-                            waitingElapsedMs = waitingElapsedMs,
-                            workingElapsedMs = workingElapsedMs,
-                            escalationTier = escalationTier,
+                            waitingSinceEpochMs = waitingSinceEpochMs,
+                            workingSinceEpochMs = workingSinceEpochMs,
+                            waitingEscalationEnabled = waitingEscalationEnabled,
                         )
                     }
 
@@ -4361,6 +4385,14 @@ internal fun SkeinSessionRow(
                     content = rowInnerContent,
                 )
             }
+        }
+
+        if (needsWaitingEscalationBorder && waitingSinceEpochMs != null) {
+            SessionWaitingEscalationBorderOverlay(
+                waitingSinceEpochMs = waitingSinceEpochMs,
+                shape = shape,
+                modifier = Modifier.matchParentSize(),
+            )
         }
 
         DropdownMenu(
@@ -4932,18 +4964,182 @@ private fun SessionHarnessIconStack(
 }
 
 @Composable
+private fun SessionWaitingEscalationBorderOverlay(
+    waitingSinceEpochMs: Long,
+    shape: Shape,
+    modifier: Modifier = Modifier,
+) {
+    val clock = LocalSessionAgeClock.current
+    val tokens = SkeinTheme.tokens
+    val escalationTier by remember(waitingSinceEpochMs, clock) {
+        derivedStateOf {
+            evaluateEscalationTier((clock.nowEpochMs - waitingSinceEpochMs).coerceAtLeast(0L))
+        }
+    }
+    val borderColor = when (escalationTier) {
+        EscalationTier.NUDGE -> tokens.statusApproval.copy(alpha = 0.72f)
+        EscalationTier.RING -> tokens.statusApproval.copy(alpha = 0.45f)
+        EscalationTier.NONE -> return
+    }
+    val borderWidth = if (escalationTier == EscalationTier.NUDGE) 1.dp else 0.75.dp
+    Box(
+        modifier = modifier.border(
+            width = borderWidth,
+            color = borderColor,
+            shape = shape,
+        ),
+    )
+}
+
+@Composable
+private fun SessionWaitingElapsedBadge(
+    waitingSinceEpochMs: Long,
+    waitingEscalationEnabled: Boolean,
+    badgeColor: Color,
+) {
+    val clock = LocalSessionAgeClock.current
+    val localeTag = LocalSkeinLocale.current
+    val elapsedLabel by remember(waitingSinceEpochMs, localeTag, clock) {
+        derivedStateOf {
+            formatElapsedCompact(
+                (clock.nowEpochMs - waitingSinceEpochMs).coerceAtLeast(0L),
+                SkeinStringCatalog,
+                localeTag,
+            )
+        }
+    }
+    if (elapsedLabel.isBlank()) return
+    val escalationTier by remember(waitingSinceEpochMs, waitingEscalationEnabled, clock) {
+        derivedStateOf {
+            if (waitingEscalationEnabled) {
+                evaluateEscalationTier((clock.nowEpochMs - waitingSinceEpochMs).coerceAtLeast(0L))
+            } else {
+                EscalationTier.NONE
+            }
+        }
+    }
+    if (escalationTier >= EscalationTier.RING) {
+        Surface(
+            shape = RoundedCornerShape(RadiusSM),
+            color = badgeColor.copy(
+                alpha = if (escalationTier == EscalationTier.NUDGE) 0.18f else 0.10f,
+            ),
+            border = BorderStroke(
+                width = 0.5.dp,
+                color = badgeColor.copy(
+                    alpha = if (escalationTier == EscalationTier.NUDGE) 0.55f else 0.35f,
+                ),
+            ),
+        ) {
+            Text(
+                text = elapsedLabel,
+                color = badgeColor,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
+                    fontSize = 10.5.sp,
+                    lineHeight = 13.sp,
+                    fontFeatureSettings = "tnum",
+                ),
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+            )
+        }
+    } else {
+        Text(
+            text = elapsedLabel,
+            color = badgeColor,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                fontFeatureSettings = "tnum",
+            ),
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun SessionWorkingElapsedText(
+    workingSinceEpochMs: Long,
+) {
+    val colors = SkeinTheme.colors
+    val clock = LocalSessionAgeClock.current
+    val localeTag = LocalSkeinLocale.current
+    val elapsedLabel by remember(workingSinceEpochMs, localeTag, clock) {
+        derivedStateOf {
+            formatElapsedCompact(
+                (clock.nowEpochMs - workingSinceEpochMs).coerceAtLeast(0L),
+                SkeinStringCatalog,
+                localeTag,
+            )
+        }
+    }
+    if (elapsedLabel.isNotBlank()) {
+        Text(
+            text = elapsedLabel,
+            color = colors.textMuted,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                fontFeatureSettings = "tnum",
+            ),
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun SessionCompletedAgeText(
+    completedAtIso: String,
+) {
+    val colors = SkeinTheme.colors
+    val clock = LocalSessionAgeClock.current
+    val localeTag = LocalSkeinLocale.current
+    val completedAtMs = remember(completedAtIso) { parseCompletedAtEpochMillis(completedAtIso) }
+    if (completedAtMs == null) return
+    var coarseOnly by remember(completedAtMs) {
+        mutableStateOf(currentEpochMillis() - completedAtMs >= 60_000L)
+    }
+    val sampleMs = if (coarseOnly) clock.coarseEpochMs else clock.fastEpochMs
+    if (!coarseOnly && sampleMs - completedAtMs >= 60_000L) {
+        SideEffect { coarseOnly = true }
+    }
+    val ageText = formatSessionCompletedAgeFromEpoch(completedAtMs, sampleMs, localeTag)
+    if (ageText.isNotBlank()) {
+        Text(
+            text = ageText,
+            color = colors.textMuted,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                fontFeatureSettings = "tnum",
+            ),
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
 private fun SessionStatusInline(
     trailingKind: SidebarTrailingKind,
     pendingApprovalCount: Int,
     activeSubagentCount: Int = 0,
     completedAtIso: String = "",
-    waitingElapsedMs: Long? = null,
-    workingElapsedMs: Long? = null,
-    escalationTier: EscalationTier = EscalationTier.NONE,
+    waitingSinceEpochMs: Long? = null,
+    workingSinceEpochMs: Long? = null,
+    waitingEscalationEnabled: Boolean = true,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
-    val localeTag = LocalSkeinLocale.current
     when (trailingKind) {
         SidebarTrailingKind.APPROVAL_QUESTION,
         SidebarTrailingKind.APPROVAL,
@@ -4953,58 +5149,16 @@ private fun SessionStatusInline(
             val desc = skeinString(
                 if (isQuestion) SkeinStr.approval_boundary_question else SkeinStr.sidebar_badge_approval,
             )
-            val elapsedLabel = waitingElapsedMs?.let {
-                formatElapsedCompact(it, SkeinStringCatalog, localeTag)
-            }.orEmpty()
-            val showEscalatedChip = escalationTier >= EscalationTier.RING && elapsedLabel.isNotBlank()
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (elapsedLabel.isNotBlank()) {
-                    if (showEscalatedChip) {
-                        Surface(
-                            shape = RoundedCornerShape(RadiusSM),
-                            color = badgeColor.copy(
-                                alpha = if (escalationTier == EscalationTier.NUDGE) 0.18f else 0.10f,
-                            ),
-                            border = BorderStroke(
-                                width = 0.5.dp,
-                                color = badgeColor.copy(
-                                    alpha = if (escalationTier == EscalationTier.NUDGE) 0.55f else 0.35f,
-                                ),
-                            ),
-                        ) {
-                            Text(
-                                text = elapsedLabel,
-                                color = badgeColor,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
-                                    fontSize = 10.5.sp,
-                                    lineHeight = 13.sp,
-                                    fontFeatureSettings = "tnum",
-                                ),
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                            )
-                        }
-                    } else {
-                        Text(
-                            text = elapsedLabel,
-                            color = badgeColor,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
-                                fontSize = 11.sp,
-                                lineHeight = 14.sp,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
+                if (waitingSinceEpochMs != null) {
+                    SessionWaitingElapsedBadge(
+                        waitingSinceEpochMs = waitingSinceEpochMs,
+                        waitingEscalationEnabled = waitingEscalationEnabled,
+                        badgeColor = badgeColor,
+                    )
                 }
                 SkeinApprovalQuestionCircle(
                     size = 16.dp,
@@ -5045,26 +5199,12 @@ private fun SessionStatusInline(
         }
 
         SidebarTrailingKind.WORKING -> {
-            val elapsedLabel = workingElapsedMs?.let {
-                formatElapsedCompact(it, SkeinStringCatalog, localeTag)
-            }.orEmpty()
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (elapsedLabel.isNotBlank()) {
-                    Text(
-                        text = elapsedLabel,
-                        color = colors.textMuted,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
-                            fontSize = 11.sp,
-                            lineHeight = 14.sp,
-                            fontFeatureSettings = "tnum",
-                        ),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+                if (workingSinceEpochMs != null) {
+                    SessionWorkingElapsedText(workingSinceEpochMs = workingSinceEpochMs)
                 }
                 BraidedThinkingIndicator(
                     color = tokens.statusWorking,
@@ -5074,26 +5214,12 @@ private fun SessionStatusInline(
         }
 
         SidebarTrailingKind.SUBAGENT_WORKING -> {
-            val elapsedLabel = workingElapsedMs?.let {
-                formatElapsedCompact(it, SkeinStringCatalog, localeTag)
-            }.orEmpty()
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (elapsedLabel.isNotBlank()) {
-                    Text(
-                        text = elapsedLabel,
-                        color = colors.textMuted,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
-                            fontSize = 11.sp,
-                            lineHeight = 14.sp,
-                            fontFeatureSettings = "tnum",
-                        ),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+                if (workingSinceEpochMs != null) {
+                    SessionWorkingElapsedText(workingSinceEpochMs = workingSinceEpochMs)
                 }
                 BraidedThinkingIndicator(
                     color = tokens.statusWorking,
@@ -5127,26 +5253,16 @@ private fun SessionStatusInline(
         }
 
         SidebarTrailingKind.COMPLETED_AGE -> {
-            val nowEpochMs = LocalSessionAgeClock.current.nowEpochMs
-            val localeTag = LocalSkeinLocale.current
-            val ageText = formatSessionCompletedAge(
-                completedAtIso = completedAtIso,
-                nowEpochMs = nowEpochMs,
-                localeTag = localeTag,
-            )
-            if (ageText.isNotBlank()) {
-                Text(
-                    text = ageText,
-                    color = colors.textMuted,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
-                        fontFeatureSettings = "tnum",
-                    ),
-                    maxLines = 1,
-                    softWrap = false,
+            val shouldSubscribe = remember(trailingKind, completedAtIso) {
+                shouldSessionRowSubscribeToAgeClock(
+                    trailingKind = trailingKind,
+                    waitingSinceEpochMs = null,
+                    workingSinceEpochMs = null,
+                    completedAtIso = completedAtIso,
                 )
+            }
+            if (shouldSubscribe) {
+                SessionCompletedAgeText(completedAtIso = completedAtIso)
             }
         }
 
@@ -5179,7 +5295,16 @@ internal fun formatSessionCompletedAge(
     nowEpochMs: Long = currentEpochMillis(),
     localeTag: String = "en-US",
 ): String {
-    val bucket = computeRelativeAgeBucket(completedAtIso, nowEpochMs)
+    val completedAtMs = parseCompletedAtEpochMillis(completedAtIso) ?: return ""
+    return formatSessionCompletedAgeFromEpoch(completedAtMs, nowEpochMs, localeTag)
+}
+
+internal fun formatSessionCompletedAgeFromEpoch(
+    completedAtMs: Long,
+    nowEpochMs: Long,
+    localeTag: String = "en-US",
+): String {
+    val bucket = computeRelativeAgeBucketFromEpoch(completedAtMs, nowEpochMs)
     return when (bucket.unit) {
         RelativeAgeUnit.JUST_NOW -> skeinString(localeTag, SkeinStr.sidebar_completed_age_just_now)
         RelativeAgeUnit.SECONDS -> skeinString(localeTag, SkeinStr.sidebar_completed_age_seconds, bucket.count)
