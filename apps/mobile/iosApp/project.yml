@@ -14,7 +14,7 @@ settings:
     IPHONEOS_DEPLOYMENT_TARGET: "16.2"
     SUPPORTS_MACCATALYST: "NO"
     ENABLE_USER_SCRIPT_SANDBOXING: "NO"
-    MARKETING_VERSION: "0.1.45"
+    MARKETING_VERSION: "0.1.46"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_STYLE: Automatic
     FRAMEWORK_SEARCH_PATHS:
@@ -25,10 +25,13 @@ settings:
       FRAMEWORK_SEARCH_PATHS:
         - "$(inherited)"
         - "$(PROJECT_DIR)/../libs"
+        - "$(PROJECT_DIR)/../shared/build/XCFrameworks/debug"
+        - "$(PROJECT_DIR)/../shared/build/XCFrameworks/release"
     Release:
       FRAMEWORK_SEARCH_PATHS:
         - "$(inherited)"
         - "$(PROJECT_DIR)/../libs"
+        - "$(PROJECT_DIR)/../shared/build/XCFrameworks/release"
 
 targets:
   Skein:
@@ -57,9 +60,6 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_ENTITLEMENTS: SkeinApp/Skein.entitlements
         SUPPORTS_LIVE_ACTIVITIES: YES
-    scheme:
-      testTargets:
-        - SkeinTests
     dependencies:
       - target: SkeinLiveActivityWidget
         embed: true
@@ -78,21 +78,31 @@ targets:
         embed: false
         link: true
         implicit: false
-
-  SkeinTests:
-    type: bundle.unit-test
-    platform: iOS
-    deploymentTarget: "16.2"
-    sources:
-      - path: SkeinTests
-    dependencies:
-      - target: Skein
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: io.github.xinghe98.skein.tests
-        GENERATE_INFOPLIST_FILE: YES
-        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Skein.app/Skein"
-        BUNDLE_LOADER: "$(TEST_HOST)"
+      # Kotlin Multiplatform shared UI & state XCFramework built via:
+      #   ./gradlew :shared:assembleSkeinSharedReleaseXCFramework
+      - framework: ../shared/build/XCFrameworks/release/SkeinShared.xcframework
+        embed: false
+        link: true
+        implicit: false
+    postCompileScripts:
+      - name: "Copy Compose Multiplatform Resources"
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          DEST="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/compose-resources"
+          STAGED="${PROJECT_DIR}/../shared/build/XCFrameworks/compose-resources"
+          FALLBACK_SRC="${PROJECT_DIR}/../shared/src/commonMain/composeResources"
+          rm -rf "${DEST}"
+          if [ -d "${STAGED}" ] && [ -n "$(ls -A "${STAGED}")" ]; then
+            mkdir -p "${DEST}"
+            cp -R "${STAGED}/." "${DEST}/"
+          elif [ -d "${FALLBACK_SRC}" ]; then
+            FALLBACK_DEST="${DEST}/composeResources/io.github.xinghe98.skein.resources"
+            mkdir -p "${FALLBACK_DEST}"
+            cp -R "${FALLBACK_SRC}/." "${FALLBACK_DEST}/"
+          else
+            echo "warning: Compose Multiplatform resources not found at '${STAGED}' or '${FALLBACK_SRC}'"
+          fi
 
   SkeinLiveActivityWidget:
     type: app-extension

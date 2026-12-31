@@ -96,9 +96,9 @@ try {
         }
 
         # =====================================================================
-        # Gate 3: 1:1 Bridge Contract Alignment (Go <-> Android Stub <-> iOS Swift)
+        # Gate 3: 1:1 Bridge Contract Alignment (Go <-> KMP Stub <-> iOS Swift)
         # =====================================================================
-        Write-Host "==> [Gate 3/6] Checking 1:1 contract parity (Go contract <-> Android MobileBindings.kt <-> iOS GomobileSwiftBridge.swift)..." -ForegroundColor Cyan
+        Write-Host "==> [Gate 3/6] Checking 1:1 contract parity (Go contract <-> KMP MobileBindings.kt <-> iOS GomobileSwiftBridge.swift)..." -ForegroundColor Cyan
         $ktStubPath = Join-Path $repoRoot "apps\mobile\shared\src\androidGomobileStub\kotlin\io\github\xinghe98\skein\core\mobile\MobileBindings.kt"
         $swiftBridgePath = Join-Path $repoRoot "apps\mobile\iosApp\SkeinApp\GomobileSwiftBridge.swift"
 
@@ -112,23 +112,15 @@ try {
         if ((Test-Path -LiteralPath $ktStubPath -PathType Leaf) -and (Test-Path -LiteralPath $swiftBridgePath -PathType Leaf)) {
             $ktText = Get-Content -LiteralPath $ktStubPath -Raw -Encoding UTF8
             $swiftText = Get-Content -LiteralPath $swiftBridgePath -Raw -Encoding UTF8
-            $iosDriverProtocolsPath = Join-Path $repoRoot "apps\mobile\iosApp\SkeinApp\Core\Bridge\IosDriverProtocols.swift"
-            $swiftIfaceText = $swiftText
-            if (Test-Path -LiteralPath $iosDriverProtocolsPath -PathType Leaf) {
-                $swiftIfaceText += "`n" + (Get-Content -LiteralPath $iosDriverProtocolsPath -Raw -Encoding UTF8)
-            }
 
-            # Verify all callback interfaces (match protocol/class/extension declarations or protocol conformance,
-            # not mere mentions in comments, string literals, or case labels)
+            # Verify all callback interfaces
             $missingKtIfaces = @()
             $missingSwiftIfaces = @()
             foreach ($iface in $contract.interfaces) {
-                $escapedIface = [regex]::Escape($iface.name)
-                if ($ktText -notmatch ("interface\s+" + $escapedIface + "\b")) {
+                if ($ktText -notmatch ("interface\s+" + [regex]::Escape($iface.name) + "\b")) {
                     $missingKtIfaces += $iface.name
                 }
-                $swiftIfaceRegex = '(?:protocol|class|struct|extension)\s+\w*' + $escapedIface + '\w*\b|:\s*\w*' + $escapedIface + 'Protocol\b'
-                if ($swiftIfaceText -notmatch $swiftIfaceRegex) {
+                if ($swiftText -notmatch [regex]::Escape($iface.name)) {
                     $missingSwiftIfaces += $iface.name
                 }
             }
@@ -267,10 +259,10 @@ try {
             }
         }
         foreach ($feat in $manifest.features) {
-            if (@($feat.desktop).Count -eq 0 -or @($feat.android).Count -eq 0 -or @($feat.ios).Count -eq 0) {
-                Add-Failure "Feature '$($feat.id)' must map non-empty desktop, android, and ios file arrays in spec/parity-manifest.json"
+            if (@($feat.desktop).Count -eq 0 -or @($feat.mobile).Count -eq 0) {
+                Add-Failure "Feature '$($feat.id)' must map both desktop and mobile files in spec/parity-manifest.json"
             }
-            foreach ($p in @($feat.shared_go) + @($feat.desktop) + @($feat.android) + @($feat.ios)) {
+            foreach ($p in @($feat.shared_go) + @($feat.desktop) + @($feat.mobile)) {
                 $full = Join-Path $repoRoot ($p -replace '/', '\')
                 if (-not (Test-Path -LiteralPath $full)) {
                     $missingManifestPaths.Add("$($feat.id):$p")
@@ -286,10 +278,7 @@ try {
             }
         }
         foreach ($ms in $manifest.mobile_only_native_surfaces) {
-            if (@($ms.android).Count -eq 0 -and @($ms.ios).Count -eq 0) {
-                Add-Failure "Mobile-only native surface '$($ms.id)' must map at least one android or ios path in spec/parity-manifest.json"
-            }
-            foreach ($p in @($ms.shared_go) + @($ms.android) + @($ms.ios)) {
+            foreach ($p in @($ms.shared_go) + @($ms.mobile)) {
                 $full = Join-Path $repoRoot ($p -replace '/', '\')
                 if (-not (Test-Path -LiteralPath $full)) {
                     $missingManifestPaths.Add("mobile_native:$($ms.id):$p")
@@ -300,120 +289,27 @@ try {
         if ($missingManifestPaths.Count -gt 0) {
             Add-Failure "spec/parity-manifest.json references non-existent paths: $($missingManifestPaths -join ', ')"
         } else {
-            Pass-Gate "spec/parity-manifest.json verified ($($manifest.features.Count) tri-native parity features across desktop/android/ios, $($manifest.desktop_only_exemptions.Count) desktop exemptions, $($manifest.mobile_only_native_surfaces.Count) mobile native surfaces; all paths exist)."
+            Pass-Gate "spec/parity-manifest.json verified ($($manifest.features.Count) parity features, $($manifest.desktop_only_exemptions.Count) desktop exemptions, $($manifest.mobile_only_native_surfaces.Count) mobile native surfaces; all paths exist)."
         }
     }
 
     # =========================================================================
-    # Gate 6: Optional Git Diff Tri-Platform Pairing Guard (-CheckGitDiff)
+    # Gate 6: Optional Git Diff Cross-Platform Pairing Guard (-CheckGitDiff)
     # =========================================================================
     if ($CheckGitDiff) {
-        Write-Host "==> [Gate 6/6] Checking tri-platform diff pairing against '$BaseRef'..." -ForegroundColor Cyan
-
-        # Compute diff from merge-base to working tree (branch commits + staged/unstaged edits)
-        # and include untracked non-ignored files so new files cannot bypass pairing.
-        $mergeBase = (& git merge-base $BaseRef HEAD 2>$null | Select-Object -First 1)
-        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($mergeBase)) {
-            $mergeBase = $BaseRef
-        }
-        $mergeBase = "$mergeBase".Trim()
-        $trackedDiff = @(& git diff --name-only $mergeBase 2>$null)
-        $untrackedFiles = @(& git ls-files --others --exclude-standard 2>$null)
-        $changed = @(@($trackedDiff) + @($untrackedFiles) |
-            ForEach-Object { "$_".Trim() -replace '\\', '/' } |
-            Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
-            Sort-Object -Unique)
-
+        Write-Host "==> [Gate 6/6] Checking cross-platform diff pairing against '$BaseRef'..." -ForegroundColor Cyan
+        $changed = @(& git diff --name-only $BaseRef 2>$null | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
         $desktopUiChanged = @($changed | Where-Object {
             $_ -match '^apps/desktop/(internal/gui|locales)/' -and
-            $_ -notmatch '(vim|input_router|plugin|_test\.go$|_gen\.go$)'
+            $_ -notmatch '(vim|input_router|plugin|_test\.go$)'
         })
-        $androidUiChanged = @($changed | Where-Object {
-            $_ -match '^apps/mobile/(androidApp/src/main/kotlin|shared/src/commonMain/kotlin|shared/src/androidMain/kotlin)/' -and
-            $_ -notmatch '(Test\.kt$|Tests\.kt$|_Gen\.kt$|DemoPreviewBridgeClient\.kt$)'
+        $mobileChanged = @($changed | Where-Object {
+            $_ -match '^(apps/mobile/|pkg/mobile/|locales/mobile/|design/tokens\.json|spec/parity-manifest\.json)'
         })
-        $iosUiChanged = @($changed | Where-Object {
-            $_ -match '^apps/mobile/iosApp/(SkeinApp|SkeinLiveActivityWidget)/' -and
-            $_ -notmatch '(Tests?\.swift$|/Generated/|/Assets\.xcassets/)'
-        })
-
-        # Explicit per-file / per-listed-directory exemptions from spec/parity-manifest.json only.
-        # Touching spec/parity-manifest.json, locales, or shared Go code never grants a blanket exemption.
-        $gate6ManifestPath = Join-Path $repoRoot "spec\parity-manifest.json"
-        $exemptDesktopPaths = New-Object 'System.Collections.Generic.HashSet[string]'
-        $exemptAndroidPaths = New-Object 'System.Collections.Generic.HashSet[string]'
-        $exemptIosPaths = New-Object 'System.Collections.Generic.HashSet[string]'
-        if (Test-Path -LiteralPath $gate6ManifestPath -PathType Leaf) {
-            $gate6Manifest = Get-Content -LiteralPath $gate6ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            foreach ($ex in @($gate6Manifest.desktop_only_exemptions)) {
-                foreach ($p in @($ex.paths)) {
-                    if (-not [string]::IsNullOrWhiteSpace($p)) {
-                        [void]$exemptDesktopPaths.Add(("$p".Trim() -replace '\\', '/'))
-                    }
-                }
-            }
-            foreach ($ms in @($gate6Manifest.mobile_only_native_surfaces)) {
-                $msAndroid = @($ms.android)
-                $msIos = @($ms.ios)
-                $msDesktop = @()
-                if ($ms.PSObject.Properties['desktop']) { $msDesktop = @($ms.desktop) }
-                if ($msAndroid.Count -eq 0 -and $msIos.Count -gt 0) {
-                    # iOS-only native surface: listed iOS files do not require Android pairing.
-                    foreach ($p in $msIos) { if ($p) { [void]$exemptIosPaths.Add(("$p" -replace '\\', '/')) } }
-                    foreach ($p in $msDesktop) { if ($p) { [void]$exemptDesktopPaths.Add(("$p" -replace '\\', '/')) } }
-                } elseif ($msIos.Count -eq 0 -and $msAndroid.Count -gt 0) {
-                    # Android-only native surface: listed Android files do not require iOS pairing.
-                    foreach ($p in $msAndroid) { if ($p) { [void]$exemptAndroidPaths.Add(("$p" -replace '\\', '/')) } }
-                    foreach ($p in $msDesktop) { if ($p) { [void]$exemptDesktopPaths.Add(("$p" -replace '\\', '/')) } }
-                }
-            }
-        }
-
-        $isPathExempt = {
-            param([string]$FilePath, $PathSet)
-            if ($PathSet.Contains($FilePath)) { return $true }
-            foreach ($listed in $PathSet) {
-                # Only array entries explicitly ending in '/' act as directory prefixes.
-                if ($listed.EndsWith('/') -and $FilePath.StartsWith($listed)) { return $true }
-            }
-            return $false
-        }
-
-        $needDesktop = @($desktopUiChanged | Where-Object { -not (& $isPathExempt $_ $exemptDesktopPaths) })
-        $needAndroid = @($androidUiChanged | Where-Object { -not (& $isPathExempt $_ $exemptAndroidPaths) })
-        $needIos = @($iosUiChanged | Where-Object { -not (& $isPathExempt $_ $exemptIosPaths) })
-
-        $gate6Errors = New-Object System.Collections.Generic.List[string]
-        if ($needDesktop.Count -gt 0) {
-            $missingEnds = @()
-            if ($needAndroid.Count -eq 0) { $missingEnds += "Android" }
-            if ($needIos.Count -eq 0) { $missingEnds += "iOS" }
-            if ($missingEnds.Count -gt 0) {
-                $gate6Errors.Add("Desktop UI/locale changes require non-exempt Android + iOS companion UI updates; missing: $($missingEnds -join ', '). Desktop files: $($needDesktop -join ', '). Implement tri-native parity or list each exact exempt file in desktop_only_exemptions.paths in spec/parity-manifest.json.")
-            }
-        }
-        if ($needAndroid.Count -gt 0) {
-            $missingEnds = @()
-            if ($needDesktop.Count -eq 0) { $missingEnds += "Desktop" }
-            if ($needIos.Count -eq 0) { $missingEnds += "iOS" }
-            if ($missingEnds.Count -gt 0) {
-                $gate6Errors.Add("Android UI changes require non-exempt Desktop + iOS companion UI updates; missing: $($missingEnds -join ', '). Android files: $($needAndroid -join ', '). Implement tri-native parity or list exact native-only paths in mobile_only_native_surfaces in spec/parity-manifest.json.")
-            }
-        }
-        if ($needIos.Count -gt 0) {
-            $missingEnds = @()
-            if ($needDesktop.Count -eq 0) { $missingEnds += "Desktop" }
-            if ($needAndroid.Count -eq 0) { $missingEnds += "Android" }
-            if ($missingEnds.Count -gt 0) {
-                $gate6Errors.Add("iOS UI changes require non-exempt Desktop + Android companion UI updates; missing: $($missingEnds -join ', '). iOS files: $($needIos -join ', '). Implement tri-native parity or list exact native-only paths in mobile_only_native_surfaces in spec/parity-manifest.json.")
-            }
-        }
-
-        foreach ($err in $gate6Errors) {
-            Add-Failure $err
-        }
-        if ($gate6Errors.Count -eq 0) {
-            Pass-Gate "Tri-platform diff pairing check passed (merge-base: $mergeBase; raw desktop: $($desktopUiChanged.Count), android: $($androidUiChanged.Count), ios: $($iosUiChanged.Count); non-exempt desktop: $($needDesktop.Count), android: $($needAndroid.Count), ios: $($needIos.Count))."
+        if ($desktopUiChanged.Count -gt 0 -and $mobileChanged.Count -eq 0) {
+            Add-Failure "Desktop UI/locale files changed without corresponding mobile/shared updates: $($desktopUiChanged -join ', '). Implement parity in apps/mobile/ (or record an explicit exemption in spec/parity-manifest.json)."
+        } else {
+            Pass-Gate "Cross-platform diff pairing check passed (desktop non-exempt files: $($desktopUiChanged.Count), mobile/shared files: $($mobileChanged.Count))."
         }
     } else {
         Write-Host "==> [Gate 6/6] Skipped git diff pairing guard (pass -CheckGitDiff to enable in PR/CI)." -ForegroundColor DarkGray

@@ -45,18 +45,10 @@ public enum SkeinWidgetTokens: Sendable {
     public static let primaryBtnDarkHoverBg: Color = SkeinWidgetPalette.srgb(0xFFFFFF)
     public static let primaryBtnDarkActiveBg: Color = SkeinWidgetPalette.srgb(0xD4D4D8)
     public static let primaryBtnDarkText: Color = SkeinWidgetPalette.srgb(0x09090B)
-    public static let secondaryBtnDarkTint: Color = SkeinWidgetPalette.srgb(0xFFFFFF)
-    public static let secondaryBtnDarkAlpha: Double = 0.08
-    public static let secondaryBtnDarkHoverAlpha: Double = 0.12
-    public static let secondaryBtnDarkActiveAlpha: Double = 0.16
     public static let primaryBtnLightBg: Color = SkeinWidgetPalette.srgb(0x18181B)
     public static let primaryBtnLightHoverBg: Color = SkeinWidgetPalette.srgb(0x27272A)
     public static let primaryBtnLightActiveBg: Color = SkeinWidgetPalette.srgb(0x09090B)
     public static let primaryBtnLightText: Color = SkeinWidgetPalette.srgb(0xFFFFFF)
-    public static let secondaryBtnLightTint: Color = SkeinWidgetPalette.srgb(0x18181B)
-    public static let secondaryBtnLightAlpha: Double = 0.05
-    public static let secondaryBtnLightHoverAlpha: Double = 0.08
-    public static let secondaryBtnLightActiveAlpha: Double = 0.11
 
     public static let uiFontFamily: String = "Geist"
     public static let uiFontAsset: String = "design/fonts/ttf/GeistVF.ttf"
@@ -65,37 +57,11 @@ public enum SkeinWidgetTokens: Sendable {
     public static let uiFontVfWeightSemibold: Int = 600
     public static let uiFontVfWeightBold: Int = 700
 
-    public static let toastWidth: CGFloat = 340
-    public static let toastMaxVisible: Int = 4
-    public static let toastDurationNeutralSeconds: Double = 4
-    public static let toastDurationInfoSeconds: Double = 4
-    public static let toastDurationSuccessSeconds: Double = 4
-    public static let toastDurationWarningSeconds: Double = 7
-    public static let toastDurationDangerSeconds: Double = 0
-
-    public static let proseMaxWidth: CGFloat = 820
-    public static let composerMaxWidth: CGFloat = 780
-    public static let mobileComposerPillHeight: CGFloat = 48
-
     public static let motionMicroSeconds: Double = 0.11
     public static let motionFastSeconds: Double = 0.15
     public static let motionContentSeconds: Double = 0.14
     public static let motionModalSeconds: Double = 0.18
-    public static let motionExitFastSeconds: Double = 0.1
-    public static let motionExitModalSeconds: Double = 0.125
-    public static let motionRouteEnterSeconds: Double = 0.2
-    public static let motionRouteExitSeconds: Double = 0.145
-    public static let motionTabEnterSeconds: Double = 0.16
-    public static let motionTabExitSeconds: Double = 0.115
-    public static let motionToastEnterSeconds: Double = 0.19
-    public static let motionToastExitSeconds: Double = 0.135
     public static let motionShuttleSweepSeconds: Double = 0.34
-    public static let motionStaggerStepSeconds: Double = 0.024
-    public static let motionStaggerMaxItems: Int = 8
-    public static let motionEaseOutQuartX1: Double = 0.25
-    public static let motionEaseOutQuartY1: Double = 1
-    public static let motionEaseOutQuartX2: Double = 0.5
-    public static let motionEaseOutQuartY2: Double = 1
     public static let motionEaseOutQuintX1: Double = 0.22
     public static let motionEaseOutQuintY1: Double = 1
     public static let motionEaseOutQuintX2: Double = 0.36
@@ -104,11 +70,7 @@ public enum SkeinWidgetTokens: Sendable {
     public static let motionEaseOutExpoY1: Double = 1
     public static let motionEaseOutExpoX2: Double = 0.3
     public static let motionEaseOutExpoY2: Double = 1
-    public static let motionSpringBounce: Double = 0
     public static let motionSpringDampingTaut: Double = 0.98
-    public static let motionSpringStiffnessCrisp: Double = 760
-    public static let motionSpringStiffnessLead: Double = 920
-    public static let motionSpringStiffnessTrail: Double = 560
 }
 
 public struct SkeinWidgetPalette: Sendable, Equatable {
@@ -145,7 +107,6 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
     public let colleague2: Color
     public let colleague3: Color
     public let colleague4: Color
-    public let hexByRole: [String: String]
 
     public init(
         id: String,
@@ -180,8 +141,7 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         colleague1: Color,
         colleague2: Color,
         colleague3: Color,
-        colleague4: Color,
-        hexByRole: [String: String] = [:]
+        colleague4: Color
     ) {
         self.id = id
         self.name = name
@@ -216,7 +176,6 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         self.colleague2 = colleague2
         self.colleague3 = colleague3
         self.colleague4 = colleague4
-        self.hexByRole = hexByRole
     }
 
     fileprivate static func srgb(_ rgb: UInt32) -> Color {
@@ -262,39 +221,7 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         colleague1: srgb(0x7CB4FF),
         colleague2: srgb(0x52D6B8),
         colleague3: srgb(0xD698FF),
-        colleague4: srgb(0xF0B06A),
-        hexByRole: [
-            "background": "#161618",
-            "surface": "#1C1C1F",
-            "surface_hover": "#27272A",
-            "surface_inset": "#111113",
-            "header_bg": "#161618",
-            "composer_bg": "#1F1F22",
-            "border_subtle": "#27272A",
-            "border_control": "#71717A",
-            "accent": "#939DFF",
-            "accent_text": "#09090B",
-            "text": "#E8E8EA",
-            "text_muted": "#A9A9AE",
-            "badge_success": "#4ADE80",
-            "badge_warning": "#FBBF24",
-            "badge_addition": "#34D399",
-            "badge_deletion": "#F87171",
-            "status_info": "#60A5FA",
-            "status_relay": "#22D3EE",
-            "status_steer": "#C084FC",
-            "inset_frame_bg": "#09090B",
-            "popover_bg": "#1C1C1F",
-            "slider_track_bg": "#141416",
-            "effort_low": "#8C9BB0",
-            "effort_medium": "#56B6E6",
-            "effort_high": "#F5B942",
-            "effort_max": "#F07C65",
-            "colleague_1": "#7CB4FF",
-            "colleague_2": "#52D6B8",
-            "colleague_3": "#D698FF",
-            "colleague_4": "#F0B06A"
-        ]
+        colleague4: srgb(0xF0B06A)
     )
 
     public static let everforest = SkeinWidgetPalette(
@@ -330,39 +257,7 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         colleague1: srgb(0x92C5EB),
         colleague2: srgb(0x8BD0A8),
         colleague3: srgb(0xDEB0D4),
-        colleague4: srgb(0xE6BA82),
-        hexByRole: [
-            "background": "#1E1E1E",
-            "surface": "#262626",
-            "surface_hover": "#303030",
-            "surface_inset": "#171717",
-            "header_bg": "#1C1C1C",
-            "composer_bg": "#262626",
-            "border_subtle": "#3A3A3A",
-            "border_control": "#808080",
-            "accent": "#B8D094",
-            "accent_text": "#09090B",
-            "text": "#E6E6E6",
-            "text_muted": "#B0B0B0",
-            "badge_success": "#B2CA8B",
-            "badge_warning": "#DBBC7F",
-            "badge_addition": "#B2CA8B",
-            "badge_deletion": "#FFA5A7",
-            "status_info": "#8CC8C0",
-            "status_relay": "#8DCDA0",
-            "status_steer": "#E2AAC5",
-            "inset_frame_bg": "#141414",
-            "popover_bg": "#2B2B2B",
-            "slider_track_bg": "#1A1A1A",
-            "effort_low": "#9DA9A0",
-            "effort_medium": "#7FBBB3",
-            "effort_high": "#DBBC7F",
-            "effort_max": "#E69875",
-            "colleague_1": "#92C5EB",
-            "colleague_2": "#8BD0A8",
-            "colleague_3": "#DEB0D4",
-            "colleague_4": "#E6BA82"
-        ]
+        colleague4: srgb(0xE6BA82)
     )
 
     public static let gruvbox = SkeinWidgetPalette(
@@ -398,39 +293,7 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         colleague1: srgb(0x8EBCE0),
         colleague2: srgb(0x8CC99E),
         colleague3: srgb(0xE2A2C4),
-        colleague4: srgb(0xEBB46B),
-        hexByRole: [
-            "background": "#1B1B1B",
-            "surface": "#242424",
-            "surface_hover": "#2E2E2E",
-            "surface_inset": "#141414",
-            "header_bg": "#191919",
-            "composer_bg": "#242424",
-            "border_subtle": "#383838",
-            "border_control": "#7D7D7D",
-            "accent": "#FABD2F",
-            "accent_text": "#09090B",
-            "text": "#EBEBEB",
-            "text_muted": "#ADADAD",
-            "badge_success": "#B8BB26",
-            "badge_warning": "#FABD2F",
-            "badge_addition": "#B8BB26",
-            "badge_deletion": "#FF8274",
-            "status_info": "#96B8AB",
-            "status_relay": "#8EC9B8",
-            "status_steer": "#E098AC",
-            "inset_frame_bg": "#111111",
-            "popover_bg": "#292929",
-            "slider_track_bg": "#171717",
-            "effort_low": "#A89984",
-            "effort_medium": "#83A598",
-            "effort_high": "#FABD2F",
-            "effort_max": "#FE8019",
-            "colleague_1": "#8EBCE0",
-            "colleague_2": "#8CC99E",
-            "colleague_3": "#E2A2C4",
-            "colleague_4": "#EBB46B"
-        ]
+        colleague4: srgb(0xEBB46B)
     )
 
     public static let skeinLight = SkeinWidgetPalette(
@@ -466,39 +329,7 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         colleague1: srgb(0x2949B8),
         colleague2: srgb(0x0E6359),
         colleague3: srgb(0x7D2A82),
-        colleague4: srgb(0x824310),
-        hexByRole: [
-            "background": "#FFFFFF",
-            "surface": "#FFFFFF",
-            "surface_hover": "#EEF0F3",
-            "surface_inset": "#F7F8FA",
-            "header_bg": "#FFFFFF",
-            "composer_bg": "#FFFFFF",
-            "border_subtle": "#E5E7EB",
-            "border_control": "#71717A",
-            "accent": "#4338CA",
-            "accent_text": "#FFFFFF",
-            "text": "#18181B",
-            "text_muted": "#62626A",
-            "badge_success": "#166534",
-            "badge_warning": "#92400E",
-            "badge_addition": "#166534",
-            "badge_deletion": "#B91C1C",
-            "status_info": "#1D4ED8",
-            "status_relay": "#075985",
-            "status_steer": "#7E22CE",
-            "inset_frame_bg": "#EEF0F3",
-            "popover_bg": "#FFFFFF",
-            "slider_track_bg": "#EAECEF",
-            "effort_low": "#475569",
-            "effort_medium": "#0369A1",
-            "effort_high": "#A15207",
-            "effort_max": "#B93829",
-            "colleague_1": "#2949B8",
-            "colleague_2": "#0E6359",
-            "colleague_3": "#7D2A82",
-            "colleague_4": "#824310"
-        ]
+        colleague4: srgb(0x824310)
     )
 
     public static let duskDark = SkeinWidgetPalette(
@@ -534,39 +365,7 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         colleague1: srgb(0x8FA8F0),
         colleague2: srgb(0x78C7B6),
         colleague3: srgb(0xD6A0CE),
-        colleague4: srgb(0xE0AE75),
-        hexByRole: [
-            "background": "#161618",
-            "surface": "#1C1C1F",
-            "surface_hover": "#27272A",
-            "surface_inset": "#111113",
-            "header_bg": "#161618",
-            "composer_bg": "#1F1F22",
-            "border_subtle": "#27272A",
-            "border_control": "#71717A",
-            "accent": "#B29BCE",
-            "accent_text": "#09090B",
-            "text": "#E8E8EA",
-            "text_muted": "#A9A9AE",
-            "badge_success": "#7BC49C",
-            "badge_warning": "#D9B56C",
-            "badge_addition": "#7BC49C",
-            "badge_deletion": "#E08289",
-            "status_info": "#8AB4E8",
-            "status_relay": "#7EC4CF",
-            "status_steer": "#C39BD3",
-            "inset_frame_bg": "#09090B",
-            "popover_bg": "#1C1C1F",
-            "slider_track_bg": "#141416",
-            "effort_low": "#88A0B8",
-            "effort_medium": "#6DB4CF",
-            "effort_high": "#D4A84F",
-            "effort_max": "#E08360",
-            "colleague_1": "#8FA8F0",
-            "colleague_2": "#78C7B6",
-            "colleague_3": "#D6A0CE",
-            "colleague_4": "#E0AE75"
-        ]
+        colleague4: srgb(0xE0AE75)
     )
 
     public static let duskLight = SkeinWidgetPalette(
@@ -602,39 +401,7 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         colleague1: srgb(0x334F9E),
         colleague2: srgb(0x1B645C),
         colleague3: srgb(0x7D3B78),
-        colleague4: srgb(0x7E4416),
-        hexByRole: [
-            "background": "#FFFFFF",
-            "surface": "#FFFFFF",
-            "surface_hover": "#EEF0F3",
-            "surface_inset": "#F7F8FA",
-            "header_bg": "#FFFFFF",
-            "composer_bg": "#FFFFFF",
-            "border_subtle": "#E5E7EB",
-            "border_control": "#71717A",
-            "accent": "#6B46B5",
-            "accent_text": "#FFFFFF",
-            "text": "#18181B",
-            "text_muted": "#62626A",
-            "badge_success": "#1E6B48",
-            "badge_warning": "#845007",
-            "badge_addition": "#1E6B48",
-            "badge_deletion": "#A82838",
-            "status_info": "#25589E",
-            "status_relay": "#18647A",
-            "status_steer": "#7A3FA0",
-            "inset_frame_bg": "#EEF0F3",
-            "popover_bg": "#FFFFFF",
-            "slider_track_bg": "#EAECEF",
-            "effort_low": "#466280",
-            "effort_medium": "#256B8A",
-            "effort_high": "#99620D",
-            "effort_max": "#B44A22",
-            "colleague_1": "#334F9E",
-            "colleague_2": "#1B645C",
-            "colleague_3": "#7D3B78",
-            "colleague_4": "#7E4416"
-        ]
+        colleague4: srgb(0x7E4416)
     )
 
     public static let orderedThemeIds: [String] = [

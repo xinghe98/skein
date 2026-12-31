@@ -14,6 +14,9 @@ import Network
 #if canImport(OSLog)
 import OSLog
 #endif
+#if canImport(SkeinShared)
+import SkeinShared
+#endif
 
 // MARK: - Shared APNs Metadata Helpers
 
@@ -81,12 +84,10 @@ private struct MobileNotificationEventPayload: Decodable, Sendable {
 
 // MARK: - SwiftNotificationDriver (UNUserNotificationCenter + APNs Registration)
 
-/// Native iOS `UNUserNotificationCenter` driver implementing `IosNotificationDriver`.
+/// Native iOS `UNUserNotificationCenter` driver implementing KMP `IosNotificationDriver`.
 /// Handles local notifications, delivered notification cancellation, app icon badges,
 /// authorization checks/requests, and notification tap deep-link routing.
 public final class SwiftNotificationDriver: NSObject, IosNotificationDriver, @unchecked Sendable {
-    public static let shared = SwiftNotificationDriver()
-
     private let lock = NSLock()
     private var deepLinkHandler: (@MainActor @Sendable (String) -> Void)?
     private var onlyWhenBackground: Bool = true
@@ -264,7 +265,7 @@ public final class SwiftNotificationDriver: NSObject, IosNotificationDriver, @un
                 }
                 return
             }
-            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, error in
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
                 if let error {
                     self?.logWarning("Notification authorization request failed: \(error.localizedDescription)")
                 }
@@ -298,7 +299,7 @@ public final class SwiftNotificationDriver: NSObject, IosNotificationDriver, @un
                     callbackBox.value.onResult(granted: true)
                 }
             case .notDetermined:
-                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, error in
+                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
                     if let error {
                         self?.logWarning("Notification authorization request failed: \(error.localizedDescription)")
                     }
@@ -418,10 +419,6 @@ public final class SwiftNotificationDriver: NSObject, IosNotificationDriver, @un
             let trimmed = sid.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
                 let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? trimmed
-                if let hid = (userInfo["host_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !hid.isEmpty {
-                    let encodedHost = hid.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? hid
-                    return "skein://session/\(encoded)?host=\(encodedHost)"
-                }
                 return "skein://session/\(encoded)"
             }
         }
@@ -477,9 +474,9 @@ extension SwiftNotificationDriver: UNUserNotificationCenterDelegate {
                 handler(deepLink)
             }
         } else {
-            Task { @MainActor in
-                SkeinAppLifecycleRelay.shared.didReceiveDeepLink(deepLink)
-            }
+            #if canImport(SkeinShared)
+            MainViewControllerKt.handleSkeinDeepLink(url: deepLink)
+            #endif
         }
         completionHandler()
     }
@@ -618,8 +615,6 @@ public final class SkeinAppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         #if canImport(UserNotifications)
-        let notificationDriver = SwiftNotificationDriver.shared
-        UNUserNotificationCenter.current().delegate = notificationDriver
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             let authorized: Bool
             switch settings.authorizationStatus {
@@ -646,11 +641,13 @@ public final class SkeinAppDelegate: NSObject, UIApplicationDelegate {
         guard !tokenHex.isEmpty else { return }
         let environment = currentApnsEnvironment()
         let topic = currentBundleTopic()
-        SkeinAppLifecycleRelay.shared.didReceiveApnsAlertToken(
+        #if canImport(SkeinShared)
+        MainViewControllerKt.updateSkeinApnsAlertToken(
             tokenHex: tokenHex,
             environment: environment,
             topic: topic
         )
+        #endif
     }
 
     public func application(
@@ -668,10 +665,13 @@ public final class SkeinAppDelegate: NSObject, UIApplicationDelegate {
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
         let deepLink = SwiftNotificationDriver.resolveDeepLink(from: userInfo)
-        SkeinAppLifecycleRelay.shared.didReceiveRemoteNotification(
-            deepLink: deepLink,
-            isInactiveLaunch: application.applicationState == .inactive
-        )
+        #if canImport(SkeinShared)
+        MainViewControllerKt.notifySkeinNetworkAvailable()
+        if application.applicationState == .inactive,
+           deepLink.lowercased().hasPrefix("skein://") {
+            MainViewControllerKt.handleSkeinDeepLink(url: deepLink)
+        }
+        #endif
         completionHandler(.newData)
     }
 }

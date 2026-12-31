@@ -172,6 +172,7 @@ class DesignLintTest {
         val roots = listOf(
             locateRepoPath("apps/mobile/shared/src/commonMain/kotlin"),
             locateRepoPath("apps/mobile/shared/src/androidMain/kotlin"),
+            locateRepoPath("apps/mobile/shared/src/iosMain/kotlin"),
             locateRepoPath("apps/mobile/androidApp/src/main/kotlin"),
         )
         val ktFiles = roots.flatMap { root ->
@@ -267,6 +268,7 @@ class DesignLintTest {
         val mobileRoots = listOf(
             locateRepoPath("apps/mobile/shared/src/commonMain/kotlin"),
             locateRepoPath("apps/mobile/shared/src/androidMain/kotlin"),
+            locateRepoPath("apps/mobile/shared/src/iosMain/kotlin"),
             locateRepoPath("apps/mobile/androidApp/src/main/kotlin"),
         )
         val archViolations = mutableListOf<LintViolation>()

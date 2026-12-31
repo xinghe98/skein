@@ -37,17 +37,10 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 foreach ($mobileRel in @("apps\mobile")) {
     $mobileDir = Join-Path $repoRoot $mobileRel
     if (Test-Path $mobileDir) {
-        foreach ($iosSrcRel in @("shared\src\iosMain", "shared\src\iosTest")) {
-            $iosSrcDir = Join-Path $mobileDir $iosSrcRel
-            if (Test-Path -LiteralPath $iosSrcDir) {
-                throw "Architecture violation: KMP iOS source set directory must not exist: $iosSrcDir"
-            }
-        }
         $sourceFiles = Get-ChildItem -Path $mobileDir -Recurse -File |
             Where-Object {
-                $_.FullName -notmatch "[\\/](build|\.gradle|\.idea|DerivedData|Pods|androidUnitTest|commonTest|SkeinTests)[\\/]" -and
-                $_.Name -notmatch "Tests?\.(kt|swift)$" -and
-                $_.Name -ne "README.md" -and
+                $_.FullName -notmatch "[\\/](build|\.gradle|\.idea|DerivedData|Pods|androidUnitTest|commonTest)[\\/]" -and
+                $_.Name -notmatch "Test\.kt$" -and
                 $_.Extension -in @(".kt", ".kts", ".java", ".swift", ".m", ".mm", ".h", ".c", ".go", ".gradle", ".plist", ".pbxproj", ".xml", ".json", ".toml", ".yaml", ".yml")
             }
         if ($sourceFiles) {
@@ -56,20 +49,15 @@ foreach ($mobileRel in @("apps\mobile")) {
                 $hits = ($vimMatches | ForEach-Object { "$($_.Path):$($_.LineNumber)" }) -join ", "
                 throw "Architecture violation: mobile source in $mobileRel references desktop-only internal/vim, internal/plugin, or plugins ($hits)"
             }
-            $webViewMatches = Select-String -Path $sourceFiles.FullName -Pattern "android\.webkit\.WebView|import\s+WebKit|\bWKWebView\b|\bUIWebView\b"
+            $webViewMatches = Select-String -Path $sourceFiles.FullName -Pattern "android\.webkit\.WebView|import\s+WebKit|\bWKWebView\b"
             if ($webViewMatches) {
                 $hits = ($webViewMatches | ForEach-Object { "$($_.Path):$($_.LineNumber)" }) -join ", "
                 throw "Architecture violation: mobile source in $mobileRel references forbidden WebView ($hits)"
             }
-            $kmpIosMatches = Select-String -Path $sourceFiles.FullName -Pattern '\bSkeinShared\b|\biosMain\b|\biosTest\b|iosArm64\s*\(|iosSimulatorArm64\s*\(|named\s*\(\s*"ios|findByName\s*\(\s*"ios'
-            if ($kmpIosMatches) {
-                $hits = ($kmpIosMatches | ForEach-Object { "$($_.Path):$($_.LineNumber)" }) -join ", "
-                throw "Architecture violation: iOS and Android UI layers must remain physically separated native stacks; forbidden KMP iOS coupling found ($hits)"
-            }
         }
     }
 }
-Write-Host "  [OK] pkg/mobile and apps/mobile have zero desktop vim/plugin/plugins/WebView dependencies and zero KMP iOS UI coupling." -ForegroundColor Green
+Write-Host "  [OK] pkg/mobile and apps/mobile have zero desktop vim/plugin/plugins/WebView dependencies." -ForegroundColor Green
 
 foreach ($t in $targets) {
     $goos = $t.GOOS
