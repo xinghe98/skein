@@ -67,6 +67,23 @@ var (
 		"true": true, "try": true, "typealias": true, "typeof": true, "val": true,
 		"var": true, "when": true, "while": true,
 	}
+	swiftReservedKeyword = map[string]bool{
+		"associatedtype": true, "class": true, "deinit": true, "enum": true,
+		"extension": true, "fileprivate": true, "func": true, "import": true,
+		"init": true, "inout": true, "internal": true, "let": true,
+		"open": true, "operator": true, "private": true, "protocol": true,
+		"public": true, "rethrows": true, "static": true, "struct": true,
+		"subscript": true, "typealias": true, "var": true,
+		"break": true, "case": true, "catch": true, "continue": true,
+		"default": true, "defer": true, "do": true, "else": true,
+		"fallthrough": true, "for": true, "guard": true, "if": true,
+		"in": true, "repeat": true, "return": true, "switch": true,
+		"throw": true, "throws": true, "where": true, "while": true,
+		"as": true, "any": true, "false": true, "is": true,
+		"nil": true, "self": true, "Self": true, "super": true,
+		"true": true, "try": true, "Type": true, "Error": true,
+		"async": true, "await": true, "actor": true, "some": true,
+	}
 )
 
 // DesignTokensSpec models design/tokens.json.
@@ -409,7 +426,7 @@ func firstDiffPosition(a, b []byte) (line, col int) {
 	return line, col
 }
 
-// GenerateAll reads single-source inputs under repoRoot and returns all 5 deterministic outputs.
+// GenerateAll reads single-source inputs under repoRoot and returns all 6 deterministic outputs.
 func GenerateAll(repoRoot string) ([]GeneratedFile, error) {
 	tokens, err := loadAndValidateDesignTokens(filepath.Join(repoRoot, "design", "tokens.json"))
 	if err != nil {
@@ -446,6 +463,7 @@ func GenerateAll(repoRoot string) ([]GeneratedFile, error) {
 	kotlinTokens := generateKotlinTokens(tokens)
 	kotlinStrings := generateKotlinStrings(enCatalog, zhCatalog, sortedKeys)
 	swiftWidgetColors := generateSwiftWidgetColors(tokens)
+	swiftStrings := generateSwiftStrings(enCatalog, zhCatalog, sortedKeys)
 
 	return []GeneratedFile{
 		{
@@ -467,6 +485,10 @@ func GenerateAll(repoRoot string) ([]GeneratedFile, error) {
 		{
 			RelPath: "apps/mobile/iosApp/SkeinLiveActivityWidget/SkeinWidgetColorsGen.swift",
 			Content: swiftWidgetColors,
+		},
+		{
+			RelPath: "apps/mobile/iosApp/SkeinApp/Generated/SkeinStringsGen.swift",
+			Content: swiftStrings,
 		},
 	}, nil
 }
@@ -2078,10 +2100,18 @@ func generateSwiftWidgetColors(spec DesignTokensSpec) []byte {
 	w("    public static let primaryBtnDarkHoverBg: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.Buttons.DarkPrimaryHoverBg[1:])
 	w("    public static let primaryBtnDarkActiveBg: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.Buttons.DarkPrimaryActiveBg[1:])
 	w("    public static let primaryBtnDarkText: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.Buttons.DarkPrimaryText[1:])
+	w("    public static let secondaryBtnDarkTint: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.Buttons.DarkSecondaryTint[1:])
+	w("    public static let secondaryBtnDarkAlpha: Double = %s\n", formatSwiftNumber(spec.Buttons.DarkSecondaryAlpha))
+	w("    public static let secondaryBtnDarkHoverAlpha: Double = %s\n", formatSwiftNumber(spec.Buttons.DarkSecondaryHoverAlpha))
+	w("    public static let secondaryBtnDarkActiveAlpha: Double = %s\n", formatSwiftNumber(spec.Buttons.DarkSecondaryActiveAlpha))
 	w("    public static let primaryBtnLightBg: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.Buttons.LightPrimaryBg[1:])
 	w("    public static let primaryBtnLightHoverBg: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.Buttons.LightPrimaryHoverBg[1:])
 	w("    public static let primaryBtnLightActiveBg: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.Buttons.LightPrimaryActiveBg[1:])
-	w("    public static let primaryBtnLightText: Color = SkeinWidgetPalette.srgb(0x%s)\n\n", spec.Buttons.LightPrimaryText[1:])
+	w("    public static let primaryBtnLightText: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.Buttons.LightPrimaryText[1:])
+	w("    public static let secondaryBtnLightTint: Color = SkeinWidgetPalette.srgb(0x%s)\n", spec.Buttons.LightSecondaryTint[1:])
+	w("    public static let secondaryBtnLightAlpha: Double = %s\n", formatSwiftNumber(spec.Buttons.LightSecondaryAlpha))
+	w("    public static let secondaryBtnLightHoverAlpha: Double = %s\n", formatSwiftNumber(spec.Buttons.LightSecondaryHoverAlpha))
+	w("    public static let secondaryBtnLightActiveAlpha: Double = %s\n\n", formatSwiftNumber(spec.Buttons.LightSecondaryActiveAlpha))
 
 	w("    public static let uiFontFamily: String = %s\n", swiftStringLiteral(spec.Typography.UIFontFamily))
 	w("    public static let uiFontAsset: String = %s\n", swiftStringLiteral(spec.Typography.UIFontAsset))
@@ -2090,11 +2120,37 @@ func generateSwiftWidgetColors(spec DesignTokensSpec) []byte {
 	w("    public static let uiFontVfWeightSemibold: Int = %d\n", spec.Typography.VFWeightSemibold)
 	w("    public static let uiFontVfWeightBold: Int = %d\n\n", spec.Typography.VFWeightBold)
 
+	w("    public static let toastWidth: CGFloat = %s\n", formatSwiftNumber(spec.Toast.Width))
+	w("    public static let toastMaxVisible: Int = %d\n", spec.Toast.MaxVisible)
+	w("    public static let toastDurationNeutralSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Toast.DurationNeutralMs)/1000.0))
+	w("    public static let toastDurationInfoSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Toast.DurationInfoMs)/1000.0))
+	w("    public static let toastDurationSuccessSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Toast.DurationSuccessMs)/1000.0))
+	w("    public static let toastDurationWarningSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Toast.DurationWarningMs)/1000.0))
+	w("    public static let toastDurationDangerSeconds: Double = %s\n\n", formatSwiftNumber(float64(spec.Toast.DurationDangerMs)/1000.0))
+
+	w("    public static let proseMaxWidth: CGFloat = %s\n", formatSwiftNumber(spec.Layout.ProseMaxWidth))
+	w("    public static let composerMaxWidth: CGFloat = %s\n", formatSwiftNumber(spec.Layout.ComposerMaxWidth))
+	w("    public static let mobileComposerPillHeight: CGFloat = %s\n\n", formatSwiftNumber(spec.Layout.MobileComposerPillHeight))
+
 	w("    public static let motionMicroSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Motion.MicroMs)/1000.0))
 	w("    public static let motionFastSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Motion.FastMs)/1000.0))
 	w("    public static let motionContentSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Motion.ContentMs)/1000.0))
 	w("    public static let motionModalSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Motion.ModalMs)/1000.0))
+	w("    public static let motionExitFastSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Motion.ExitFastMs)/1000.0))
+	w("    public static let motionExitModalSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Motion.ExitModalMs)/1000.0))
+	w("    public static let motionRouteEnterSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Motion.RouteEnterMs)/1000.0))
+	w("    public static let motionRouteExitSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Motion.RouteExitMs)/1000.0))
+	w("    public static let motionTabEnterSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Motion.TabEnterMs)/1000.0))
+	w("    public static let motionTabExitSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Motion.TabExitMs)/1000.0))
+	w("    public static let motionToastEnterSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Motion.ToastEnterMs)/1000.0))
+	w("    public static let motionToastExitSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Motion.ToastExitMs)/1000.0))
 	w("    public static let motionShuttleSweepSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Motion.ShuttleSweepMs)/1000.0))
+	w("    public static let motionStaggerStepSeconds: Double = %s\n", formatSwiftNumber(float64(spec.Motion.StaggerStepMs)/1000.0))
+	w("    public static let motionStaggerMaxItems: Int = %d\n", spec.Motion.StaggerMaxItems)
+	w("    public static let motionEaseOutQuartX1: Double = %s\n", formatSwiftNumber(spec.Motion.EaseOutQuart[0]))
+	w("    public static let motionEaseOutQuartY1: Double = %s\n", formatSwiftNumber(spec.Motion.EaseOutQuart[1]))
+	w("    public static let motionEaseOutQuartX2: Double = %s\n", formatSwiftNumber(spec.Motion.EaseOutQuart[2]))
+	w("    public static let motionEaseOutQuartY2: Double = %s\n", formatSwiftNumber(spec.Motion.EaseOutQuart[3]))
 	w("    public static let motionEaseOutQuintX1: Double = %s\n", formatSwiftNumber(spec.Motion.EaseOutQuint[0]))
 	w("    public static let motionEaseOutQuintY1: Double = %s\n", formatSwiftNumber(spec.Motion.EaseOutQuint[1]))
 	w("    public static let motionEaseOutQuintX2: Double = %s\n", formatSwiftNumber(spec.Motion.EaseOutQuint[2]))
@@ -2103,7 +2159,11 @@ func generateSwiftWidgetColors(spec DesignTokensSpec) []byte {
 	w("    public static let motionEaseOutExpoY1: Double = %s\n", formatSwiftNumber(spec.Motion.EaseOutExpo[1]))
 	w("    public static let motionEaseOutExpoX2: Double = %s\n", formatSwiftNumber(spec.Motion.EaseOutExpo[2]))
 	w("    public static let motionEaseOutExpoY2: Double = %s\n", formatSwiftNumber(spec.Motion.EaseOutExpo[3]))
+	w("    public static let motionSpringBounce: Double = %s\n", formatSwiftNumber(spec.Motion.SpringBounce))
 	w("    public static let motionSpringDampingTaut: Double = %s\n", formatSwiftNumber(spec.Motion.SpringDampingTaut))
+	w("    public static let motionSpringStiffnessCrisp: Double = %s\n", formatSwiftNumber(spec.Motion.SpringStiffnessCrisp))
+	w("    public static let motionSpringStiffnessLead: Double = %s\n", formatSwiftNumber(spec.Motion.SpringStiffnessLead))
+	w("    public static let motionSpringStiffnessTrail: Double = %s\n", formatSwiftNumber(spec.Motion.SpringStiffnessTrail))
 	w("}\n\n")
 
 	w("public struct SkeinWidgetPalette: Sendable, Equatable {\n")
@@ -2139,7 +2199,8 @@ func generateSwiftWidgetColors(spec DesignTokensSpec) []byte {
 	w("    public let colleague1: Color\n")
 	w("    public let colleague2: Color\n")
 	w("    public let colleague3: Color\n")
-	w("    public let colleague4: Color\n\n")
+	w("    public let colleague4: Color\n")
+	w("    public let hexByRole: [String: String]\n\n")
 
 	w("    public init(\n")
 	w("        id: String,\n")
@@ -2174,7 +2235,8 @@ func generateSwiftWidgetColors(spec DesignTokensSpec) []byte {
 	w("        colleague1: Color,\n")
 	w("        colleague2: Color,\n")
 	w("        colleague3: Color,\n")
-	w("        colleague4: Color\n")
+	w("        colleague4: Color,\n")
+	w("        hexByRole: [String: String] = [:]\n")
 	w("    ) {\n")
 	w("        self.id = id\n")
 	w("        self.name = name\n")
@@ -2209,6 +2271,7 @@ func generateSwiftWidgetColors(spec DesignTokensSpec) []byte {
 	w("        self.colleague2 = colleague2\n")
 	w("        self.colleague3 = colleague3\n")
 	w("        self.colleague4 = colleague4\n")
+	w("        self.hexByRole = hexByRole\n")
 	w("    }\n\n")
 
 	w("    fileprivate static func srgb(_ rgb: UInt32) -> Color {\n")
@@ -2257,7 +2320,39 @@ func generateSwiftWidgetColors(spec DesignTokensSpec) []byte {
 		w("        colleague1: srgb(0x%s),\n", c.Colleague1[1:])
 		w("        colleague2: srgb(0x%s),\n", c.Colleague2[1:])
 		w("        colleague3: srgb(0x%s),\n", c.Colleague3[1:])
-		w("        colleague4: srgb(0x%s)\n", c.Colleague4[1:])
+		w("        colleague4: srgb(0x%s),\n", c.Colleague4[1:])
+		w("        hexByRole: [\n")
+		w("            \"background\": %s,\n", swiftStringLiteral(c.Background))
+		w("            \"surface\": %s,\n", swiftStringLiteral(c.Surface))
+		w("            \"surface_hover\": %s,\n", swiftStringLiteral(c.SurfaceHover))
+		w("            \"surface_inset\": %s,\n", swiftStringLiteral(c.SurfaceInset))
+		w("            \"header_bg\": %s,\n", swiftStringLiteral(c.HeaderBg))
+		w("            \"composer_bg\": %s,\n", swiftStringLiteral(c.ComposerBg))
+		w("            \"border_subtle\": %s,\n", swiftStringLiteral(c.BorderSubtle))
+		w("            \"border_control\": %s,\n", swiftStringLiteral(c.BorderControl))
+		w("            \"accent\": %s,\n", swiftStringLiteral(c.Accent))
+		w("            \"accent_text\": %s,\n", swiftStringLiteral(c.AccentText))
+		w("            \"text\": %s,\n", swiftStringLiteral(c.Text))
+		w("            \"text_muted\": %s,\n", swiftStringLiteral(c.TextMuted))
+		w("            \"badge_success\": %s,\n", swiftStringLiteral(c.BadgeSuccess))
+		w("            \"badge_warning\": %s,\n", swiftStringLiteral(c.BadgeWarning))
+		w("            \"badge_addition\": %s,\n", swiftStringLiteral(c.BadgeAddition))
+		w("            \"badge_deletion\": %s,\n", swiftStringLiteral(c.BadgeDeletion))
+		w("            \"status_info\": %s,\n", swiftStringLiteral(c.StatusInfo))
+		w("            \"status_relay\": %s,\n", swiftStringLiteral(c.StatusRelay))
+		w("            \"status_steer\": %s,\n", swiftStringLiteral(c.StatusSteer))
+		w("            \"inset_frame_bg\": %s,\n", swiftStringLiteral(c.InsetFrameBg))
+		w("            \"popover_bg\": %s,\n", swiftStringLiteral(c.PopoverBg))
+		w("            \"slider_track_bg\": %s,\n", swiftStringLiteral(c.SliderTrackBg))
+		w("            \"effort_low\": %s,\n", swiftStringLiteral(c.EffortLow))
+		w("            \"effort_medium\": %s,\n", swiftStringLiteral(c.EffortMedium))
+		w("            \"effort_high\": %s,\n", swiftStringLiteral(c.EffortHigh))
+		w("            \"effort_max\": %s,\n", swiftStringLiteral(c.EffortMax))
+		w("            \"colleague_1\": %s,\n", swiftStringLiteral(c.Colleague1))
+		w("            \"colleague_2\": %s,\n", swiftStringLiteral(c.Colleague2))
+		w("            \"colleague_3\": %s,\n", swiftStringLiteral(c.Colleague3))
+		w("            \"colleague_4\": %s\n", swiftStringLiteral(c.Colleague4))
+		w("        ]\n")
 		w("    )\n\n")
 	}
 
@@ -2301,6 +2396,159 @@ func generateSwiftWidgetColors(spec DesignTokensSpec) []byte {
 	w("        default:\n")
 	w("            return .%s\n", snakeToLowerCamel(resolveDefaultThemeID(spec)))
 	w("        }\n")
+	w("    }\n")
+	w("}\n")
+
+	return normalizeLF(buf.Bytes())
+}
+
+func generateSwiftStrings(enMap, zhMap map[string]string, sortedKeys []string) []byte {
+	var buf bytes.Buffer
+	w := func(formatStr string, args ...any) {
+		fmt.Fprintf(&buf, formatStr, args...)
+	}
+
+	w("%s\n", generatedBanner)
+	w("// Source: locales/mobile/{en-US,zh-CN}.json\n\n")
+	w("import Foundation\n\n")
+
+	w("public enum SkeinStr: Sendable {\n")
+	for _, k := range sortedKeys {
+		ident := k
+		if swiftReservedKeyword[k] {
+			ident = "`" + k + "`"
+		}
+		w("    public static let %s: String = %s\n", ident, swiftStringLiteral(k))
+	}
+	w("}\n\n")
+
+	w("public enum SkeinStringCatalog: Sendable {\n")
+	w("    public static let allKeys: [String] = [\n")
+	for i, k := range sortedKeys {
+		comma := ","
+		if i == len(sortedKeys)-1 {
+			comma = ""
+		}
+		w("        %s%s\n", swiftStringLiteral(k), comma)
+	}
+	w("    ]\n\n")
+
+	w("    public static let enUs: [String: String] = buildEnUs()\n")
+	w("    public static let zhCn: [String: String] = buildZhCn()\n\n")
+
+	w("    public static func isChineseLocale(_ localeTag: String) -> Bool {\n")
+	w("        let normalized = localeTag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()\n")
+	w("        return normalized == \"zh\" || normalized.hasPrefix(\"zh-\") || normalized.hasPrefix(\"zh_\")\n")
+	w("    }\n\n")
+
+	w("    public static func raw(_ localeTag: String, _ key: String) -> String {\n")
+	w("        let catalog = isChineseLocale(localeTag) ? zhCn : enUs\n")
+	w("        return catalog[key] ?? enUs[key] ?? key\n")
+	w("    }\n\n")
+
+	w("    public static func resolve(_ localeTag: String, _ key: String, _ args: CustomStringConvertible...) -> String {\n")
+	w("        resolveArray(localeTag, key, args)\n")
+	w("    }\n\n")
+
+	w("    public static func resolveArray(_ localeTag: String, _ key: String, _ args: [CustomStringConvertible]) -> String {\n")
+	w("        formatTemplate(raw(localeTag, key), args)\n")
+	w("    }\n\n")
+
+	w("    public static func formatTemplate(_ template: String, _ args: [CustomStringConvertible]) -> String {\n")
+	w("        if args.isEmpty {\n")
+	w("            return template.replacingOccurrences(of: \"%%%%\", with: \"%%\")\n")
+	w("        }\n")
+	w("        let chars = Array(template)\n")
+	w("        let len = chars.count\n")
+	w("        var out = String()\n")
+	w("        out.reserveCapacity(template.utf8.count + args.count * 8)\n")
+	w("        var i = 0\n")
+	w("        var seqIndex = 0\n")
+	w("        while i < len {\n")
+	w("            let ch = chars[i]\n")
+	w("            if ch == \"%%\" && i + 1 < len {\n")
+	w("                let next = chars[i + 1]\n")
+	w("                if next == \"%%\" {\n")
+	w("                    out.append(\"%%\")\n")
+	w("                    i += 2\n")
+	w("                    continue\n")
+	w("                }\n")
+	w("                if next == \"s\" || next == \"d\" {\n")
+	w("                    if seqIndex < args.count {\n")
+	w("                        out.append(args[seqIndex].description)\n")
+	w("                    } else {\n")
+	w("                        out.append(ch)\n")
+	w("                        out.append(next)\n")
+	w("                    }\n")
+	w("                    seqIndex += 1\n")
+	w("                    i += 2\n")
+	w("                    continue\n")
+	w("                }\n")
+	w("                if let nextVal = next.asciiValue, nextVal >= 49 && nextVal <= 57 {\n")
+	w("                    var j = i + 1\n")
+	w("                    var pos = 0\n")
+	w("                    var overflow = false\n")
+	w("                    while j < len, let d = chars[j].asciiValue, d >= 48 && d <= 57 {\n")
+	w("                        let (mul, mOv) = pos.multipliedReportingOverflow(by: 10)\n")
+	w("                        let (sum, sOv) = mul.addingReportingOverflow(Int(d - 48))\n")
+	w("                        if mOv || sOv {\n")
+	w("                            overflow = true\n")
+	w("                        } else {\n")
+	w("                            pos = sum\n")
+	w("                        }\n")
+	w("                        j += 1\n")
+	w("                    }\n")
+	w("                    if j + 1 < len && chars[j] == \"$\" && (chars[j + 1] == \"s\" || chars[j + 1] == \"d\") {\n")
+	w("                        let argIdx = pos - 1\n")
+	w("                        if !overflow && argIdx >= 0 && argIdx < args.count {\n")
+	w("                            out.append(args[argIdx].description)\n")
+	w("                        } else {\n")
+	w("                            out.append(contentsOf: chars[i..<(j + 2)])\n")
+	w("                        }\n")
+	w("                        i = j + 2\n")
+	w("                        continue\n")
+	w("                    }\n")
+	w("                }\n")
+	w("            } else if ch == \"{\" && i + 2 < len, let firstVal = chars[i + 1].asciiValue, firstVal >= 48 && firstVal <= 57 {\n")
+	w("                var j = i + 1\n")
+	w("                var pos = 0\n")
+	w("                var overflow = false\n")
+	w("                while j < len, let d = chars[j].asciiValue, d >= 48 && d <= 57 {\n")
+	w("                    let (mul, mOv) = pos.multipliedReportingOverflow(by: 10)\n")
+	w("                    let (sum, sOv) = mul.addingReportingOverflow(Int(d - 48))\n")
+	w("                    if mOv || sOv {\n")
+	w("                        overflow = true\n")
+	w("                    } else {\n")
+	w("                        pos = sum\n")
+	w("                    }\n")
+	w("                    j += 1\n")
+	w("                }\n")
+	w("                if j < len && chars[j] == \"}\" && !overflow && pos >= 0 && pos < args.count {\n")
+	w("                    out.append(args[pos].description)\n")
+	w("                    i = j + 1\n")
+	w("                    continue\n")
+	w("                }\n")
+	w("            }\n")
+	w("            out.append(ch)\n")
+	w("            i += 1\n")
+	w("        }\n")
+	w("        return out\n")
+	w("    }\n\n")
+
+	w("    private static func buildEnUs() -> [String: String] {\n")
+	w("        var m = [String: String](minimumCapacity: %d)\n", len(sortedKeys))
+	for _, k := range sortedKeys {
+		w("        m[%s] = %s\n", swiftStringLiteral(k), swiftStringLiteral(enMap[k]))
+	}
+	w("        return m\n")
+	w("    }\n\n")
+
+	w("    private static func buildZhCn() -> [String: String] {\n")
+	w("        var m = [String: String](minimumCapacity: %d)\n", len(sortedKeys))
+	for _, k := range sortedKeys {
+		w("        m[%s] = %s\n", swiftStringLiteral(k), swiftStringLiteral(zhMap[k]))
+	}
+	w("        return m\n")
 	w("    }\n")
 	w("}\n")
 

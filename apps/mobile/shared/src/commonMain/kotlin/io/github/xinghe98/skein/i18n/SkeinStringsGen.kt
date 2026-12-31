@@ -195,9 +195,12 @@ enum class SkeinStringKey(val id: String) {
     COMPOSER_CLIPBOARD_NO_IMAGE("composer_clipboard_no_image"),
     COMPOSER_CONTEXT_WINDOW_A11Y("composer_context_window_a11y"),
     COMPOSER_CONTEXT_WINDOW_LIMIT("composer_context_window_limit"),
+    COMPOSER_CONTEXT_WINDOW_LIMIT_LABEL("composer_context_window_limit_label"),
     COMPOSER_CONTEXT_WINDOW_REMAINING("composer_context_window_remaining"),
+    COMPOSER_CONTEXT_WINDOW_REMAINING_LABEL("composer_context_window_remaining_label"),
     COMPOSER_CONTEXT_WINDOW_TITLE("composer_context_window_title"),
     COMPOSER_CONTEXT_WINDOW_USED("composer_context_window_used"),
+    COMPOSER_CONTEXT_WINDOW_USED_LABEL("composer_context_window_used_label"),
     COMPOSER_PASTE_CLIPBOARD("composer_paste_clipboard"),
     COMPOSER_PASTE_CLIPBOARD_HINT("composer_paste_clipboard_hint"),
     COMPOSER_PILL_ASK_PLACEHOLDER("composer_pill_ask_placeholder"),
@@ -1133,6 +1136,7 @@ enum class SkeinStringKey(val id: String) {
     USAGE_FILTER_ALL_HOSTS("usage_filter_all_hosts"),
     USAGE_FOOTNOTE("usage_footnote"),
     USAGE_HARNESS_META("usage_harness_meta"),
+    USAGE_KPI_CACHE_LABEL("usage_kpi_cache_label"),
     USAGE_KPI_CACHE_RATE("usage_kpi_cache_rate"),
     USAGE_KPI_COST_ESTIMATED_ONLY("usage_kpi_cost_estimated_only"),
     USAGE_KPI_COST_LABEL("usage_kpi_cost_label"),
@@ -1457,9 +1461,12 @@ object SkeinStr {
     const val composer_clipboard_no_image: String = "composer_clipboard_no_image"
     const val composer_context_window_a11y: String = "composer_context_window_a11y"
     const val composer_context_window_limit: String = "composer_context_window_limit"
+    const val composer_context_window_limit_label: String = "composer_context_window_limit_label"
     const val composer_context_window_remaining: String = "composer_context_window_remaining"
+    const val composer_context_window_remaining_label: String = "composer_context_window_remaining_label"
     const val composer_context_window_title: String = "composer_context_window_title"
     const val composer_context_window_used: String = "composer_context_window_used"
+    const val composer_context_window_used_label: String = "composer_context_window_used_label"
     const val composer_paste_clipboard: String = "composer_paste_clipboard"
     const val composer_paste_clipboard_hint: String = "composer_paste_clipboard_hint"
     const val composer_pill_ask_placeholder: String = "composer_pill_ask_placeholder"
@@ -2395,6 +2402,7 @@ object SkeinStr {
     const val usage_filter_all_hosts: String = "usage_filter_all_hosts"
     const val usage_footnote: String = "usage_footnote"
     const val usage_harness_meta: String = "usage_harness_meta"
+    const val usage_kpi_cache_label: String = "usage_kpi_cache_label"
     const val usage_kpi_cache_rate: String = "usage_kpi_cache_rate"
     const val usage_kpi_cost_estimated_only: String = "usage_kpi_cost_estimated_only"
     const val usage_kpi_cost_label: String = "usage_kpi_cost_label"
@@ -2606,7 +2614,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1250) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1254) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2798,9 +2806,12 @@ object SkeinStringCatalog {
         put("composer_clipboard_no_image", "No image found in clipboard.")
         put("composer_context_window_a11y", "Context window %1\$s, %2\$s of %3\$s tokens")
         put("composer_context_window_limit", "Limit %1\$s")
+        put("composer_context_window_limit_label", "Limit")
         put("composer_context_window_remaining", "Free %1\$s")
+        put("composer_context_window_remaining_label", "Free")
         put("composer_context_window_title", "Context window")
         put("composer_context_window_used", "Used %1\$s")
+        put("composer_context_window_used_label", "Used")
         put("composer_paste_clipboard", "Paste Image from Clipboard")
         put("composer_paste_clipboard_hint", "Attach copied images or screenshots directly")
         put("composer_pill_ask_placeholder", "Ask anything…")
@@ -3736,6 +3747,7 @@ object SkeinStringCatalog {
         put("usage_filter_all_hosts", "All Hosts")
         put("usage_footnote", "Calculated strictly from local Skein session logs. Uses harness-reported cost first; unreported turns are automatically calculated from synced public model input/output pricing with local cache and offline fallback.")
         put("usage_harness_meta", "%1\$d turns · %2\$d sessions")
+        put("usage_kpi_cache_label", "Cache")
         put("usage_kpi_cache_rate", "Cache %1\$d%%")
         put("usage_kpi_cost_estimated_only", "Auto-calculated from online model rates")
         put("usage_kpi_cost_label", "Spend")
@@ -3859,7 +3871,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1250) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1254) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -4051,9 +4063,12 @@ object SkeinStringCatalog {
         put("composer_clipboard_no_image", "剪贴板中未检测到图片。")
         put("composer_context_window_a11y", "上下文窗口 %1\$s，已用 %2\$s / %3\$s")
         put("composer_context_window_limit", "上限 %1\$s")
+        put("composer_context_window_limit_label", "上限")
         put("composer_context_window_remaining", "剩余 %1\$s")
+        put("composer_context_window_remaining_label", "剩余")
         put("composer_context_window_title", "上下文窗口")
         put("composer_context_window_used", "已用 %1\$s")
+        put("composer_context_window_used_label", "已用")
         put("composer_paste_clipboard", "粘贴剪贴板图片")
         put("composer_paste_clipboard_hint", "直接上传剪贴板中的图片或截图")
         put("composer_pill_ask_placeholder", "输入指令…")
@@ -4989,6 +5004,7 @@ object SkeinStringCatalog {
         put("usage_filter_all_hosts", "全部主机")
         put("usage_footnote", "数据完全来自本地 Skein 会话记录，绝不请求外部余额或账单接口。优先使用引擎回报的实际花费，其余模型自动按互联网公开输入/输出单价计算（支持本地缓存与离线兜底）。")
         put("usage_harness_meta", "%1\$d 轮 · %2\$d 个会话")
+        put("usage_kpi_cache_label", "缓存")
         put("usage_kpi_cache_rate", "缓存命中 %1\$d%%")
         put("usage_kpi_cost_estimated_only", "按互联网模型单价自动计算")
         put("usage_kpi_cost_label", "花费")

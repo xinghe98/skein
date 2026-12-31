@@ -2,9 +2,6 @@ import Foundation
 #if canImport(CoreFoundation)
 import CoreFoundation
 #endif
-#if canImport(SkeinShared)
-import SkeinShared
-#endif
 #if canImport(Mobile)
 import Mobile
 #elseif canImport(SkeinCore)
@@ -226,7 +223,7 @@ extension SkeinPTYListenerAdapter: MobilePTYListenerProtocol {}
 
 // MARK: - GomobileSwiftBridge (142/142 Bridge Methods + 6/6 Callback Interfaces)
 
-/// Native Swift bridge binding `pkg/mobile` (`SkeinCore.xcframework` / `Mobile`) to KMP's
+/// Native Swift bridge binding `pkg/mobile` (`SkeinCore.xcframework` / `Mobile`) to
 /// `IosNativeBridgeDelegate` JSON RPC dispatch surface.
 public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unchecked Sendable {
     /// Complete registry of all 6 Go callback interfaces from `protocol/mobile_contract_gen.json`.
@@ -475,7 +472,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 do {
                     try closingBridge.close()
                 } catch {
-                    return encodeError(error.localizedDescription)
+                    return encodeCaughtError(error)
                 }
             }
             return encodeVoid()
@@ -491,7 +488,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         do {
             args = try parseArgsArray(argsJson)
         } catch {
-            return encodeError(error.localizedDescription)
+            return encodeCaughtError(error)
         }
 
         do {
@@ -1674,7 +1671,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 return encodeError("ERR_METHOD_NOT_FOUND: \(method)")
             }
         } catch {
-            return encodeError(error.localizedDescription)
+            return encodeCaughtError(error)
         }
         #else
         return encodeError("ERR_BRIDGE_UNLINKED")
@@ -1876,6 +1873,43 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
     private func encodeError(_ message: String) -> String {
         encodeEnvelope(["ok": false, "error": message])
+    }
+
+    private static let bracketedErrorCodeRegex = try? NSRegularExpression(
+        pattern: #"^\[(ERR_[A-Z0-9_]+):(-?\d+)\]\s*"#
+    )
+    private static let prefixedErrorCodeRegex = try? NSRegularExpression(
+        pattern: #"^(ERR_[A-Z0-9_]+):\s*"#
+    )
+
+    private func encodeCaughtError(_ error: Error) -> String {
+        let raw = (error as NSError).localizedDescription
+        let fullRange = NSRange(raw.startIndex..<raw.endIndex, in: raw)
+        if let regex = Self.bracketedErrorCodeRegex,
+           let match = regex.firstMatch(in: raw, range: fullRange),
+           let codeRange = Range(match.range(at: 1), in: raw),
+           let prefixRange = Range(match.range, in: raw) {
+            let code = String(raw[codeRange])
+            let cleanMsg = String(raw[prefixRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return encodeEnvelope([
+                "ok": false,
+                "error": cleanMsg.isEmpty ? raw : cleanMsg,
+                "error_code": code
+            ])
+        }
+        if let regex = Self.prefixedErrorCodeRegex,
+           let match = regex.firstMatch(in: raw, range: fullRange),
+           let codeRange = Range(match.range(at: 1), in: raw),
+           let prefixRange = Range(match.range, in: raw) {
+            let code = String(raw[codeRange])
+            let cleanMsg = String(raw[prefixRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return encodeEnvelope([
+                "ok": false,
+                "error": cleanMsg.isEmpty ? raw : cleanMsg,
+                "error_code": code
+            ])
+        }
+        return encodeError(raw)
     }
 
     private func encodeEnvelope(_ payload: [String: Any]) -> String {

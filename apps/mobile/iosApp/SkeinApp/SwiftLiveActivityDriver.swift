@@ -5,11 +5,8 @@ import ActivityKit
 #if canImport(OSLog)
 import OSLog
 #endif
-#if canImport(SkeinShared)
-import SkeinShared
-#endif
 
-/// Sendable wrapper for forwarding KMP `IosPushTokenSink` across Swift concurrency boundaries.
+/// Sendable wrapper for forwarding `IosPushTokenSink` across Swift concurrency boundaries.
 private final class UncheckedPushTokenSinkBox: @unchecked Sendable {
     let sink: IosPushTokenSink
     init(_ sink: IosPushTokenSink) {
@@ -17,7 +14,7 @@ private final class UncheckedPushTokenSinkBox: @unchecked Sendable {
     }
 }
 
-/// Native iOS ActivityKit driver implementing KMP `IosLiveActivityDriver`.
+/// Native iOS ActivityKit driver implementing `IosLiveActivityDriver`.
 /// Synchronizes Dynamic Island and Lock Screen Live Activities from the canonical
 /// `LiveActivitySnapshot` JSON emitted by Go's `ComputeLiveActivityStateJSON`,
 /// observes APNs Live Activity push / push-to-start tokens, and retains terminal
@@ -145,6 +142,17 @@ public final class SwiftLiveActivityDriver: NSObject, IosLiveActivityDriver, @un
 @available(iOS 16.2, *)
 private struct UncheckedActivityBox: @unchecked Sendable {
     let activity: Activity<SkeinAgentActivityAttributes>
+
+    nonisolated func update(_ content: ActivityContent<SkeinAgentActivityAttributes.ContentState>) async {
+        await activity.update(content)
+    }
+
+    nonisolated func end(
+        _ content: ActivityContent<SkeinAgentActivityAttributes.ContentState>?,
+        dismissalPolicy: ActivityUIDismissalPolicy
+    ) async {
+        await activity.end(content, dismissalPolicy: dismissalPolicy)
+    }
 }
 
 @available(iOS 16.2, *)
@@ -156,6 +164,7 @@ private actor LiveActivityCoordinator {
 
     private var tokenSinkBox: UncheckedPushTokenSinkBox?
     private var lastSyncedState: SkeinAgentActivityAttributes.ContentState?
+    private var generation: Int = 0
     private var pushToStartTask: Task<Void, Never>?
     private var activityPushTokenTask: Task<Void, Never>?
     private var activityStateTask: Task<Void, Never>?
@@ -215,7 +224,7 @@ private actor LiveActivityCoordinator {
         if let existing = Activity<SkeinAgentActivityAttributes>.activities.first(where: {
             $0.activityState == .active || $0.activityState == .stale
         }) {
-            observePushTokenUpdates(for: existing)
+            observePushTokenUpdates(for: UncheckedActivityBox(activity: existing))
         }
     }
 
@@ -232,18 +241,20 @@ private actor LiveActivityCoordinator {
             return
         }
 
+        let gen = generation
         let nextState = SkeinAgentActivityAttributes.ContentState(payload: payload)
-        let activeList = Activity<SkeinAgentActivityAttributes>.activities.filter {
-            $0.activityState == .active || $0.activityState == .stale
-        }
+        let activeBoxes = Activity<SkeinAgentActivityAttributes>.activities
+            .filter { $0.activityState == .active || $0.activityState == .stale }
+            .map { UncheckedActivityBox(activity: $0) }
 
-        if let existing = activeList.first {
-            if activeList.count > 1 {
-                for extra in activeList.dropFirst() {
-                    await extra.end(nil, dismissalPolicy: .immediate)
+        if let existingBox = activeBoxes.first {
+            if activeBoxes.count > 1 {
+                for extraBox in activeBoxes.dropFirst() {
+                    await extraBox.end(nil, dismissalPolicy: .immediate)
+                    guard generation == gen else { return }
                 }
             }
-            observePushTokenUpdates(for: existing)
+            observePushTokenUpdates(for: existingBox)
             if let lastSyncedState, lastSyncedState.isVisuallyEquivalent(to: nextState) {
                 return
             }
@@ -251,7 +262,8 @@ private actor LiveActivityCoordinator {
                 state: nextState,
                 staleDate: Date().addingTimeInterval(staleIntervalSeconds)
             )
-            await existing.update(content)
+            await existingBox.update(content)
+            guard generation == gen else { return }
             lastSyncedState = nextState
             return
         }
@@ -261,23 +273,25 @@ private actor LiveActivityCoordinator {
             state: nextState,
             staleDate: Date().addingTimeInterval(staleIntervalSeconds)
         )
-        let created: Activity<SkeinAgentActivityAttributes>
+        let createdBox: UncheckedActivityBox
         do {
-            created = try Activity.request(
+            let created = try Activity.request(
                 attributes: attributes,
                 content: content,
                 pushType: .token
             )
+            createdBox = UncheckedActivityBox(activity: created)
         } catch {
             #if canImport(OSLog)
             logger.debug("Activity.request(pushType: .token) unavailable (\(error.localizedDescription, privacy: .public)); falling back to local Live Activity")
             #endif
             do {
-                created = try Activity.request(
+                let created = try Activity.request(
                     attributes: attributes,
                     content: content,
                     pushType: nil
                 )
+                createdBox = UncheckedActivityBox(activity: created)
             } catch {
                 #if canImport(OSLog)
                 logger.error("Activity.request failed: \(error.localizedDescription, privacy: .public)")
@@ -285,57 +299,62 @@ private actor LiveActivityCoordinator {
                 return
             }
         }
+        guard generation == gen else { return }
         lastSyncedState = nextState
-        observePushTokenUpdates(for: created)
+        observePushTokenUpdates(for: createdBox)
     }
 
     func endAll() async {
+        generation &+= 1
         stopActivityPushTokenObserver()
         lastSyncedState = nil
         clearActivityTokenIfNeeded()
-        let activities = Activity<SkeinAgentActivityAttributes>.activities
-        for activity in activities {
-            await activity.end(nil, dismissalPolicy: .immediate)
+        let boxes = Activity<SkeinAgentActivityAttributes>.activities.map { UncheckedActivityBox(activity: $0) }
+        for box in boxes {
+            await box.end(nil, dismissalPolicy: .immediate)
         }
     }
 
     func endWithTerminal(payload: SkeinLiveActivityPayload) async {
+        generation &+= 1
+        let gen = generation
         stopActivityPushTokenObserver()
         lastSyncedState = nil
         clearActivityTokenIfNeeded()
 
-        let activities = Activity<SkeinAgentActivityAttributes>.activities
-        guard let primary = activities.first else {
+        let boxes = Activity<SkeinAgentActivityAttributes>.activities.map { UncheckedActivityBox(activity: $0) }
+        guard let primaryBox = boxes.first else {
             return
         }
-        for extra in activities.dropFirst() {
-            await extra.end(nil, dismissalPolicy: .immediate)
+        for extraBox in boxes.dropFirst() {
+            await extraBox.end(nil, dismissalPolicy: .immediate)
+            guard generation == gen else { return }
         }
 
         let terminalState = SkeinAgentActivityAttributes.ContentState(payload: payload)
         let content = ActivityContent(state: terminalState, staleDate: nil)
         let dismissalDate = Date().addingTimeInterval(terminalRetentionSeconds)
-        await primary.end(content, dismissalPolicy: .after(dismissalDate))
+        await primaryBox.end(content, dismissalPolicy: .after(dismissalDate))
+        guard generation == gen else { return }
     }
 
-    private func observePushTokenUpdates(for activity: Activity<SkeinAgentActivityAttributes>) {
-        if observedActivityId == activity.id,
+    private func observePushTokenUpdates(for box: UncheckedActivityBox) {
+        let activityId = box.activity.id
+        if observedActivityId == activityId,
            activityPushTokenTask != nil,
            activityStateTask != nil {
             return
         }
         stopActivityPushTokenObserver()
-        let activityId = activity.id
         observedActivityId = activityId
 
-        if let existingToken = activity.pushToken {
+        if let existingToken = box.activity.pushToken {
             let hex = hexEncodeDeviceToken(existingToken)
             if !hex.isEmpty {
                 emitActivityToken(hex)
             }
         }
 
-        let box = UncheckedActivityBox(activity: activity)
         activityPushTokenTask = Task { [weak self] in
             for await tokenData in box.activity.pushTokenUpdates {
                 if Task.isCancelled { return }
@@ -362,6 +381,7 @@ private actor LiveActivityCoordinator {
         guard observedActivityId == activityId else {
             return
         }
+        generation &+= 1
         stopActivityPushTokenObserver()
         lastSyncedState = nil
         clearActivityTokenIfNeeded()

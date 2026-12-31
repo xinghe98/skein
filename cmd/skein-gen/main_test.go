@@ -555,8 +555,8 @@ func TestGeneratedOutputsIdempotentAndCheckDetectsDrift(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateAll after first write: %v", err)
 	}
-	if len(firstGen) != 5 {
-		t.Fatalf("expected 5 generated files, got %d", len(firstGen))
+	if len(firstGen) != 6 {
+		t.Fatalf("expected 6 generated files, got %d", len(firstGen))
 	}
 
 	// 4. Second --write run must be byte-for-byte idempotent.
@@ -743,9 +743,14 @@ func TestGeneratedArtifactsFormatAndContracts(t *testing.T) {
 	for _, needle := range []string{
 		generatedBanner,
 		"import SwiftUI",
-		"public struct SkeinWidgetPalette: Sendable",
+		"public struct SkeinWidgetPalette: Sendable, Equatable",
 		"public let colleague1: Color",
 		"public let colleague4: Color",
+		"public let hexByRole: [String: String]",
+		"hexByRole: [String: String] = [:]",
+		`"background": "#161618"`,
+		`"colleague_4": "#7E4416"`,
+		"fileprivate static func srgb(_ rgb: UInt32) -> Color",
 		"public static let skeinDark = SkeinWidgetPalette(",
 		"public static let everforest = SkeinWidgetPalette(",
 		"public static let gruvbox = SkeinWidgetPalette(",
@@ -753,12 +758,81 @@ func TestGeneratedArtifactsFormatAndContracts(t *testing.T) {
 		"public static let duskDark = SkeinWidgetPalette(",
 		"public static let duskLight = SkeinWidgetPalette(",
 		"public static func forThemeId(_ id: String) -> SkeinWidgetPalette",
+		"public static let secondaryBtnDarkTint: Color = SkeinWidgetPalette.srgb(0xFFFFFF)",
+		"public static let secondaryBtnDarkAlpha: Double = 0.08",
+		"public static let secondaryBtnDarkHoverAlpha: Double = 0.12",
+		"public static let secondaryBtnDarkActiveAlpha: Double = 0.16",
+		"public static let secondaryBtnLightTint: Color = SkeinWidgetPalette.srgb(0x18181B)",
+		"public static let secondaryBtnLightAlpha: Double = 0.05",
+		"public static let secondaryBtnLightHoverAlpha: Double = 0.08",
+		"public static let secondaryBtnLightActiveAlpha: Double = 0.11",
+		"public static let toastWidth: CGFloat = 340",
+		"public static let toastMaxVisible: Int = 4",
+		"public static let toastDurationNeutralSeconds: Double = 4",
+		"public static let toastDurationInfoSeconds: Double = 4",
+		"public static let toastDurationSuccessSeconds: Double = 4",
+		"public static let toastDurationWarningSeconds: Double = 7",
+		"public static let toastDurationDangerSeconds: Double = 0",
+		"public static let proseMaxWidth: CGFloat = 820",
+		"public static let composerMaxWidth: CGFloat = 780",
+		"public static let mobileComposerPillHeight: CGFloat = 48",
 		"public static let motionMicroSeconds: Double = 0.11",
+		"public static let motionExitFastSeconds: Double = 0.1",
+		"public static let motionExitModalSeconds: Double = 0.125",
+		"public static let motionRouteEnterSeconds: Double = 0.2",
+		"public static let motionRouteExitSeconds: Double = 0.145",
+		"public static let motionTabEnterSeconds: Double = 0.16",
+		"public static let motionTabExitSeconds: Double = 0.115",
+		"public static let motionToastEnterSeconds: Double = 0.19",
+		"public static let motionToastExitSeconds: Double = 0.135",
+		"public static let motionStaggerStepSeconds: Double = 0.024",
+		"public static let motionStaggerMaxItems: Int = 8",
+		"public static let motionEaseOutQuartX1: Double = 0.25",
+		"public static let motionEaseOutQuartY1: Double = 1",
+		"public static let motionEaseOutQuartX2: Double = 0.5",
+		"public static let motionEaseOutQuartY2: Double = 1",
 		"public static let motionEaseOutExpoX1: Double = 0.16",
+		"public static let motionSpringBounce: Double = 0",
 		"public static let motionSpringDampingTaut: Double = 0.98",
+		"public static let motionSpringStiffnessCrisp: Double = 760",
+		"public static let motionSpringStiffnessLead: Double = 920",
+		"public static let motionSpringStiffnessTrail: Double = 560",
 	} {
 		if !strings.Contains(swiftColors, needle) {
 			t.Errorf("SkeinWidgetColorsGen.swift missing expected snippet %q", needle)
 		}
+	}
+	if strings.Contains(swiftColors, "import UIKit") || strings.Contains(swiftColors, "import Foundation") {
+		t.Errorf("SkeinWidgetColorsGen.swift must import SwiftUI only")
+	}
+
+	// 6. Validate SkeinStringsGen.swift (imperative dict builders, pure Swift placeholder formatter).
+	swiftStrings := string(byRel["apps/mobile/iosApp/SkeinApp/Generated/SkeinStringsGen.swift"])
+	for _, needle := range []string{
+		generatedBanner + "\n// Source: locales/mobile/{en-US,zh-CN}.json\n\nimport Foundation\n\n",
+		"public enum SkeinStr: Sendable {",
+		`public static let nav_hosts: String = "nav_hosts"`,
+		`public static let live_activity_title: String = "live_activity_title"`,
+		"public enum SkeinStringCatalog: Sendable {",
+		"public static let allKeys: [String] = [",
+		"public static let enUs: [String: String] = buildEnUs()",
+		"public static let zhCn: [String: String] = buildZhCn()",
+		"public static func isChineseLocale(_ localeTag: String) -> Bool",
+		"public static func raw(_ localeTag: String, _ key: String) -> String",
+		"public static func resolve(_ localeTag: String, _ key: String, _ args: CustomStringConvertible...) -> String",
+		"public static func resolveArray(_ localeTag: String, _ key: String, _ args: [CustomStringConvertible]) -> String",
+		"public static func formatTemplate(_ template: String, _ args: [CustomStringConvertible]) -> String",
+		"let chars = Array(template)",
+		"private static func buildEnUs() -> [String: String] {",
+		"private static func buildZhCn() -> [String: String] {",
+		"var m = [String: String](minimumCapacity:",
+		`m["sync_progress_label"] = "Syncing %1$d%%"`,
+	} {
+		if !strings.Contains(swiftStrings, needle) {
+			t.Errorf("SkeinStringsGen.swift missing expected snippet %q", needle)
+		}
+	}
+	if strings.Contains(swiftStrings, `\$`) {
+		t.Errorf("SkeinStringsGen.swift must not contain Kotlin-escaped \\$ sequences")
 	}
 }

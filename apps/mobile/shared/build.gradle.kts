@@ -1,5 +1,4 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-import org.jetbrains.kotlin.gradle.plugin.mpp.apple.XCFramework
 
 plugins {
     id("org.jetbrains.kotlin.multiplatform")
@@ -25,7 +24,7 @@ val resolvedVersionCode: Long =
 
 val resolvedVersionName: String =
     resolveGradleOrEnv("skein.versionName", "SKEIN_ANDROID_VERSION_NAME")
-        ?: "0.1.43"
+        ?: "0.1.44"
 
 val escapedVersionName: String = resolvedVersionName
     .replace("\\", "\\\\")
@@ -41,18 +40,6 @@ kotlin {
     androidTarget {
         compilerOptions {
             jvmTarget.set(JvmTarget.JVM_17)
-        }
-    }
-
-    val xcf = XCFramework("SkeinShared")
-    listOf(
-        iosArm64(),
-        iosSimulatorArm64(),
-    ).forEach { iosTarget ->
-        iosTarget.binaries.framework {
-            baseName = "SkeinShared"
-            isStatic = true
-            xcf.add(this)
         }
     }
 
@@ -137,13 +124,4 @@ android {
 compose.resources {
     packageOfResClass = "io.github.xinghe98.skein.resources"
     publicResClass = false
-}
-
-val syncIosComposeResources by tasks.registering(Sync::class) {
-    from(layout.projectDirectory.dir("src/commonMain/composeResources"))
-    into(layout.buildDirectory.dir("XCFrameworks/compose-resources/composeResources/io.github.xinghe98.skein.resources"))
-}
-
-tasks.matching { it.name.startsWith("assembleSkeinShared") }.configureEach {
-    finalizedBy(syncIosComposeResources)
 }

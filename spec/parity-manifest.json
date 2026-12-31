@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "architecture": {
     "frontends": [
       {
@@ -8,9 +8,14 @@
         "stack": "Go + MyGo Native UI (D3D11/Metal/OpenGL, CGO_ENABLED=0)"
       },
       {
-        "id": "mobile",
-        "path": "apps/mobile",
-        "stack": "Compose Multiplatform (KMP Android + iOS) + thin SwiftUI ActivityKit Dynamic Island Widget Extension"
+        "id": "android",
+        "path": "apps/mobile/androidApp",
+        "stack": "Pure Kotlin + Jetpack Compose (apps/mobile/androidApp + apps/mobile/shared, zero iOS KMP targets)"
+      },
+      {
+        "id": "ios",
+        "path": "apps/mobile/iosApp",
+        "stack": "Pure Swift 5.10 + SwiftUI (SkeinApp) + SwiftUI ActivityKit Dynamic Island Widget Extension (SkeinLiveActivityWidget), zero KMP dependencies"
       }
     ],
     "single_sources": [
@@ -56,7 +61,8 @@
       "protocol/mobile_contract_gen.json",
       "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/theme/SkeinTokensGen.kt",
       "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/i18n/SkeinStringsGen.kt",
-      "apps/mobile/iosApp/SkeinLiveActivityWidget/SkeinWidgetColorsGen.swift"
+      "apps/mobile/iosApp/SkeinLiveActivityWidget/SkeinWidgetColorsGen.swift",
+      "apps/mobile/iosApp/SkeinApp/Generated/SkeinStringsGen.swift"
     ]
   },
   "features": [
@@ -78,19 +84,23 @@
         "apps/desktop/internal/gui/wcag_test.go",
         "apps/desktop/internal/gui/design_lint_test.go"
       ],
-      "mobile": [
+      "android": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/theme/SkeinTokensGen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/theme/SkeinTokens.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/theme/SkeinFonts.kt",
         "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/ui/theme/SkeinFonts.android.kt",
-        "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/ui/theme/SkeinFonts.ios.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/theme/SkeinTheme.kt",
-        "apps/mobile/iosApp/project.yml",
-        "apps/mobile/iosApp/SkeinApp/Info.plist",
-        "apps/mobile/iosApp/SkeinLiveActivityWidget/SkeinWidgetColorsGen.swift",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/SkeinThemeWcagTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/SkeinTypographyTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/DesignLintTest.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/project.yml",
+        "apps/mobile/iosApp/SkeinApp/Info.plist",
+        "apps/mobile/iosApp/SkeinLiveActivityWidget/SkeinWidgetColorsGen.swift",
+        "apps/mobile/iosApp/SkeinApp/Core/Theme/SkeinTheme.swift",
+        "apps/mobile/iosApp/SkeinTests/SkeinThemeWcagTests.swift",
+        "apps/mobile/iosApp/SkeinTests/DesignLintTests.swift"
       ]
     },
     {
@@ -102,10 +112,14 @@
         "apps/desktop/internal/gui/sound.go",
         "apps/desktop/internal/gui/sound_test.go"
       ],
-      "mobile": [
+      "android": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/theme/SkeinMotion.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/audio/SkeinSound.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/SkeinSoundTest.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/Core/Theme/SkeinTheme.swift",
+        "apps/mobile/iosApp/SkeinApp/Core/Audio/SkeinSound.swift"
       ]
     },
     {
@@ -132,7 +146,7 @@
         "apps/desktop/internal/gui/config_bridge.go",
         "apps/desktop/internal/gui/pool_bridge.go"
       ],
-      "mobile": [
+      "android": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/bridge/NotificationBridge.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/bridge/BackgroundKeepAliveBridge.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/bridge/PushTokenBridge.kt",
@@ -141,10 +155,14 @@
         "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/bridge/AndroidPushReceiver.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/AndroidNotificationBridgeTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ScreenOffReconnectAndKeepAliveTest.kt",
-        "apps/mobile/iosApp/SkeinApp/SwiftNotificationDriver.swift",
-        "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/IosBridgeRegistry.kt",
-        "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/MainViewController.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsScreen.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/Core/Bridge/IosDriverProtocols.swift",
+        "apps/mobile/iosApp/SkeinApp/SwiftNotificationDriver.swift",
+        "apps/mobile/iosApp/SkeinApp/SkeinApp.swift",
+        "apps/mobile/iosApp/SkeinApp/State/SkeinAppStore.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Settings/SettingsCategoryPages.swift"
       ]
     },
     {
@@ -159,15 +177,20 @@
         "apps/desktop/locales/en-US.json",
         "apps/desktop/locales/zh-CN.json"
       ],
-      "mobile": [
+      "android": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/i18n/SkeinStringsGen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/i18n/SkeinI18n.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/i18n/SkeinErrorLocalizer.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/Generated/SkeinStringsGen.swift",
+        "apps/mobile/iosApp/SkeinApp/Core/I18n/SkeinI18n.swift",
+        "apps/mobile/iosApp/SkeinTests/StringsCatalogTests.swift"
       ]
     },
     {
       "id": "attention_triage_and_projects_sidebar",
-      "summary": "6-mode session classification (Projects default, Attention, Status, Host, Harness, Recent), 2-order sorting (Updated default, Created), persistent manual project sorting in Projects mode (daemon SQLite sort_order + project.reorder RPC + live projects.reordered broadcast; mouse drag-and-drop, right-click context menu & ActionRegistry move actions on desktop; long-press drag-to-reorder with edge auto-scroll, hysteresis & overflow menu fallback on mobile), ViewModel-managed Sessions scroll position restoration on mobile, persistent session pinning (always hoisted to the very top across all 6 modes with multi-pin tie-breaking by active sort order; swipe-right dual action + long-press/header overflow on mobile; sidebar context menu + header pin button + ActionRegistry/Vim `p` on desktop), collapsible groups, archived sessions viewer & click-to-inspect with send-to-reactivate (plus manual reactivate via swipe-right/banner on mobile and modal/banner on desktop), Global New Session Project Picker (searchable popover on desktop, host-grouped bottom sheet on mobile), Draft Project Mode, and Open Project modal with host directory browsing (native local folder chooser + remote host browser on desktop; interactive host directory browser alongside manual path entry on mobile)",
+      "summary": "6-mode session classification (Projects default, Attention, Status, Host, Harness, Recent), 2-order sorting (Updated default, Created), persistent manual project sorting in Projects mode (daemon SQLite sort_order + project.reorder RPC + live projects.reordered broadcast; mouse drag-and-drop, right-click context menu & ActionRegistry move actions on desktop; long-press/menu reorder on Android & iOS), persistent session pinning (always hoisted to the very top across all 6 modes with multi-pin tie-breaking by active sort order), collapsible groups, archived sessions viewer & click-to-inspect with send-to-reactivate, Global New Session Project Picker, Draft Project Mode, and Open Project modal with host directory browsing",
       "shared_go": [
         "pkg/protocol/entities.go",
         "pkg/protocol/session_title.go",
@@ -214,7 +237,7 @@
         "apps/desktop/internal/gui/remote_browse_test.go",
         "apps/desktop/internal/gui/ux_regression_fixes_test.go"
       ],
-      "mobile": [
+      "android": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/SidebarGroupingFallback.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/AttentionPolicy.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/AttentionParityTest.kt",
@@ -234,6 +257,15 @@
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ArchivedSessionsTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ProjectDirBrowserParityTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/UxParityRegressionTest.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/UI/Shell/SkeinRootView.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Shell/SkeinMascotView.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Sessions/SessionsScreen.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Sessions/HostSwitcherSheet.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Sessions/NewSessionProjectSheet.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Sessions/ProjectOpenSheet.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Sessions/ArchivedSessionsScreen.swift"
       ]
     },
     {
@@ -277,7 +309,7 @@
         "apps/desktop/internal/gui/markdown_review_regression_test.go",
         "apps/desktop/internal/gui/overlays.go"
       ],
-      "mobile": [
+      "android": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/ActivitySummaryFallback.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/SubagentCollabFallback.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/TurnMetricsFallback.kt",
@@ -300,6 +332,17 @@
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/Wave2MobileAuditFixesTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/PeerSelvedgeParityTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ThreadWorkspaceParityTest.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/Core/Protocol/ProtocolHelpers.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/ThreadTimelineScreen.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/MarkdownRendererView.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/ActivitySummaryCard.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/SubagentCollabCards.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/PeerCardView.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/TurnMetricsAndLiveStatus.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/SessionModals.swift",
+        "apps/mobile/iosApp/SkeinTests/SkeinFoundationSmokeTests.swift"
       ]
     },
     {
@@ -337,7 +380,7 @@
         "apps/desktop/internal/gui/composer_model_picker.go",
         "apps/desktop/internal/gui/popover_list.go"
       ],
-      "mobile": [
+      "android": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/ContextWindowFallback.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/BrandIcons.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/ComposerContextBar.kt",
@@ -347,6 +390,13 @@
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ModelPickerParityTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ContextWindowParityTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/WorktreeParityTest.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/UI/Shell/BrandIcons.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/TelescopingTraysView.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/ComposerView.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/ComposerSheets.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/ThreadTimelineScreen.swift"
       ]
     },
     {
@@ -362,17 +412,24 @@
         "apps/desktop/internal/gui/panels.go",
         "apps/desktop/internal/gui/diff_order.go"
       ],
-      "mobile": [
+      "android": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/review/ReviewPanelContainer.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/review/DiffReviewPane.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/review/FilesTreePane.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/review/EditablePlanPane.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/CommitMergeSheet.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/UI/Review/ReviewPanelContainer.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Review/DiffReviewPane.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Review/FilesTreePane.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Review/EditablePlanPane.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Review/CommitMergeSheet.swift"
       ]
     },
     {
       "id": "global_approvals_7_risk_boundaries",
-      "summary": "Cross-host approval queue & interactive user questions (9 semantic risk boundaries including Peer Spawn and Input Required, plus localized peer_wake / peer_spawn reasons), syncing_seq lockout, Approve Once / Session / Deny / Answer; Mobile routes global approvals via pushed DetailRoute.Approvals (with Sessions tab badge, top header / tablet rail quick button, and skein://approvals Live Activity deep link) alongside inline thread trays and iOS Dynamic Island boundary badges",
+      "summary": "Cross-host approval queue & interactive user questions (9 semantic risk boundaries including Peer Spawn and Input Required, plus localized peer_wake / peer_spawn reasons), syncing_seq lockout, Approve Once / Session / Deny / Answer; Android & iOS route global approvals via pushed Approvals screen (with Sessions tab badge, top header / tablet rail quick button, and skein://approvals Live Activity deep link) alongside inline thread trays and iOS Dynamic Island boundary badges",
       "shared_go": [
         "pkg/protocol/boundary.go",
         "pkg/protocol/elicitation.go",
@@ -386,11 +443,17 @@
         "apps/desktop/internal/gui/question_card.go",
         "apps/desktop/internal/gui/app.go"
       ],
-      "mobile": [
+      "android": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SkeinAppScaffold.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ApprovalsScreen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/ApprovalPeekSheet.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/TelescopingTrays.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/UI/Shell/SkeinRootView.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Approvals/ApprovalsScreen.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Approvals/ApprovalPeekSheet.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/TelescopingTraysView.swift"
       ]
     },
     {
@@ -404,11 +467,17 @@
         "apps/desktop/internal/gui/qr.go",
         "apps/desktop/internal/gui/overlays.go"
       ],
-      "mobile": [
+      "android": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/HostsScreen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/PairingScreen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SecurityBlockingDialog.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/QrCodeRenderer.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/KeychainTokenStore.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Hosts/HostsScreen.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Hosts/PairingScreen.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Shell/SecurityBlockingDialog.swift"
       ]
     },
     {
@@ -422,16 +491,22 @@
         "apps/desktop/internal/gui/picker.go",
         "apps/desktop/internal/gui/app.go"
       ],
-      "mobile": [
+      "android": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/QuickPickerModal.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/pty/AnsiScreenBuffer.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/pty/RemotePtySheet.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/AnsiScreenBufferTest.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/UI/Shell/QuickPickerSheet.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/PTY/AnsiScreenBuffer.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/PTY/RemotePtySheet.swift",
+        "apps/mobile/iosApp/SkeinTests/AnsiScreenBufferTests.swift"
       ]
     },
     {
       "id": "settings_and_diagnostics",
-      "summary": "Categorized Settings parity: 2-pane categorized sidebar on Desktop and 2-level hierarchical grouped drill-down (compact phone) / 2-pane split (expanded tablet) on Mobile covering Appearance, Notifications, General, Collaboration & Safety, Projects, Hosts & Pairing, Troubleshooting, and About & Updates, with host-scoped reconnect lockout, Peer collaboration (defaulting to auto_collaborate), sound cues, theme switching, and sanitized About & Diagnostics omitting underlying core library/framework names",
+      "summary": "Categorized Settings parity: 2-pane categorized sidebar on Desktop and 2-level hierarchical grouped drill-down (compact phone) / 2-pane split (expanded tablet) on Android & iOS covering Appearance, Notifications, General, Collaboration & Safety, Projects, Hosts & Pairing, Troubleshooting, and About & Updates, with host-scoped reconnect lockout, Peer collaboration (defaulting to auto_collaborate), sound cues, theme switching, and sanitized About & Diagnostics omitting underlying core library/framework names",
       "shared_go": [
         "pkg/mobile/bridge.go"
       ],
@@ -441,16 +516,22 @@
         "apps/desktop/internal/gui/settings_reconnect_test.go",
         "apps/desktop/internal/gui/config_bridge.go"
       ],
-      "mobile": [
+      "android": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsScreen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsCategoryPages.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinAppViewModel.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/SettingsNavigationParityTest.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/UI/Settings/SettingsScreen.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Settings/SettingsCategoryPages.swift",
+        "apps/mobile/iosApp/SkeinApp/State/IosAppPreferences.swift",
+        "apps/mobile/iosApp/SkeinApp/State/SkeinAppStore.swift"
       ]
     },
     {
       "id": "local_usage_analytics",
-      "summary": "Local-only Skein usage statistics (models, tokens, cache hit rate, harness-reported USD spend & automatic cost calculation from synced public online model pricing with local cache and offline fallback, per-model input/output rate badges, daily activity chart, harness/project/session breakdowns) with zero external billing API calls; Mobile promotes UsageScreen to top-level bottom tab / tablet rail (MainTab.USAGE) matching Desktop's permanent sidebar footer icon",
+      "summary": "Local-only Skein usage statistics (models, tokens, cache hit rate, harness-reported USD spend & automatic cost calculation from synced public online model pricing with local cache and offline fallback, per-model input/output rate badges, daily activity chart, harness/project/session breakdowns) with zero external billing API calls; Android & iOS promote UsageScreen to top-level bottom tab / tablet rail matching Desktop's permanent sidebar footer icon",
       "shared_go": [
         "pkg/protocol/usage.go",
         "pkg/protocol/pricing.go",
@@ -468,18 +549,22 @@
         "apps/desktop/internal/gui/sidebar.go",
         "apps/desktop/internal/gui/settings.go"
       ],
-      "mobile": [
+      "android": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SkeinAppScaffold.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/UsageScreen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/platform/PlatformTimezone.kt",
         "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/platform/PlatformTimezone.android.kt",
-        "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/platform/PlatformTimezone.ios.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/UsageParityTest.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/UI/Shell/SkeinRootView.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Usage/UsageScreen.swift",
+        "apps/mobile/iosApp/SkeinApp/State/IosSkeinClient.swift"
       ]
     },
     {
       "id": "harness_subscription_quotas",
-      "summary": "Harness-delegated remaining subscription quota tracking with zero Skein login and zero direct OAuth API calls: Codex app-server JSON-RPC (account/read, account/rateLimits/read, live account/rateLimits/updated), Antigravity read-only `agy usage --json` (strictly blocking -p/--print), OMP `omp usage --json`, honest unsupported status for Droid/OpenCode, singleflight anti-ban TTL & manual-floor cache, atomic 0600 disk cache, elapsed-reset `reset_pending` guard, live `usage.quotas_updated` push, and synced Desktop & Mobile Usage screen quota cards",
+      "summary": "Harness-delegated remaining subscription quota tracking with zero Skein login and zero direct OAuth API calls: Codex app-server JSON-RPC (account/read, account/rateLimits/read, live account/rateLimits/updated), Antigravity read-only `agy usage --json` (strictly blocking -p/--print), OMP `omp usage --json`, honest unsupported status for Droid/OpenCode, singleflight anti-ban TTL & manual-floor cache, atomic 0600 disk cache, elapsed-reset `reset_pending` guard, live `usage.quotas_updated` push, and synced Desktop, Android & iOS Usage screen quota cards",
       "shared_go": [
         "pkg/protocol/quota.go",
         "pkg/protocol/quota_test.go",
@@ -505,20 +590,26 @@
         "apps/desktop/locales/en-US.json",
         "apps/desktop/locales/zh-CN.json"
       ],
-      "mobile": [
+      "android": [
         "locales/mobile/en-US.json",
         "locales/mobile/zh-CN.json",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/ProtocolModels.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinAppViewModel.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/UsageScreen.kt",
         "apps/mobile/shared/src/androidGomobileStub/kotlin/io/github/xinghe98/skein/core/mobile/MobileBindings.kt",
-        "apps/mobile/iosApp/SkeinApp/GomobileSwiftBridge.swift",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/UsageParityTest.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/GomobileSwiftBridge.swift",
+        "apps/mobile/iosApp/SkeinApp/Core/Protocol/ProtocolModels.swift",
+        "apps/mobile/iosApp/SkeinApp/Core/Protocol/ProtocolHelpers.swift",
+        "apps/mobile/iosApp/SkeinApp/State/SkeinAppStore.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Usage/UsageScreen.swift"
       ]
     },
     {
       "id": "project_logo_lazy_auto_detection",
-      "summary": "Lazy non-blocking repository logo auto-detection (triggered when a session turn starts, never on open/list), pure-Go multi-format & SVG-to-64x64 PNG normalization, SQLite mtime caching, project.updated live push, and synced Desktop/Mobile decoded bitmap badges with monogram fallback",
+      "summary": "Lazy non-blocking repository logo auto-detection (triggered when a session turn starts, never on open/list), pure-Go multi-format & SVG-to-64x64 PNG normalization, SQLite mtime caching, project.updated live push, and synced Desktop/Android/iOS decoded bitmap badges with monogram fallback",
       "shared_go": [
         "pkg/protocol/entities.go",
         "pkg/protocol/methods.go",
@@ -539,11 +630,10 @@
         "apps/desktop/internal/gui/settings.go",
         "apps/desktop/internal/gui/usage_view.go"
       ],
-      "mobile": [
+      "android": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/ProtocolModels.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/platform/PlatformImageDecoder.kt",
         "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/platform/PlatformImageDecoder.android.kt",
-        "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/platform/PlatformImageDecoder.ios.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/SkeinExpressive.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionsScreen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ProjectOpenSheet.kt",
@@ -551,11 +641,19 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsScreen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/UsageScreen.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ProjectIconParityTest.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/Core/Protocol/ProtocolModels.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Shell/ProjectAvatarView.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Sessions/SessionsScreen.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Sessions/ProjectOpenSheet.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Shell/QuickPickerSheet.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Usage/UsageScreen.swift"
       ]
     },
     {
       "id": "office_documents_spreadsheets_and_artifacts",
-      "summary": "Non-Git plain folder workspaces with automatic Git vs folder layout and diff-importance adaptation, binary office artifact tracking & pre-overwrite snapshots/restore, pure-stdlib XLSX/CSV/TSV/DOCX preview & chunked E2EE file transfer, attachment inbox staging & ACP binary/data-URI guard, quoted @\"...\" space-path mentions, inline [Image #N] composer insertion/highlighting/removal-renumbering synced 1:1 with numbered image chips and sent user bubble highlights, desktop OS file drag-drop/clipboard image-table paste/default-app launch, mobile Android FileProvider & iOS UIActivityViewController file open/share, Markdown inline workspace images & table TSV/CSV export bar, assistant plain-text export & heading outline, project memories/templates CRUD with auto-injection, safe local office command approval boundary, wide reading layout, and office toolchain diagnostics",
+      "summary": "Non-Git plain folder workspaces with automatic Git vs folder layout and diff-importance adaptation, binary office artifact tracking & pre-overwrite snapshots/restore, pure-stdlib XLSX/CSV/TSV/DOCX preview & chunked E2EE file transfer, attachment inbox staging & ACP binary/data-URI guard, quoted @\"...\" space-path mentions, inline [Image #N] composer insertion/highlighting/removal-renumbering synced 1:1 with numbered image chips and sent user bubble highlights, desktop OS file drag-drop/clipboard image-table paste/default-app launch, Android FileProvider & iOS UIActivityViewController file open/share, Markdown inline workspace images & table TSV/CSV export bar, assistant plain-text export & heading outline, project memories/templates CRUD with auto-injection, safe local office command approval boundary, wide reading layout, and office toolchain diagnostics",
       "shared_go": [
         "pkg/protocol/entities.go",
         "pkg/protocol/events.go",
@@ -616,10 +714,9 @@
         "apps/desktop/internal/gui/timeline_turn_metrics.go",
         "apps/desktop/internal/gui/settings.go"
       ],
-      "mobile": [
+      "android": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/platform/PlatformRuntime.kt",
         "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/platform/PlatformRuntime.android.kt",
-        "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/platform/PlatformRuntime.ios.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/platform/PlatformImageDecoder.kt",
         "apps/mobile/androidApp/src/main/AndroidManifest.xml",
         "apps/mobile/androidApp/src/main/res/xml/file_paths.xml",
@@ -639,11 +736,23 @@
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/OfficeParityTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/MarkdownInlineImagesParityTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/UserBubbleImagesParityTest.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/UI/Review/ArtifactsPane.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Review/ReviewPanelContainer.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Review/FilesTreePane.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/MarkdownRendererView.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/UserBubbleImageStrip.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/ComposerView.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/ComposerSheets.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/SessionModals.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Sessions/ProjectOpenSheet.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Settings/SettingsCategoryPages.swift"
       ]
     },
     {
       "id": "app_self_update",
-      "summary": "Self-hosted daemon direct multi-platform app update distribution (pluggable UpdateProvider, real-time app.update_available push, chunked disk-streaming SHA-256 verified downloads, signed Android Release + cross-platform Desktop zip/tar.gz publishing with remote Linux push, Desktop atomic self-updater with companion skeind restart, and Desktop/Mobile banner + Settings parity)",
+      "summary": "Self-hosted daemon direct multi-platform app update distribution (pluggable UpdateProvider, real-time app.update_available push, chunked disk-streaming SHA-256 verified downloads, signed Android Release + cross-platform Desktop zip/tar.gz publishing with remote Linux push, Desktop atomic self-updater with companion skeind restart, and Desktop/Android/iOS banner + Settings parity)",
       "shared_go": [
         "pkg/protocol/update.go",
         "pkg/protocol/methods.go",
@@ -671,7 +780,7 @@
         "scripts/publish-desktop-update.sh",
         "scripts/publish-all-updates.ps1"
       ],
-      "mobile": [
+      "android": [
         "apps/mobile/androidApp/build.gradle.kts",
         "apps/mobile/shared/build.gradle.kts",
         "apps/mobile/androidApp/src/main/AndroidManifest.xml",
@@ -679,12 +788,9 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/ProtocolModels.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/platform/PlatformRuntime.kt",
         "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/platform/PlatformRuntime.android.kt",
-        "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/platform/PlatformRuntime.ios.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/bridge/SkeinMobileClient.kt",
         "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/bridge/GomobileBridgeClient.kt",
-        "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/bridge/IosBridgeClient.kt",
         "apps/mobile/shared/src/androidGomobileStub/kotlin/io/github/xinghe98/skein/core/mobile/MobileBindings.kt",
-        "apps/mobile/iosApp/SkeinApp/GomobileSwiftBridge.swift",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinAppViewModel.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinUiActions.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/SkeinAppRoot.kt",
@@ -692,11 +798,21 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsScreen.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/AppUpdateParityTest.kt",
         "scripts/publish-mobile-update.ps1"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/project.yml",
+        "apps/mobile/iosApp/SkeinApp/GomobileSwiftBridge.swift",
+        "apps/mobile/iosApp/SkeinApp/Core/Protocol/ProtocolModels.swift",
+        "apps/mobile/iosApp/SkeinApp/State/IosSkeinClient.swift",
+        "apps/mobile/iosApp/SkeinApp/State/SkeinAppStore.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Shell/SkeinRootView.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Settings/SettingsCategoryPages.swift",
+        "scripts/publish-ios-testflight.sh"
       ]
     },
     {
       "id": "model_roles_and_subagent_telemetry",
-      "summary": "Model Roles configuration (built-in default/task/review/plan + custom roles with cross-harness picker, fallback targets, and ephemeral lifecycle), explicit `@role` autocomplete (strictly ordered Sessions -> Roles -> Files across Desktop & Mobile) with deterministic single-role direct dispatch (zero parent flagship burn + context flow-back) and compound multi-role hydration + timeline `@role` chips, upgraded Subagent running cards & calm unboxed Run Telemetry Strip (Harness/Model/Effort/Role, Cost, 5-bar Throughput meter, Tokens, Duration & TTFT), Ephemeral session sidebar filtering, and Option A session card rightmost last-turn Harness icon",
+      "summary": "Model Roles configuration (built-in default/task/review/plan + custom roles with cross-harness picker, fallback targets, and ephemeral lifecycle), explicit `@role` autocomplete (strictly ordered Sessions -> Roles -> Files across Desktop, Android & iOS) with deterministic single-role direct dispatch (zero parent flagship burn + context flow-back) and compound multi-role hydration + timeline `@role` chips, upgraded Subagent running cards & calm unboxed Run Telemetry Strip (Harness/Model/Effort/Role, Cost, 5-bar Throughput meter, Tokens, Duration & TTFT), Ephemeral session sidebar filtering, and Option A session card rightmost last-turn Harness icon",
       "shared_go": [
         "pkg/protocol/roles.go",
         "pkg/protocol/entities.go",
@@ -716,16 +832,14 @@
         "apps/desktop/internal/gui/timeline_subagent.go",
         "apps/desktop/internal/gui/sidebar.go"
       ],
-      "mobile": [
+      "android": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/ProtocolModels.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/SidebarGroupingFallback.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/SubagentCollabFallback.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/bridge/SkeinMobileClient.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/bridge/DemoPreviewBridgeClient.kt",
         "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/bridge/GomobileBridgeClient.kt",
-        "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/bridge/IosBridgeClient.kt",
         "apps/mobile/shared/src/androidGomobileStub/kotlin/io/github/xinghe98/skein/core/mobile/MobileBindings.kt",
-        "apps/mobile/iosApp/SkeinApp/GomobileSwiftBridge.swift",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinAppViewModel.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinUiActions.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SettingsScreen.kt",
@@ -737,11 +851,22 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionsScreen.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ModelRolesAndSubagentTelemetryParityTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ComposerRoleMentionTest.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/GomobileSwiftBridge.swift",
+        "apps/mobile/iosApp/SkeinApp/Core/Protocol/ProtocolModels.swift",
+        "apps/mobile/iosApp/SkeinApp/Core/Protocol/ProtocolHelpers.swift",
+        "apps/mobile/iosApp/SkeinApp/State/IosSkeinClient.swift",
+        "apps/mobile/iosApp/SkeinApp/State/SkeinAppStore.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Settings/SettingsModelRolesSection.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/ComposerView.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/SubagentCollabCards.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Sessions/SessionsScreen.swift"
       ]
     },
     {
       "id": "zeron_toast_notifications",
-      "summary": "Zeron-aligned stacked in-app toast notification system (5 semantic tones: neutral/info/success/warning/danger, single-source dimensions & per-tone auto-dismiss durations 4s/4s/4s/7s/0 sticky, dedupe timer refresh, max-4 stack, Lucide/Material tone glyphs, subtle 6% surface & 32% border tone tinting over popover surface meeting WCAG 2.1 AA across all 6 themes, optional body & inline action button, desktop hover-pause + hover-reveal dismiss, mobile bottom chrome avoidance + horizontal swipe-to-dismiss)",
+      "summary": "Zeron-aligned stacked in-app toast notification system (5 semantic tones: neutral/info/success/warning/danger, single-source dimensions & per-tone auto-dismiss durations 4s/4s/4s/7s/0 sticky, dedupe timer refresh, max-4 stack, Lucide/Material/SF Symbols tone glyphs, subtle 6% surface & 32% border tone tinting over popover surface meeting WCAG 2.1 AA across all 6 themes, optional body & inline action button, desktop hover-pause + hover-reveal dismiss, Android & iOS bottom chrome avoidance + horizontal swipe-to-dismiss)",
       "shared_go": [
         "design/tokens.json",
         "cmd/skein-gen/main.go"
@@ -757,7 +882,7 @@
         "apps/desktop/internal/gui/motion.go",
         "apps/desktop/internal/gui/overlays.go"
       ],
-      "mobile": [
+      "android": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/ToastState.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinAppViewModel.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinUiActions.kt",
@@ -765,11 +890,16 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SkeinAppScaffold.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/review/ArtifactsPane.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ToastParityTest.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/State/SkeinAppStore.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Shell/SkeinToastHost.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Shell/SkeinRootView.swift"
       ]
     },
     {
       "id": "mascot_empty_states",
-      "summary": "Single-source decorative Skein mascot illustrations (welcome 180dp on no-project/empty-workspace landing, welcome 160dp on empty session/draft timeline, empty 112dp on panel-level empty states) synced byte-for-byte via cmd/skein-icongen to desktop go:embed and mobile Compose Multiplatform resources, with reactive height-threshold hiding (<420dp landing/timeline, <260dp panel, <480dp compact mobile viewport), zero raw colors, and zero added copy",
+      "summary": "Single-source decorative Skein mascot illustrations (welcome 180dp on no-project/empty-workspace landing, welcome 160dp on empty session/draft timeline, empty 112dp on panel-level empty states) synced byte-for-byte via cmd/skein-icongen to desktop go:embed, Android Compose resources, and iOS Asset Catalog imagesets, with reactive height-threshold hiding (<420dp landing/timeline, <260dp panel, <480dp compact mobile viewport), zero raw colors, and zero added copy",
       "shared_go": [
         "design/mascot/welcome.png",
         "design/mascot/empty.png",
@@ -796,7 +926,7 @@
         "apps/desktop/internal/gui/archived_modal.go",
         "apps/desktop/internal/gui/usage_view.go"
       ],
-      "mobile": [
+      "android": [
         "apps/mobile/shared/build.gradle.kts",
         "apps/mobile/shared/src/commonMain/composeResources/drawable/mascot_welcome.png",
         "apps/mobile/shared/src/commonMain/composeResources/drawable/mascot_empty.png",
@@ -811,6 +941,17 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/QuickPickerModal.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/review/ArtifactsPane.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/MascotParityTest.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/Assets.xcassets/mascot_welcome.imageset/mascot_welcome.png",
+        "apps/mobile/iosApp/SkeinApp/Assets.xcassets/mascot_empty.imageset/mascot_empty.png",
+        "apps/mobile/iosApp/SkeinApp/Assets.xcassets/mascot_sidebar_working.imageset/mascot_sidebar_working.png",
+        "apps/mobile/iosApp/SkeinApp/Assets.xcassets/mascot_sidebar_needs_input.imageset/mascot_sidebar_needs_input.png",
+        "apps/mobile/iosApp/SkeinApp/UI/Shell/SkeinMascotView.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Sessions/SessionsScreen.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/ThreadTimelineScreen.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Shell/QuickPickerSheet.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Review/ArtifactsPane.swift"
       ]
     },
     {
@@ -830,22 +971,28 @@
         "apps/desktop/locales/en-US.json",
         "apps/desktop/locales/zh-CN.json"
       ],
-      "mobile": [
+      "android": [
         "locales/mobile/en-US.json",
         "locales/mobile/zh-CN.json",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/ComposerDraftFallback.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinAppViewModel.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinUiActions.kt",
         "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/state/SharedPreferencesAppPreferences.kt",
-        "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/state/IosAppPreferences.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionsScreen.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ComposerDraftParityTest.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/State/IosAppPreferences.swift",
+        "apps/mobile/iosApp/SkeinApp/State/SkeinAppStore.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/ComposerView.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/ThreadTimelineScreen.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Sessions/SessionsScreen.swift"
       ]
     },
     {
       "id": "active_subagents_pinned_tray_and_rollup",
-      "summary": "Pinned collapsible ActiveSubagents telescoping tray above the composer (showing animated subagent/approval indicator, running harness logos, deduplicated active count/title, live peer/child activity detail, and Inspect/Review/Locate actions), live ephemeral child session inspection with 1-click return to parent (banner + header pill on Desktop; smart Back + parent pill on Mobile), ColleagueLedgerDrawer Inspect CTA, and parent-level Working/Needs-You status rollup across sidebar, attention buckets, and Live Activity while keeping single-session Composer Send/Steer/Stop strictly accurate",
+      "summary": "Pinned collapsible ActiveSubagents telescoping tray above the composer (showing animated subagent/approval indicator, running harness logos, deduplicated active count/title, live peer/child activity detail, and Inspect/Review/Locate actions), live ephemeral child session inspection with 1-click return to parent (banner + header pill on Desktop; smart Back + parent pill on Android & iOS), ColleagueLedgerDrawer Inspect CTA, and parent-level Working/Needs-You status rollup across sidebar, attention buckets, and Live Activity while keeping single-session Composer Send/Steer/Stop strictly accurate",
       "shared_go": [
         "internal/client/active_subagents.go",
         "internal/client/active_subagents_test.go",
@@ -864,7 +1011,7 @@
         "apps/desktop/locales/en-US.json",
         "apps/desktop/locales/zh-CN.json"
       ],
-      "mobile": [
+      "android": [
         "locales/mobile/en-US.json",
         "locales/mobile/zh-CN.json",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/ActiveSubagentsFallback.kt",
@@ -878,11 +1025,20 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SessionsScreen.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ActiveSubagentsParityTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/SidebarGroupingTest.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/Core/Protocol/ProtocolHelpers.swift",
+        "apps/mobile/iosApp/SkeinApp/State/IosSkeinClient.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/TelescopingTraysView.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/SubagentCollabCards.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/ActivitySummaryCard.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/ThreadTimelineScreen.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Sessions/SessionsScreen.swift"
       ]
     },
     {
       "id": "quota_exhausted_and_handoff_recovery",
-      "summary": "Structured ERR_QUOTA_EXHAUSTED classification across ACP and all harnesses, deterministic turn-error cleanup (closing open tools, preventing late elicitation cancellation from reverting SessionError to SessionRunning, preventing steer hangs & queued turn auto-dispatch on error), clean SetHarness/SetModelWithEffort error reset with stale-resume fresh-handoff fallback, CancelTurn wedged-handle rescue, and synced Desktop & Mobile quota-exhausted error cards with 1-click Switch Model/Harness CTA and dismiss action",
+      "summary": "Structured ERR_QUOTA_EXHAUSTED classification across ACP and all harnesses, deterministic turn-error cleanup (closing open tools, preventing late elicitation cancellation from reverting SessionError to SessionRunning, preventing steer hangs & queued turn auto-dispatch on error), clean SetHarness/SetModelWithEffort error reset with stale-resume fresh-handoff fallback, CancelTurn wedged-handle rescue, and synced Desktop, Android & iOS quota-exhausted error cards with 1-click Switch Model/Harness CTA and dismiss action",
       "shared_go": [
         "pkg/protocol/errors.go",
         "internal/adapter/acp/session.go",
@@ -906,7 +1062,7 @@
         "apps/desktop/locales/en-US.json",
         "apps/desktop/locales/zh-CN.json"
       ],
-      "mobile": [
+      "android": [
         "locales/mobile/en-US.json",
         "locales/mobile/zh-CN.json",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/ProtocolModels.kt",
@@ -917,11 +1073,18 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/TelescopingTrays.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/QuotaExhaustedRecoveryParityTest.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/Core/I18n/SkeinI18n.swift",
+        "apps/mobile/iosApp/SkeinApp/State/SkeinAppStore.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/TurnMetricsAndLiveStatus.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/TelescopingTraysView.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/ThreadTimelineScreen.swift"
       ]
     },
     {
       "id": "harness_management_and_upgrades",
-      "summary": "Pluggable single-source HarnessRegistry + DriverFactory architecture and dedicated per-host Harnesses settings page (Desktop + Mobile): dynamic non-PTY harness discovery across Model Picker, Default Harness, Handoff, Sidebar Grouping, Usage/Quotas, and Harnesses management with version/latest checks, single & upgrade-all execution, active-session busy guard + force confirm, cancel, ANSI-stripped streaming logs, optional config.toml upgrade_command override, and automatic post-upgrade re-probe & model catalog refresh",
+      "summary": "Pluggable single-source HarnessRegistry + DriverFactory architecture and dedicated per-host Harnesses settings page (Desktop + Android + iOS): dynamic non-PTY harness discovery across Model Picker, Default Harness, Handoff, Sidebar Grouping, Usage/Quotas, and Harnesses management with version/latest checks, single & upgrade-all execution, active-session busy guard + force confirm, cancel, ANSI-stripped streaming logs, optional config.toml upgrade_command override, and automatic post-upgrade re-probe & model catalog refresh",
       "shared_go": [
         "pkg/protocol/harness_registry.go",
         "pkg/protocol/harness_registry_test.go",
@@ -982,7 +1145,7 @@
         "apps/desktop/locales/zh-CN.json",
         "apps/desktop/locales/catalog_gen.go"
       ],
-      "mobile": [
+      "android": [
         "locales/mobile/en-US.json",
         "locales/mobile/zh-CN.json",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/HarnessRegistry.kt",
@@ -992,8 +1155,6 @@
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/bridge/DemoPreviewBridgeClient.kt",
         "apps/mobile/shared/src/androidGomobileStub/kotlin/io/github/xinghe98/skein/core/mobile/MobileBindings.kt",
         "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/bridge/GomobileBridgeClient.kt",
-        "apps/mobile/shared/src/iosMain/kotlin/io/github/xinghe98/skein/bridge/IosBridgeClient.kt",
-        "apps/mobile/iosApp/SkeinApp/GomobileSwiftBridge.swift",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinAppViewModel.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/state/SkeinUiActions.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/i18n/SkeinErrorLocalizer.kt",
@@ -1006,6 +1167,18 @@
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/SettingsHarnessesTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/SettingsNavigationParityTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/HarnessRegistryPluggableTest.kt"
+      ],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/GomobileSwiftBridge.swift",
+        "apps/mobile/iosApp/SkeinApp/Core/Protocol/ProtocolHelpers.swift",
+        "apps/mobile/iosApp/SkeinApp/Core/Protocol/ProtocolModels.swift",
+        "apps/mobile/iosApp/SkeinApp/State/IosSkeinClient.swift",
+        "apps/mobile/iosApp/SkeinApp/State/SkeinAppStore.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Shell/BrandIcons.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Timeline/ComposerSheets.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Settings/SettingsScreen.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Settings/SettingsHarnessesSection.swift",
+        "apps/mobile/iosApp/SkeinApp/UI/Usage/UsageScreen.swift"
       ]
     }
   ],
@@ -1051,7 +1224,7 @@
     },
     {
       "id": "windows_directwrite_text_rendering",
-      "reason": "Windows-only DirectWrite/MyGo grayscale antialiasing surface boundary (disabling 3x1 RGB ClearType fringing) and OS fallback font suffix behind bundled Geist; Android/iOS Compose Multiplatform & CoreText natively render grayscale AA without ClearType RGB subpixel fringing",
+      "reason": "Windows-only DirectWrite/MyGo grayscale antialiasing surface boundary (disabling 3x1 RGB ClearType fringing) and OS fallback font suffix behind bundled Geist; Android Jetpack Compose & iOS CoreText natively render grayscale AA without ClearType RGB subpixel fringing",
       "paths": [
         "apps/desktop/internal/gui/platform_render_windows.go",
         "apps/desktop/internal/gui/platform_render_other.go"
@@ -1079,8 +1252,9 @@
         "internal/client/presenter.go",
         "pkg/mobile/bridge.go"
       ],
-      "mobile": [
-        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/bridge/LiveActivityBridge.kt",
+      "android": [],
+      "ios": [
+        "apps/mobile/iosApp/SkeinApp/Core/Bridge/IosDriverProtocols.swift",
         "apps/mobile/iosApp/SkeinApp/SwiftLiveActivityDriver.swift",
         "apps/mobile/iosApp/SkeinLiveActivityWidget/SkeinAgentActivityAttributes.swift",
         "apps/mobile/iosApp/SkeinLiveActivityWidget/SkeinLiveActivityWidget.swift",
@@ -1094,7 +1268,7 @@
         "internal/client/presenter.go",
         "pkg/mobile/bridge.go"
       ],
-      "mobile": [
+      "android": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/bridge/LiveActivityBridge.kt",
         "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/bridge/AndroidLiveActivityPresentation.kt",
         "apps/mobile/shared/src/androidMain/kotlin/io/github/xinghe98/skein/bridge/AndroidLiveActivityBridge.kt",
@@ -1105,7 +1279,8 @@
         "apps/mobile/androidApp/src/main/AndroidManifest.xml",
         "apps/mobile/androidApp/src/main/kotlin/io/github/xinghe98/skein/SkeinApplication.kt",
         "apps/mobile/androidApp/src/main/kotlin/io/github/xinghe98/skein/MainActivity.kt"
-      ]
+      ],
+      "ios": []
     }
   ]
 }

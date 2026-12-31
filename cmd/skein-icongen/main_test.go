@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"image"
 	"image/color"
 	"math"
@@ -157,6 +158,8 @@ func TestSyncMascotsCopiesByteForByte(t *testing.T) {
 		{desktopMascotDir + "/empty.png", wantEmpty},
 		{mobileMascotDir + "/mascot_welcome.png", wantWelcome},
 		{mobileMascotDir + "/mascot_empty.png", wantEmpty},
+		{iosMascotImagesetDir("welcome") + "/mascot_welcome.png", wantWelcome},
+		{iosMascotImagesetDir("empty") + "/mascot_empty.png", wantEmpty},
 	}
 	for _, tc := range checks {
 		got, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(tc.rel)))
@@ -166,6 +169,37 @@ func TestSyncMascotsCopiesByteForByte(t *testing.T) {
 		if !bytes.Equal(got, tc.want) {
 			t.Errorf("%s bytes mismatch", tc.rel)
 		}
+	}
+	for _, stem := range []string{"welcome", "empty"} {
+		contentsRel := iosMascotImagesetDir(stem) + "/Contents.json"
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(contentsRel)))
+		if err != nil {
+			t.Fatalf("read %s: %v", contentsRel, err)
+		}
+		verifyIosImagesetContentsJSON(t, contentsRel, raw, "mascot_"+stem+".png")
+	}
+}
+
+func verifyIosImagesetContentsJSON(t *testing.T, rel string, raw []byte, wantFilename string) {
+	t.Helper()
+	var doc struct {
+		Images []struct {
+			Filename string `json:"filename"`
+			Idiom    string `json:"idiom"`
+		} `json:"images"`
+		Info struct {
+			Author  string `json:"author"`
+			Version int    `json:"version"`
+		} `json:"info"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal %s: %v", rel, err)
+	}
+	if len(doc.Images) != 1 || doc.Images[0].Filename != wantFilename || doc.Images[0].Idiom != "universal" {
+		t.Errorf("%s images = %+v, want single universal %s", rel, doc.Images, wantFilename)
+	}
+	if doc.Info.Author != "xcode" || doc.Info.Version != 1 {
+		t.Errorf("%s info = %+v, want author=xcode version=1", rel, doc.Info)
 	}
 }
 
@@ -189,6 +223,19 @@ func TestMascotCopiesMatchDesignSource(t *testing.T) {
 		if !bytes.Equal(srcBytes, dstBytes) {
 			t.Errorf("%s differs from canonical source %s; run `go run ./cmd/skein-icongen`", c.dst, c.src)
 		}
+	}
+	names, err := mascotNames(root)
+	if err != nil {
+		t.Fatalf("mascotNames: %v", err)
+	}
+	for _, name := range names {
+		stem := strings.TrimSuffix(name, ".png")
+		contentsRel := iosMascotImagesetDir(stem) + "/Contents.json"
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(contentsRel)))
+		if err != nil {
+			t.Fatalf("read %s (run `go run ./cmd/skein-icongen`): %v", contentsRel, err)
+		}
+		verifyIosImagesetContentsJSON(t, contentsRel, raw, "mascot_"+name)
 	}
 	for _, required := range []string{"design/mascot/welcome.png", "design/mascot/empty.png"} {
 		if !seenSrc[required] {

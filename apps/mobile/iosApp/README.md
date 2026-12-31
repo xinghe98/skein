@@ -1,36 +1,32 @@
-# Skein iOS Host & Dynamic Island Live Activity
+# Skein iOS (Pure Native SwiftUI + Dynamic Island Live Activity)
 
-Thin native SwiftUI iOS host application and ActivityKit Widget Extension powered by:
+100% pure native Swift 5.10 (`SWIFT_STRICT_CONCURRENCY: complete`) + SwiftUI iOS application (`SkeinApp`), `ActivityKit` Widget Extension (`SkeinLiveActivityWidget`), and `XCTest` verification suite (`SkeinTests`) — with **zero KMP / zero Compose Multiplatform / zero `WKWebView`** dependencies:
 
-- **Go Client Core (`SkeinCore.xcframework`)**: Built from `pkg/mobile` via `gomobile bind`, owning multi-host transport (Local, SSH, Direct WSS, E2EE Relay), `after_seq` state projection, presenter computations, and remote PTY streaming.
-- **Kotlin Multiplatform Shared UI (`SkeinShared.xcframework`)**: Built from `apps/mobile/shared` (Compose Multiplatform `iosMain`), hosting the full cross-platform mobile UI and state orchestration.
-- **Native iOS Platform Services (`SkeinApp`)**:
-  - `GomobileSwiftBridge.swift`: Implements KMP's `IosNativeBridgeDelegate`, mapping all **138** Go `*Bridge` methods and **6** callback interfaces (`EventListener`, `PhaseEventListener`, `TokenListener`, `SyncProgressListener`, `SnapshotListener`, `PTYListener`) strictly from `protocol/mobile_contract_gen.json`.
-  - `KeychainTokenStore.swift`: Hardware iOS Keychain Services implementation (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, non-iCloud) for `IosTokenStoreDriver`.
-  - `SwiftNotificationDriver.swift`: Implements `IosNotificationDriver` (`UNUserNotificationCenter` local alerts, badge counts, session/approval cancellation, permission queries/requests), `SkeinAppDelegate` (APNs device token registration & background remote notification wakeups), and `SkeinNetworkMonitor` (`NWPathMonitor` interface change / reconnect recovery).
-  - `SwiftLiveActivityDriver.swift`: ActivityKit lifecycle coordinator for `IosLiveActivityDriver` (deduplication, `staleDate`, iOS 17.2+ `pushToStartTokenUpdates` & per-activity `pushTokenUpdates` with automatic local fallback when Push Notifications entitlements are absent, and 15-minute Lock Screen terminal summary retention when backgrounded).
-  - `SkeinApp.swift`: `@main` SwiftUI host wiring `@UIApplicationDelegateAdaptor(SkeinAppDelegate.self)`, embedding `MainViewControllerKt.SkeinRootViewController(...)`, forwarding `scenePhase` foreground/background transitions, and routing `skein://` deep links via `.onOpenURL`.
+- **Go Client Core (`SkeinCore.xcframework`)**: Built from `pkg/mobile` via `gomobile bind`, owning multi-host transport (Local, SSH, Direct WSS, E2EE Relay), `after_seq` state projection, Layer 1 presenter computations, office preview/transfer, and remote PTY streaming.
+- **Pure Native SwiftUI Application (`SkeinApp`)**:
+  - `GomobileSwiftBridge.swift`: Maps all **142** Go `*Bridge` methods and **6** callback interfaces (`EventListener`, `PhaseEventListener`, `TokenListener`, `SyncProgressListener`, `SnapshotListener`, `PTYListener`) strictly from `protocol/mobile_contract_gen.json`.
+  - `Core/`: `ProtocolModels.swift` & `ProtocolHelpers.swift` (tolerant wire DTOs, harness registry, model roles, `<skein_peer_message>` / `<skein_subagent_completed>` / `<skein_peer_watch_triggered>` XML parser, unified patch parser, Markdown AST guard), `SkeinI18n.swift`, `SkeinTheme.swift` (bundled `GeistVF.ttf` + 9 risk boundaries + WCAG contrast helpers), `SkeinSound.swift` (22,050 Hz PCM WAV synthesizer).
+  - `State/`: `IosAppPreferences.swift` (31 upgrade-compatible `UserDefaults` keys), `IosSkeinClient.swift` (off-main-thread snapshot delta merging & background precomputation), `SkeinAppStore.swift` (`@MainActor ObservableObject` central store).
+  - `UI/`: Pure native SwiftUI adaptive iPhone (`NavigationStack` + floating 4-tab bar) & iPad (`NavigationSplitView` rail) shell (`UI/Shell`), 6-mode `SessionsScreen` with pinning/drag-reorder/drafts/archived/remote directory browser (`UI/Sessions`), `ThreadTimelineScreen` with Markdown/Mermaid/math/inline-images/table-export/colleague-ledger/composer/telescoping-trays (`UI/Timeline`), `ReviewPanelContainer` with Smart Diff hunk apply/revert, inline annotations, file tree, Office XLSX/CSV/DOCX/image artifacts & snapshots, editable Plan, Commit/Merge (`UI/Review`), VT100/ANSI `RemotePtySheet` (`UI/PTY`), 9-boundary `ApprovalsScreen` & `ApprovalPeekSheet` (`UI/Approvals`), 4-transport `HostsScreen` & AVFoundation/CoreImage `PairingScreen` (`UI/Hosts`), `UsageScreen` & harness subscription quotas (`UI/Usage`), and categorized `SettingsScreen` (`UI/Settings`).
+  - `Generated/SkeinStringsGen.swift`: Single-source generated bilingual catalog (`en-US` / `zh-CN`) from `locales/mobile/*.json`.
+  - `KeychainTokenStore.swift`, `SwiftNotificationDriver.swift`, `SwiftLiveActivityDriver.swift`: Hardware Keychain (`"io.github.xinghe98.skein.tokens"` / `"skein.keychain.hosts.v1"`), `UNUserNotificationCenter` + APNs + `NWPathMonitor`, and `ActivityKit` Live Activity coordinator.
 - **Native Dynamic Island & Lock Screen Widget (`SkeinLiveActivityWidget`)**:
-  - `SkeinAgentActivityAttributes.swift`: `ActivityAttributes` & `ContentState` mirroring `internal/client.LiveActivitySnapshot` + theme/locale metadata and `skein://` deep-link helpers.
-  - `SkeinLiveActivityWidget.swift`: Native SwiftUI `ActivityConfiguration` rendering Compact Leading, Compact Trailing, Minimal, Expanded Dynamic Island, and Lock Screen / StandBy surfaces in `zh-CN` / `en-US`.
-  - `SkeinWidgetColorsGen.swift`: Auto-generated by `cmd/skein-gen` from `design/tokens.json` — single source of truth for all 6 themes (`skein_dark`, `everforest`, `gruvbox`, `skein_light`, `dusk_dark`, `dusk_light`) and spacing/radius tokens.
+  - `SkeinAgentActivityAttributes.swift`, `SkeinLiveActivityWidget.swift`, and auto-generated `SkeinWidgetColorsGen.swift` (all 6 themes + spacing/radius/motion/toast tokens from `design/tokens.json`, shared by both `SkeinApp` and `SkeinLiveActivityWidget`).
 
 ## Prerequisites (macOS)
 
-- macOS 14+ with Xcode 15.4+ (iOS 16.2+ SDK for ActivityKit Dynamic Island)
+- macOS 14+ with Xcode 15.4+ (iOS 16.2+ deployment target)
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
 - Go 1.24+ with `gomobile` & `gobind` (`go install golang.org/x/mobile/cmd/gomobile@latest && gomobile init`)
-- JDK 17+ for Kotlin Multiplatform Gradle builds
 
-## Build & Run Workflow
+## Build, Test & TestFlight Workflow
 
-1. **Regenerate shared design tokens & mobile contract (when `design/tokens.json` or `pkg/mobile` changes):**
+1. **Regenerate shared design tokens, iOS strings, mascots & mobile contract:**
 
    ```bash
-   go run ./cmd/skein-gen
+   go run ./cmd/skein-gen --write
+   go run ./cmd/skein-icongen
    ```
-
-   This refreshes `apps/mobile/iosApp/SkeinLiveActivityWidget/SkeinWidgetColorsGen.swift` alongside the desktop Go and KMP Kotlin token files so Dynamic Island stays 100% color-locked with `design/tokens.json`.
 
 2. **Build the Go client XCFramework (`SkeinCore.xcframework`):**
 
@@ -40,23 +36,18 @@ Thin native SwiftUI iOS host application and ActivityKit Widget Extension powere
    gomobile bind -target=ios,iossimulator -iosversion 16.2 -o apps/mobile/libs/SkeinCore.xcframework ./pkg/mobile
    ```
 
-3. **Build the KMP shared XCFramework (`SkeinShared.xcframework`) and stage Compose resources:**
+3. **Generate `Skein.xcodeproj`, build Release, and run `SkeinTests`:**
 
    ```bash
-   cd apps/mobile
-   ./gradlew :shared:assembleSkeinSharedReleaseXCFramework
-   # or for Debug builds:
-   ./gradlew :shared:assembleSkeinSharedDebugXCFramework
+   xcodegen generate --spec apps/mobile/iosApp/project.yml
+   xcodebuild -project apps/mobile/iosApp/Skein.xcodeproj -scheme Skein -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+   xcodebuild -project apps/mobile/iosApp/Skein.xcodeproj -scheme Skein -destination 'platform=iOS Simulator,name=iPhone 16 Pro' CODE_SIGNING_ALLOWED=NO test
    ```
 
-   Both `assembleSkeinSharedReleaseXCFramework` and `assembleSkeinSharedDebugXCFramework` automatically run `syncIosComposeResources`, staging `src/commonMain/composeResources` into `apps/mobile/shared/build/XCFrameworks/compose-resources/composeResources/io.github.xinghe98.skein.resources`. During the Xcode build, the `Copy Compose Multiplatform Resources` post-compile script bundles that staged directory into `Skein.app/compose-resources` (falling back to copying directly from `src/commonMain/composeResources` if the staged folder is absent).
-
-4. **Generate the Xcode project and open in Xcode:**
+4. **Publish to TestFlight (pure Go + Xcode archive, zero Gradle/JDK required):**
 
    ```bash
-   cd apps/mobile/iosApp
-   xcodegen generate
-   open Skein.xcodeproj
+   ./scripts/publish-ios-testflight.sh
    ```
 
 5. **Deep Links Supported from Notifications, Dynamic Island & Lock Screen:**

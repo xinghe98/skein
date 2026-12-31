@@ -14,8 +14,10 @@
 //     icons, and the adaptive background color sampled from the master's top
 //     edge so the parallax margin blends in;
 //   - mascot illustrations: byte-for-byte copies of design/mascot/*.png to
-//     apps/desktop/internal/gui/mascot/<name>.png and
-//     apps/mobile/shared/src/commonMain/composeResources/drawable/mascot_<name>.png.
+//     apps/desktop/internal/gui/mascot/<name>.png,
+//     apps/mobile/shared/src/commonMain/composeResources/drawable/mascot_<name>.png,
+//     and apps/mobile/iosApp/SkeinApp/Assets.xcassets/mascot_<stem>.imageset/
+//     (with universal 1x Contents.json).
 //
 // Usage (from the repository root):
 //
@@ -49,6 +51,7 @@ const (
 	mascotSrcDir     = "design/mascot"
 	desktopMascotDir = "apps/desktop/internal/gui/mascot"
 	mobileMascotDir  = "apps/mobile/shared/src/commonMain/composeResources/drawable"
+	iosAssetsDir     = "apps/mobile/iosApp/SkeinApp/Assets.xcassets"
 
 	macBodyFrac      = 824.0 / 1024.0 // Big Sur icon grid body
 	adaptiveViewport = 72.0 / 108.0   // visible part of an adaptive-icon layer
@@ -133,9 +136,8 @@ type mascotCopy struct {
 	dst string
 }
 
-// mascotCopies discovers canonical PNGs in design/mascot and returns every
-// byte-for-byte desktop/mobile destination path relative to root.
-func mascotCopies(root string) ([]mascotCopy, error) {
+// mascotNames discovers and validates canonical PNG filenames in design/mascot.
+func mascotNames(root string) ([]string, error) {
 	srcDir := filepath.Join(root, filepath.FromSlash(mascotSrcDir))
 	entries, err := os.ReadDir(srcDir)
 	if err != nil {
@@ -160,9 +162,41 @@ func mascotCopies(root string) ([]mascotCopy, error) {
 	if len(names) == 0 {
 		return nil, fmt.Errorf("no PNG files found in %s", mascotSrcDir)
 	}
-	out := make([]mascotCopy, 0, len(names)*2)
+	return names, nil
+}
+
+func iosMascotImagesetDir(stem string) string {
+	return iosAssetsDir + "/mascot_" + stem + ".imageset"
+}
+
+func iosMascotContentsJSON(filename string) string {
+	return fmt.Sprintf(`{
+  "images" : [
+    {
+      "filename" : "%s",
+      "idiom" : "universal"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}
+`, filename)
+}
+
+// mascotCopies discovers canonical PNGs in design/mascot and returns every
+// byte-for-byte desktop/mobile/iOS destination path relative to root.
+func mascotCopies(root string) ([]mascotCopy, error) {
+	names, err := mascotNames(root)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]mascotCopy, 0, len(names)*3)
 	for _, name := range names {
+		stem := strings.TrimSuffix(name, ".png")
 		srcRel := mascotSrcDir + "/" + name
+		iosFilename := "mascot_" + name
 		out = append(out,
 			mascotCopy{
 				src: srcRel,
@@ -171,6 +205,10 @@ func mascotCopies(root string) ([]mascotCopy, error) {
 			mascotCopy{
 				src: srcRel,
 				dst: mobileMascotDir + "/mascot_" + name,
+			},
+			mascotCopy{
+				src: srcRel,
+				dst: iosMascotImagesetDir(stem) + "/" + iosFilename,
 			},
 		)
 	}
@@ -192,6 +230,10 @@ func isValidResourceStem(s string) bool {
 }
 
 func syncMascots(root string) error {
+	names, err := mascotNames(root)
+	if err != nil {
+		return err
+	}
 	copies, err := mascotCopies(root)
 	if err != nil {
 		return err
@@ -207,6 +249,11 @@ func syncMascots(root string) error {
 			cache[c.src] = data
 		}
 		writeFile(root, c.dst, data)
+	}
+	for _, name := range names {
+		stem := strings.TrimSuffix(name, ".png")
+		filename := "mascot_" + name
+		writeFile(root, iosMascotImagesetDir(stem)+"/Contents.json", []byte(iosMascotContentsJSON(filename)))
 	}
 	return nil
 }

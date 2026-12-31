@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Local macOS one-command iOS TestFlight builder & uploader for Skein.
+# Local macOS one-command iOS TestFlight builder & uploader for Skein (Pure Native SwiftUI).
 # Features:
-#   - Content-hash incremental skipping for Go (SkeinCore) and KMP (SkeinShared)
+#   - Content-hash incremental skipping for Go (SkeinCore.xcframework)
+#   - Zero KMP / zero Gradle / zero JDK dependency (100% pure Swift + SwiftUI Xcode archive)
 #   - Strict 1024x1024 opaque RGB AppIcon preflight (avoids ITMS-90717)
 #   - Zero Xcode GUI clicks: local App Distribution signing + xcrun altool API Key upload
 #   - Automatic fallback to xcodebuild cloud-managed signing if local profiles are absent/expired
@@ -21,7 +22,6 @@ BUILD_ONLY=0
 INTERNAL_ONLY=0
 UPLOAD_ONLY_IPA=""
 FORCE_GO=0
-FORCE_KMP=0
 BUILD_NUMBER=""
 
 usage() {
@@ -34,8 +34,7 @@ Options:
   --internal-only            Mark build as TestFlight Internal Testing Only (via xcodebuild -exportArchive)
   --upload-only <ipa_path>   Upload an already-built signed IPA immediately
   --force-go                 Force rebuild of SkeinCore.xcframework (Go)
-  --force-kmp                Force rebuild of SkeinShared.xcframework (KMP)
-  --force                    Force rebuild of both Go and KMP frameworks
+  --force                    Alias for --force-go (rebuild Go framework cleanly)
   --build-number <num>       Override CFBundleVersion (default: UTC YYYYMMDDHHMMSS)
   -h, --help                 Show this help message
 
@@ -58,8 +57,8 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     --force-go) FORCE_GO=1; shift ;;
-    --force-kmp) FORCE_KMP=1; shift ;;
-    --force) FORCE_GO=1; FORCE_KMP=1; shift ;;
+    --force-kmp) shift ;; # deprecated no-op (iOS is pure native SwiftUI)
+    --force) FORCE_GO=1; shift ;;
     --build-number)
       [ $# -ge 2 ] || { echo "Error: --build-number requires a value" >&2; exit 2; }
       BUILD_NUMBER="$2"
@@ -75,22 +74,8 @@ if [ "$(uname -s)" != "Darwin" ]; then
   exit 1
 fi
 
-# Standard tool paths (Homebrew Apple Silicon + Intel + Go + OpenJDK 17 keg-only)
+# Standard tool paths (Homebrew Apple Silicon + Intel + Go)
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/local/go/bin:${HOME}/go/bin:${PATH}"
-if [ -z "${JAVA_HOME:-}" ]; then
-  for cand in \
-    "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home" \
-    "/usr/local/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home" \
-    "$(/usr/libexec/java_home -v 17 2>/dev/null || true)"; do
-    if [ -n "${cand}" ] && [ -x "${cand}/bin/java" ]; then
-      export JAVA_HOME="${cand}"
-      break
-    fi
-  done
-fi
-if [ -n "${JAVA_HOME:-}" ]; then
-  export PATH="${JAVA_HOME}/bin:${PATH}"
-fi
 export GOTOOLCHAIN="${GOTOOLCHAIN:-auto}"
 unset CGO_ENABLED
 
@@ -212,7 +197,7 @@ for raw in sys.argv[1:]:
         h.update(b"\n")
     elif os.path.isdir(raw):
         for dirpath, dirnames, filenames in os.walk(raw):
-            dirnames[:] = sorted(d for d in dirnames if d not in (".git", "build", ".gradle"))
+            dirnames[:] = sorted(d for d in dirnames if d not in (".git", "build", ".gradle", "vendor"))
             for fn in sorted(filenames):
                 full = os.path.join(dirpath, fn)
                 if os.path.islink(full):
@@ -229,66 +214,49 @@ print(h.hexdigest())
 PY
 }
 
-# 2. Build Go SkeinCore.xcframework (arm64 device only, hash-cached)
+# 2. Build Go SkeinCore.xcframework (iOS device + simulator slices, hash-cached)
 GO_XCF="${MOBILE_DIR}/libs/SkeinCore.xcframework"
 GO_HASH_FILE="${CACHE_DIR}/skeincore.sha256"
-GO_HASH="$(compute_tree_hash go.mod go.sum pkg/mobile pkg/protocol internal/client scripts/build-mobile-sdk.sh)"
+# Hash every transitive non-stdlib package directory inside this repository so edits in
+# internal/config, internal/transport, pkg/protocol, etc. invalidate the cache too.
+# External Go module cache dirs are excluded (covered by go.mod go.sum) and vendor is skipped.
+GO_LOCAL_DEP_LIST="$(go list -deps -f '{{if not .Standard}}{{.Dir}}{{end}}' ./pkg/mobile \
+  | while IFS= read -r d; do
+      case "${d}" in
+        "${REPO_ROOT}"/*)
+          rel="${d#"${REPO_ROOT}"/}"
+          case "/${rel}/" in
+            */vendor/*) continue ;;
+          esac
+          printf '%s\n' "${rel}"
+          ;;
+      esac
+    done | LC_ALL=C sort -u)"
+GO_HASH="$(
+  set -- go.mod go.sum scripts/build-mobile-sdk.sh
+  while IFS= read -r rel; do
+    if [ -n "${rel}" ]; then
+      set -- "$@" "${rel}"
+    fi
+  done <<< "${GO_LOCAL_DEP_LIST}"
+  compute_tree_hash "$@"
+)"
 PREV_GO_HASH="$(cat "${GO_HASH_FILE}" 2>/dev/null || true)"
 
-if [ "${FORCE_GO}" -eq 0 ] && [ "${GO_HASH}" = "${PREV_GO_HASH}" ] && [ -d "${GO_XCF}/ios-arm64/SkeinCore.framework" ]; then
+if [ "${FORCE_GO}" -eq 0 ] && [ "${GO_HASH}" = "${PREV_GO_HASH}" ] \
+  && [ -d "${GO_XCF}/ios-arm64/SkeinCore.framework" ] \
+  && [ -d "${GO_XCF}/ios-arm64_x86_64-simulator/SkeinCore.framework" ]; then
   echo "==> [SKIP] SkeinCore.xcframework up to date (hash ${GO_HASH:0:12})"
 else
-  echo "==> Building SkeinCore.xcframework (iOS arm64)..."
+  echo "==> Building SkeinCore.xcframework (iOS + Simulator)..."
   mkdir -p "${MOBILE_DIR}/libs"
   rm -rf "${GO_XCF}"
-  gomobile bind -target=ios -iosversion 16.2 -o "${GO_XCF}" ./pkg/mobile
+  gomobile bind -target=ios,iossimulator -iosversion 16.2 -o "${GO_XCF}" ./pkg/mobile
   printf '%s\n' "${GO_HASH}" > "${GO_HASH_FILE}"
   echo "  [OK] Built ${GO_XCF} ($(du -sh "${GO_XCF}" | awk '{print $1}'))"
 fi
 
-# 3. Build KMP SkeinShared.xcframework (arm64 device Release only, hash-cached)
-KMP_XCF="${MOBILE_DIR}/shared/build/XCFrameworks/release/SkeinShared.xcframework"
-KMP_RES="${MOBILE_DIR}/shared/build/XCFrameworks/compose-resources"
-KMP_HASH_FILE="${CACHE_DIR}/skeinshared.sha256"
-KMP_HASH="$(compute_tree_hash \
-  apps/mobile/gradle.properties \
-  apps/mobile/settings.gradle.kts \
-  apps/mobile/build.gradle.kts \
-  apps/mobile/gradle \
-  apps/mobile/shared/build.gradle.kts \
-  apps/mobile/shared/src \
-  design/fonts/ttf)"
-PREV_KMP_HASH="$(cat "${KMP_HASH_FILE}" 2>/dev/null || true)"
-
-if [ "${FORCE_KMP}" -eq 0 ] && [ "${KMP_HASH}" = "${PREV_KMP_HASH}" ] && [ -d "${KMP_XCF}/ios-arm64/SkeinShared.framework" ] && [ -d "${KMP_RES}" ]; then
-  echo "==> [SKIP] SkeinShared.xcframework up to date (hash ${KMP_HASH:0:12})"
-else
-  MEM_GB="$(( $(sysctl -n hw.memsize) / 1024 / 1024 / 1024 ))"
-  if [ "${MEM_GB}" -ge 12 ]; then
-    GRADLE_XMX="7168m"
-  else
-    GRADLE_XMX="5120m"
-  fi
-  echo "==> Building SkeinShared.xcframework (iOS arm64 Release, RAM=${MEM_GB}GB, -Xmx${GRADLE_XMX})..."
-  (
-    cd "${MOBILE_DIR}"
-    export GRADLE_OPTS="-Xmx${GRADLE_XMX} -XX:+UseG1GC -Dfile.encoding=UTF-8"
-    bash ./gradlew --no-daemon --max-workers=1 \
-      -Dorg.gradle.jvmargs="-Xmx${GRADLE_XMX} -XX:+UseG1GC -Dfile.encoding=UTF-8" \
-      -Dorg.gradle.caching=true \
-      :shared:linkReleaseFrameworkIosArm64 \
-      :shared:syncIosComposeResources
-  )
-  rm -rf "${KMP_XCF}"
-  mkdir -p "$(dirname "${KMP_XCF}")"
-  xcodebuild -create-xcframework \
-    -framework "${MOBILE_DIR}/shared/build/bin/iosArm64/releaseFramework/SkeinShared.framework" \
-    -output "${KMP_XCF}"
-  printf '%s\n' "${KMP_HASH}" > "${KMP_HASH_FILE}"
-  echo "  [OK] Built ${KMP_XCF} ($(du -sh "${KMP_XCF}" | awk '{print $1}'))"
-fi
-
-# 4. Generate Xcode project & build unsigned Release .xcarchive
+# 3. Generate Xcode project & build unsigned Release .xcarchive (Pure Native SwiftUI)
 echo "==> Generating Xcode project & archiving Skein v${MARKETING_VERSION} (${BUILD_NUMBER})..."
 (
   cd "${IOS_APP_DIR}"
@@ -308,7 +276,7 @@ xcodebuild \
   CODE_SIGNING_ALLOWED=NO \
   archive | tail -n 20
 
-# 5. Sign locally with Keychain Apple Distribution cert + saved App Store profiles (or fallback to cloud export)
+# 4. Sign locally with Keychain Apple Distribution cert + saved App Store profiles (or fallback to cloud export)
 SIGNED_INFO="$(python3 - "${APPLE_TEAM_ID:-}" <<'PY'
 import datetime, glob, json, os, plistlib, re, subprocess, sys
 
