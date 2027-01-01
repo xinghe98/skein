@@ -450,6 +450,9 @@ internal fun resolvePrecomputedOrFallbackGroups(
     if (hasPrecomputedSidebarGroupsForMode(uiState)) {
         return uiState.groupedSessions
     }
+    if (uiState.sessions.isEmpty() && uiState.projects.isEmpty() && uiState.groupedSessions.isEmpty()) {
+        return emptyList()
+    }
     if (groupedSessionsProvider != null) {
         return groupedSessionsProvider.invoke(uiState.groupMode, uiState.sortOrder, "")
     }

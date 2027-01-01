@@ -202,6 +202,10 @@ func Open(ctx context.Context, dbPath string) (*Store, error) {
 			_ = db.Close()
 			return nil, err
 		}
+		if err := s.compactHistoricalStreamingEvents(ctx); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
 		if err := s.loadInitialSeq(ctx); err != nil {
 			_ = db.Close()
 			return nil, err
@@ -273,6 +277,10 @@ func Open(ctx context.Context, dbPath string) (*Store, error) {
 	}
 	s.replayMaxBytes.Store(defaultReplayMaxBytes)
 	if err := s.compactSupersededSnapshots(ctx); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	if err := s.compactHistoricalStreamingEvents(ctx); err != nil {
 		_ = s.Close()
 		return nil, err
 	}
@@ -1634,6 +1642,35 @@ func (s *Store) appendEvent(ctx context.Context, sessionID, turnID string, typ p
 			WHERE session_id = ? AND event_type = ? AND seq < ?
 		`, sessionID, string(typ), seq); err != nil {
 			return env, fmt.Errorf("store: compact superseded %s events: %w", typ, err)
+		}
+	}
+
+	switch typ {
+	case protocol.EventMessageCompleted:
+		if turnID != "" {
+			if err := compactTurnEventsTx(ctx, tx, sessionID, turnID, true); err != nil {
+				return env, err
+			}
+		}
+	case protocol.EventTurnCompleted:
+		if turnID != "" {
+			if err := compactTurnEventsTx(ctx, tx, sessionID, turnID, false); err != nil {
+				return env, err
+			}
+		}
+	case protocol.EventSessionError:
+		var errPayload protocol.SessionErrorPayload
+		if turnID != "" && json.Unmarshal(payloadJSON, &errPayload) == nil && !errPayload.Recoverable {
+			if err := compactTurnEventsTx(ctx, tx, sessionID, turnID, false); err != nil {
+				return env, err
+			}
+		}
+	case protocol.EventSessionUpdated:
+		var updated protocol.Session
+		if turnID != "" && json.Unmarshal(payloadJSON, &updated) == nil && updated.Status == protocol.SessionStopped {
+			if err := compactTurnEventsTx(ctx, tx, sessionID, turnID, false); err != nil {
+				return env, err
+			}
 		}
 	}
 

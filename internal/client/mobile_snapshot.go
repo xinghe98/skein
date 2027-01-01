@@ -34,6 +34,15 @@ const (
 	mobileHistoricalCollabSubTaskMaxRunes  = 200
 	mobileCoveredWorkLogSummaryMaxRunes    = 200
 
+	// mobileRecentFullThoughtBlocks is the number of most recent ThoughtBlock entries per
+	// session that retain a generous preview budget on the mobile JSON wire. Older completed
+	// thought blocks beyond this window are condensed to mobileHistoricalThoughtMaxRunes so
+	// multi-hour reasoning traces cannot inflate SnapshotJSON across JNI/ObjC heaps.
+	mobileRecentFullThoughtBlocks   = 8
+	mobileRecentThoughtMaxRunes     = 4096
+	mobileActiveThoughtMaxRunes     = 16384
+	mobileHistoricalThoughtMaxRunes = 800
+
 	maxProjectedCollabToolInputBytes = 24 * 1024
 )
 
@@ -150,6 +159,32 @@ func compactTimelineForMobile(tl *SessionTimeline) *SessionTimeline {
 			qts[i] = q
 		}
 		cp.QueuedTurns = qts
+	}
+
+	if len(tl.Thoughts) > 0 {
+		cutoff := len(tl.Thoughts) - mobileRecentFullThoughtBlocks
+		if cutoff < 0 {
+			cutoff = 0
+		}
+		var compactedThoughts []ThoughtBlock
+		for i, th := range tl.Thoughts {
+			maxRunes := mobileRecentThoughtMaxRunes
+			if !th.Completed {
+				maxRunes = mobileActiveThoughtMaxRunes
+			} else if i < cutoff {
+				maxRunes = mobileHistoricalThoughtMaxRunes
+			}
+			if th.Content != "" && utf8.RuneCountInString(th.Content) > maxRunes {
+				if compactedThoughts == nil {
+					compactedThoughts = make([]ThoughtBlock, len(tl.Thoughts))
+					copy(compactedThoughts, tl.Thoughts)
+				}
+				compactedThoughts[i].Content = truncateMarkdownSafeRunes(strings.TrimRight(th.Content, "\r\n"), maxRunes)
+			}
+		}
+		if compactedThoughts != nil {
+			cp.Thoughts = compactedThoughts
+		}
 	}
 
 	var coveredByTurnID map[string]bool // "turnID\x00itemID" -> true

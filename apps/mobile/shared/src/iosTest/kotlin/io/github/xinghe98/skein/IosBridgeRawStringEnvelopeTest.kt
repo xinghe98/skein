@@ -3,8 +3,16 @@ package io.github.xinghe98.skein
 import io.github.xinghe98.skein.bridge.IosBridgeClient
 import io.github.xinghe98.skein.platform.resolvePhotoPickerCandidateTypeIds
 import io.github.xinghe98.skein.platform.resolvePhotoPickerFileName
+import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.SessionGroupMode
+import io.github.xinghe98.skein.protocol.SessionSortOrder
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -139,6 +147,64 @@ class IosBridgeRawStringEnvelopeTest {
         client.close()
         assertTrue(calls.none { it == "Close" })
         assertEquals(listOf("register:true", "register:false"), calls.filter { it.startsWith("register:") })
+    }
+
+    @Test
+    fun blockingNetworkRpcNeverStarvesSnapshotRefreshOrPresenterCalls() = runBlocking {
+        val connectEntered = CompletableDeferred<Unit>()
+        val releaseConnect = CompletableDeferred<Unit>()
+        val snapshotJson = """{"hosts":[],"projects":[],"sessions":{"s1":{"id":"s1","host_id":"h1","project_id":"p1","title":"Live Thread","status":"idle"}},"timelines":{},"diffs":{},"plans":{},"approvals":{}}"""
+
+        val fakeDelegate = object : IosNativeBridgeDelegate {
+            override val isLinked: Boolean = true
+            override fun registerListeners(sink: IosNativeEventSink?) = Unit
+            override fun invoke(method: String, argsJson: String): String = when (method) {
+                "SetEventStreamEnabled" -> """{"ok":true,"result":null}"""
+                "SchemaVersion" -> """{"ok":true,"result":"${ProtocolConstants.SCHEMA_VERSION}"}"""
+                "ConnectHost" -> {
+                    connectEntered.complete(Unit)
+                    runBlocking { releaseConnect.await() }
+                    """{"ok":true,"result":null}"""
+                }
+                "SnapshotDeltaJSON" -> "\u0001" + """{"partial":false,"revs":{"s1":1},"changed":["s1"],"snapshot":$snapshotJson}"""
+                "SnapshotJSON" -> "\u0001$snapshotJson"
+                "ComputeLiveActivityStateJSON" -> "\u0001" + """{"active":false,"running_count":0,"waiting_approval_count":0}"""
+                "GroupedSessionsJSON" -> "\u0001" + """[{"key":"project:p1","kind":"project","label":"skein","project_id":"p1","session_ids":["s1"],"total_count":1}]"""
+                "ClassifyApprovalBoundaryJSON" -> """{"ok":true,"result":"{\"boundary\":\"command\"}"}"""
+                else -> """{"ok":true,"result":null}"""
+            }
+        }
+
+        val client = IosBridgeClient(delegate = fakeDelegate, ioDispatcher = Dispatchers.Default)
+        try {
+            val connectJob = async(Dispatchers.Default) { client.connectHost("h1") }
+            withTimeout(3_000) { connectEntered.await() }
+
+            // While ConnectHost is actively blocked on the network, synchronous UI presenter
+            // queries and SnapshotDeltaJSON pulls must all complete immediately without deadlock.
+            withTimeout(3_000) {
+                val groups = client.groupedSessions(SessionGroupMode.PROJECTS, SessionSortOrder.UPDATED, "")
+                assertEquals(1, groups.size)
+                assertEquals("project:p1", groups.first().key)
+
+                val boundary = client.classifyApprovalBoundary(
+                    ApprovalRequest(approvalId = "a1", sessionId = "s1", command = "go test"),
+                    "/workspace/skein",
+                )
+                assertEquals(ProtocolConstants.BOUNDARY_COMMAND, boundary)
+
+                val refreshRes = client.refreshSnapshot()
+                assertTrue(refreshRes.isSuccess, "refreshSnapshot must not starve behind ConnectHost: $refreshRes")
+                assertEquals("Live Thread", client.state.value.snapshot.sessions["s1"]?.title)
+            }
+
+            releaseConnect.complete(Unit)
+            val connectRes = withTimeout(3_000) { connectJob.await() }
+            assertTrue(connectRes.isSuccess, "ConnectHost should finish cleanly once released: $connectRes")
+        } finally {
+            releaseConnect.complete(Unit)
+            client.close()
+        }
     }
 
 }

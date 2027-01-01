@@ -19,6 +19,15 @@ const (
 	hydrateTimelineConcurrency = 3
 	hydratePeerMessagesLimit   = 100
 	hydrateReplayPageTimeout   = 25 * time.Second
+	// mobileEagerBackfillIdleLimit caps how many idle/stopped/error session timelines
+	// mobile HydrateHostWorkspace eagerly backfills on cold launch. Running and
+	// waiting_approval sessions are always hydrated eagerly; older unopened idle sessions
+	// stay marked timeline_incomplete and load on demand via HydrateSessionTimeline when opened.
+	mobileEagerBackfillIdleLimit = 8
+	// mobileEagerTimelineTimeout bounds each cold-start eager session timeline backfill on
+	// mobile so one gigantic uncompacted session on an older daemon cannot starve newer
+	// threads or stall HydrateHostWorkspace indefinitely.
+	mobileEagerTimelineTimeout = 15 * time.Second
 )
 
 // HydrateHostWorkspace concurrently and fault-tolerantly hydrates projects,
@@ -189,7 +198,7 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 	// project-level peer mailbox messages, and unhydrated session timelines.
 	type backfillTarget struct {
 		id        string
-		running   bool
+		priority  bool
 		updatedAt time.Time
 	}
 	var (
@@ -197,8 +206,10 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 		optSem          = make(chan struct{}, hydrateMaxConcurrency)
 		timelineSem     = make(chan struct{}, hydrateTimelineConcurrency)
 		backfillTargets []backfillTarget
+		isMobileClient  bool
 	)
 	p.mu.RLock()
+	isMobileClient = p.proj.mobileClient
 	for sid, sess := range p.proj.sessions {
 		if sess.HostID != trimmedHostID || sess.Ephemeral {
 			continue
@@ -206,21 +217,36 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 		if p.proj.needsSessionTimelineBackfill(sid) {
 			backfillTargets = append(backfillTargets, backfillTarget{
 				id:        sid,
-				running:   sess.Status == protocol.SessionRunning,
+				priority:  sess.Status == protocol.SessionRunning || sess.Status == protocol.SessionWaitingApproval,
 				updatedAt: sess.UpdatedAt,
 			})
 		}
 	}
 	p.mu.RUnlock()
 	sort.Slice(backfillTargets, func(i, j int) bool {
-		if backfillTargets[i].running != backfillTargets[j].running {
-			return backfillTargets[i].running
+		if backfillTargets[i].priority != backfillTargets[j].priority {
+			return backfillTargets[i].priority
 		}
 		if !backfillTargets[i].updatedAt.Equal(backfillTargets[j].updatedAt) {
 			return backfillTargets[i].updatedAt.After(backfillTargets[j].updatedAt)
 		}
 		return backfillTargets[i].id < backfillTargets[j].id
 	})
+	if isMobileClient && len(backfillTargets) > mobileEagerBackfillIdleLimit {
+		filtered := make([]backfillTarget, 0, len(backfillTargets))
+		idleCount := 0
+		for _, target := range backfillTargets {
+			if target.priority {
+				filtered = append(filtered, target)
+				continue
+			}
+			if idleCount < mobileEagerBackfillIdleLimit {
+				filtered = append(filtered, target)
+				idleCount++
+			}
+		}
+		backfillTargets = filtered
+	}
 
 	seenWT := make(map[string]struct{}, len(allWorktrees))
 	for _, wt := range allWorktrees {
@@ -273,7 +299,13 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 				defer phase3WG.Done()
 				defer func() { <-timelineSem }()
 				defer recoverHydrate("timeline/" + sessionID)
-				_ = p.HydrateSessionTimeline(ctx, trimmedHostID, sessionID)
+				tlCtx := ctx
+				if isMobileClient {
+					var cancelTL context.CancelFunc
+					tlCtx, cancelTL = context.WithTimeout(ctx, mobileEagerTimelineTimeout)
+					defer cancelTL()
+				}
+				_ = p.HydrateSessionTimeline(tlCtx, trimmedHostID, sessionID)
 			}(target.id)
 			continue
 		}

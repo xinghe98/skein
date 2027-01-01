@@ -17,7 +17,7 @@ param(
     [string]$HomeDir = "",
     [switch]$DevHome,
     [string]$UpdatesDir = "",
-    [string]$VersionName = "0.1.49",
+    [string]$VersionName = "0.1.50",
     [int]$VersionCode = 0,
     [string]$Notes = "",
     [string]$KeystorePath = "",
@@ -305,7 +305,7 @@ function Sanitize-FileNameSegment {
     }
     $sanitized = $sanitized.Trim('.-')
     if ([string]::IsNullOrWhiteSpace($sanitized)) {
-        return "0.1.49"
+        return "0.1.50"
     }
     return $sanitized
 }

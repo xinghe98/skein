@@ -303,7 +303,6 @@ class IosBridgeClient(
     private val closeSignal = CompletableDeferred<Unit>()
     private val phaseLock = PlatformLock()
     private val phaseEpochByHost = HashMap<String, Long>()
-    private val bridgeCallLock = PlatformLock()
     private val snapshotSignals = Channel<Long>(Channel.CONFLATED)
     private val snapshotSignalLock = PlatformLock()
     private var snapshotImmediatePending: Boolean = true
@@ -520,19 +519,22 @@ class IosBridgeClient(
         if (isClosed()) throw IllegalStateException("ERR_BRIDGE_UNLINKED")
     }
 
-    private fun <T> withBridgeInvoke(block: () -> T): T = bridgeCallLock.withLock { block() }
-
+    // Do NOT wrap delegate.invoke(...) in a bridge-wide mutex: blocking network RPCs
+    // (ConnectHost, HydrateHostWorkspace, HydrateSessionTimeline, OpenProject, etc.) can run
+    // for tens of seconds and would starve SnapshotDeltaJSON pulls and freeze main-thread
+    // presenter calls (Watchdog 0x8badf00d). GomobileSwiftBridge and Go pkg/mobile.Bridge are
+    // fully thread-safe, and large snapshot pulls remain single-flight via snapshotExecutor.
     private fun invokeRaw(method: String, vararg args: JsonElement): JsonElement? {
         ensureOpen()
         val argsJson = JsonArray(args.toList()).toString()
-        val response = withBridgeInvoke { delegate.invoke(method, argsJson) }
+        val response = delegate.invoke(method, argsJson)
         return parseEnvelopeResult(method, response)
     }
 
     private fun invokeString(method: String, vararg args: JsonElement): String {
         ensureOpen()
         val argsJson = JsonArray(args.toList()).toString()
-        val response = withBridgeInvoke { delegate.invoke(method, argsJson) }
+        val response = delegate.invoke(method, argsJson)
         if (response.startsWith(RAW_STRING_OK_PREFIX)) {
             return response.substring(RAW_STRING_OK_PREFIX.length)
         }
@@ -796,6 +798,8 @@ class IosBridgeClient(
         return snap.sessions.values.any { sess ->
             !sess.archived &&
                 sess.hostId.trim() == trimmed &&
+                (sess.status == ProtocolConstants.SESSION_RUNNING ||
+                    sess.status == ProtocolConstants.SESSION_WAITING_APPROVAL) &&
                 snap.timelines[sess.id]?.timelineIncomplete == true
         }
     }
