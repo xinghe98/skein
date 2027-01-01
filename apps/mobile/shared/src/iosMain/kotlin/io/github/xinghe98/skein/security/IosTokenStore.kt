@@ -4,16 +4,48 @@ import io.github.xinghe98.skein.IosTokenStoreDriver
 import io.github.xinghe98.skein.platform.PlatformLock
 import io.github.xinghe98.skein.protocol.HostInfo
 import io.github.xinghe98.skein.protocol.ProtocolJson
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 
 /**
  * iOS Keychain-backed TokenStore adapter delegating secret storage to Swift [IosTokenStoreDriver].
+ *
+ * Reads hit an in-memory cache after the first Keychain load. Mutations update that cache
+ * synchronously under [lock] and enqueue the Keychain IPC on a single background consumer so
+ * callers (including the main thread) never block on `SecItem` writes, while a later read still
+ * observes the latest records.
  */
 class IosTokenStore(
     private val driver: IosTokenStoreDriver?,
 ) : TokenStore {
     private val lock = PlatformLock()
     private val fallback = InMemoryTokenStore()
+    private var cachedRecords: List<StoredHostRecord>? = null
+    private val writeChannel = Channel<KeychainWriteOp>(Channel.UNLIMITED)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private sealed interface KeychainWriteOp {
+        data class Put(val json: String) : KeychainWriteOp
+        data object Remove : KeychainWriteOp
+    }
+
+    init {
+        val keychain = driver
+        if (keychain != null) {
+            ioScope.launch {
+                for (op in writeChannel) {
+                    when (op) {
+                        is KeychainWriteOp.Put -> keychain.put(KEY_STORED_HOSTS, op.json)
+                        KeychainWriteOp.Remove -> keychain.remove(KEY_STORED_HOSTS)
+                    }
+                }
+            }
+        }
+    }
 
     override fun saveHost(host: HostInfo, token: String) {
         if (host.id.isBlank()) return
@@ -86,7 +118,8 @@ class IosTokenStore(
         lock.withLock {
             val remaining = loadRecordsLocked().filterNot { it.host.id == hostId }
             if (remaining.isEmpty()) {
-                driver.remove(KEY_STORED_HOSTS)
+                cachedRecords = emptyList()
+                writeChannel.trySend(KeychainWriteOp.Remove)
             } else {
                 persistRecordsLocked(remaining)
             }
@@ -94,13 +127,23 @@ class IosTokenStore(
     }
 
     private fun loadRecordsLocked(): List<StoredHostRecord> {
-        val raw = driver?.get(KEY_STORED_HOSTS) ?: return emptyList()
-        return runCatching { ProtocolJson.decodeFromString<List<StoredHostRecord>>(raw) }
+        cachedRecords?.let { return it }
+        val raw = driver?.get(KEY_STORED_HOSTS)
+        if (raw.isNullOrBlank()) {
+            cachedRecords = emptyList()
+            return emptyList()
+        }
+        val loaded = runCatching { ProtocolJson.decodeFromString<List<StoredHostRecord>>(raw) }
             .getOrDefault(emptyList())
+        cachedRecords = loaded
+        return loaded
     }
 
     private fun persistRecordsLocked(records: List<StoredHostRecord>) {
-        driver?.put(KEY_STORED_HOSTS, ProtocolJson.encodeToString(records))
+        val snapshot = records.toList()
+        cachedRecords = snapshot
+        val json = ProtocolJson.encodeToString(snapshot)
+        writeChannel.trySend(KeychainWriteOp.Put(json))
     }
 
     companion object {

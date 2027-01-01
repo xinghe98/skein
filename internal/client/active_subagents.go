@@ -247,10 +247,13 @@ func resolveActiveSubagentsWithIndex(
 
 	// 2. Active parent timeline subagent entries (handles in-harness subagents with no
 	// child session, plus cross-harness spawns while bootstrapping before SessionCreated arrives).
+	bgSummary := ResolveBackgroundActivitySummary(parentSess)
 	bgWaitingIDs := resolveBackgroundWaitingDispatchedIDs(parentSess, hasParent && !parentRunning, parentSubagentItems)
+	bgStartByItemID := resolveBackgroundWaitingStartTimes(parentSess, parentSubagentItems)
 	for _, item := range parentSubagentItems {
 		itemTurnActive := isParentTurnActiveForSubagentItem(parentTL, parentRunning, latestTurn, item)
-		isBgWaiting := !itemTurnActive && bgWaitingIDs[strings.TrimSpace(item.ID)]
+		itemIDTrim := strings.TrimSpace(item.ID)
+		isBgWaiting := !itemTurnActive && bgWaitingIDs[itemIDTrim]
 		if !isTimelineSubagentItemActive(item, itemTurnActive) && !isBgWaiting {
 			continue
 		}
@@ -305,18 +308,30 @@ func resolveActiveSubagentsWithIndex(
 			key := "sess:" + cid
 			built := buildActiveSubagentFromActivityItem(key, cid, item)
 			built.BackgroundWaiting = isBgWaiting
+			if isBgWaiting && built.StartedAtMs == 0 {
+				built.StartedAtMs = bgStartByItemID[itemIDTrim]
+				if built.StartedAtMs == 0 {
+					built.StartedAtMs = bgSummary.EarliestStartedAtMs
+				}
+			}
 			byKey[key] = built
 			continue
 		}
 
 		// Pure in-harness subagent without a separate daemon child session.
-		key := "item:" + strings.TrimSpace(item.ID)
+		key := "item:" + itemIDTrim
 		if key == "item:" {
 			continue
 		}
 		if _, exists := byKey[key]; !exists {
 			built := buildActiveSubagentFromActivityItem(key, "", item)
 			built.BackgroundWaiting = isBgWaiting
+			if isBgWaiting && built.StartedAtMs == 0 {
+				built.StartedAtMs = bgStartByItemID[itemIDTrim]
+				if built.StartedAtMs == 0 {
+					built.StartedAtMs = bgSummary.EarliestStartedAtMs
+				}
+			}
 			byKey[key] = built
 		}
 	}
@@ -604,19 +619,136 @@ func isTimelineSubagentItemActive(item ActivityItem, turnActive bool) bool {
 // ResolveBackgroundWaitingDispatchedIDs returns the set of ActivityItem IDs for
 // in-harness dispatched subagents that should display as calmly running in the
 // background while the parent turn is idle and the adapter is watching for wakeups.
-// Only items in the latest turn containing dispatched subagents are selected,
-// capped at sess.BackgroundSubagents most-recent entries so stale historical cards
-// from earlier turns never falsely animate.
+// When structured BackgroundActivities are present, entries are matched strictly by
+// SourceToolID / ChildSessionID / ID across all turns (zero guessing). Only when
+// interacting with legacy integer-only payloads does it fall back to the latest
+// turn containing dispatched subagents, capped at sess.BackgroundSubagents.
 func ResolveBackgroundWaitingDispatchedIDs(sess protocol.Session, items []ActivityItem) map[string]bool {
 	return resolveBackgroundWaitingDispatchedIDs(sess, true, items)
+}
+
+// ResolveBackgroundWaitingActivities returns a map from ActivityItem ID to its
+// matched structured BackgroundActivity (for exact elapsed wait timers on colleague cards).
+func ResolveBackgroundWaitingActivities(sess protocol.Session, items []ActivityItem) map[string]protocol.BackgroundActivity {
+	if sess.Archived || sess.Status == protocol.SessionStopped || sess.Status == protocol.SessionError || len(items) == 0 {
+		return nil
+	}
+	sum := ResolveBackgroundActivitySummary(sess)
+	if !sum.Active || len(sum.Items) == 0 {
+		return nil
+	}
+	var out map[string]protocol.BackgroundActivity
+	for _, it := range items {
+		if it.Category != ActivityCategorySubagent {
+			continue
+		}
+		id := strings.TrimSpace(it.ID)
+		if id == "" {
+			continue
+		}
+		matched, ok := matchSubagentBackgroundActivity(sum, it)
+		if !ok {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]protocol.BackgroundActivity)
+		}
+		out[id] = matched
+	}
+	return out
+}
+
+func resolveBackgroundWaitingStartTimes(sess protocol.Session, items []ActivityItem) map[string]int64 {
+	matched := ResolveBackgroundWaitingActivities(sess, items)
+	if len(matched) == 0 {
+		return nil
+	}
+	out := make(map[string]int64, len(matched))
+	for id, bg := range matched {
+		if bg.StartedAtMs > 0 {
+			out[id] = bg.StartedAtMs
+		}
+	}
+	return out
+}
+
+func matchSubagentBackgroundActivity(sum BackgroundActivitySummary, it ActivityItem) (protocol.BackgroundActivity, bool) {
+	id := strings.TrimSpace(it.ID)
+	if id != "" {
+		if bg, ok := sum.SubagentByToolID[id]; ok {
+			return bg, true
+		}
+	}
+	if it.Collab != nil {
+		if cid := strings.TrimSpace(it.Collab.ChildSessionID); cid != "" {
+			if bg, ok := sum.SubagentByChildID[cid]; ok {
+				return bg, true
+			}
+		}
+	}
+	for _, bg := range sum.Items {
+		if !bg.Kind.IsSubagentKind() {
+			continue
+		}
+		if id != "" && strings.TrimSpace(bg.ID) == id {
+			return bg, true
+		}
+	}
+	return protocol.BackgroundActivity{}, false
 }
 
 func resolveBackgroundWaitingDispatchedIDs(sess protocol.Session, eligible bool, items []ActivityItem) map[string]bool {
 	if !eligible || sess.Archived || sess.Status == protocol.SessionStopped || sess.Status == protocol.SessionError {
 		return nil
 	}
+	if len(items) == 0 {
+		return nil
+	}
+	sum := ResolveBackgroundActivitySummary(sess)
+	if len(sum.Items) > 0 {
+		hasSubagentItems := false
+		for _, bg := range sum.Items {
+			if bg.Kind.IsSubagentKind() {
+				hasSubagentItems = true
+				break
+			}
+		}
+		if hasSubagentItems {
+			var out map[string]bool
+			for _, it := range items {
+				if it.Category != ActivityCategorySubagent || it.Collab == nil {
+					continue
+				}
+				phase := strings.ToLower(strings.TrimSpace(it.Collab.Phase))
+				if phase == "reported" || phase == "failed" {
+					continue
+				}
+				id := strings.TrimSpace(it.ID)
+				if id == "" {
+					continue
+				}
+				if _, ok := matchSubagentBackgroundActivity(sum, it); ok {
+					if out == nil {
+						out = make(map[string]bool)
+					}
+					out[id] = true
+				}
+			}
+			if len(out) > 0 {
+				return out
+			}
+			// If structured subagent items exist without matching IDs (e.g. send_message
+			// wakeup referencing an earlier card whose launch ID differs), fall through
+			// only when BackgroundSubagents > 0 to avoid stranding legacy cards.
+			if sess.BackgroundSubagents <= 0 {
+				return nil
+			}
+		} else if sess.BackgroundSubagents <= 0 {
+			return nil
+		}
+	}
 	limit := sess.BackgroundSubagents
-	if limit <= 0 || len(items) == 0 {
+	if limit <= 0 {
 		return nil
 	}
 

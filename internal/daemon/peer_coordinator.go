@@ -196,7 +196,14 @@ func (c *PeerCoordinator) unregisterSubagentWatcher(childID string, w *subagentW
 	if cur, ok := c.subagentWatchers[childID]; ok && cur == w {
 		delete(c.subagentWatchers, childID)
 	}
+	parentID := ""
+	if w != nil {
+		parentID = w.parentID
+	}
 	c.mu.Unlock()
+	if parentID != "" {
+		c.syncDaemonBackgroundActivities(parentID)
+	}
 }
 
 // HandleEphemeralChildTornDown synchronously finalizes a running subagent watcher's
@@ -2626,6 +2633,7 @@ func (c *PeerCoordinator) startSubagentWatcher(
 		resolver = c.orch.PricingResolver()
 	}
 
+	startedAt := time.Now().UTC()
 	w := &subagentWatcher{
 		coord:        c,
 		parentID:     parentID,
@@ -2634,10 +2642,11 @@ func (c *PeerCoordinator) startSubagentWatcher(
 		child:        child,
 		childTurnID:  childTurnID,
 		prompt:       prompt,
+		startedAt:    startedAt,
 		notifyParent: notifyParent,
 		sub:          sub,
 		subCancel:    cancelSub,
-		tracker:      newSubagentTurnTracker(child.Harness, child.Model, wtPath, projRoot, resolver, time.Now().UTC()),
+		tracker:      newSubagentTurnTracker(child.Harness, child.Model, wtPath, projRoot, resolver, startedAt),
 		stopCh:       make(chan struct{}),
 		onSettled:    onSettled,
 	}
@@ -2657,8 +2666,72 @@ func (c *PeerCoordinator) startSubagentWatcher(
 	c.subagentWatchers[child.ID] = w
 	c.bgWG.Add(1)
 	c.mu.Unlock()
+	c.syncDaemonBackgroundActivities(parentID)
 
 	go w.run()
+}
+
+func (c *PeerCoordinator) syncDaemonBackgroundActivities(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if c == nil || c.orch == nil || sid == "" {
+		return
+	}
+	var items []protocol.BackgroundActivity
+	c.mu.Lock()
+	for _, w := range c.peerWatches {
+		if w == nil || w.callerID != sid {
+			continue
+		}
+		title := strings.TrimSpace(w.note)
+		if title == "" {
+			if w.targetID != "" {
+				title = fmt.Sprintf("%s (%s)", w.targetID, w.until)
+			} else {
+				title = w.until
+			}
+		}
+		var startedMs, timeoutMs int64
+		if !w.startedAt.IsZero() {
+			startedMs = w.startedAt.UTC().UnixMilli()
+		}
+		if !w.expiresAt.IsZero() {
+			timeoutMs = w.expiresAt.UTC().UnixMilli()
+		}
+		items = append(items, protocol.BackgroundActivity{
+			ID:             w.id,
+			Kind:           protocol.BackgroundActivityPeerWatch,
+			Title:          title,
+			ChildSessionID: w.targetID,
+			StartedAtMs:    startedMs,
+			TimeoutAtMs:    timeoutMs,
+		})
+	}
+	for _, sw := range c.subagentWatchers {
+		if sw == nil || sw.parentID != sid {
+			continue
+		}
+		title := strings.TrimSpace(sw.child.Role)
+		if title == "" {
+			title = strings.TrimSpace(sw.child.Title)
+		}
+		if title == "" {
+			title = sw.child.ID
+		}
+		var startedMs int64
+		if !sw.startedAt.IsZero() {
+			startedMs = sw.startedAt.UTC().UnixMilli()
+		}
+		items = append(items, protocol.BackgroundActivity{
+			ID:             "sw_" + sw.child.ID,
+			Kind:           protocol.BackgroundActivitySubagent,
+			Title:          title,
+			SourceToolID:   sw.entryID,
+			ChildSessionID: sw.child.ID,
+			StartedAtMs:    startedMs,
+		})
+	}
+	c.mu.Unlock()
+	c.orch.SetDaemonBackgroundActivities(sid, items)
 }
 
 func (c *PeerCoordinator) enrichWaitResult(ctx context.Context, targetID string, res *protocol.PeerWaitResult) {

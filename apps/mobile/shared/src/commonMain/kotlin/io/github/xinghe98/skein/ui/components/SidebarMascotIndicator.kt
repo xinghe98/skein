@@ -37,6 +37,7 @@ import io.github.xinghe98.skein.resources.Res
 import io.github.xinghe98.skein.resources.mascot_sidebar_needs_input
 import io.github.xinghe98.skein.resources.mascot_sidebar_typing
 import io.github.xinghe98.skein.resources.mascot_sidebar_working
+import io.github.xinghe98.skein.ui.theme.LocalSkeinAnimationsActive
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import org.jetbrains.compose.resources.imageResource
@@ -115,6 +116,15 @@ fun sidebarMascotPhaseOffset(sessionId: String): Int {
 }
 
 /**
+ * Infinite sprite transitions stay off when motion is reduced or the subtree animations
+ * local is false (occluded detail, PTY, or approval peek).
+ */
+internal fun sidebarMascotSpriteAnimationEnabled(
+    reducedMotion: Boolean,
+    animationsActive: Boolean,
+): Boolean = !reducedMotion && animationsActive
+
+/**
  * Computes the active 0-based sprite frame index for [statusDot] at [elapsedMillis].
  * Locks deterministically to frame `0` when [reducedMotion] is enabled or for non-animated states.
  */
@@ -191,7 +201,8 @@ fun SidebarMascotIndicator(
     val bitmap = imageResource(drawableRes)
     val reducedMotion = rememberReducedMotion()
 
-    val elapsedState: State<Float>? = if (!reducedMotion) {
+    val animationsActive = LocalSkeinAnimationsActive.current
+    val elapsedState: State<Float>? = if (sidebarMascotSpriteAnimationEnabled(reducedMotion, animationsActive)) {
         val frameMs = if (statusDot == SessionCardStatusDot.WORKING) {
             SIDEBAR_WORKING_FRAME_MS
         } else {

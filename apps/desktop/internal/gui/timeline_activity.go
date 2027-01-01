@@ -996,8 +996,14 @@ func (app *App) renderExpandedActivityPanel(
 						app.timelineRev.Get()
 						tRev := app.themeRev.Get()
 						it := resolveItem()
+						isBg := false
+						if !it.Active {
+							if th := app.activeThread(); th != nil && !isThreadRunningItem(th) {
+								_, isBg = threadActiveBackgroundTools(th)[strings.TrimSpace(it.ID)]
+							}
+						}
 						return itemLeadingKey{
-							active:       it.Active,
+							active:       it.Active || isBg,
 							category:     it.Category,
 							kind:         activityLoaderKindFor(it.Category, it.Kind, it.Name),
 							themeRev:     tRev,
@@ -1014,8 +1020,18 @@ func (app *App) renderExpandedActivityPanel(
 								Style(s.Width(12), s.Height(12), s.NoShrink(true)).
 								Draw(func(p *ui.Painter, r ui.Rect) {
 									it := resolveItem()
-									slowItem := !it.StartedAt.IsZero() && !p.Now().IsZero() && p.Now().Sub(it.StartedAt) > thinkingLoaderSlowAfter
-									drawActivityLoader(p, r, k.kind, loaderAccent, loaderMuted, strokeW, k.animate, k.reduceMotion, slowItem)
+									isBg := false
+									if !it.Active {
+										if th := app.activeThread(); th != nil && !isThreadRunningItem(th) {
+											_, isBg = threadActiveBackgroundTools(th)[strings.TrimSpace(it.ID)]
+										}
+									}
+									slowItem := isBg || (!it.StartedAt.IsZero() && !p.Now().IsZero() && p.Now().Sub(it.StartedAt) > thinkingLoaderSlowAfter)
+									col := loaderAccent
+									if isBg && spec.Tokens.StatusBackground.IsSet() {
+										col = spec.Tokens.StatusBackground
+									}
+									drawActivityLoader(p, r, k.kind, col, loaderMuted, strokeW, k.animate, k.reduceMotion, slowItem)
 								})
 							return
 						}
@@ -1169,7 +1185,13 @@ func (app *App) renderExpandedActivityPanel(
 					ui.Text(func() string {
 						app.timelineRev.Get()
 						app.themeRev.Get()
-						lbl, _ := activityItemStatusBadge(app.msgs(), app.currentTheme(), resolveItem().Status)
+						it := resolveItem()
+						if th := app.activeThread(); th != nil && !isThreadRunningItem(th) {
+							if _, isBg := threadActiveBackgroundTools(th)[strings.TrimSpace(it.ID)]; isBg {
+								return app.msgs().BgActivityRunningBadge()
+							}
+						}
+						lbl, _ := activityItemStatusBadge(app.msgs(), app.currentTheme(), it.Status)
 						return lbl
 					}).Style(
 						s.FontSize(chatBadgeFontSize),
@@ -1181,7 +1203,18 @@ func (app *App) renderExpandedActivityPanel(
 						s.Dynamic(func() s.Attr {
 							app.timelineRev.Get()
 							app.themeRev.Get()
-							_, statusCol := activityItemStatusBadge(app.msgs(), app.currentTheme(), resolveItem().Status)
+							it := resolveItem()
+							spec := app.currentTheme()
+							if th := app.activeThread(); th != nil && !isThreadRunningItem(th) {
+								if _, isBg := threadActiveBackgroundTools(th)[strings.TrimSpace(it.ID)]; isBg {
+									col := spec.Tokens.StatusBackground
+									if col.A == 0 {
+										col = spec.Tokens.StatusWorking
+									}
+									return s.Of(s.TextColor(col), s.Background(col.Alpha(0.14)))
+								}
+							}
+							_, statusCol := activityItemStatusBadge(app.msgs(), spec, it.Status)
 							return s.Of(s.TextColor(statusCol), s.Background(statusCol.Alpha(0.14)))
 						}),
 					)

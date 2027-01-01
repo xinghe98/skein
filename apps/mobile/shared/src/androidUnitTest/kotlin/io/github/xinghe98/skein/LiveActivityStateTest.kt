@@ -385,7 +385,7 @@ class LiveActivityStateTest {
             )
             val vm = SkeinAppViewModel(
                 tokenStore = InMemoryTokenStore(),
-                preferences = InMemoryAppPreferences(),
+                preferences = InMemoryAppPreferences().apply { setLanguage(AppLanguage.EN_US) },
                 liveClientFactory = { client },
                 liveActivityBridge = bridge,
                 scope = this,
@@ -406,6 +406,10 @@ class LiveActivityStateTest {
             vm.setLanguage(AppLanguage.ZH_CN)
             assertEquals(3, bridge.syncCalls.size)
             assertEquals("zh-CN", bridge.syncCalls.last().locale)
+
+            // Unchanged locale/theme/snapshot must be deduplicated and not resync.
+            vm.setLanguage(AppLanguage.ZH_CN)
+            assertEquals(3, bridge.syncCalls.size)
 
             // Transition to idle invokes end()
             client.setSnapshot(
@@ -1174,4 +1178,120 @@ class LiveActivityStateTest {
             assertEquals(1, vm.uiState.value.pushStatusByHost["h1"]?.registeredDevices)
             vm.close()
         }
+
+    @Test
+    fun `computeLiveActivityState truncates long fields on unicode code points and keeps short text`() {
+        val host = HostState(
+            host = HostInfo(id = "h1", name = "studio", connected = true),
+            phase = ProtocolConstants.PHASE_LIVE,
+        )
+        val proj = Project(id = "p1", hostId = "h1", name = "skein")
+        val short = Session(
+            id = "sess-short",
+            hostId = "h1",
+            projectId = "p1",
+            title = "git push --force",
+            status = ProtocolConstants.SESSION_RUNNING,
+            updatedAt = "2026-12-13T10:00:00Z",
+        )
+        val shortLive = LocalPresenterRules.computeLiveActivityState(
+            StateSnapshot(
+                hosts = listOf(host),
+                projects = listOf(proj),
+                sessions = mapOf(short.id to short),
+            ),
+        )
+        assertEquals("git push --force", shortLive.title)
+        assertEquals("git push --force", shortLive.rows.single().title)
+
+        val longAscii = "A".repeat(130)
+        val longTool = "tool-" + "Z".repeat(200)
+        val longPlan = "P".repeat(200)
+        val longCommand = "  " + "C".repeat(180) + " \n"
+        val emojiTitle = "A".repeat(119) + "😀😀"
+        val running = Session(
+            id = "sess-long",
+            hostId = "h1",
+            projectId = "p1",
+            title = "  $emojiTitle  ",
+            status = ProtocolConstants.SESSION_WAITING_APPROVAL,
+            updatedAt = "2026-12-13T10:01:00Z",
+        )
+        val live = LocalPresenterRules.computeLiveActivityState(
+            StateSnapshot(
+                hosts = listOf(host),
+                projects = listOf(proj),
+                sessions = mapOf(running.id to running),
+                plans = mapOf(
+                    running.id to listOf(
+                        PlanStep(id = "p1", title = longPlan, status = ProtocolConstants.PLAN_IN_PROGRESS),
+                    ),
+                ),
+                approvals = mapOf(
+                    running.id to listOf(
+                        ApprovalRequest(
+                            approvalId = "a1",
+                            sessionId = running.id,
+                            command = longCommand,
+                        ),
+                    ),
+                ),
+                timelines = mapOf(
+                    running.id to SessionTimeline(
+                        sessionId = running.id,
+                        toolCalls = listOf(
+                            ToolCallState(name = longTool, status = "running"),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val ellipsis = "…"
+        assertEquals("A".repeat(119) + ellipsis, live.title)
+        assertEquals("A".repeat(119) + ellipsis, live.rows.single().title)
+        assertEquals("P".repeat(119) + ellipsis, live.planCurrentStep)
+        assertEquals("C".repeat(119) + ellipsis, live.topApprovalSummary)
+        assertEquals(longTool.take(119) + ellipsis, live.activeTool)
+        assertFalse(live.title.contains("😀"))
+        assertEquals(120, codePointCount(live.title))
+        assertEquals(120, codePointCount(live.activeTool))
+        assertEquals(longAscii.take(119) + ellipsis, truncatedForTest(longAscii))
+    }
+
+    private fun truncatedForTest(raw: String): String {
+        val trimmed = raw.trim()
+        if (codePointCount(trimmed) <= 120) return trimmed
+        return trimmed.substring(0, offsetByCodePoints(trimmed, 119)).trimEnd() + "…"
+    }
+
+    private fun codePointCount(value: String): Int {
+        var count = 0
+        var i = 0
+        while (i < value.length) {
+            val ch = value[i]
+            if (ch.code in 0xD800..0xDBFF && i + 1 < value.length && value[i + 1].code in 0xDC00..0xDFFF) {
+                i += 2
+            } else {
+                i += 1
+            }
+            count++
+        }
+        return count
+    }
+
+    private fun offsetByCodePoints(value: String, codePoints: Int): Int {
+        var count = 0
+        var i = 0
+        while (i < value.length && count < codePoints) {
+            val ch = value[i]
+            if (ch.code in 0xD800..0xDBFF && i + 1 < value.length && value[i + 1].code in 0xDC00..0xDFFF) {
+                i += 2
+            } else {
+                i += 1
+            }
+            count++
+        }
+        return i
+    }
+
 }

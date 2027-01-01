@@ -94,6 +94,7 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
     public let badgeAddition: Color
     public let badgeDeletion: Color
     public let statusInfo: Color
+    public let statusBackground: Color
     public let statusRelay: Color
     public let statusSteer: Color
     public let insetFrameBg: Color
@@ -129,6 +130,7 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         badgeAddition: Color,
         badgeDeletion: Color,
         statusInfo: Color,
+        statusBackground: Color,
         statusRelay: Color,
         statusSteer: Color,
         insetFrameBg: Color,
@@ -163,6 +165,7 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         self.badgeAddition = badgeAddition
         self.badgeDeletion = badgeDeletion
         self.statusInfo = statusInfo
+        self.statusBackground = statusBackground
         self.statusRelay = statusRelay
         self.statusSteer = statusSteer
         self.insetFrameBg = insetFrameBg
@@ -209,6 +212,7 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         badgeAddition: srgb(0x34D399),
         badgeDeletion: srgb(0xF87171),
         statusInfo: srgb(0x60A5FA),
+        statusBackground: srgb(0x8BA4C2),
         statusRelay: srgb(0x22D3EE),
         statusSteer: srgb(0xC084FC),
         insetFrameBg: srgb(0x09090B),
@@ -245,6 +249,7 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         badgeAddition: srgb(0xB2CA8B),
         badgeDeletion: srgb(0xFFA5A7),
         statusInfo: srgb(0x8CC8C0),
+        statusBackground: srgb(0x8FA8A2),
         statusRelay: srgb(0x8DCDA0),
         statusSteer: srgb(0xE2AAC5),
         insetFrameBg: srgb(0x141414),
@@ -281,6 +286,7 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         badgeAddition: srgb(0xB8BB26),
         badgeDeletion: srgb(0xFF8274),
         statusInfo: srgb(0x96B8AB),
+        statusBackground: srgb(0x94A69E),
         statusRelay: srgb(0x8EC9B8),
         statusSteer: srgb(0xE098AC),
         insetFrameBg: srgb(0x111111),
@@ -317,6 +323,7 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         badgeAddition: srgb(0x166534),
         badgeDeletion: srgb(0xB91C1C),
         statusInfo: srgb(0x1D4ED8),
+        statusBackground: srgb(0x47648A),
         statusRelay: srgb(0x075985),
         statusSteer: srgb(0x7E22CE),
         insetFrameBg: srgb(0xEEF0F3),
@@ -353,6 +360,7 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         badgeAddition: srgb(0x7BC49C),
         badgeDeletion: srgb(0xE08289),
         statusInfo: srgb(0x8AB4E8),
+        statusBackground: srgb(0x94A6C2),
         statusRelay: srgb(0x7EC4CF),
         statusSteer: srgb(0xC39BD3),
         insetFrameBg: srgb(0x09090B),
@@ -389,6 +397,7 @@ public struct SkeinWidgetPalette: Sendable, Equatable {
         badgeAddition: srgb(0x1E6B48),
         badgeDeletion: srgb(0xA82838),
         statusInfo: srgb(0x25589E),
+        statusBackground: srgb(0x4B5F86),
         statusRelay: srgb(0x18647A),
         statusSteer: srgb(0x7A3FA0),
         insetFrameBg: srgb(0xEEF0F3),

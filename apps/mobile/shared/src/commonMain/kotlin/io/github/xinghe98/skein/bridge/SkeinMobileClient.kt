@@ -57,7 +57,10 @@ import io.github.xinghe98.skein.protocol.SidebarGroup
 import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.SlashCommand
 import io.github.xinghe98.skein.protocol.StateSnapshot
+import io.github.xinghe98.skein.protocol.SessionTimeline
 import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
+import io.github.xinghe98.skein.protocol.ThoughtBlock
+import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.UsageQuotasParams
 import io.github.xinghe98.skein.protocol.UsageQuotasResult
 import io.github.xinghe98.skein.protocol.UsageSummaryParams
@@ -100,6 +103,11 @@ data class ClientBridgeState(
     val changedSessionIds: Set<String> = emptySet(),
 )
 
+internal data class PartialBridgeMerge(
+    val snapshot: StateSnapshot,
+    val needsFullTimelineBackfill: Boolean,
+)
+
 internal data class DecodedSnapshotDelta(
     val partial: Boolean,
     val revsJson: String,
@@ -123,6 +131,17 @@ internal fun decodeSnapshotDeltaEnvelope(raw: String): DecodedSnapshotDelta {
         snapshot = env.snapshot,
         changedSessionIds = env.changed.toSet(),
     )
+}
+
+internal fun parsePairingPreviewBundleJson(rawJson: String): Result<PairingBundle> = runCatching {
+    val bundle = ProtocolJson.decodeFromString<PairingBundle>(rawJson)
+    require(bundle.schemaVersion == ProtocolConstants.SCHEMA_VERSION) {
+        "Unsupported schema_version: ${bundle.schemaVersion}"
+    }
+    require(bundle.hostName.isNotBlank() && (bundle.hasDirectWss || bundle.hasRelayFallback)) {
+        "PairingBundle requires host_name and wss_url or relay endpoint"
+    }
+    bundle
 }
 
 /**
@@ -1084,7 +1103,7 @@ internal fun mergePartialBridgeSnapshot(
     previous: StateSnapshot,
     incoming: StateSnapshot,
     changedSessionIds: Set<String>,
-): StateSnapshot {
+): PartialBridgeMerge {
     val knownSessionIds = incoming.sessions.keys
     val knownWorktreeIds = HashSet<String>()
     val sessionWorktreeById = HashMap<String, String>(incoming.sessions.size)
@@ -1110,7 +1129,23 @@ internal fun mergePartialBridgeSnapshot(
         }
         for (sid in droppedTimelines) timelines.remove(sid)
     }
-    timelines.putAll(incoming.timelines)
+    var needsFullTimelineBackfill = false
+    for ((sid, incomingTl) in incoming.timelines) {
+        val delta = incomingTl.messagesDeltaOnly ||
+            incomingTl.thoughtsDeltaOnly ||
+            incomingTl.contentAppends.isNotEmpty()
+        if (!delta) {
+            timelines[sid] = incomingTl
+            continue
+        }
+        val base = timelines[sid]
+        if (base == null) {
+            needsFullTimelineBackfill = true
+            timelines[sid] = clearTimelineDeltaFlags(incomingTl)
+        } else {
+            timelines[sid] = mergeDeltaTimeline(base, incomingTl)
+        }
+    }
 
     val diffs = LinkedHashMap<String, DiffUpdatedPayload>(previous.diffs.size + incoming.diffs.size)
     for ((key, diff) in previous.diffs) {
@@ -1124,12 +1159,161 @@ internal fun mergePartialBridgeSnapshot(
     }
     diffs.putAll(incoming.diffs)
 
-    return incoming.copy(
-        timelines = timelines,
-        diffs = diffs,
-        sessionCommands = if (incoming.sessionCommands.isEmpty()) previous.sessionCommands else incoming.sessionCommands,
-        worktreeFiles = if (incoming.worktreeFiles.isEmpty()) previous.worktreeFiles else incoming.worktreeFiles,
+    return PartialBridgeMerge(
+        snapshot = incoming.copy(
+            timelines = timelines,
+            diffs = diffs,
+            sessionCommands = if (incoming.sessionCommands.isEmpty()) previous.sessionCommands else incoming.sessionCommands,
+            worktreeFiles = if (incoming.worktreeFiles.isEmpty()) previous.worktreeFiles else incoming.worktreeFiles,
+        ),
+        needsFullTimelineBackfill = needsFullTimelineBackfill,
     )
+}
+
+private fun clearTimelineDeltaFlags(timeline: SessionTimeline): SessionTimeline {
+    if (!timeline.messagesDeltaOnly && !timeline.thoughtsDeltaOnly && timeline.contentAppends.isEmpty()) {
+        return timeline
+    }
+    return timeline.copy(
+        messagesDeltaOnly = false,
+        thoughtsDeltaOnly = false,
+        contentAppends = emptyMap(),
+    )
+}
+
+private fun mergeDeltaTimeline(previous: SessionTimeline, incoming: SessionTimeline): SessionTimeline {
+    val appended = applyContentAppends(previous.messages, incoming.contentAppends)
+    val messages = when {
+        incoming.messagesDeltaOnly -> mergeMessagesById(appended, incoming.messages)
+        incoming.messages.isNotEmpty() -> incoming.messages
+        else -> appended
+    }
+    val thoughts = when {
+        incoming.thoughtsDeltaOnly -> mergeThoughtsById(previous.thoughts, incoming.thoughts)
+        incoming.thoughts.isNotEmpty() -> incoming.thoughts
+        else -> previous.thoughts
+    }
+    return incoming.copy(
+        messages = messages,
+        thoughts = thoughts,
+        messagesDeltaOnly = false,
+        thoughtsDeltaOnly = false,
+        contentAppends = emptyMap(),
+    )
+}
+
+private fun applyContentAppends(
+    messages: List<TimelineMessage>,
+    appends: Map<String, String>,
+): List<TimelineMessage> {
+    if (appends.isEmpty() || messages.isEmpty()) return messages
+    var changed = false
+    val out = ArrayList<TimelineMessage>(messages.size)
+    for (msg in messages) {
+        if (msg.id.isNotEmpty() && appends.containsKey(msg.id)) {
+            changed = true
+            out.add(msg.copy(content = msg.content + appends.getValue(msg.id), streaming = true))
+        } else {
+            out.add(msg)
+        }
+    }
+    return if (changed) out else messages
+}
+
+private fun mergeMessagesById(
+    base: List<TimelineMessage>,
+    delta: List<TimelineMessage>,
+): List<TimelineMessage> {
+    if (delta.isEmpty()) return base
+    val result = base.toMutableList()
+    val indexById = HashMap<String, Int>(result.size * 2)
+    reindexMessages(result, indexById)
+    for (msg in delta) {
+        val existing = if (msg.id.isNotEmpty()) indexById[msg.id] else null
+        if (existing != null) {
+            result[existing] = msg
+            continue
+        }
+        result.add(messageInsertionIndex(result, msg), msg)
+        reindexMessages(result, indexById)
+    }
+    return result
+}
+
+private fun reindexMessages(messages: List<TimelineMessage>, indexById: MutableMap<String, Int>) {
+    indexById.clear()
+    for (i in messages.indices) {
+        val id = messages[i].id
+        if (id.isNotEmpty()) indexById[id] = i
+    }
+}
+
+private fun messageInsertionIndex(existing: List<TimelineMessage>, msg: TimelineMessage): Int {
+    if (msg.streaming || msg.seq <= 0L) return existing.size
+    var barrier = existing.size
+    for (i in existing.indices) {
+        if (existing[i].streaming) {
+            barrier = i
+            break
+        }
+    }
+    var insertAt = barrier
+    for (i in 0 until barrier) {
+        val seq = existing[i].seq
+        if (seq > 0L && seq > msg.seq) {
+            insertAt = i
+            break
+        }
+    }
+    return insertAt
+}
+
+private fun mergeThoughtsById(
+    base: List<ThoughtBlock>,
+    delta: List<ThoughtBlock>,
+): List<ThoughtBlock> {
+    if (delta.isEmpty()) return base
+    val result = base.toMutableList()
+    val indexById = HashMap<String, Int>(result.size * 2)
+    reindexThoughts(result, indexById)
+    for (thought in delta) {
+        val existing = if (thought.thoughtId.isNotEmpty()) indexById[thought.thoughtId] else null
+        if (existing != null) {
+            result[existing] = thought
+            continue
+        }
+        result.add(thoughtInsertionIndex(result, thought), thought)
+        reindexThoughts(result, indexById)
+    }
+    return result
+}
+
+private fun reindexThoughts(thoughts: List<ThoughtBlock>, indexById: MutableMap<String, Int>) {
+    indexById.clear()
+    for (i in thoughts.indices) {
+        val id = thoughts[i].thoughtId
+        if (id.isNotEmpty()) indexById[id] = i
+    }
+}
+
+private fun thoughtInsertionIndex(existing: List<ThoughtBlock>, thought: ThoughtBlock): Int {
+    if (!thought.completed || thought.seq <= 0L) return existing.size
+    var barrier = existing.size
+    for (i in existing.indices) {
+        if (!existing[i].completed) {
+            barrier = i
+            break
+        }
+    }
+    var insertAt = barrier
+    for (i in 0 until barrier) {
+        val seq = existing[i].seq
+        if (seq > 0L && seq > thought.seq) {
+            insertAt = i
+            break
+        }
+    }
+    return insertAt
 }
 
 /**

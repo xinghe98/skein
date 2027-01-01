@@ -139,6 +139,9 @@ type Bridge struct {
 	updateCancel context.CancelFunc
 	updateDone   chan struct{}
 	updateWG     sync.WaitGroup
+
+	snapDeltaMu  sync.Mutex
+	deltaTracker map[string]*sessionDeltaTrack
 }
 
 // NewBridge creates a new mobile client Bridge with the given EventListener.
@@ -1303,11 +1306,13 @@ func (b *Bridge) SnapshotDeltaJSON(knownRevsJSON string) (_ string, err error) {
 	if currentRevs == nil {
 		currentRevs = map[string]uint64{}
 	}
+	compacted := client.CompactSnapshotForMobile(snap)
+	b.finishMobileSnapshotDelta(&compacted, partial, knownRevs, currentRevs)
 	env := snapshotDeltaEnvelope{
 		Partial:  partial,
 		Revs:     currentRevs,
 		Changed:  changedSessionIDs(partial, knownRevs, currentRevs),
-		Snapshot: client.CompactSnapshotForMobile(snap),
+		Snapshot: compacted,
 	}
 	out, err := json.Marshal(env)
 	if err != nil {

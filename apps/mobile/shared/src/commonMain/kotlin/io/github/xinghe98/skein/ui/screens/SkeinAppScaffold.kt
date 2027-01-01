@@ -154,7 +154,10 @@ import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import io.github.xinghe98.skein.protocol.PtyOutputEvent
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.ui.tooling.preview.Preview
 
@@ -222,6 +225,7 @@ fun SkeinAppScaffold(
     uiState: SkeinUiState,
     actions: SkeinUiActions,
     modifier: Modifier = Modifier,
+    ptyOutputEvents: Flow<PtyOutputEvent> = emptyFlow(),
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -413,6 +417,7 @@ fun SkeinAppScaffold(
             onResize = actions.onResizePty,
             onClear = actions.onClearPtyOutput,
             onClose = actions.onClosePty,
+            ptyOutputEvents = ptyOutputEvents,
         )
     }
 
@@ -767,6 +772,9 @@ private fun CompactPhoneShell(
     ) {
         val hasDetailUnderlay = interactiveUnderlayRoute != null
         val isParentAnimationsActive = LocalSkeinAnimationsActive.current
+        val detailAnimationsActive = isParentAnimationsActive &&
+            uiState.activePty == null &&
+            !uiState.peekSheetOpen
         val isLayer0AnimationsActive = isParentAnimationsActive && !(inDetail && isDetailFullyOpen)
 
         // Layer 0 (Base Stack): Always-warm MainTabs + floating frosted nav pill.
@@ -990,6 +998,7 @@ private fun CompactPhoneShell(
                     }
                     .background(colors.background),
             ) {
+                CompositionLocalProvider(LocalSkeinAnimationsActive provides detailAnimationsActive) {
                 AnimatedContent(
                     targetState = mountedDetailRoute,
                     modifier = Modifier.fillMaxSize(),
@@ -1022,6 +1031,7 @@ private fun CompactPhoneShell(
                         actions = actions,
                         onBack = onCloseWorkspace,
                     )
+                }
                 }
 
                 if (isInteractivePopCommitting) {

@@ -685,12 +685,191 @@ private fun isTimelineSubagentItemActive(item: ActivityItem, turnActive: Boolean
     return turnActive && item.active && ActivitySummaryFallback.isStatusActive(item.status)
 }
 
+data class BackgroundActivitySummary(
+    val active: Boolean = false,
+    val items: List<BackgroundActivity> = emptyList(),
+    val subagentCount: Int = 0,
+    val toolCount: Int = 0,
+    val primaryKind: String = "",
+    val primaryTitle: String = "",
+    val earliestStartedAtMs: Long = 0L,
+    val byToolId: Map<String, BackgroundActivity> = emptyMap(),
+    val subagentByToolId: Map<String, BackgroundActivity> = emptyMap(),
+    val subagentByChildId: Map<String, BackgroundActivity> = emptyMap(),
+)
+
+private const val MAX_BACKGROUND_ACTIVITIES = 64
+
+fun normalizeBackgroundActivities(raw: List<BackgroundActivity>): List<BackgroundActivity> {
+    if (raw.isEmpty()) return emptyList()
+    val seen = LinkedHashMap<String, BackgroundActivity>(raw.size)
+    for (it in raw) {
+        val id = it.id.trim()
+        if (id.isEmpty()) continue
+        val kind = when (it.kind.trim().lowercase()) {
+            ProtocolConstants.BG_ACTIVITY_COMMAND,
+            ProtocolConstants.BG_ACTIVITY_SUBAGENT,
+            ProtocolConstants.BG_ACTIVITY_TIMER,
+            ProtocolConstants.BG_ACTIVITY_PEER_WATCH,
+            ProtocolConstants.BG_ACTIVITY_SWARM,
+            -> it.kind.trim().lowercase()
+            else -> ProtocolConstants.BG_ACTIVITY_COMMAND
+        }
+        val norm = BackgroundActivity(
+            id = id,
+            kind = kind,
+            title = it.title.trim(),
+            sourceToolId = it.sourceToolId.trim(),
+            childSessionId = it.childSessionId.trim(),
+            startedAtMs = it.startedAtMs.coerceAtLeast(0L),
+            timeoutAtMs = it.timeoutAtMs.coerceAtLeast(0L),
+        )
+        val prev = seen[id]
+        if (prev != null) {
+            seen[id] = norm.copy(
+                title = norm.title.ifEmpty { prev.title },
+                sourceToolId = norm.sourceToolId.ifEmpty { prev.sourceToolId },
+                childSessionId = norm.childSessionId.ifEmpty { prev.childSessionId },
+                startedAtMs = when {
+                    norm.startedAtMs == 0L -> prev.startedAtMs
+                    prev.startedAtMs > 0L && prev.startedAtMs < norm.startedAtMs -> prev.startedAtMs
+                    else -> norm.startedAtMs
+                },
+                timeoutAtMs = if (norm.timeoutAtMs == 0L) prev.timeoutAtMs else norm.timeoutAtMs,
+            )
+        } else {
+            seen[id] = norm
+        }
+    }
+    if (seen.isEmpty()) return emptyList()
+    return seen.values.sortedWith { a, b ->
+        when {
+            a.startedAtMs == b.startedAtMs -> a.id.compareTo(b.id)
+            a.startedAtMs == 0L -> 1
+            b.startedAtMs == 0L -> -1
+            else -> a.startedAtMs.compareTo(b.startedAtMs)
+        }
+    }.take(MAX_BACKGROUND_ACTIVITIES)
+}
+
+fun resolveBackgroundActivitySummary(session: Session?): BackgroundActivitySummary {
+    if (session == null || session.archived) return BackgroundActivitySummary()
+    val normStatus = session.status.trim().lowercase()
+    if (normStatus == ProtocolConstants.SESSION_STOPPED || normStatus == ProtocolConstants.SESSION_ERROR) {
+        return BackgroundActivitySummary()
+    }
+    val items = normalizeBackgroundActivities(session.backgroundActivities)
+    var subCount = session.backgroundSubagents.coerceAtLeast(0)
+    var toolCount = session.backgroundTools.coerceAtLeast(0)
+    if (items.isNotEmpty()) {
+        val iSub = items.count { it.isSubagentKind }
+        val iTool = items.size - iSub
+        subCount = maxOf(subCount, iSub)
+        toolCount = maxOf(toolCount, iTool)
+    }
+    if (items.isEmpty() && subCount == 0 && toolCount == 0) {
+        return BackgroundActivitySummary()
+    }
+    var earliest = 0L
+    val byTool = HashMap<String, BackgroundActivity>()
+    val subByTool = HashMap<String, BackgroundActivity>()
+    val subByChild = HashMap<String, BackgroundActivity>()
+    for (it in items) {
+        if (it.startedAtMs > 0L && (earliest == 0L || it.startedAtMs < earliest)) {
+            earliest = it.startedAtMs
+        }
+        if (it.sourceToolId.isNotEmpty()) {
+            if (it.isSubagentKind) {
+                if (it.sourceToolId !in subByTool) subByTool[it.sourceToolId] = it
+            } else {
+                if (it.sourceToolId !in byTool) byTool[it.sourceToolId] = it
+            }
+        }
+        if (it.isSubagentKind && it.childSessionId.isNotEmpty()) {
+            if (it.childSessionId !in subByChild) subByChild[it.childSessionId] = it
+        }
+    }
+    val primaryKind = items.firstOrNull()?.kind ?: if (subCount > 0) {
+        ProtocolConstants.BG_ACTIVITY_SUBAGENT
+    } else {
+        ProtocolConstants.BG_ACTIVITY_COMMAND
+    }
+    val primaryTitle = items.firstOrNull()?.title.orEmpty()
+    return BackgroundActivitySummary(
+        active = true,
+        items = items,
+        subagentCount = subCount,
+        toolCount = toolCount,
+        primaryKind = primaryKind,
+        primaryTitle = primaryTitle,
+        earliestStartedAtMs = earliest,
+        byToolId = byTool,
+        subagentByToolId = subByTool,
+        subagentByChildId = subByChild,
+    )
+}
+
+fun resolveActiveBackgroundToolMap(session: Session?): Map<String, BackgroundActivity> =
+    resolveBackgroundActivitySummary(session).byToolId
+
+fun formatLiveWaitElapsedCompact(elapsedMs: Long): String {
+    val totalSec = (elapsedMs.coerceAtLeast(0L) / 1000L)
+    val d = totalSec / 86400L
+    val h = (totalSec % 86400L) / 3600L
+    val m = (totalSec % 3600L) / 60L
+    return when {
+        d > 0L -> "${d}d"
+        h > 0L -> "${h}h"
+        m > 0L -> "${m}m"
+        totalSec > 0L -> "${totalSec}s"
+        else -> ""
+    }
+}
+
+private fun matchSubagentBackgroundActivity(
+    sum: BackgroundActivitySummary,
+    it: ActivityItem,
+): BackgroundActivity? {
+    val id = it.id.trim()
+    if (id.isNotEmpty()) {
+        sum.subagentByToolId[id]?.let { return it }
+    }
+    val cid = it.collab?.childSessionId?.trim().orEmpty()
+    if (cid.isNotEmpty()) {
+        sum.subagentByChildId[cid]?.let { return it }
+    }
+    if (id.isNotEmpty()) {
+        sum.items.firstOrNull { it.isSubagentKind && it.id == id }?.let { return it }
+    }
+    return null
+}
+
+fun resolveBackgroundWaitingActivities(
+    session: Session?,
+    items: List<ActivityItem>,
+): Map<String, BackgroundActivity> {
+    if (session == null || items.isEmpty()) return emptyMap()
+    val sum = resolveBackgroundActivitySummary(session)
+    if (!sum.active || sum.items.isEmpty()) return emptyMap()
+    val out = HashMap<String, BackgroundActivity>()
+    for (it in items) {
+        if (it.category != ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT) continue
+        val id = it.id.trim()
+        if (id.isEmpty()) continue
+        matchSubagentBackgroundActivity(sum, it)?.let { matched ->
+            out[id] = matched
+        }
+    }
+    return out
+}
+
 /**
  * Returns the set of [ActivityItem.id]s for in-harness dispatched subagents that should
  * display as calmly running in the background while the parent turn is idle and the adapter
  * is watching for wakeups. Mirrors Go `client.ResolveBackgroundWaitingDispatchedIDs`:
- * only items in the latest turn containing dispatched subagents are selected, capped at
- * `session.backgroundSubagents` most-recent entries by `seq` desc then index desc.
+ * when structured [Session.backgroundActivities] are present, matches strictly by
+ * `sourceToolId` / `childSessionId` / `id` across all turns; otherwise falls back to
+ * the latest turn containing dispatched subagents capped at `session.backgroundSubagents`.
  */
 fun resolveBackgroundWaitingDispatchedIds(
     session: Session,
@@ -721,8 +900,30 @@ private fun resolveBackgroundWaitingDispatchedIds(
     ) {
         return emptySet()
     }
+    if (items.isEmpty()) return emptySet()
+    val sum = resolveBackgroundActivitySummary(session)
+    if (sum.items.isNotEmpty()) {
+        val hasSubagentItems = sum.items.any { it.isSubagentKind }
+        if (hasSubagentItems) {
+            val matched = HashSet<String>()
+            for (it in items) {
+                if (it.category != ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT || it.collab == null) continue
+                val phase = it.collab.phase.trim().lowercase()
+                if (phase == ProtocolConstants.COLLAB_PHASE_REPORTED || phase == ProtocolConstants.COLLAB_PHASE_FAILED) continue
+                val id = it.id.trim()
+                if (id.isEmpty()) continue
+                if (matchSubagentBackgroundActivity(sum, it) != null) {
+                    matched.add(id)
+                }
+            }
+            if (matched.isNotEmpty()) return matched
+            if (session.backgroundSubagents <= 0) return emptySet()
+        } else if (session.backgroundSubagents <= 0) {
+            return emptySet()
+        }
+    }
     val limit = session.backgroundSubagents
-    if (limit <= 0 || items.isEmpty()) return emptySet()
+    if (limit <= 0) return emptySet()
 
     val cands = ArrayList<DispatchedCandidate>()
     val turnMaxSeq = HashMap<String, Long>()

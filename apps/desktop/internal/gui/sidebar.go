@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	s "github.com/egoist/mygo/style"
@@ -2774,17 +2775,25 @@ func (app *App) renderThreadLine1Status(
 		statusText("☾ "+m.SidebarBadgeSleeping(), m.SidebarBadgeSleeping(), s.Palette.TextMuted)
 	case client.SidebarTrailingUnreadDone, client.SidebarTrailingCompletedAge:
 		if threadHasBackgroundActivity(th) {
-			workingCol := spec.Tokens.StatusWorking
-			if workingCol.A == 0 && spec.UI != nil {
-				workingCol = spec.UI.Accent
+			bgCol := spec.Tokens.StatusBackground
+			if bgCol.A == 0 {
+				bgCol = spec.Tokens.StatusWorking.Alpha(0.75)
 			}
-			loaderCol := workingCol.Alpha(0.65)
 			thID := th.ID
+			bgSum := threadBackgroundSummary(th)
 			badgeText := m.SidebarBackgroundBadge()
 			tip := formatBackgroundToolsTraySummary(m, th.BackgroundTools)
-			if th.BackgroundSubagents > 0 {
-				badgeText = m.SidebarSubagentRunningBadge(th.BackgroundSubagents)
+			if bgSum.SubagentCount > 0 {
+				badgeText = m.SidebarSubagentRunningBadge(bgSum.SubagentCount)
 				tip = badgeText
+			} else if bgSum.PrimaryTitle != "" {
+				tip = bgSum.PrimaryTitle
+			}
+			if bgSum.EarliestStartedAtMs > 0 {
+				elapsed := app.formatSidebarElapsed(time.UnixMilli(bgSum.EarliestStartedAtMs), app.clockNow())
+				if elapsed != "" {
+					badgeText = badgeText + " · " + elapsed
+				}
 			}
 			ui.Row().Key("sidebar-bg-badge-"+thID).
 				Tooltip(tip).
@@ -2804,7 +2813,7 @@ func (app *App) renderThreadLine1Status(
 						Draw(func(p *ui.Painter, r ui.Rect) {
 							cur := app.threadByID(thID)
 							liveAnim := animate && cur != nil && threadHasBackgroundActivity(cur)
-							drawBootSpinnerLoader(p, r, loaderCol, loaderCol, liveAnim, reduceMotion)
+							drawBootSpinnerLoader(p, r, bgCol, bgCol, liveAnim, reduceMotion)
 						})
 					ui.Text(badgeText).
 						Style(
@@ -2812,7 +2821,7 @@ func (app *App) renderThreadLine1Status(
 							s.FontWeight(GeneratedMetrics().Typography.VFWeightMedium),
 							s.SingleLine(true),
 							s.NoShrink(true),
-							s.TextColor(s.Palette.TextMuted),
+							s.TextColor(bgCol),
 						)
 				})
 			break

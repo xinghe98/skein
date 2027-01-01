@@ -232,8 +232,9 @@ type ThemeColorPalette struct {
 	BadgeWarning  string `json:"badge_warning"`
 	BadgeAddition string `json:"badge_addition"`
 	BadgeDeletion string `json:"badge_deletion"`
-	StatusInfo    string `json:"status_info"`
-	StatusRelay   string `json:"status_relay"`
+	StatusInfo       string `json:"status_info"`
+	StatusBackground string `json:"status_background"`
+	StatusRelay      string `json:"status_relay"`
 	StatusSteer   string `json:"status_steer"`
 	InsetFrameBg  string `json:"inset_frame_bg"`
 	PopoverBg     string `json:"popover_bg"`
@@ -785,6 +786,7 @@ func normalizeAndValidatePalette(themeID string, p *ThemeColorPalette) error {
 		{"badge_addition", &p.BadgeAddition},
 		{"badge_deletion", &p.BadgeDeletion},
 		{"status_info", &p.StatusInfo},
+		{"status_background", &p.StatusBackground},
 		{"status_relay", &p.StatusRelay},
 		{"status_steer", &p.StatusSteer},
 		{"inset_frame_bg", &p.InsetFrameBg},
@@ -1414,8 +1416,9 @@ func generateDesktopTokensGo(spec DesignTokensSpec) ([]byte, error) {
 	w("\tBadgeWarning  string\n")
 	w("\tBadgeAddition string\n")
 	w("\tBadgeDeletion string\n")
-	w("\tStatusInfo    string\n")
-	w("\tStatusRelay   string\n")
+	w("\tStatusInfo       string\n")
+	w("\tStatusBackground string\n")
+	w("\tStatusRelay      string\n")
 	w("\tStatusSteer   string\n")
 	w("\tInsetFrameBg  string\n")
 	w("\tPopoverBg     string\n")
@@ -1573,8 +1576,9 @@ func generateDesktopTokensGo(spec DesignTokensSpec) ([]byte, error) {
 		w("\t\tBadgeWarning:  %q,\n", c.BadgeWarning)
 		w("\t\tBadgeAddition: %q,\n", c.BadgeAddition)
 		w("\t\tBadgeDeletion: %q,\n", c.BadgeDeletion)
-		w("\t\tStatusInfo:    %q,\n", c.StatusInfo)
-		w("\t\tStatusRelay:   %q,\n", c.StatusRelay)
+		w("\t\tStatusInfo:       %q,\n", c.StatusInfo)
+		w("\t\tStatusBackground: %q,\n", c.StatusBackground)
+		w("\t\tStatusRelay:      %q,\n", c.StatusRelay)
 		w("\t\tStatusSteer:   %q,\n", c.StatusSteer)
 		w("\t\tInsetFrameBg:  %q,\n", c.InsetFrameBg)
 		w("\t\tPopoverBg:     %q,\n", c.PopoverBg)
@@ -1683,6 +1687,7 @@ func generateKotlinTokens(spec DesignTokensSpec) []byte {
 	w("    val badgeAddition: Color,\n")
 	w("    val badgeDeletion: Color,\n")
 	w("    val statusInfo: Color,\n")
+	w("    val statusBackground: Color,\n")
 	w("    val statusRelay: Color,\n")
 	w("    val statusSteer: Color,\n")
 	w("    val insetFrameBg: Color,\n")
@@ -1843,6 +1848,7 @@ func generateKotlinTokens(spec DesignTokensSpec) []byte {
 		w("        badgeAddition = %s,\n", hexToKotlinColor(c.BadgeAddition))
 		w("        badgeDeletion = %s,\n", hexToKotlinColor(c.BadgeDeletion))
 		w("        statusInfo = %s,\n", hexToKotlinColor(c.StatusInfo))
+		w("        statusBackground = %s,\n", hexToKotlinColor(c.StatusBackground))
 		w("        statusRelay = %s,\n", hexToKotlinColor(c.StatusRelay))
 		w("        statusSteer = %s,\n", hexToKotlinColor(c.StatusSteer))
 		w("        insetFrameBg = %s,\n", hexToKotlinColor(c.InsetFrameBg))
@@ -2127,6 +2133,7 @@ func generateSwiftWidgetColors(spec DesignTokensSpec) []byte {
 	w("    public let badgeAddition: Color\n")
 	w("    public let badgeDeletion: Color\n")
 	w("    public let statusInfo: Color\n")
+	w("    public let statusBackground: Color\n")
 	w("    public let statusRelay: Color\n")
 	w("    public let statusSteer: Color\n")
 	w("    public let insetFrameBg: Color\n")
@@ -2162,6 +2169,7 @@ func generateSwiftWidgetColors(spec DesignTokensSpec) []byte {
 	w("        badgeAddition: Color,\n")
 	w("        badgeDeletion: Color,\n")
 	w("        statusInfo: Color,\n")
+	w("        statusBackground: Color,\n")
 	w("        statusRelay: Color,\n")
 	w("        statusSteer: Color,\n")
 	w("        insetFrameBg: Color,\n")
@@ -2196,6 +2204,7 @@ func generateSwiftWidgetColors(spec DesignTokensSpec) []byte {
 	w("        self.badgeAddition = badgeAddition\n")
 	w("        self.badgeDeletion = badgeDeletion\n")
 	w("        self.statusInfo = statusInfo\n")
+	w("        self.statusBackground = statusBackground\n")
 	w("        self.statusRelay = statusRelay\n")
 	w("        self.statusSteer = statusSteer\n")
 	w("        self.insetFrameBg = insetFrameBg\n")
@@ -2245,6 +2254,7 @@ func generateSwiftWidgetColors(spec DesignTokensSpec) []byte {
 		w("        badgeAddition: srgb(0x%s),\n", c.BadgeAddition[1:])
 		w("        badgeDeletion: srgb(0x%s),\n", c.BadgeDeletion[1:])
 		w("        statusInfo: srgb(0x%s),\n", c.StatusInfo[1:])
+		w("        statusBackground: srgb(0x%s),\n", c.StatusBackground[1:])
 		w("        statusRelay: srgb(0x%s),\n", c.StatusRelay[1:])
 		w("        statusSteer: srgb(0x%s),\n", c.StatusSteer[1:])
 		w("        insetFrameBg: srgb(0x%s),\n", c.InsetFrameBg[1:])

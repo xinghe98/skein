@@ -3,7 +3,7 @@ package io.github.xinghe98.skein.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import io.github.xinghe98.skein.i18n.LocalSkeinLocale
@@ -23,7 +23,7 @@ import io.github.xinghe98.skein.ui.theme.SkeinThemeProvider
  */
 @Composable
 fun SkeinAppRoot(viewModel: SkeinAppViewModel) {
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val appUpdater = rememberPlatformAppUpdater(
         onInstallPermissionRefreshed = viewModel::onInstallPermissionRefreshed,
     )
@@ -91,6 +91,7 @@ fun SkeinAppRoot(viewModel: SkeinAppViewModel) {
             SkeinAppScaffold(
                 uiState = uiState,
                 actions = actions,
+                ptyOutputEvents = viewModel.ptyOutputEvents,
             )
         }
     }

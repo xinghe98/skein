@@ -1114,6 +1114,13 @@
       "harness": { "type": "String" }
     }
   },
+  "errHarnessUnavailableDetail": "Harness {harness} is unavailable on this host: {reason}",
+  "@errHarnessUnavailableDetail": {
+    "placeholders": {
+      "harness": { "type": "String" },
+      "reason": { "type": "String" }
+    }
+  },
   "errCapabilityUnsupported": "Operation unsupported by current harness ({capability}).",
   "@errCapabilityUnsupported": {
     "placeholders": {
@@ -3019,6 +3026,11 @@
   "timelineLiveStatusThinking": "Thinking",
   "timelineLiveStatusStreaming": "Generating reply",
   "timelineLiveStatusWorking": "Working",
+  "timelineLiveStatusWaitingBackground": "Waiting in background",
+  "timelineLiveStatusWaitingBackgroundCommand": "Waiting for background command",
+  "timelineLiveStatusWaitingBackgroundSubagent": "Waiting for colleague",
+  "timelineLiveStatusWaitingBackgroundTimer": "Waiting for scheduled timer",
+  "timelineLiveStatusWaitingBackgroundPeer": "Waiting for peer session",
   "sidebarLastTurnHarnessTooltip": "Last turn: {harness}",
   "@sidebarLastTurnHarnessTooltip": {
     "placeholders": {
@@ -3336,6 +3348,20 @@
     }
   },
   "bgTrayStopWaiting": "Stop waiting",
+  "bgActivityKindCommand": "Command",
+  "bgActivityKindSubagent": "Colleague",
+  "bgActivityKindTimer": "Timer",
+  "bgActivityKindPeerWatch": "Watch",
+  "bgActivityKindSwarm": "Swarm",
+  "bgActivityRunningBadge": "In background",
+  "bgActivityElapsed": "Waiting {elapsed}",
+  "@bgActivityElapsed": {
+    "placeholders": {
+      "elapsed": { "type": "String" }
+    }
+  },
+  "composerBackgroundHint": "Waiting in background… Add a note anytime",
+  "headerBackgroundBadge": "In background",
   "subagentTrayApprovalSingle": "Colleague needs approval · {title}",
   "@subagentTrayApprovalSingle": {
     "placeholders": {

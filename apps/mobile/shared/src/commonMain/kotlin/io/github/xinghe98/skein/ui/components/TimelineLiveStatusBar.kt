@@ -18,12 +18,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -34,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
+import io.github.xinghe98.skein.platform.currentEpochMillis
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.TimelineLivePhase
 import io.github.xinghe98.skein.protocol.TimelineLiveStatus
@@ -41,6 +45,7 @@ import io.github.xinghe98.skein.ui.theme.ActivityCategoryLoader
 import io.github.xinghe98.skein.ui.theme.BraidedThinkingIndicator
 import io.github.xinghe98.skein.ui.theme.EaseOutExpo
 import io.github.xinghe98.skein.ui.theme.GentleEllipsisIndicator
+import io.github.xinghe98.skein.ui.theme.LocalSkeinAnimationsActive
 import io.github.xinghe98.skein.ui.theme.SkeinChatTypography
 import io.github.xinghe98.skein.ui.theme.SkeinColors
 import io.github.xinghe98.skein.ui.theme.SkeinMotion
@@ -51,10 +56,26 @@ import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 /**
  * Maps a canonical Layer 1 [TimelineLivePhase] to its generated i18n string key in [SkeinStr].
  */
+fun timelineLiveStatusLabelKeyFor(status: TimelineLiveStatus): String {
+    if (status.phase == TimelineLivePhase.WAITING_BACKGROUND) {
+        return when (status.backgroundKind.trim().lowercase()) {
+            ProtocolConstants.BG_ACTIVITY_COMMAND -> SkeinStr.timeline_live_status_waiting_background_command
+            ProtocolConstants.BG_ACTIVITY_SUBAGENT,
+            ProtocolConstants.BG_ACTIVITY_SWARM,
+            -> SkeinStr.timeline_live_status_waiting_background_subagent
+            ProtocolConstants.BG_ACTIVITY_TIMER -> SkeinStr.timeline_live_status_waiting_background_timer
+            ProtocolConstants.BG_ACTIVITY_PEER_WATCH -> SkeinStr.timeline_live_status_waiting_background_peer
+            else -> SkeinStr.timeline_live_status_waiting_background
+        }
+    }
+    return timelineLiveStatusLabelKey(status.phase)
+}
+
 fun timelineLiveStatusLabelKey(phase: TimelineLivePhase): String = when (phase) {
     TimelineLivePhase.NONE -> ""
     TimelineLivePhase.WAITING_APPROVAL -> SkeinStr.timeline_live_status_waiting_approval
     TimelineLivePhase.WAITING_QUESTION -> SkeinStr.timeline_live_status_waiting_question
+    TimelineLivePhase.WAITING_BACKGROUND -> SkeinStr.timeline_live_status_waiting_background
     TimelineLivePhase.STARTING -> SkeinStr.timeline_live_status_starting
     TimelineLivePhase.RUNNING_COMMAND -> SkeinStr.timeline_live_status_running_command
     TimelineLivePhase.EDITING_FILES -> SkeinStr.timeline_live_status_editing_files
@@ -78,8 +99,21 @@ fun timelineLiveStatusTint(
     TimelineLivePhase.WAITING_APPROVAL,
     TimelineLivePhase.WAITING_QUESTION,
     -> tokens.statusApproval
+    TimelineLivePhase.WAITING_BACKGROUND -> tokens.statusBackground
     TimelineLivePhase.NONE -> colors.textMuted
     else -> tokens.statusWorking
+}
+
+internal fun formatLiveWaitElapsed(elapsedMs: Long): String {
+    val totalSec = (elapsedMs.coerceAtLeast(0L) / 1000L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return when {
+        h > 0L -> "${h}h ${m}m"
+        m > 0L -> "${m}m ${s}s"
+        else -> "${s}s"
+    }
 }
 
 internal fun formatTimelineLiveStatusDetail(status: TimelineLiveStatus): String {
@@ -104,7 +138,7 @@ fun TimelineLiveStatusBar(
     modifier: Modifier = Modifier,
 ) {
     val reducedMotion = rememberReducedMotion()
-    val rawLabelKey = timelineLiveStatusLabelKey(status.phase)
+    val rawLabelKey = timelineLiveStatusLabelKeyFor(status)
     val isDisplayable = status.active && status.phase != TimelineLivePhase.NONE && rawLabelKey.isNotEmpty()
     var lastActiveStatus by remember { mutableStateOf<TimelineLiveStatus?>(null) }
     val statusByPhase = remember { mutableStateMapOf<TimelineLivePhase, TimelineLiveStatus>() }
@@ -122,7 +156,7 @@ fun TimelineLiveStatusBar(
         exit = SkeinMotion.collapseExit(reducedMotion),
     ) {
         val activeStatus = displayStatus ?: return@AnimatedVisibility
-        val labelKey = timelineLiveStatusLabelKey(activeStatus.phase)
+        val labelKey = timelineLiveStatusLabelKeyFor(activeStatus)
         if (labelKey.isEmpty()) return@AnimatedVisibility
 
         val colors = SkeinTheme.colors
@@ -166,7 +200,7 @@ fun TimelineLiveStatusBar(
                 } else {
                     statusByPhase[phase] ?: activeStatus
                 }
-                val phaseLabelKey = timelineLiveStatusLabelKey(phase)
+                val phaseLabelKey = timelineLiveStatusLabelKeyFor(phaseStatus)
                 val phaseLabel = if (phaseLabelKey.isNotEmpty()) skeinString(phaseLabelKey) else label
 
                 Row(
@@ -184,6 +218,13 @@ fun TimelineLiveStatusBar(
                                 GentleEllipsisIndicator(
                                     color = tint,
                                     modifier = Modifier.size(width = 18.dp, height = 12.dp),
+                                )
+                            }
+
+                            TimelineLivePhase.WAITING_BACKGROUND -> {
+                                CalmBackgroundPresenceRing(
+                                    color = tint,
+                                    size = 14.dp,
                                 )
                             }
 
@@ -249,6 +290,26 @@ fun TimelineLiveStatusBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+
+            if (activeStatus.phase == TimelineLivePhase.WAITING_BACKGROUND && activeStatus.startedAtMs > 0L) {
+                val animationsActive = LocalSkeinAnimationsActive.current
+                var nowMs by remember(activeStatus.startedAtMs) { mutableLongStateOf(currentEpochMillis()) }
+                LaunchedEffect(activeStatus.startedAtMs, animationsActive) {
+                    if (!animationsActive) return@LaunchedEffect
+                    while (true) {
+                        delay(1000L)
+                        nowMs = currentEpochMillis()
+                    }
+                }
+                val elapsed = formatLiveWaitElapsed(nowMs - activeStatus.startedAtMs)
+                Text(
+                    text = skeinString(SkeinStr.bg_activity_elapsed, elapsed),
+                    color = colors.textMuted,
+                    style = SkeinTheme.chatStyle(SkeinChatTypography.meta).copy(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }

@@ -102,6 +102,9 @@ public struct SkeinLiveActivitySnapshotPayload: Codable, Hashable, Sendable {
     public let activeCount: Int
     public let attentionCount: Int
     public let failedCount: Int
+    public let backgroundCount: Int
+    public let backgroundKind: String
+    public let backgroundStartedAtMs: Int64
     public let primaryPhase: String
 
     public init(
@@ -125,6 +128,9 @@ public struct SkeinLiveActivitySnapshotPayload: Codable, Hashable, Sendable {
         activeCount: Int = 0,
         attentionCount: Int = 0,
         failedCount: Int = 0,
+        backgroundCount: Int = 0,
+        backgroundKind: String = "",
+        backgroundStartedAtMs: Int64 = 0,
         primaryPhase: String = ""
     ) {
         self.active = active
@@ -147,6 +153,9 @@ public struct SkeinLiveActivitySnapshotPayload: Codable, Hashable, Sendable {
         self.activeCount = activeCount
         self.attentionCount = attentionCount
         self.failedCount = failedCount
+        self.backgroundCount = backgroundCount
+        self.backgroundKind = backgroundKind
+        self.backgroundStartedAtMs = backgroundStartedAtMs
         self.primaryPhase = primaryPhase
     }
 
@@ -171,6 +180,9 @@ public struct SkeinLiveActivitySnapshotPayload: Codable, Hashable, Sendable {
         case activeCount = "active_count"
         case attentionCount = "attention_count"
         case failedCount = "failed_count"
+        case backgroundCount = "background_count"
+        case backgroundKind = "background_kind"
+        case backgroundStartedAtMs = "background_started_at_ms"
         case primaryPhase = "primary_phase"
     }
 
@@ -190,6 +202,9 @@ public struct SkeinLiveActivitySnapshotPayload: Codable, Hashable, Sendable {
         case activeCount
         case attentionCount
         case failedCount
+        case backgroundCount
+        case backgroundKind
+        case backgroundStartedAtMs
         case primaryPhase
     }
 
@@ -246,6 +261,15 @@ public struct SkeinLiveActivitySnapshotPayload: Codable, Hashable, Sendable {
             ?? 0
         self.failedCount = try snake.decodeIfPresent(Int.self, forKey: .failedCount)
             ?? (try camel.decodeIfPresent(Int.self, forKey: .failedCount))
+            ?? 0
+        self.backgroundCount = try snake.decodeIfPresent(Int.self, forKey: .backgroundCount)
+            ?? (try camel.decodeIfPresent(Int.self, forKey: .backgroundCount))
+            ?? 0
+        self.backgroundKind = try snake.decodeIfPresent(String.self, forKey: .backgroundKind)
+            ?? (try camel.decodeIfPresent(String.self, forKey: .backgroundKind))
+            ?? ""
+        self.backgroundStartedAtMs = try snake.decodeIfPresent(Int64.self, forKey: .backgroundStartedAtMs)
+            ?? (try camel.decodeIfPresent(Int64.self, forKey: .backgroundStartedAtMs))
             ?? 0
         self.primaryPhase = try snake.decodeIfPresent(String.self, forKey: .primaryPhase)
             ?? (try camel.decodeIfPresent(String.self, forKey: .primaryPhase))
@@ -354,6 +378,9 @@ public struct SkeinAgentActivityAttributes: ActivityAttributes, Sendable {
         public let activeCount: Int
         public let attentionCount: Int
         public let failedCount: Int
+        public let backgroundCount: Int
+        public let backgroundKind: String
+        public let backgroundStartedAtMs: Int64
         public let primaryPhase: String
 
         public init(
@@ -379,6 +406,9 @@ public struct SkeinAgentActivityAttributes: ActivityAttributes, Sendable {
             activeCount: Int = 0,
             attentionCount: Int = 0,
             failedCount: Int = 0,
+            backgroundCount: Int = 0,
+            backgroundKind: String = "",
+            backgroundStartedAtMs: Int64 = 0,
             primaryPhase: String = ""
         ) {
             self.active = active
@@ -403,6 +433,9 @@ public struct SkeinAgentActivityAttributes: ActivityAttributes, Sendable {
             self.activeCount = activeCount
             self.attentionCount = attentionCount
             self.failedCount = failedCount
+            self.backgroundCount = backgroundCount
+            self.backgroundKind = backgroundKind
+            self.backgroundStartedAtMs = backgroundStartedAtMs
             self.primaryPhase = primaryPhase
         }
 
@@ -429,6 +462,9 @@ public struct SkeinAgentActivityAttributes: ActivityAttributes, Sendable {
             case activeCount
             case attentionCount
             case failedCount
+            case backgroundCount
+            case backgroundKind
+            case backgroundStartedAtMs
             case primaryPhase
         }
 
@@ -456,6 +492,9 @@ public struct SkeinAgentActivityAttributes: ActivityAttributes, Sendable {
             self.activeCount = try c.decodeIfPresent(Int.self, forKey: .activeCount) ?? 0
             self.attentionCount = try c.decodeIfPresent(Int.self, forKey: .attentionCount) ?? 0
             self.failedCount = try c.decodeIfPresent(Int.self, forKey: .failedCount) ?? 0
+            self.backgroundCount = try c.decodeIfPresent(Int.self, forKey: .backgroundCount) ?? 0
+            self.backgroundKind = try c.decodeIfPresent(String.self, forKey: .backgroundKind) ?? ""
+            self.backgroundStartedAtMs = try c.decodeIfPresent(Int64.self, forKey: .backgroundStartedAtMs) ?? 0
             self.primaryPhase = try c.decodeIfPresent(String.self, forKey: .primaryPhase) ?? ""
         }
 
@@ -484,6 +523,9 @@ public struct SkeinAgentActivityAttributes: ActivityAttributes, Sendable {
                 activeCount: s.activeCount,
                 attentionCount: s.attentionCount,
                 failedCount: s.failedCount,
+                backgroundCount: s.backgroundCount,
+                backgroundKind: s.backgroundKind,
+                backgroundStartedAtMs: s.backgroundStartedAtMs,
                 primaryPhase: s.primaryPhase
             )
         }
@@ -513,6 +555,9 @@ public struct SkeinAgentActivityAttributes: ActivityAttributes, Sendable {
             activeCount == other.activeCount &&
             attentionCount == other.attentionCount &&
             failedCount == other.failedCount &&
+            backgroundCount == other.backgroundCount &&
+            backgroundKind == other.backgroundKind &&
+            backgroundStartedAtMs == other.backgroundStartedAtMs &&
             primaryPhase == other.primaryPhase
         }
     }

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -21,15 +22,17 @@ const (
 )
 
 type wsStream struct {
-	conn          *websocket.Conn
-	mode          protocol.TransportMode
-	onClose       func() error
-	pingFastRetry time.Duration
-	pingCtx       context.Context
-	pingCancel    context.CancelFunc
-	pingDone      chan struct{}
-	closeOnce     sync.Once
-	closeErr      error
+	conn               *websocket.Conn
+	mode               protocol.TransportMode
+	onClose            func() error
+	pingFastRetry      time.Duration
+	pingCtx            context.Context
+	pingCancel         context.CancelFunc
+	pingDone           chan struct{}
+	closeOnce          sync.Once
+	closeErr           error
+	activeWrites       atomic.Int32
+	lastWriteDoneNanos atomic.Int64
 }
 
 // NewWSStream wraps a github.com/coder/websocket connection into a message-framed
@@ -132,10 +135,15 @@ func (s *wsStream) runPingLoop(interval, timeout time.Duration, maxMiss int) {
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
-			misses++
-			if misses >= maxMiss {
-				_ = s.conn.CloseNow()
-				return
+			// A slow WriteFrame holds the websocket write lock inside conn.Ping.
+			// That wait is not a dead peer: don't count it, and don't count a ping
+			// that lost the race with a write which finished inside this timeout.
+			if !s.pingTimeoutWhileWriting(err, timeout) {
+				misses++
+				if misses >= maxMiss {
+					_ = s.conn.CloseNow()
+					return
+				}
 			}
 		}
 
@@ -164,7 +172,26 @@ func (s *wsStream) ReadFrame(ctx context.Context) ([]byte, error) {
 }
 
 func (s *wsStream) WriteFrame(ctx context.Context, frame []byte) error {
+	s.activeWrites.Add(1)
+	defer func() {
+		s.lastWriteDoneNanos.Store(time.Now().UnixNano())
+		s.activeWrites.Add(-1)
+	}()
 	return s.conn.Write(ctx, websocket.MessageText, frame)
+}
+
+func (s *wsStream) pingTimeoutWhileWriting(err error, timeout time.Duration) bool {
+	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+		return false
+	}
+	if s.activeWrites.Load() > 0 {
+		return true
+	}
+	last := s.lastWriteDoneNanos.Load()
+	if last == 0 || timeout <= 0 {
+		return false
+	}
+	return time.Since(time.Unix(0, last)) <= timeout
 }
 
 func (s *wsStream) Close() error {

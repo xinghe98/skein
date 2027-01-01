@@ -12,54 +12,66 @@ import (
 type TimelineLivePhase string
 
 const (
-	TimelineLivePhaseNone            TimelineLivePhase = ""
-	TimelineLivePhaseWaitingApproval TimelineLivePhase = "waiting_approval"
-	TimelineLivePhaseWaitingQuestion TimelineLivePhase = "waiting_question"
-	TimelineLivePhaseStarting        TimelineLivePhase = "starting"
-	TimelineLivePhaseRunningCommand  TimelineLivePhase = "running_command"
-	TimelineLivePhaseEditingFiles    TimelineLivePhase = "editing_files"
-	TimelineLivePhaseSearching       TimelineLivePhase = "searching"
-	TimelineLivePhaseRunningSubagent TimelineLivePhase = "running_subagent"
-	TimelineLivePhaseRunningTool     TimelineLivePhase = "running_tool"
-	TimelineLivePhaseThinking        TimelineLivePhase = "thinking"
-	TimelineLivePhaseStreaming       TimelineLivePhase = "streaming"
-	TimelineLivePhaseWorking         TimelineLivePhase = "working"
+	TimelineLivePhaseNone              TimelineLivePhase = ""
+	TimelineLivePhaseWaitingApproval   TimelineLivePhase = "waiting_approval"
+	TimelineLivePhaseWaitingQuestion   TimelineLivePhase = "waiting_question"
+	TimelineLivePhaseWaitingBackground TimelineLivePhase = "waiting_background"
+	TimelineLivePhaseStarting          TimelineLivePhase = "starting"
+	TimelineLivePhaseRunningCommand    TimelineLivePhase = "running_command"
+	TimelineLivePhaseEditingFiles      TimelineLivePhase = "editing_files"
+	TimelineLivePhaseSearching         TimelineLivePhase = "searching"
+	TimelineLivePhaseRunningSubagent   TimelineLivePhase = "running_subagent"
+	TimelineLivePhaseRunningTool       TimelineLivePhase = "running_tool"
+	TimelineLivePhaseThinking          TimelineLivePhase = "thinking"
+	TimelineLivePhaseStreaming         TimelineLivePhase = "streaming"
+	TimelineLivePhaseWorking           TimelineLivePhase = "working"
 )
 
 const defaultLiveStatusDetailMaxRunes = 64
 
 // TimelineLiveStatusInput captures the minimal cross-platform state needed to
-// determine the bottom live status indicator before a turn completes.
+// determine the bottom live status indicator before a turn completes (or while
+// waiting asynchronously on background tasks/subagents/timers/peer watches).
 type TimelineLiveStatusInput struct {
-	SessionStatus       protocol.SessionStatus
-	Archived            bool
-	IsRunning           bool
-	HasPendingApproval  bool
-	IsQuestionApproval  bool
-	IsStartingSession   bool
-	HasActiveThought    bool
-	HasActiveActivity   bool
-	ActiveActivityCat   ActivityCategory
-	ActiveActivityKind  string
-	ActiveActivityName  string
-	ActiveActivityTitle string
-	ActiveActivityCount int
-	HasStreamingContent bool
-	LatestThoughtSeq    uint64
-	LatestMessageSeq    uint64
-	ActiveToolFallback  string
+	SessionStatus         protocol.SessionStatus
+	Archived              bool
+	IsRunning             bool
+	HasPendingApproval    bool
+	IsQuestionApproval    bool
+	IsStartingSession     bool
+	HasActiveThought      bool
+	HasActiveActivity     bool
+	ActiveActivityCat     ActivityCategory
+	ActiveActivityKind    string
+	ActiveActivityName    string
+	ActiveActivityTitle   string
+	ActiveActivityCount   int
+	HasStreamingContent   bool
+	LatestThoughtSeq      uint64
+	LatestMessageSeq      uint64
+	ActiveToolFallback    string
+	BackgroundSubagents   int
+	BackgroundTools       int
+	BackgroundKind        protocol.BackgroundActivityKind
+	BackgroundTitle       string
+	BackgroundStartedAtMs int64
+	BackgroundCount       int
 }
 
 // TimelineLiveStatus is the deterministic Layer 1 projection consumed by both
 // Desktop and Mobile bottom timeline live-status bars.
 type TimelineLiveStatus struct {
-	Active           bool              `json:"active"`
-	Phase            TimelineLivePhase `json:"phase,omitempty"`
-	ActivityCategory ActivityCategory  `json:"activity_category,omitempty"`
-	ActivityKind     string            `json:"activity_kind,omitempty"`
-	ActivityName     string            `json:"activity_name,omitempty"`
-	Detail           string            `json:"detail,omitempty"`
-	ActiveCount      int               `json:"active_count,omitempty"`
+	Active              bool                            `json:"active"`
+	Phase               TimelineLivePhase               `json:"phase,omitempty"`
+	ActivityCategory    ActivityCategory                `json:"activity_category,omitempty"`
+	ActivityKind        string                          `json:"activity_kind,omitempty"`
+	ActivityName        string                          `json:"activity_name,omitempty"`
+	Detail              string                          `json:"detail,omitempty"`
+	ActiveCount         int                             `json:"active_count,omitempty"`
+	BackgroundKind      protocol.BackgroundActivityKind `json:"background_kind,omitempty"`
+	BackgroundSubagents int                             `json:"background_subagents,omitempty"`
+	BackgroundTools     int                             `json:"background_tools,omitempty"`
+	StartedAtMs         int64                           `json:"started_at_ms,omitempty"`
 }
 
 // IsScanActivityToken reports whether a tool/activity kind or name represents
@@ -154,6 +166,30 @@ func ResolveTimelineLiveStatus(in TimelineLiveStatusInput) TimelineLiveStatus {
 	}
 
 	if !in.IsRunning {
+		bgTotal := in.BackgroundCount
+		if bgTotal <= 0 {
+			bgTotal = max(0, in.BackgroundSubagents) + max(0, in.BackgroundTools)
+		}
+		if bgTotal > 0 {
+			bgKind := in.BackgroundKind
+			if bgKind == "" {
+				if in.BackgroundSubagents > 0 {
+					bgKind = protocol.BackgroundActivitySubagent
+				} else {
+					bgKind = protocol.BackgroundActivityCommand
+				}
+			}
+			return TimelineLiveStatus{
+				Active:              true,
+				Phase:               TimelineLivePhaseWaitingBackground,
+				Detail:              NormalizeLiveStatusDetail(in.BackgroundTitle, defaultLiveStatusDetailMaxRunes),
+				ActiveCount:         bgTotal,
+				BackgroundKind:      bgKind,
+				BackgroundSubagents: max(0, in.BackgroundSubagents),
+				BackgroundTools:     max(0, in.BackgroundTools),
+				StartedAtMs:         max(int64(0), in.BackgroundStartedAtMs),
+			}
+		}
 		return TimelineLiveStatus{}
 	}
 
@@ -248,14 +284,25 @@ func ResolveTimelineLiveStatusFromSnapshot(
 	isStartingSession bool,
 ) TimelineLiveStatus {
 	isRunning := IsSessionEffectivelyRunning(sess, tl)
+	bgSum := ResolveBackgroundActivitySummary(sess)
+	bgCount := len(bgSum.Items)
+	if bgCount == 0 && bgSum.Active {
+		bgCount = bgSum.SubagentCount + bgSum.ToolCount
+	}
 	in := TimelineLiveStatusInput{
-		SessionStatus:      sess.Status,
-		Archived:           sess.Archived,
-		IsRunning:          isRunning,
-		HasPendingApproval: hasPendingApproval,
-		IsQuestionApproval: isQuestionApproval,
-		IsStartingSession:  isStartingSession,
-		ActiveToolFallback: activeToolFallback,
+		SessionStatus:         sess.Status,
+		Archived:              sess.Archived,
+		IsRunning:             isRunning,
+		HasPendingApproval:    hasPendingApproval,
+		IsQuestionApproval:    isQuestionApproval,
+		IsStartingSession:     isStartingSession,
+		ActiveToolFallback:    activeToolFallback,
+		BackgroundSubagents:   bgSum.SubagentCount,
+		BackgroundTools:       bgSum.ToolCount,
+		BackgroundKind:        bgSum.PrimaryKind,
+		BackgroundTitle:       bgSum.PrimaryTitle,
+		BackgroundStartedAtMs: bgSum.EarliestStartedAtMs,
+		BackgroundCount:       bgCount,
 	}
 	if tl != nil && !tl.TimelineIncomplete {
 		latestTurn := resolveLatestTimelineTurn(tl)

@@ -51,6 +51,14 @@ const (
 	daemonShutdownWaitTimeout = 2500 * time.Millisecond
 	daemonShutdownPollEvery   = 80 * time.Millisecond
 	daemonHTTPTimeout         = 1 * time.Second
+
+	// Optional flat top-level macOS .app bundle metadata entries included in signed
+	// darwin self-update archives so OTA updates preserve sealed bundle signatures
+	// while remaining backwards-compatible with older clients that ignore unknown
+	// top-level archive entries.
+	bundleMetaInfoPlist     = "Info.plist"
+	bundleMetaAppIcon       = "AppIcon.icns"
+	bundleMetaCodeResources = "CodeResources"
 )
 
 // Test seams for deterministic fault injection without modifying external state.
@@ -86,14 +94,16 @@ func (t InstallTarget) CanSelfUpdate() bool {
 	return !t.IsDevBuild && t.Writable && t.BlockedReason == "" && strings.TrimSpace(t.AppPath) != ""
 }
 
-// ApplyResult summarizes binaries replaced by ApplyArchive and any backup paths
-// still present on disk (e.g., a locked running .exe on Windows awaiting next-launch cleanup).
+// ApplyResult summarizes binaries and optional macOS bundle metadata replaced by
+// ApplyArchive and any backup paths still present on disk (e.g., a locked running
+// .exe on Windows awaiting next-launch cleanup).
 type ApplyResult struct {
-	AppReplaced    bool
-	DaemonReplaced bool
-	AppPath        string
-	DaemonPath     string
-	BackupPaths    []string
+	AppReplaced            bool
+	DaemonReplaced         bool
+	BundleMetadataReplaced bool
+	AppPath                string
+	DaemonPath             string
+	BackupPaths            []string
 }
 
 // ResolveInstallTarget resolves the current running executable via os.Executable
@@ -352,7 +362,10 @@ func ApplyArchive(archivePath, expectedSHA256 string, target InstallTarget) (App
 		daemonPath = filepath.Clean(daemonPath)
 	}
 
-	if strings.TrimSpace(target.AppBundlePath) != "" {
+	bundlePath := strings.TrimSpace(target.AppBundlePath)
+	extractBundleMeta := bundlePath != "" && !isWindowsTarget
+
+	if bundlePath != "" {
 		_ = checkInstallDirWritable(installDir, true)
 		daemonDir := filepath.Dir(daemonPath)
 		if daemonDir != installDir {
@@ -366,19 +379,19 @@ func ApplyArchive(archivePath, expectedSHA256 string, target InstallTarget) (App
 	}
 	defer func() { _ = os.RemoveAll(stagingDir) }()
 
-	var stagedApp, stagedDaemon string
+	var extracted extractedArchive
 	switch format {
 	case archiveFormatZip:
-		stagedApp, stagedDaemon, err = extractZipArchive(archivePath, stagingDir, expectedAppName, expectedDaemonName, isWindowsTarget)
+		extracted, err = extractZipArchive(archivePath, stagingDir, expectedAppName, expectedDaemonName, isWindowsTarget, extractBundleMeta)
 	case archiveFormatTarGz:
-		stagedApp, stagedDaemon, err = extractTarGzArchive(archivePath, stagingDir, expectedAppName, expectedDaemonName, isWindowsTarget)
+		extracted, err = extractTarGzArchive(archivePath, stagingDir, expectedAppName, expectedDaemonName, isWindowsTarget, extractBundleMeta)
 	default:
 		return zero, fmt.Errorf("updater: unsupported archive format for %q", archivePath)
 	}
 	if err != nil {
 		return zero, err
 	}
-	if stagedApp == "" {
+	if extracted.appPath == "" {
 		return zero, fmt.Errorf("updater: archive %q missing required binary %q", filepath.Base(archivePath), expectedAppName)
 	}
 
@@ -394,18 +407,83 @@ func ApplyArchive(archivePath, expectedSHA256 string, target InstallTarget) (App
 	ops := []swapOp{
 		{
 			kind:       "app",
-			stagedPath: stagedApp,
+			stagedPath: extracted.appPath,
 			dstPath:    appPath,
 			backupPath: makeBackupPath(appPath),
 		},
 	}
-	if stagedDaemon != "" {
+	if extracted.daemonPath != "" {
 		ops = append(ops, swapOp{
 			kind:       "daemon",
-			stagedPath: stagedDaemon,
+			stagedPath: extracted.daemonPath,
 			dstPath:    daemonPath,
 			backupPath: makeBackupPath(daemonPath),
 		})
+	}
+
+	var createdDirs []string
+	cleanupCreatedDirs := func() {
+		for j := len(createdDirs) - 1; j >= 0; j-- {
+			_ = os.Remove(createdDirs[j])
+		}
+	}
+
+	bundleMetaReplaced := false
+	if extractBundleMeta && (extracted.infoPlistPath != "" || extracted.appIconPath != "" || extracted.codeResPath != "") {
+		contentsDir := filepath.Join(bundlePath, "Contents")
+		_ = checkInstallDirWritable(contentsDir, true)
+
+		ensureBundleSubdir := func(dir string) error {
+			if !dirExists(dir) {
+				if mkErr := os.MkdirAll(dir, 0o755); mkErr != nil {
+					return fmt.Errorf("updater: create bundle dir %q: %w", dir, mkErr)
+				}
+				createdDirs = append(createdDirs, dir)
+			}
+			_ = checkInstallDirWritable(dir, true)
+			return nil
+		}
+
+		// Store bundle metadata backups inside stagingDir (same filesystem as Contents/)
+		// so rollback is atomic and defer os.RemoveAll(stagingDir) leaves zero stray
+		// dot-files inside the sealed macOS .app bundle.
+		if extracted.infoPlistPath != "" {
+			ops = append(ops, swapOp{
+				kind:       "info_plist",
+				stagedPath: extracted.infoPlistPath,
+				dstPath:    filepath.Join(contentsDir, bundleMetaInfoPlist),
+				backupPath: filepath.Join(stagingDir, ".backup-"+bundleMetaInfoPlist),
+			})
+			bundleMetaReplaced = true
+		}
+		if extracted.appIconPath != "" {
+			resourcesDir := filepath.Join(contentsDir, "Resources")
+			if mkErr := ensureBundleSubdir(resourcesDir); mkErr != nil {
+				cleanupCreatedDirs()
+				return zero, mkErr
+			}
+			ops = append(ops, swapOp{
+				kind:       "app_icon",
+				stagedPath: extracted.appIconPath,
+				dstPath:    filepath.Join(resourcesDir, bundleMetaAppIcon),
+				backupPath: filepath.Join(stagingDir, ".backup-"+bundleMetaAppIcon),
+			})
+			bundleMetaReplaced = true
+		}
+		if extracted.codeResPath != "" {
+			codeSigDir := filepath.Join(contentsDir, "_CodeSignature")
+			if mkErr := ensureBundleSubdir(codeSigDir); mkErr != nil {
+				cleanupCreatedDirs()
+				return zero, mkErr
+			}
+			ops = append(ops, swapOp{
+				kind:       "code_resources",
+				stagedPath: extracted.codeResPath,
+				dstPath:    filepath.Join(codeSigDir, bundleMetaCodeResources),
+				backupPath: filepath.Join(stagingDir, ".backup-"+bundleMetaCodeResources),
+			})
+			bundleMetaReplaced = true
+		}
 	}
 
 	rollback := func(lastIdx int) error {
@@ -425,6 +503,7 @@ func ApplyArchive(archivePath, expectedSHA256 string, target InstallTarget) (App
 				}
 			}
 		}
+		cleanupCreatedDirs()
 		return errors.Join(rbErrs...)
 	}
 
@@ -459,10 +538,11 @@ func ApplyArchive(archivePath, expectedSHA256 string, target InstallTarget) (App
 	}
 
 	res := ApplyResult{
-		AppReplaced:    true,
-		DaemonReplaced: stagedDaemon != "",
-		AppPath:        appPath,
-		DaemonPath:     daemonPath,
+		AppReplaced:            true,
+		DaemonReplaced:         extracted.daemonPath != "",
+		BundleMetadataReplaced: bundleMetaReplaced,
+		AppPath:                appPath,
+		DaemonPath:             daemonPath,
 	}
 	for _, op := range ops {
 		if !op.backedUp {
@@ -615,79 +695,113 @@ func matchBinaryName(entryBase, expected string, caseInsensitive bool) bool {
 	return entryBase == expected
 }
 
-func extractZipArchive(archivePath, stagingDir, expectedAppName, expectedDaemonName string, caseInsensitive bool) (stagedApp, stagedDaemon string, err error) {
+type extractedArchive struct {
+	appPath       string
+	daemonPath    string
+	infoPlistPath string
+	appIconPath   string
+	codeResPath   string
+}
+
+func matchArchiveSlot(
+	baseName, expectedAppName, expectedDaemonName string,
+	caseInsensitive, extractBundleMeta bool,
+	out *extractedArchive,
+) (dstName string, targetSlot *string, mode os.FileMode, err error) {
+	switch {
+	case matchBinaryName(baseName, expectedAppName, caseInsensitive):
+		if out.appPath != "" {
+			return "", nil, 0, fmt.Errorf("updater: archive contains duplicate %q entry", expectedAppName)
+		}
+		return expectedAppName, &out.appPath, 0o755, nil
+	case matchBinaryName(baseName, expectedDaemonName, caseInsensitive):
+		if out.daemonPath != "" {
+			return "", nil, 0, fmt.Errorf("updater: archive contains duplicate %q entry", expectedDaemonName)
+		}
+		return expectedDaemonName, &out.daemonPath, 0o755, nil
+	case extractBundleMeta && baseName == bundleMetaInfoPlist:
+		if out.infoPlistPath != "" {
+			return "", nil, 0, fmt.Errorf("updater: archive contains duplicate %q entry", bundleMetaInfoPlist)
+		}
+		return bundleMetaInfoPlist, &out.infoPlistPath, 0o644, nil
+	case extractBundleMeta && baseName == bundleMetaAppIcon:
+		if out.appIconPath != "" {
+			return "", nil, 0, fmt.Errorf("updater: archive contains duplicate %q entry", bundleMetaAppIcon)
+		}
+		return bundleMetaAppIcon, &out.appIconPath, 0o644, nil
+	case extractBundleMeta && baseName == bundleMetaCodeResources:
+		if out.codeResPath != "" {
+			return "", nil, 0, fmt.Errorf("updater: archive contains duplicate %q entry", bundleMetaCodeResources)
+		}
+		return bundleMetaCodeResources, &out.codeResPath, 0o644, nil
+	default:
+		return "", nil, 0, nil
+	}
+}
+
+func extractZipArchive(archivePath, stagingDir, expectedAppName, expectedDaemonName string, caseInsensitive, extractBundleMeta bool) (extractedArchive, error) {
+	var out extractedArchive
 	zr, err := zip.OpenReader(archivePath)
 	if err != nil {
-		return "", "", fmt.Errorf("updater: open zip archive: %w", err)
+		return out, fmt.Errorf("updater: open zip archive: %w", err)
 	}
 	defer func() { _ = zr.Close() }()
 
 	if len(zr.File) > maxArchiveEntries {
-		return "", "", fmt.Errorf("updater: zip archive contains %d entries (max %d)", len(zr.File), maxArchiveEntries)
+		return out, fmt.Errorf("updater: zip archive contains %d entries (max %d)", len(zr.File), maxArchiveEntries)
 	}
 
 	remaining := maxExtractedBytes
 	for _, f := range zr.File {
 		mode := f.Mode()
 		if mode&os.ModeSymlink != 0 {
-			return "", "", fmt.Errorf("updater: archive entry %q is a symlink", f.Name)
+			return out, fmt.Errorf("updater: archive entry %q is a symlink", f.Name)
 		}
 		if mode&(os.ModeDevice|os.ModeCharDevice|os.ModeNamedPipe|os.ModeSocket) != 0 {
-			return "", "", fmt.Errorf("updater: archive entry %q is a special device or pipe", f.Name)
+			return out, fmt.Errorf("updater: archive entry %q is a special device or pipe", f.Name)
 		}
 		if f.FileInfo().IsDir() || strings.HasSuffix(f.Name, "/") {
 			if isRootDirEntryName(f.Name) {
 				continue
 			}
-			return "", "", fmt.Errorf("updater: archive entry %q is a nested directory", f.Name)
+			return out, fmt.Errorf("updater: archive entry %q is a nested directory", f.Name)
 		}
 
 		baseName, nameErr := validateArchiveEntryName(f.Name)
 		if nameErr != nil {
-			return "", "", nameErr
+			return out, nameErr
 		}
 
-		var dstName string
-		var targetSlot *string
-		switch {
-		case matchBinaryName(baseName, expectedAppName, caseInsensitive):
-			if stagedApp != "" {
-				return "", "", fmt.Errorf("updater: archive contains duplicate %q entry", expectedAppName)
-			}
-			dstName = expectedAppName
-			targetSlot = &stagedApp
-		case matchBinaryName(baseName, expectedDaemonName, caseInsensitive):
-			if stagedDaemon != "" {
-				return "", "", fmt.Errorf("updater: archive contains duplicate %q entry", expectedDaemonName)
-			}
-			dstName = expectedDaemonName
-			targetSlot = &stagedDaemon
-		default:
+		dstName, targetSlot, fileMode, slotErr := matchArchiveSlot(baseName, expectedAppName, expectedDaemonName, caseInsensitive, extractBundleMeta, &out)
+		if slotErr != nil {
+			return out, slotErr
+		}
+		if targetSlot == nil {
 			continue
 		}
 
 		if f.UncompressedSize64 > uint64(remaining) {
-			return "", "", fmt.Errorf("updater: archive entry %q exceeds maximum uncompressed size %d bytes", f.Name, maxExtractedBytes)
+			return out, fmt.Errorf("updater: archive entry %q exceeds maximum uncompressed size %d bytes", f.Name, maxExtractedBytes)
 		}
 
 		rc, openErr := f.Open()
 		if openErr != nil {
-			return "", "", fmt.Errorf("updater: open zip entry %q: %w", f.Name, openErr)
+			return out, fmt.Errorf("updater: open zip entry %q: %w", f.Name, openErr)
 		}
 		stagedPath := filepath.Join(stagingDir, dstName)
-		written, writeErr := writeBoundedStagedBinary(stagedPath, rc, remaining)
+		written, writeErr := writeBoundedStagedFile(stagedPath, rc, remaining, fileMode)
 		closeErr := rc.Close()
 		if writeErr != nil {
-			return "", "", writeErr
+			return out, writeErr
 		}
 		if closeErr != nil {
-			return "", "", fmt.Errorf("updater: close zip entry %q: %w", f.Name, closeErr)
+			return out, fmt.Errorf("updater: close zip entry %q: %w", f.Name, closeErr)
 		}
 		remaining -= written
 		*targetSlot = stagedPath
 	}
 
-	return stagedApp, stagedDaemon, nil
+	return out, nil
 }
 
 type boundedStreamReader struct {
@@ -714,16 +828,17 @@ func (b *boundedStreamReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func extractTarGzArchive(archivePath, stagingDir, expectedAppName, expectedDaemonName string, caseInsensitive bool) (stagedApp, stagedDaemon string, err error) {
+func extractTarGzArchive(archivePath, stagingDir, expectedAppName, expectedDaemonName string, caseInsensitive, extractBundleMeta bool) (extractedArchive, error) {
+	var out extractedArchive
 	f, err := os.Open(archivePath)
 	if err != nil {
-		return "", "", fmt.Errorf("updater: open tar.gz archive: %w", err)
+		return out, fmt.Errorf("updater: open tar.gz archive: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 
 	gz, err := gzip.NewReader(f)
 	if err != nil {
-		return "", "", fmt.Errorf("updater: open gzip stream: %w", err)
+		return out, fmt.Errorf("updater: open gzip stream: %w", err)
 	}
 	defer func() { _ = gz.Close() }()
 
@@ -750,13 +865,13 @@ func extractTarGzArchive(archivePath, stagingDir, expectedAppName, expectedDaemo
 		}
 		if nextErr != nil {
 			if br.exceeded {
-				return "", "", fmt.Errorf("updater: tar.gz archive exceeds maximum uncompressed size %d bytes", maxExtractedBytes)
+				return out, fmt.Errorf("updater: tar.gz archive exceeds maximum uncompressed size %d bytes", maxExtractedBytes)
 			}
-			return "", "", fmt.Errorf("updater: read tar header: %w", nextErr)
+			return out, fmt.Errorf("updater: read tar header: %w", nextErr)
 		}
 		entries++
 		if entries > maxArchiveEntries {
-			return "", "", fmt.Errorf("updater: tar.gz archive exceeds maximum entry count (%d)", maxArchiveEntries)
+			return out, fmt.Errorf("updater: tar.gz archive exceeds maximum entry count (%d)", maxArchiveEntries)
 		}
 
 		switch hdr.Typeflag {
@@ -766,65 +881,57 @@ func extractTarGzArchive(archivePath, stagingDir, expectedAppName, expectedDaemo
 			if isRootDirEntryName(hdr.Name) {
 				continue
 			}
-			return "", "", fmt.Errorf("updater: archive entry %q is a nested directory", hdr.Name)
+			return out, fmt.Errorf("updater: archive entry %q is a nested directory", hdr.Name)
 		case tar.TypeSymlink:
-			return "", "", fmt.Errorf("updater: archive entry %q is a symlink", hdr.Name)
+			return out, fmt.Errorf("updater: archive entry %q is a symlink", hdr.Name)
 		case tar.TypeLink:
-			return "", "", fmt.Errorf("updater: archive entry %q is a hardlink", hdr.Name)
+			return out, fmt.Errorf("updater: archive entry %q is a hardlink", hdr.Name)
 		case tar.TypeChar, tar.TypeBlock, tar.TypeFifo:
-			return "", "", fmt.Errorf("updater: archive entry %q is a special device or FIFO", hdr.Name)
+			return out, fmt.Errorf("updater: archive entry %q is a special device or FIFO", hdr.Name)
 		case tar.TypeReg, tar.TypeRegA:
 		default:
-			return "", "", fmt.Errorf("updater: archive entry %q has unsupported tar type %q", hdr.Name, hdr.Typeflag)
+			return out, fmt.Errorf("updater: archive entry %q has unsupported tar type %q", hdr.Name, hdr.Typeflag)
 		}
 
 		baseName, nameErr := validateArchiveEntryName(hdr.Name)
 		if nameErr != nil {
-			return "", "", nameErr
+			return out, nameErr
 		}
 		if hdr.Size < 0 || hdr.Size > maxExtractedBytes {
-			return "", "", fmt.Errorf("updater: archive entry %q size %d out of allowed bounds", hdr.Name, hdr.Size)
+			return out, fmt.Errorf("updater: archive entry %q size %d out of allowed bounds", hdr.Name, hdr.Size)
 		}
 
-		var dstName string
-		var targetSlot *string
-		switch {
-		case matchBinaryName(baseName, expectedAppName, caseInsensitive):
-			if stagedApp != "" {
-				return "", "", fmt.Errorf("updater: archive contains duplicate %q entry", expectedAppName)
-			}
-			dstName = expectedAppName
-			targetSlot = &stagedApp
-		case matchBinaryName(baseName, expectedDaemonName, caseInsensitive):
-			if stagedDaemon != "" {
-				return "", "", fmt.Errorf("updater: archive contains duplicate %q entry", expectedDaemonName)
-			}
-			dstName = expectedDaemonName
-			targetSlot = &stagedDaemon
-		default:
+		dstName, targetSlot, fileMode, slotErr := matchArchiveSlot(baseName, expectedAppName, expectedDaemonName, caseInsensitive, extractBundleMeta, &out)
+		if slotErr != nil {
+			return out, slotErr
+		}
+		if targetSlot == nil {
 			continue
 		}
 
 		if hdr.Size > remaining {
-			return "", "", fmt.Errorf("updater: archive entry %q exceeds maximum uncompressed size %d bytes", hdr.Name, maxExtractedBytes)
+			return out, fmt.Errorf("updater: archive entry %q exceeds maximum uncompressed size %d bytes", hdr.Name, maxExtractedBytes)
 		}
 
 		stagedPath := filepath.Join(stagingDir, dstName)
-		written, writeErr := writeBoundedStagedBinary(stagedPath, tr, remaining)
+		written, writeErr := writeBoundedStagedFile(stagedPath, tr, remaining, fileMode)
 		if writeErr != nil {
-			return "", "", writeErr
+			return out, writeErr
 		}
 		remaining -= written
 		*targetSlot = stagedPath
 	}
 
-	return stagedApp, stagedDaemon, nil
+	return out, nil
 }
 
-func writeBoundedStagedBinary(stagedPath string, src io.Reader, remaining int64) (int64, error) {
-	out, err := os.OpenFile(stagedPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o755)
+func writeBoundedStagedFile(stagedPath string, src io.Reader, remaining int64, mode os.FileMode) (int64, error) {
+	if mode == 0 {
+		mode = 0o755
+	}
+	out, err := os.OpenFile(stagedPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)
 	if err != nil {
-		return 0, fmt.Errorf("updater: create staged binary %q: %w", filepath.Base(stagedPath), err)
+		return 0, fmt.Errorf("updater: create staged file %q: %w", filepath.Base(stagedPath), err)
 	}
 	removeOnErr := true
 	defer func() {
@@ -844,18 +951,18 @@ func writeBoundedStagedBinary(stagedPath string, src io.Reader, remaining int64)
 	}
 	if written == 0 {
 		_ = out.Close()
-		return 0, fmt.Errorf("updater: extracted binary %q is empty", filepath.Base(stagedPath))
+		return 0, fmt.Errorf("updater: extracted file %q is empty", filepath.Base(stagedPath))
 	}
 	if syncErr := out.Sync(); syncErr != nil {
 		_ = out.Close()
-		return 0, fmt.Errorf("updater: sync staged binary %q: %w", filepath.Base(stagedPath), syncErr)
+		return 0, fmt.Errorf("updater: sync staged file %q: %w", filepath.Base(stagedPath), syncErr)
 	}
 	if closeErr := out.Close(); closeErr != nil {
-		return 0, fmt.Errorf("updater: close staged binary %q: %w", filepath.Base(stagedPath), closeErr)
+		return 0, fmt.Errorf("updater: close staged file %q: %w", filepath.Base(stagedPath), closeErr)
 	}
 	if runtime.GOOS != "windows" {
-		if chmodErr := os.Chmod(stagedPath, 0o755); chmodErr != nil {
-			return 0, fmt.Errorf("updater: chmod staged binary %q: %w", filepath.Base(stagedPath), chmodErr)
+		if chmodErr := os.Chmod(stagedPath, mode); chmodErr != nil {
+			return 0, fmt.Errorf("updater: chmod staged file %q: %w", filepath.Base(stagedPath), chmodErr)
 		}
 	}
 	removeOnErr = false

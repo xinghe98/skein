@@ -12,11 +12,13 @@ import io.github.xinghe98.skein.ui.components.MarkdownBlock
 import io.github.xinghe98.skein.ui.components.MarkdownLinkContext
 import io.github.xinghe98.skein.ui.components.MarkdownLinkTarget
 import io.github.xinghe98.skein.ui.components.MarkdownParser
+import io.github.xinghe98.skein.ui.components.InlineScanBudget
 import io.github.xinghe98.skein.ui.components.buildInlineMarkdownAnnotated
 import io.github.xinghe98.skein.ui.components.clampCodeLineForDisplay
 import io.github.xinghe98.skein.ui.components.computeHeadingAnchorSlug
 import io.github.xinghe98.skein.ui.components.computeMarkdownBlockGapDp
 import io.github.xinghe98.skein.ui.components.estimateTableCellWidthFast
+import io.github.xinghe98.skein.ui.components.isSafeInlineBoundary
 import io.github.xinghe98.skein.ui.components.parseMarkdownLinkTarget
 import io.github.xinghe98.skein.ui.components.resolveInlineCodeFileLink
 import io.github.xinghe98.skein.ui.components.segmentMarkdownForTimeline
@@ -355,5 +357,54 @@ class MarkdownComplexityGuardTest {
         assertEquals("code-app-kt", computeHeadingAnchorSlug("Code `[App.kt](file:///repo/App.kt)`"))
         assertEquals("section-title", computeHeadingAnchorSlug("<span>Section</span> Title"))
         assertEquals("", computeHeadingAnchorSlug("!!!"))
+    }
+
+    @Test
+    fun unclosedBacktickParagraphSplitsLinearlyAndHugeTablesStopGrowing() {
+        val text = buildString(60_000) {
+            append('`')
+            repeat(10_000) {
+                append("word ")
+                append('。')
+            }
+        }
+        assertTrue(text.length > 8_000)
+        val mark = TimeSource.Monotonic.markNow()
+        val doc = segmentMarkdownForTimeline(
+            markdown = text,
+            isStreaming = false,
+            showInlineGallery = false,
+            hasImageLoader = false,
+        )
+        val elapsedMs = mark.elapsedNow().inWholeMilliseconds
+        assertTrue(doc.slices.isNotEmpty())
+        val paragraphChars = doc.slices.sumOf { slice ->
+            slice.blocks.sumOf { block ->
+                if (block is MarkdownBlock.Paragraph) block.text.length else 0
+            }
+        }
+        assertTrue(paragraphChars > 0)
+        assertTrue(elapsedMs < 2_000L, "unclosed paragraph split took ${elapsedMs}ms")
+        assertFalse(
+            isSafeInlineBoundary(
+                text = text,
+                boundary = 400,
+                budget = InlineScanBudget(32),
+            ),
+        )
+
+        val table = buildString {
+            append("| a | b |\n| --- | --- |\n")
+            repeat(5_001) { append("| x | y |\n") }
+        }
+        val parsed = MarkdownParser.parse(table).filterIsInstance<MarkdownBlock.Table>()
+        assertEquals(1, parsed.size)
+        assertEquals(5_000, parsed.single().rows.size)
+    }
+
+    @Test
+    fun streamingMarkdownSegmentsAreNotCached() {
+        assertFalse(io.github.xinghe98.skein.ui.screens.shouldCacheTimelineMarkdownSegment(isStreaming = true))
+        assertTrue(io.github.xinghe98.skein.ui.screens.shouldCacheTimelineMarkdownSegment(isStreaming = false))
     }
 }

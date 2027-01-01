@@ -90,9 +90,10 @@ type threadItem struct {
 	// TimelineToolActive caches client.SessionTimelineHasOpenToolStep for the
 	// last projected timeline; incremental syncs that omit the timeline keep it.
 	TimelineToolActive  bool
-	BackgroundSubagents int
-	BackgroundTools     int
-	ContextUsage        *client.ContextWindowUsage
+	BackgroundSubagents  int
+	BackgroundTools      int
+	BackgroundActivities []protocol.BackgroundActivity
+	ContextUsage         *client.ContextWindowUsage
 	Messages            []*timelineMessage
 }
 

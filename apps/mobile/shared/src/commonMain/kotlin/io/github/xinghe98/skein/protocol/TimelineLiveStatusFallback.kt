@@ -11,6 +11,7 @@ enum class TimelineLivePhase(val wireValue: String) {
     NONE(""),
     WAITING_APPROVAL("waiting_approval"),
     WAITING_QUESTION("waiting_question"),
+    WAITING_BACKGROUND("waiting_background"),
     STARTING("starting"),
     RUNNING_COMMAND("running_command"),
     EDITING_FILES("editing_files"),
@@ -51,6 +52,12 @@ data class TimelineLiveStatusInput(
     val latestThoughtSeq: Long = 0L,
     val latestMessageSeq: Long = 0L,
     val activeToolFallback: String = "",
+    val backgroundSubagents: Int = 0,
+    val backgroundTools: Int = 0,
+    val backgroundKind: String = "",
+    val backgroundTitle: String = "",
+    val backgroundStartedAtMs: Long = 0L,
+    val backgroundCount: Int = 0,
 )
 
 /**
@@ -65,6 +72,10 @@ data class TimelineLiveStatus(
     val activityName: String = "",
     val detail: String = "",
     val activeCount: Int = 0,
+    val backgroundKind: String = "",
+    val backgroundSubagents: Int = 0,
+    val backgroundTools: Int = 0,
+    val startedAtMs: Long = 0L,
 )
 
 /**
@@ -215,6 +226,30 @@ object TimelineLiveStatusFallback {
         }
 
         if (!input.isRunning) {
+            val bgTotal = if (input.backgroundCount > 0) {
+                input.backgroundCount
+            } else {
+                input.backgroundSubagents.coerceAtLeast(0) + input.backgroundTools.coerceAtLeast(0)
+            }
+            if (bgTotal > 0) {
+                val bgKind = input.backgroundKind.trim().ifEmpty {
+                    if (input.backgroundSubagents > 0) {
+                        ProtocolConstants.BG_ACTIVITY_SUBAGENT
+                    } else {
+                        ProtocolConstants.BG_ACTIVITY_COMMAND
+                    }
+                }
+                return TimelineLiveStatus(
+                    active = true,
+                    phase = TimelineLivePhase.WAITING_BACKGROUND,
+                    detail = normalizeLiveStatusDetail(input.backgroundTitle, DEFAULT_DETAIL_MAX_RUNES),
+                    activeCount = bgTotal,
+                    backgroundKind = bgKind,
+                    backgroundSubagents = input.backgroundSubagents.coerceAtLeast(0),
+                    backgroundTools = input.backgroundTools.coerceAtLeast(0),
+                    startedAtMs = input.backgroundStartedAtMs.coerceAtLeast(0L),
+                )
+            }
             return TimelineLiveStatus()
         }
 
@@ -296,6 +331,8 @@ object TimelineLiveStatusFallback {
         isStartingSession: Boolean = false,
     ): TimelineLiveStatus {
         val isRunning = isSessionEffectivelyRunning(session, timeline)
+        val bgSum = resolveBackgroundActivitySummary(session)
+        val bgCount = if (bgSum.items.isNotEmpty()) bgSum.items.size else if (bgSum.active) bgSum.subagentCount + bgSum.toolCount else 0
         val baseInput = TimelineLiveStatusInput(
             sessionStatus = session?.status ?: ProtocolConstants.SESSION_IDLE,
             archived = session?.archived == true,
@@ -304,6 +341,12 @@ object TimelineLiveStatusFallback {
             isQuestionApproval = isQuestionApproval,
             isStartingSession = isStartingSession,
             activeToolFallback = activeToolFallback,
+            backgroundSubagents = bgSum.subagentCount,
+            backgroundTools = bgSum.toolCount,
+            backgroundKind = bgSum.primaryKind,
+            backgroundTitle = bgSum.primaryTitle,
+            backgroundStartedAtMs = bgSum.earliestStartedAtMs,
+            backgroundCount = bgCount,
         )
         if (!needsRunningTimelineScan(baseInput) || timeline == null || timeline.timelineIncomplete) {
             return resolve(baseInput)
@@ -437,6 +480,8 @@ object TimelineLiveStatusFallback {
         }
 
         val isRunning = isSessionEffectivelyRunning(session, timeline)
+        val bgSum = resolveBackgroundActivitySummary(session)
+        val bgCount = if (bgSum.items.isNotEmpty()) bgSum.items.size else if (bgSum.active) bgSum.subagentCount + bgSum.toolCount else 0
         val baseInput = TimelineLiveStatusInput(
             sessionStatus = session?.status ?: ProtocolConstants.SESSION_IDLE,
             archived = session?.archived == true,
@@ -445,6 +490,12 @@ object TimelineLiveStatusFallback {
             isQuestionApproval = isQuestionApproval,
             isStartingSession = isStartingSession,
             activeToolFallback = activeToolFallback,
+            backgroundSubagents = bgSum.subagentCount,
+            backgroundTools = bgSum.toolCount,
+            backgroundKind = bgSum.primaryKind,
+            backgroundTitle = bgSum.primaryTitle,
+            backgroundStartedAtMs = bgSum.earliestStartedAtMs,
+            backgroundCount = bgCount,
         )
         if (!needsRunningTimelineScan(baseInput) || (timeline != null && timeline.timelineIncomplete)) {
             return resolve(baseInput)

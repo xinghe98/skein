@@ -188,10 +188,12 @@ type liveSession struct {
 	activeTurn        *turnState
 	pendingSteers     []*steerState
 	queuedTurns       []queuedTurn
-	dispatchingCount    int
-	backgroundSubagents int
-	backgroundTools     int
-	abortedTurns        map[string]struct{}
+	dispatchingCount     int
+	backgroundSubagents  int
+	backgroundTools      int
+	backgroundActivities []protocol.BackgroundActivity
+	daemonBgActivities   []protocol.BackgroundActivity
+	abortedTurns         map[string]struct{}
 	toolKinds         map[string]string
 	lastDiffPatch     string
 	lastDiffSig       string
@@ -4544,7 +4546,49 @@ func (o *Orchestrator) CancelTurn(ctx context.Context, sessionID, turnID string)
 	return nil
 }
 
-// EnrichSession populates runtime-only live background watch counters onto sess
+func mergeLiveBackgroundLocked(ls *liveSession) (int, int, []protocol.BackgroundActivity) {
+	if ls == nil {
+		return 0, 0, nil
+	}
+	var merged []protocol.BackgroundActivity
+	if len(ls.backgroundActivities) > 0 || len(ls.daemonBgActivities) > 0 {
+		combined := make([]protocol.BackgroundActivity, 0, len(ls.backgroundActivities)+len(ls.daemonBgActivities))
+		combined = append(combined, ls.backgroundActivities...)
+		combined = append(combined, ls.daemonBgActivities...)
+		merged = protocol.NormalizeBackgroundActivities(combined)
+	}
+	aSub, aTool := protocol.SummarizeBackgroundActivities(ls.backgroundActivities)
+	extraSub := max(0, ls.backgroundSubagents-aSub)
+	extraTool := max(0, ls.backgroundTools-aTool)
+	mSub, mTool := protocol.SummarizeBackgroundActivities(merged)
+	return mSub + extraSub, mTool + extraTool, merged
+}
+
+// SetDaemonBackgroundActivities updates daemon-owned background waits (such as
+// armed peer.watch entries and cross-harness subagent watchers) for sessionID
+// and publishes an ephemeral SessionBackgroundUpdated event when the merged state changes.
+func (o *Orchestrator) SetDaemonBackgroundActivities(sessionID string, items []protocol.BackgroundActivity) {
+	sid := strings.TrimSpace(sessionID)
+	if o == nil || sid == "" {
+		return
+	}
+	ls, ok := o.getLiveSession(sid)
+	if !ok || ls == nil {
+		return
+	}
+	norm := protocol.NormalizeBackgroundActivities(items)
+	ls.mu.Lock()
+	prevSub, prevTool, prevItems := mergeLiveBackgroundLocked(ls)
+	ls.daemonBgActivities = norm
+	nextSub, nextTool, nextItems := mergeLiveBackgroundLocked(ls)
+	changed := prevSub != nextSub || prevTool != nextTool || !protocol.EqualBackgroundActivities(prevItems, nextItems)
+	ls.mu.Unlock()
+	if changed {
+		o.publishBackgroundState(sid, nextSub, nextTool, nextItems)
+	}
+}
+
+// EnrichSession populates runtime-only live background watch state onto sess
 // from the orchestrator's in-memory session handle state (never persisted to SQLite).
 func (o *Orchestrator) EnrichSession(sess *protocol.Session) {
 	if o == nil || sess == nil {
@@ -4554,24 +4598,25 @@ func (o *Orchestrator) EnrichSession(sess *protocol.Session) {
 	if !ok || ls == nil {
 		sess.BackgroundSubagents = 0
 		sess.BackgroundTools = 0
+		sess.BackgroundActivities = nil
 		return
 	}
 	ls.mu.Lock()
-	subagents := ls.backgroundSubagents
-	tools := ls.backgroundTools
+	subagents, tools, items := mergeLiveBackgroundLocked(ls)
 	ls.mu.Unlock()
 	sess.BackgroundSubagents = subagents
 	sess.BackgroundTools = tools
+	sess.BackgroundActivities = items
 }
 
-// EnrichSessions populates runtime-only live background watch counters onto each session.
+// EnrichSessions populates runtime-only live background watch state onto each session.
 func (o *Orchestrator) EnrichSessions(sessions []protocol.Session) {
 	for i := range sessions {
 		o.EnrichSession(&sessions[i])
 	}
 }
 
-// EnrichSessionDigest populates runtime-only live background watch counters onto digest.
+// EnrichSessionDigest populates runtime-only live background watch state onto digest.
 func (o *Orchestrator) EnrichSessionDigest(digest *protocol.SessionDigest) {
 	if o == nil || digest == nil {
 		return
@@ -4580,23 +4625,25 @@ func (o *Orchestrator) EnrichSessionDigest(digest *protocol.SessionDigest) {
 	if !ok || ls == nil {
 		digest.BackgroundSubagents = 0
 		digest.BackgroundTools = 0
+		digest.BackgroundActivities = nil
 		return
 	}
 	ls.mu.Lock()
-	subagents := ls.backgroundSubagents
-	tools := ls.backgroundTools
+	subagents, tools, items := mergeLiveBackgroundLocked(ls)
 	ls.mu.Unlock()
 	digest.BackgroundSubagents = subagents
 	digest.BackgroundTools = tools
+	digest.BackgroundActivities = items
 }
 
-func (o *Orchestrator) publishBackgroundState(sessionID string, subagents, tools int) {
+func (o *Orchestrator) publishBackgroundState(sessionID string, subagents, tools int, items []protocol.BackgroundActivity) {
 	if o == nil || o.hub == nil || strings.TrimSpace(sessionID) == "" {
 		return
 	}
 	payload := protocol.SessionBackgroundPayload{
-		BackgroundSubagents: max(0, subagents),
-		BackgroundTools:     max(0, tools),
+		BackgroundSubagents:  max(0, subagents),
+		BackgroundTools:      max(0, tools),
+		BackgroundActivities: protocol.NormalizeBackgroundActivities(items),
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -4617,12 +4664,15 @@ func (o *Orchestrator) clearLiveBackgroundState(sessionID string) {
 		return
 	}
 	ls.mu.Lock()
-	had := ls.backgroundSubagents > 0 || ls.backgroundTools > 0
+	prevSub, prevTool, prevItems := mergeLiveBackgroundLocked(ls)
+	had := prevSub > 0 || prevTool > 0 || len(prevItems) > 0
 	ls.backgroundSubagents = 0
 	ls.backgroundTools = 0
+	ls.backgroundActivities = nil
+	nextSub, nextTool, nextItems := mergeLiveBackgroundLocked(ls)
 	ls.mu.Unlock()
-	if had {
-		o.publishBackgroundState(sessionID, 0, 0)
+	if had && (prevSub != nextSub || prevTool != nextTool || !protocol.EqualBackgroundActivities(prevItems, nextItems)) {
+		o.publishBackgroundState(sessionID, nextSub, nextTool, nextItems)
 	}
 }
 
@@ -5545,9 +5595,12 @@ func (o *Orchestrator) closeLiveSession(sessionID string, cascadeEphemeral bool)
 	)
 	if ok && ls != nil {
 		ls.mu.Lock()
-		hadBg := ls.backgroundSubagents > 0 || ls.backgroundTools > 0
+		prevSub, prevTool, prevItems := mergeLiveBackgroundLocked(ls)
+		hadBg := prevSub > 0 || prevTool > 0 || len(prevItems) > 0
 		ls.backgroundSubagents = 0
 		ls.backgroundTools = 0
+		ls.backgroundActivities = nil
+		ls.daemonBgActivities = nil
 		if ls.activeTurn != nil && ls.activeTurn.isDirectRole {
 			ls.activeTurn.directCancelRequested = true
 			directCancel = ls.activeTurn.directCancel
@@ -5556,7 +5609,7 @@ func (o *Orchestrator) closeLiveSession(sessionID string, cascadeEphemeral bool)
 		handle = ls.handle
 		ls.mu.Unlock()
 		if hadBg {
-			o.publishBackgroundState(sessionID, 0, 0)
+			o.publishBackgroundState(sessionID, 0, 0, nil)
 		}
 	}
 	if directCancel != nil {
@@ -7027,15 +7080,24 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 		if !ok {
 			return nil
 		}
+		normItems := protocol.NormalizeBackgroundActivities(bg.BackgroundActivities)
 		subagents := max(0, bg.BackgroundSubagents)
 		tools := max(0, bg.BackgroundTools)
+		if len(normItems) > 0 {
+			iSub, iTool := protocol.SummarizeBackgroundActivities(normItems)
+			subagents = max(subagents, iSub)
+			tools = max(tools, iTool)
+		}
 		s.ls.mu.Lock()
-		changed := s.ls.backgroundSubagents != subagents || s.ls.backgroundTools != tools
+		prevSub, prevTool, prevItems := mergeLiveBackgroundLocked(s.ls)
 		s.ls.backgroundSubagents = subagents
 		s.ls.backgroundTools = tools
+		s.ls.backgroundActivities = normItems
+		nextSub, nextTool, nextItems := mergeLiveBackgroundLocked(s.ls)
+		changed := prevSub != nextSub || prevTool != nextTool || !protocol.EqualBackgroundActivities(prevItems, nextItems)
 		s.ls.mu.Unlock()
 		if changed {
-			s.orch.publishBackgroundState(s.ls.sessionID, subagents, tools)
+			s.orch.publishBackgroundState(s.ls.sessionID, nextSub, nextTool, nextItems)
 		}
 		return nil
 	}
@@ -7291,12 +7353,15 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 		}
 		if isStoppedTransition || isErrorTransition {
 			s.ls.mu.Lock()
-			hadBg := s.ls.backgroundSubagents > 0 || s.ls.backgroundTools > 0
+			prevSub, prevTool, prevItems := mergeLiveBackgroundLocked(s.ls)
+			hadBg := prevSub > 0 || prevTool > 0 || len(prevItems) > 0
 			s.ls.backgroundSubagents = 0
 			s.ls.backgroundTools = 0
+			s.ls.backgroundActivities = nil
+			s.ls.daemonBgActivities = nil
 			s.ls.mu.Unlock()
 			if hadBg {
-				s.orch.publishBackgroundState(s.ls.sessionID, 0, 0)
+				s.orch.publishBackgroundState(s.ls.sessionID, 0, 0, nil)
 			}
 		}
 		if isStoppedTransition {

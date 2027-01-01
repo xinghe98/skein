@@ -32,6 +32,13 @@ type ptyRPCDataFrame struct {
 	Data  string `json:"data"`
 }
 
+// ptyRPCOverflowBudget is the extra byte budget for RPC-notified PTY output after
+// chunkCh (128 slots) is full. Past this, the stream is reset instead of dropping
+// bytes silently. The dedicated WebSocket reader never uses this budget: it blocks.
+const ptyRPCOverflowBudget = 8 << 20
+
+var errPTYOutputOverflow = errors.New("pty output overflow, stream reset")
+
 // PTYConn adapts a skeind remote or local PTY session to io.ReadWriteCloser +
 // Resize(cols, rows uint16) error so it plugs directly into MyGo terminal.Options.Conn
 // with zero GUI package imports.
@@ -45,6 +52,13 @@ type PTYConn struct {
 	readMu  sync.Mutex
 	readBuf []byte
 	chunkCh chan []byte
+
+	overflowMu    sync.Mutex
+	overflow      [][]byte
+	overflowBytes int
+	overflowed    bool
+	overflowCh    chan struct{}
+	overflowOnce  sync.Once
 
 	writeMu sync.Mutex
 
@@ -73,6 +87,7 @@ func newPTYConn(
 		cleanupTransport: cleanupTransport,
 		onClose:          onClose,
 		chunkCh:          make(chan []byte, 128),
+		overflowCh:       make(chan struct{}),
 		closed:           make(chan struct{}),
 		eofCh:            make(chan struct{}),
 	}
@@ -107,38 +122,37 @@ func (c *PTYConn) Read(p []byte) (int, error) {
 		c.readBuf = c.readBuf[n:]
 		return n, nil
 	}
-
-	select {
-	case chunk := <-c.chunkCh:
-		n := copy(p, chunk)
-		if n < len(chunk) {
-			c.readBuf = append(c.readBuf[:0], chunk[n:]...)
-		}
-		return n, nil
-	default:
+	if chunk, ok := c.popChunk(); ok {
+		return c.takeChunkLocked(p, chunk), nil
 	}
 
 	select {
 	case chunk := <-c.chunkCh:
-		n := copy(p, chunk)
-		if n < len(chunk) {
-			c.readBuf = append(c.readBuf[:0], chunk[n:]...)
+		return c.takeChunkLocked(p, chunk), nil
+	case <-c.overflowCh:
+		if chunk, ok := c.popChunk(); ok {
+			return c.takeChunkLocked(p, chunk), nil
 		}
-		return n, nil
+		return 0, errPTYOutputOverflow
 	case <-c.eofCh:
-		select {
-		case chunk := <-c.chunkCh:
-			n := copy(p, chunk)
-			if n < len(chunk) {
-				c.readBuf = append(c.readBuf[:0], chunk[n:]...)
-			}
-			return n, nil
-		default:
-			return 0, io.EOF
+		if chunk, ok := c.popChunk(); ok {
+			return c.takeChunkLocked(p, chunk), nil
 		}
+		return 0, io.EOF
 	case <-c.closed:
+		if chunk, ok := c.popChunk(); ok {
+			return c.takeChunkLocked(p, chunk), nil
+		}
 		return 0, io.EOF
 	}
+}
+
+func (c *PTYConn) takeChunkLocked(p, chunk []byte) int {
+	n := copy(p, chunk)
+	if n < len(chunk) {
+		c.readBuf = append(c.readBuf[:0], chunk[n:]...)
+	}
+	return n
 }
 
 // Write implements io.Writer, forwarding raw keystrokes/bytes to the remote PTY.
@@ -245,12 +259,12 @@ func (c *PTYConn) wsReadLoop() {
 			c.markEOF()
 			return
 		}
-		c.deliverOutput(data)
+		c.deliverOutputWs(data)
 	}
 }
 
 func (c *PTYConn) deliverOutput(data []byte) {
-	if len(data) == 0 {
+	if c == nil || len(data) == 0 {
 		return
 	}
 	select {
@@ -258,26 +272,81 @@ func (c *PTYConn) deliverOutput(data []byte) {
 		return
 	default:
 	}
-	copied := make([]byte, len(data))
-	copy(copied, data)
+	copied := append([]byte(nil), data...)
+	c.overflowMu.Lock()
+	defer c.overflowMu.Unlock()
+	if c.overflowed {
+		return
+	}
 	select {
 	case <-c.closed:
 		return
+	default:
+	}
+	if len(c.overflow) == 0 {
+		select {
+		case c.chunkCh <- copied:
+			return
+		default:
+		}
+	}
+	if c.overflowBytes+len(copied) > ptyRPCOverflowBudget {
+		c.markOverflowLocked()
+		return
+	}
+	c.overflow = append(c.overflow, copied)
+	c.overflowBytes += len(copied)
+}
+
+// deliverOutputWs is the dedicated PTY WebSocket path. It blocks on chunkCh so
+// TCP windowing slows the peer instead of dropping terminal bytes.
+func (c *PTYConn) deliverOutputWs(data []byte) {
+	if c == nil || len(data) == 0 {
+		return
+	}
+	copied := append([]byte(nil), data...)
+	select {
 	case c.chunkCh <- copied:
-		return
-	default:
-	}
-	// Never block RPCConn.notifyWorker indefinitely when chunkCh is full:
-	// evict the oldest queued chunk and retry non-blocking.
-	select {
-	case <-c.chunkCh:
-	default:
-	}
-	select {
 	case <-c.closed:
-	case c.chunkCh <- copied:
+	}
+}
+
+func (c *PTYConn) markOverflowLocked() {
+	c.overflowed = true
+	c.overflowOnce.Do(func() { close(c.overflowCh) })
+}
+
+func (c *PTYConn) popChunk() ([]byte, bool) {
+	c.overflowMu.Lock()
+	defer c.overflowMu.Unlock()
+	select {
+	case chunk := <-c.chunkCh:
+		return chunk, true
 	default:
 	}
+	if len(c.overflow) == 0 {
+		return nil, false
+	}
+	chunk := c.overflow[0]
+	c.overflow[0] = nil
+	c.overflow = c.overflow[1:]
+	c.overflowBytes -= len(chunk)
+	if c.overflowBytes < 0 {
+		c.overflowBytes = 0
+	}
+	return chunk, true
+}
+
+// ConsumeOverflow reports that the RPC output budget was exhausted and every
+// byte still queued has been read. Close is idempotent; callers should reset
+// the stream once this is true.
+func (c *PTYConn) ConsumeOverflow() bool {
+	if c == nil {
+		return false
+	}
+	c.overflowMu.Lock()
+	defer c.overflowMu.Unlock()
+	return c.overflowed && len(c.overflow) == 0 && len(c.chunkCh) == 0
 }
 
 func (c *PTYConn) handleExit(exitCode int) {

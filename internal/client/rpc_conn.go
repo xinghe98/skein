@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	defaultRPCWriteTimeout = 30 * time.Second
+	defaultRPCWriteTimeout = 5 * time.Second
 	maxNotifyBufLen        = 8192
 )
 
@@ -58,11 +58,13 @@ type RPCConn struct {
 	onNotify     func(method string, params json.RawMessage)
 	onDisconnect func(err error)
 
-	notifyMu   sync.Mutex
-	notifyCond *sync.Cond
-	notifyBuf  []queuedNotification
-	notifyStop bool
-	notifyDone chan struct{}
+	notifyMu      sync.Mutex
+	notifyCond    *sync.Cond
+	notifyBuf     []queuedNotification
+	notifyHead    int
+	notifyStop    bool
+	notifyDone    chan struct{}
+	droppedEvents atomic.Bool
 }
 
 // NewRPCConn wraps stream and starts background reader and FIFO notification workers.
@@ -420,27 +422,84 @@ func (c *RPCConn) enqueueNotification(method string, params json.RawMessage) {
 	}
 	c.notifyMu.Lock()
 	if !c.notifyStop {
-		if len(c.notifyBuf) >= maxNotifyBufLen {
-			dropIdx := -1
-			for i := range c.notifyBuf {
-				if c.notifyBuf[i].fence == nil {
-					dropIdx = i
-					break
-				}
-			}
-			if dropIdx >= 0 {
-				copy(c.notifyBuf[dropIdx:], c.notifyBuf[dropIdx+1:])
-				c.notifyBuf[len(c.notifyBuf)-1] = queuedNotification{}
-				c.notifyBuf = c.notifyBuf[:len(c.notifyBuf)-1]
-			}
-		}
+		c.dropOldestNotifyLocked()
 		c.notifyBuf = append(c.notifyBuf, queuedNotification{
 			method: method,
 			params: params,
 		})
+		c.compactNotifyLocked()
 		c.notifyCond.Signal()
 	}
 	c.notifyMu.Unlock()
+}
+
+func (c *RPCConn) notifyPendingLocked() int {
+	if c.notifyHead >= len(c.notifyBuf) {
+		return 0
+	}
+	return len(c.notifyBuf) - c.notifyHead
+}
+
+// dropOldestNotifyLocked discards one non-fence notification when the logical
+// queue is at maxNotifyBufLen. The common case (no fence at the head) advances
+// notifyHead in O(1). A leading fence falls back to a single shift so
+// SyncNotifications fences are never evicted.
+func (c *RPCConn) dropOldestNotifyLocked() {
+	if c.notifyPendingLocked() < maxNotifyBufLen {
+		return
+	}
+	if c.notifyHead < len(c.notifyBuf) && c.notifyBuf[c.notifyHead].fence == nil {
+		if c.notifyBuf[c.notifyHead].method == protocol.NotifyEvent {
+			c.droppedEvents.Store(true)
+		}
+		c.notifyBuf[c.notifyHead] = queuedNotification{}
+		c.notifyHead++
+		return
+	}
+	dropIdx := -1
+	for i := c.notifyHead; i < len(c.notifyBuf); i++ {
+		if c.notifyBuf[i].fence == nil {
+			dropIdx = i
+			break
+		}
+	}
+	if dropIdx < 0 {
+		return
+	}
+	if c.notifyBuf[dropIdx].method == protocol.NotifyEvent {
+		c.droppedEvents.Store(true)
+	}
+	copy(c.notifyBuf[dropIdx:], c.notifyBuf[dropIdx+1:])
+	c.notifyBuf[len(c.notifyBuf)-1] = queuedNotification{}
+	c.notifyBuf = c.notifyBuf[:len(c.notifyBuf)-1]
+}
+
+func (c *RPCConn) compactNotifyLocked() {
+	if c.notifyHead <= 0 {
+		return
+	}
+	if c.notifyHead >= len(c.notifyBuf) {
+		c.notifyBuf = c.notifyBuf[:0]
+		c.notifyHead = 0
+		return
+	}
+	if c.notifyHead > 1024 && c.notifyHead*2 >= len(c.notifyBuf) {
+		n := copy(c.notifyBuf, c.notifyBuf[c.notifyHead:])
+		for i := n; i < len(c.notifyBuf); i++ {
+			c.notifyBuf[i] = queuedNotification{}
+		}
+		c.notifyBuf = c.notifyBuf[:n]
+		c.notifyHead = 0
+	}
+}
+
+// ConsumeDroppedEvents reports whether a non-fence events.push notification was
+// discarded because the notify queue was full, and clears the flag.
+func (c *RPCConn) ConsumeDroppedEvents() bool {
+	if c == nil {
+		return false
+	}
+	return c.droppedEvents.Swap(false)
 }
 
 // SyncNotifications waits until all notifications queued before this call have
@@ -461,6 +520,7 @@ func (c *RPCConn) SyncNotifications(ctx context.Context) error {
 		}
 	}
 	c.notifyBuf = append(c.notifyBuf, queuedNotification{fence: done})
+	c.compactNotifyLocked()
 	c.notifyCond.Signal()
 	c.notifyMu.Unlock()
 
@@ -478,15 +538,16 @@ func (c *RPCConn) notifyWorker() {
 	defer close(c.notifyDone)
 	for {
 		c.notifyMu.Lock()
-		for len(c.notifyBuf) == 0 && !c.notifyStop {
+		for c.notifyHead >= len(c.notifyBuf) && !c.notifyStop {
 			c.notifyCond.Wait()
 		}
-		if len(c.notifyBuf) == 0 && c.notifyStop {
+		if c.notifyHead >= len(c.notifyBuf) && c.notifyStop {
 			c.notifyMu.Unlock()
 			return
 		}
-		batch := c.notifyBuf
+		batch := c.notifyBuf[c.notifyHead:]
 		c.notifyBuf = nil
+		c.notifyHead = 0
 		c.notifyMu.Unlock()
 
 		for _, item := range batch {

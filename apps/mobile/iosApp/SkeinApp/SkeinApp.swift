@@ -122,6 +122,7 @@ public struct SkeinApp: App {
     @State private var latestDeepLink: String?
     #endif
     @State private var wasBackgrounded: Bool = false
+    @State private var lastForegroundNotifyAt: Date = .distantPast
 
     public init() {
         self.bridge = GomobileSwiftBridge()
@@ -208,9 +209,7 @@ public struct SkeinApp: App {
                     case .active:
                         if wasBackgrounded {
                             wasBackgrounded = false
-                            #if canImport(SkeinShared)
-                            MainViewControllerKt.notifySkeinAppForeground()
-                            #endif
+                            notifyForegroundIfNeeded()
                         }
                     default:
                         break
@@ -220,13 +219,25 @@ public struct SkeinApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
                     // Screen unlocked after lock/screen-off: wake sockets even if scenePhase
                     // transitioned through .inactive without hitting .background.
+                    // Coalesce with the .active transition so one unlock emits one foreground.
                     wasBackgrounded = false
-                    #if canImport(SkeinShared)
-                    MainViewControllerKt.notifySkeinAppForeground()
-                    #endif
+                    notifyForegroundIfNeeded()
                 }
                 #endif
         }
+    }
+
+    /// `scenePhase == .active` and protected-data unlock often fire together. One unlock
+    /// must produce a single `notifySkeinAppForeground` within this window.
+    private func notifyForegroundIfNeeded() {
+        let now = Date()
+        if now.timeIntervalSince(lastForegroundNotifyAt) < 0.5 {
+            return
+        }
+        lastForegroundNotifyAt = now
+        #if canImport(SkeinShared)
+        MainViewControllerKt.notifySkeinAppForeground()
+        #endif
     }
 
     private func handleIncomingURL(_ url: URL) {

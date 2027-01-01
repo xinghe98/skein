@@ -36,8 +36,9 @@ func threadSessionSnapshotForBackground(th *threadItem) protocol.Session {
 		ID:                  th.ID,
 		Status:              th.Status,
 		Archived:            th.Archived,
-		BackgroundSubagents: th.BackgroundSubagents,
-		BackgroundTools:     th.BackgroundTools,
+		BackgroundSubagents:  th.BackgroundSubagents,
+		BackgroundTools:      th.BackgroundTools,
+		BackgroundActivities: th.BackgroundActivities,
 	}
 }
 
@@ -45,17 +46,24 @@ func threadHasBackgroundActivity(th *threadItem) bool {
 	if th == nil || th.Archived || th.Status == protocol.SessionStopped || th.Status == protocol.SessionError {
 		return false
 	}
-	return th.BackgroundSubagents > 0 || th.BackgroundTools > 0
+	return len(th.BackgroundActivities) > 0 || th.BackgroundSubagents > 0 || th.BackgroundTools > 0
 }
 
-func threadBackgroundWaitingIDs(th *threadItem) map[string]bool {
-	if th == nil || isThreadRunningItem(th) || th.BackgroundSubagents <= 0 {
+func threadBackgroundSummary(th *threadItem) client.BackgroundActivitySummary {
+	if th == nil {
+		return client.BackgroundActivitySummary{}
+	}
+	return client.ResolveBackgroundActivitySummary(threadSessionSnapshotForBackground(th))
+}
+
+func threadActiveBackgroundTools(th *threadItem) map[string]protocol.BackgroundActivity {
+	if th == nil || isThreadRunningItem(th) {
 		return nil
 	}
-	sess := threadSessionSnapshotForBackground(th)
-	if sess.Archived || sess.Status == protocol.SessionStopped || sess.Status == protocol.SessionError {
-		return nil
-	}
+	return client.ResolveActiveBackgroundToolMap(threadSessionSnapshotForBackground(th))
+}
+
+func collectThreadSubagentItems(th *threadItem) []client.ActivityItem {
 	var items []client.ActivityItem
 	for _, m := range th.Messages {
 		if m == nil || m.Role != protocol.RoleAssistant {
@@ -76,26 +84,58 @@ func threadBackgroundWaitingIDs(th *threadItem) map[string]bool {
 			items = append(items, it)
 		}
 	}
+	return items
+}
+
+func threadBackgroundWaitingIDs(th *threadItem) map[string]bool {
+	if th == nil || isThreadRunningItem(th) || !threadHasBackgroundActivity(th) {
+		return nil
+	}
+	sess := threadSessionSnapshotForBackground(th)
+	if sess.Archived || sess.Status == protocol.SessionStopped || sess.Status == protocol.SessionError {
+		return nil
+	}
+	items := collectThreadSubagentItems(th)
 	if len(items) == 0 {
 		return nil
 	}
 	return client.ResolveBackgroundWaitingDispatchedIDs(sess, items)
 }
 
+func threadBackgroundWaitingActivity(th *threadItem, itemID string) (protocol.BackgroundActivity, bool) {
+	id := strings.TrimSpace(itemID)
+	if th == nil || id == "" || isThreadRunningItem(th) || !threadHasBackgroundActivity(th) {
+		return protocol.BackgroundActivity{}, false
+	}
+	sess := threadSessionSnapshotForBackground(th)
+	matched := client.ResolveBackgroundWaitingActivities(sess, collectThreadSubagentItems(th))
+	bg, ok := matched[id]
+	return bg, ok
+}
+
 func (app *App) isSubagentBgWaiting(msg *timelineMessage, sa client.ActivityItem) bool {
-	if app == nil || resolveSubagentPhase(sa) != "dispatched" {
+	if app == nil {
+		return false
+	}
+	phase := resolveSubagentPhase(sa)
+	if phase == "reported" || phase == "failed" {
 		return false
 	}
 	if msg != nil && !msg.Done {
 		return false
 	}
 	th := app.activeThread()
-	if th == nil || th.BackgroundSubagents <= 0 || isThreadRunningItem(th) {
+	if th == nil || !threadHasBackgroundActivity(th) || isThreadRunningItem(th) {
 		return false
 	}
 	id := strings.TrimSpace(sa.ID)
 	if id == "" {
 		return false
+	}
+	if phase != "dispatched" {
+		// Non-dispatched card can only match if explicitly backed by a structured BackgroundActivity.
+		_, ok := threadBackgroundWaitingActivity(th, id)
+		return ok
 	}
 	return threadBackgroundWaitingIDs(th)[id]
 }
@@ -482,7 +522,10 @@ func colleaguePhasePresentation(m locales.Messages, spec ThemeSpec, sa client.Ac
 	case live:
 		return m.CollabPhaseWorking(), spec.Tokens.StatusWorking
 	case phase == "dispatched" && bgWaiting:
-		bgCol := spec.Tokens.StatusWorking
+		bgCol := spec.Tokens.StatusBackground
+		if bgCol.A == 0 {
+			bgCol = spec.Tokens.StatusWorking
+		}
 		if bgCol.A == 0 && spec.UI != nil {
 			bgCol = spec.UI.Accent
 		}
@@ -1607,6 +1650,11 @@ func (app *App) renderColleagueCard(
 		sa, _, _, ok := resolve()
 		if !ok {
 			return ""
+		}
+		if app.isSubagentBgWaiting(msg, sa) {
+			if bg, matched := threadBackgroundWaitingActivity(app.activeThread(), sa.ID); matched && bg.StartedAtMs > 0 {
+				return formatThinkingElapsed(max(time.Duration(0), time.Since(time.UnixMilli(bg.StartedAtMs))))
+			}
 		}
 		return formatActivityDuration(sa.DurationMs)
 	}

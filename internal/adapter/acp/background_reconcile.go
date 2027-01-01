@@ -486,6 +486,25 @@ func stringFieldCI(m map[string]any, keys ...string) string {
 	return ""
 }
 
+func stringSliceFieldCI(m map[string]any, keys ...string) []string {
+	for _, k := range keys {
+		arr, ok := m[k].([]any)
+		if !ok || len(arr) == 0 {
+			continue
+		}
+		out := make([]string, 0, len(arr))
+		for _, v := range arr {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return nil
+}
+
 func countSliceFieldCI(m map[string]any, keys ...string) int {
 	for _, k := range keys {
 		if arr, ok := m[k].([]any); ok && len(arr) > 0 {
@@ -541,6 +560,104 @@ func parseRunningSubagentCountFromListOutput(output string) (int, bool) {
 	return running, true
 }
 
+func classifyBgToolKind(name, title string) protocol.BackgroundActivityKind {
+	switch canonicalAntigravityToolName(name, title) {
+	case "schedule":
+		return protocol.BackgroundActivityTimer
+	default:
+		return protocol.BackgroundActivityCommand
+	}
+}
+
+func extractConversationIDFromOutput(output string) string {
+	trimmed := strings.TrimSpace(output)
+	if trimmed == "" {
+		return ""
+	}
+	start := strings.IndexByte(trimmed, '{')
+	end := strings.LastIndexByte(trimmed, '}')
+	if start < 0 || end <= start {
+		return ""
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed[start:end+1]), &obj); err != nil || obj == nil {
+		return ""
+	}
+	return stringFieldCI(obj, "conversationId", "conversation_id")
+}
+
+func shortenBgTitle(raw string, maxRunes int) string {
+	fields := strings.Fields(strings.TrimSpace(raw))
+	if len(fields) == 0 {
+		return ""
+	}
+	s := strings.Join(fields, " ")
+	runes := []rune(s)
+	if maxRunes <= 0 || len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes-1]) + "…"
+}
+
+func (s *sessionHandle) removePendingBgSubagentLocked(match func(protocol.BackgroundActivity) bool) bool {
+	if len(s.pendingBgSubagents) == 0 {
+		return false
+	}
+	removed := false
+	kept := s.pendingBgSubagents[:0]
+	for _, it := range s.pendingBgSubagents {
+		if !removed && match(it) {
+			removed = true
+			continue
+		}
+		kept = append(kept, it)
+	}
+	if len(kept) == 0 {
+		s.pendingBgSubagents = nil
+	} else {
+		s.pendingBgSubagents = kept
+	}
+	return removed
+}
+
+func (s *sessionHandle) popOldestPendingBgSubagentLocked() {
+	if len(s.pendingBgSubagents) == 0 {
+		return
+	}
+	if len(s.pendingBgSubagents) == 1 {
+		s.pendingBgSubagents = nil
+		return
+	}
+	s.pendingBgSubagents = append([]protocol.BackgroundActivity(nil), s.pendingBgSubagents[1:]...)
+}
+
+func (s *sessionHandle) buildBgActivityItemsLocked(openBgTools map[string]*trackedToolCall) []protocol.BackgroundActivity {
+	if len(s.pendingBgSubagents) == 0 && len(openBgTools) == 0 {
+		return nil
+	}
+	items := make([]protocol.BackgroundActivity, 0, len(s.pendingBgSubagents)+len(openBgTools))
+	items = append(items, s.pendingBgSubagents...)
+	for id, tc := range openBgTools {
+		if tc == nil {
+			continue
+		}
+		title := shortenBgTitle(nonEmpty(tc.title, tc.name, id), 80)
+		started := tc.startedAtMs
+		if started <= 0 {
+			started = time.Now().UnixMilli()
+			tc.startedAtMs = started
+		}
+		items = append(items, protocol.BackgroundActivity{
+			ID:           id,
+			Kind:         classifyBgToolKind(tc.name, tc.title),
+			Title:        title,
+			SourceToolID: id,
+			StartedAtMs:  started,
+		})
+	}
+	return protocol.NormalizeBackgroundActivities(items)
+}
+
 // observeBgControlToolLocked tracks Antigravity agent/subagent control tools that return
 // ToolCallStatusCompleted synchronously at launch time while leaving background subagents
 // or swarm workers active to wake the parent session reactively after end_turn.
@@ -568,10 +685,37 @@ func (s *sessionHandle) observeBgControlToolLocked(
 		return
 	}
 	s.processedBgControlTools[toolID] = struct{}{}
+	nowMs := time.Now().UnixMilli()
 
 	switch toolName {
-	case "invoke_subagent", "send_message":
+	case "invoke_subagent":
 		s.pendingSubagentWakeups++
+		m := parseJSONObjectMap(rawInput)
+		convID := extractConversationIDFromOutput(output)
+		entryID := nonEmpty(convID, toolID)
+		label := shortenBgTitle(nonEmpty(stringFieldCI(m, "Role", "role"), stringFieldCI(m, "Prompt", "prompt"), title, toolName), 64)
+		s.pendingBgSubagents = append(s.pendingBgSubagents, protocol.BackgroundActivity{
+			ID:             entryID,
+			Kind:           protocol.BackgroundActivitySubagent,
+			Title:          label,
+			SourceToolID:   toolID,
+			ChildSessionID: convID,
+			StartedAtMs:    nowMs,
+		})
+
+	case "send_message":
+		s.pendingSubagentWakeups++
+		m := parseJSONObjectMap(rawInput)
+		recipient := stringFieldCI(m, "Recipient", "recipient")
+		label := shortenBgTitle(nonEmpty(recipient, stringFieldCI(m, "Message", "message"), title, toolName), 64)
+		s.pendingBgSubagents = append(s.pendingBgSubagents, protocol.BackgroundActivity{
+			ID:             toolID,
+			Kind:           protocol.BackgroundActivitySubagent,
+			Title:          label,
+			SourceToolID:   toolID,
+			ChildSessionID: recipient,
+			StartedAtMs:    nowMs,
+		})
 
 	case "manage_subagents":
 		m := parseJSONObjectMap(rawInput)
@@ -579,15 +723,29 @@ func (s *sessionHandle) observeBgControlToolLocked(
 		switch action {
 		case "kill_all":
 			s.pendingSubagentWakeups = 0
+			s.pendingBgSubagents = nil
 		case "kill":
-			killed := max(1, countSliceFieldCI(m, "ConversationIds", "conversationIds", "conversation_ids"))
+			ids := stringSliceFieldCI(m, "ConversationIds", "conversationIds", "conversation_ids")
+			killed := max(1, len(ids))
 			s.pendingSubagentWakeups = max(0, s.pendingSubagentWakeups-killed)
+			if len(ids) > 0 {
+				for _, cid := range ids {
+					if !s.removePendingBgSubagentLocked(func(it protocol.BackgroundActivity) bool {
+						return it.ChildSessionID == cid || it.ID == cid
+					}) {
+						s.popOldestPendingBgSubagentLocked()
+					}
+				}
+			} else {
+				s.popOldestPendingBgSubagentLocked()
+			}
 		case "list":
 			// Only clamp downward when list output proves 0 subagents are still running
 			// (a subagent that just messaged the parent can transiently still appear as
 			// state="running" during the parent's immediate list call).
 			if running, ok := parseRunningSubagentCountFromListOutput(output); ok && running == 0 {
 				s.pendingSubagentWakeups = 0
+				s.pendingBgSubagents = nil
 			}
 		}
 
@@ -596,13 +754,41 @@ func (s *sessionHandle) observeBgControlToolLocked(
 		action := strings.ToLower(stringFieldCI(m, "action", "Action"))
 		switch action {
 		case "add":
-			added := countSliceFieldCI(m, "tasks", "Tasks")
+			workerName := stringFieldCI(m, "name", "Name")
+			tasks := stringSliceFieldCI(m, "tasks", "Tasks")
+			added := len(tasks)
 			if added <= 0 {
 				added = max(1, intFieldCI(m, "n", "N"))
 			}
 			s.pendingSubagentWakeups += added
+			for i := 0; i < added; i++ {
+				entryID := toolID
+				if added > 1 {
+					entryID = fmt.Sprintf("%s#%d", toolID, i+1)
+				}
+				label := workerName
+				if i < len(tasks) && strings.TrimSpace(tasks[i]) != "" {
+					label = nonEmpty(workerName+": "+strings.TrimSpace(tasks[i]), tasks[i])
+				} else if added > 1 && workerName != "" {
+					label = fmt.Sprintf("%s-%d", workerName, i+1)
+				}
+				s.pendingBgSubagents = append(s.pendingBgSubagents, protocol.BackgroundActivity{
+					ID:           entryID,
+					Kind:         protocol.BackgroundActivitySwarm,
+					Title:        shortenBgTitle(nonEmpty(label, toolName), 64),
+					SourceToolID: toolID,
+					StartedAtMs:  nowMs,
+				})
+			}
 		case "kill":
 			s.pendingSubagentWakeups = max(0, s.pendingSubagentWakeups-1)
+			workerName := stringFieldCI(m, "name", "Name")
+			if workerName == "" || !s.removePendingBgSubagentLocked(func(it protocol.BackgroundActivity) bool {
+				return it.Kind == protocol.BackgroundActivitySwarm &&
+					(strings.EqualFold(it.Title, workerName) || strings.HasPrefix(strings.ToLower(it.Title), strings.ToLower(workerName)+":"))
+			}) {
+				s.popOldestPendingBgSubagentLocked()
+			}
 		}
 	}
 }
@@ -635,20 +821,41 @@ func (s *sessionHandle) armReplayTailLocked(now time.Time) {
 }
 
 func (s *sessionHandle) emitBackgroundState(subagents, tools int) {
+	s.emitBackgroundStateWithItems(subagents, tools, nil)
+}
+
+func (s *sessionHandle) emitBackgroundStateWithItems(subagents, tools int, items []protocol.BackgroundActivity) {
+	items = protocol.NormalizeBackgroundActivities(items)
 	subagents = max(0, subagents)
 	tools = max(0, tools)
+	if len(items) > 0 {
+		itemSub, itemTool := protocol.SummarizeBackgroundActivities(items)
+		subagents = max(subagents, itemSub)
+		tools = max(tools, itemTool)
+	}
 	s.mu.Lock()
-	if s.lastEmittedBgSubagents == subagents && s.lastEmittedBgTools == tools {
+	if s.lastEmittedBgSubagents == subagents &&
+		s.lastEmittedBgTools == tools &&
+		protocol.EqualBackgroundActivities(s.lastEmittedBgItems, items) {
 		s.mu.Unlock()
 		return
 	}
 	s.lastEmittedBgSubagents = subagents
 	s.lastEmittedBgTools = tools
+	s.lastEmittedBgItems = slices.Clone(items)
 	s.mu.Unlock()
 	s.emit(context.Background(), protocol.EventSessionBackgroundUpdated, "", protocol.SessionBackgroundPayload{
-		BackgroundSubagents: subagents,
-		BackgroundTools:     tools,
+		BackgroundSubagents:  subagents,
+		BackgroundTools:      tools,
+		BackgroundActivities: items,
 	})
+}
+
+func (s *sessionHandle) emitBackgroundSnapshot(pendingSubagents int, openBgTools map[string]*trackedToolCall) {
+	s.mu.Lock()
+	items := s.buildBgActivityItemsLocked(openBgTools)
+	s.mu.Unlock()
+	s.emitBackgroundStateWithItems(pendingSubagents, len(openBgTools), items)
 }
 
 func (s *sessionHandle) startBackgroundReconciler(
@@ -677,9 +884,10 @@ func (s *sessionHandle) startBackgroundReconciler(
 	for k, v := range s.seenToolTerminal {
 		seenTerminalCopy[k] = v
 	}
+	items := s.buildBgActivityItemsLocked(openBgTools)
 	s.mu.Unlock()
 
-	s.emitBackgroundState(pendingSubagents, len(openBgTools))
+	s.emitBackgroundStateWithItems(pendingSubagents, len(openBgTools), items)
 	go s.runBackgroundReconciler(watchCtx, watchCancel, doneCh, openBgTools, pendingSubagents, slices.Clone(baselineMsgs), seenTerminalCopy)
 }
 
@@ -815,12 +1023,13 @@ func (s *sessionHandle) runBackgroundReconciler(
 				if s.pendingSubagentWakeups > 0 {
 					s.pendingSubagentWakeups--
 				}
+				s.popOldestPendingBgSubagentLocked()
 			}
 			if !s.closed && s.activeTurn == nil && s.status != protocol.SessionWaitingApproval {
 				s.status = protocol.SessionRunning
 			}
 			s.mu.Unlock()
-			s.emitBackgroundState(pendingSubagents, len(pendingTools))
+			s.emitBackgroundSnapshot(pendingSubagents, pendingTools)
 		}
 		return reactiveTurnID
 	}
@@ -908,6 +1117,7 @@ func (s *sessionHandle) runBackgroundReconciler(
 				delete(s.activeBgTools, id)
 			}
 			s.pendingSubagentWakeups = 0
+			s.pendingBgSubagents = nil
 			s.mu.Unlock()
 			return
 		}
@@ -1172,16 +1382,17 @@ func (s *sessionHandle) runBackgroundReconciler(
 				s.mu.Unlock()
 			} else if !isDaemonToolInput(rt.rawInput) {
 				trackedNew := &trackedToolCall{
-					id:         id,
-					name:       name,
-					title:      title,
-					acpKind:    rt.acpKind,
-					status:     rt.status,
-					locations:  slices.Clone(rt.locations),
-					rawInput:   cloneRawJSON(rt.rawInput),
-					prevOutput: rt.output,
-					additions:  rt.additions,
-					deletions:  rt.deletions,
+					id:          id,
+					name:        name,
+					title:       title,
+					acpKind:     rt.acpKind,
+					status:      rt.status,
+					locations:   slices.Clone(rt.locations),
+					rawInput:    cloneRawJSON(rt.rawInput),
+					prevOutput:  rt.output,
+					additions:   rt.additions,
+					deletions:   rt.deletions,
+					startedAtMs: time.Now().UnixMilli(),
 				}
 				pendingTools[id] = trackedNew
 				s.mu.Lock()
@@ -1308,14 +1519,14 @@ func (s *sessionHandle) runBackgroundReconciler(
 				reactiveCompleted = false
 				completedPendingToolInCycle = false
 				clear(pendingPolls)
-				s.emitBackgroundState(pendingSubagents, len(pendingTools))
+				s.emitBackgroundSnapshot(pendingSubagents, pendingTools)
 				interval = timing.pollInitial
 				timer.Reset(interval)
 				continue
 			}
 		}
 
-		s.emitBackgroundState(pendingSubagents, len(pendingTools))
+		s.emitBackgroundSnapshot(pendingSubagents, pendingTools)
 		now := time.Now()
 		switch {
 		case len(pendingTools) > 0:
@@ -1373,6 +1584,7 @@ func (s *sessionHandle) runBackgroundReconciler(
 			if now.After(subagentDeadline) {
 				s.mu.Lock()
 				s.pendingSubagentWakeups = 0
+				s.pendingBgSubagents = nil
 				s.mu.Unlock()
 				return
 			}

@@ -41,8 +41,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -238,6 +240,7 @@ fun TelescopingTraysStack(
     activeSubagents: List<ActiveSubagentItem> = emptyList(),
     backgroundSubagents: Int = 0,
     backgroundTools: Int = 0,
+    backgroundActivities: List<io.github.xinghe98.skein.protocol.BackgroundActivity> = emptyList(),
     sessionStatus: String = "",
     isArchived: Boolean = false,
     onStopBackgroundWait: (() -> Unit)? = null,
@@ -333,6 +336,7 @@ fun TelescopingTraysStack(
                         BackgroundActivityTelescopingTray(
                             backgroundSubagents = displayedBgSubagents,
                             backgroundTools = displayedBgTools,
+                            backgroundActivities = backgroundActivities,
                             showStopWaiting = showStopWaiting,
                             onStopBackgroundWait = onStopBackgroundWait,
                             modifier = Modifier
@@ -668,48 +672,159 @@ private fun StopBackgroundWaitingPill(
 private fun BackgroundActivityTelescopingTray(
     backgroundSubagents: Int,
     backgroundTools: Int,
+    backgroundActivities: List<io.github.xinghe98.skein.protocol.BackgroundActivity> = emptyList(),
     showStopWaiting: Boolean,
     onStopBackgroundWait: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val reducedMotion = rememberReducedMotion()
+    var expanded by rememberSaveable { mutableStateOf(false) }
     val summaryText = when {
         backgroundSubagents == 1 -> skeinString(SkeinStr.sidebar_subagent_running_one)
         backgroundSubagents > 1 -> skeinString(SkeinStr.sidebar_subagent_running_many, backgroundSubagents)
         backgroundTools == 1 -> skeinString(SkeinStr.bg_tools_tray_single)
         else -> skeinString(SkeinStr.bg_tools_tray_many, backgroundTools)
     }
+    val earliestStartMs = backgroundActivities
+        .asSequence()
+        .map { it.startedAtMs }
+        .filter { it > 0L }
+        .minOrNull() ?: 0L
+    val animationsActive = io.github.xinghe98.skein.ui.theme.LocalSkeinAnimationsActive.current
+    var nowMs by remember(earliestStartMs) { mutableLongStateOf(io.github.xinghe98.skein.platform.currentEpochMillis()) }
+    LaunchedEffect(earliestStartMs, animationsActive) {
+        if (earliestStartMs <= 0L || !animationsActive) return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(1000L)
+            nowMs = io.github.xinghe98.skein.platform.currentEpochMillis()
+        }
+    }
 
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(22.dp),
         color = SkeinTheme.composerBg,
-        border = BorderStroke(1.dp, tokens.statusWorking.copy(alpha = 0.30f)),
+        border = BorderStroke(1.dp, tokens.statusBackground.copy(alpha = 0.36f)),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
-                .padding(start = 14.dp, end = 8.dp, top = Space1, bottom = Space1),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(SpaceTight),
-        ) {
-            CalmBackgroundPresenceRing(
-                color = tokens.statusWorking,
-                size = 15.dp,
-            )
-            Text(
-                text = summaryText,
-                color = colors.text,
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (showStopWaiting && onStopBackgroundWait != null) {
-                StopBackgroundWaitingPill(onClick = onStopBackgroundWait)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .let { base ->
+                        if (backgroundActivities.isNotEmpty()) {
+                            base.clickable(role = Role.Button) { expanded = !expanded }
+                        } else {
+                            base
+                        }
+                    }
+                    .padding(start = 14.dp, end = 8.dp, top = Space1, bottom = Space1),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+            ) {
+                CalmBackgroundPresenceRing(
+                    color = tokens.statusBackground,
+                    size = 15.dp,
+                )
+                Text(
+                    text = summaryText,
+                    color = tokens.statusBackground,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (earliestStartMs > 0L && !expanded) {
+                    Text(
+                        text = formatLiveWaitElapsed(nowMs - earliestStartMs),
+                        color = colors.textMuted,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                if (backgroundActivities.isNotEmpty()) {
+                    val chevronDeg = SkeinMotion.rememberChevronRotation(
+                        expanded = expanded,
+                        label = "bg-tray-chevron",
+                    )
+                    Icon(
+                        imageVector = Icons.Outlined.ExpandMore,
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .rotate(chevronDeg),
+                    )
+                }
+                if (showStopWaiting && onStopBackgroundWait != null) {
+                    StopBackgroundWaitingPill(onClick = onStopBackgroundWait)
+                }
+            }
+            AnimatedVisibility(
+                visible = expanded && backgroundActivities.isNotEmpty(),
+                enter = SkeinMotion.expandEnter(reducedMotion),
+                exit = SkeinMotion.collapseExit(reducedMotion),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(SpaceTight),
+                ) {
+                    for (item in backgroundActivities) {
+                        val kindLabel = when (item.kind.trim().lowercase()) {
+                            ProtocolConstants.BG_ACTIVITY_SUBAGENT -> skeinString(SkeinStr.bg_activity_kind_subagent)
+                            ProtocolConstants.BG_ACTIVITY_TIMER -> skeinString(SkeinStr.bg_activity_kind_timer)
+                            ProtocolConstants.BG_ACTIVITY_PEER_WATCH -> skeinString(SkeinStr.bg_activity_kind_peer_watch)
+                            ProtocolConstants.BG_ACTIVITY_SWARM -> skeinString(SkeinStr.bg_activity_kind_swarm)
+                            else -> skeinString(SkeinStr.bg_activity_kind_command)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(tokens.statusBackground.copy(alpha = 0.14f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = kindLabel,
+                                    color = tokens.statusBackground,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            Text(
+                                text = item.title.ifBlank { item.id },
+                                color = colors.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (item.startedAtMs > 0L) {
+                                Text(
+                                    text = formatLiveWaitElapsed(nowMs - item.startedAtMs),
+                                    color = colors.textMuted,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

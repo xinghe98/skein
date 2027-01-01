@@ -37,21 +37,22 @@ const (
 // HostState represents the projected connection, sync cursor, error, and capability
 // snapshot for a single registered skeind host.
 type HostState struct {
-	Host            protocol.HostInfo              `json:"host"`
-	ActiveMode      protocol.TransportMode         `json:"active_mode"`
-	Phase           ConnectionPhase                `json:"phase"`
-	Hydrating         bool                           `json:"hydrating,omitempty"`
-	SyncLocalSeq      uint64                         `json:"sync_local_seq"`
-	SyncTargetSeq     uint64                         `json:"sync_target_seq"`
-	ReconnectFailures int                            `json:"reconnect_failures,omitempty"`
-	LastError         *protocol.RPCError             `json:"last_error,omitempty"`
-	Harnesses       []protocol.HarnessInfo         `json:"harnesses,omitempty"`
-	HarnessUpgrades []protocol.HarnessUpgradeState `json:"harness_upgrades,omitempty"`
-	Roles           []protocol.ResolvedModelRole   `json:"roles,omitempty"`
-	HostedUpdates   []protocol.AppUpdateRelease    `json:"hosted_updates,omitempty"`
-	UpdatesDir      string                         `json:"updates_dir,omitempty"`
-	UpdatesURL      string                         `json:"updates_url,omitempty"`
-	UsageQuotas     *protocol.UsageQuotasResult    `json:"usage_quotas,omitempty"`
+	Host                protocol.HostInfo              `json:"host"`
+	ActiveMode          protocol.TransportMode         `json:"active_mode"`
+	Phase               ConnectionPhase                `json:"phase"`
+	Hydrating           bool                           `json:"hydrating,omitempty"`
+	SyncLocalSeq        uint64                         `json:"sync_local_seq"`
+	SyncTargetSeq       uint64                         `json:"sync_target_seq"`
+	ReconnectFailures   int                            `json:"reconnect_failures,omitempty"`
+	AutoReconnectActive bool                           `json:"auto_reconnect_active,omitempty"`
+	LastError           *protocol.RPCError             `json:"last_error,omitempty"`
+	Harnesses           []protocol.HarnessInfo         `json:"harnesses,omitempty"`
+	HarnessUpgrades     []protocol.HarnessUpgradeState `json:"harness_upgrades,omitempty"`
+	Roles               []protocol.ResolvedModelRole   `json:"roles,omitempty"`
+	HostedUpdates       []protocol.AppUpdateRelease    `json:"hosted_updates,omitempty"`
+	UpdatesDir          string                         `json:"updates_dir,omitempty"`
+	UpdatesURL          string                         `json:"updates_url,omitempty"`
+	UsageQuotas         *protocol.UsageQuotasResult    `json:"usage_quotas,omitempty"`
 }
 
 // OptimisticMessage represents a locally submitted prompt or mid-turn steer bubble
@@ -163,6 +164,11 @@ type SessionTimeline struct {
 	Optimistic         []OptimisticMessage           `json:"optimistic"`
 	Turns              map[string]TurnSummary        `json:"turns,omitempty"`
 	LastError          *protocol.SessionErrorPayload `json:"last_error,omitempty"`
+	// Mobile partial-snapshot markers. Cleared by the bridge after merge; full
+	// snapshots leave them at the zero value so they stay off the wire.
+	MessagesDeltaOnly bool              `json:"messages_delta_only,omitempty"`
+	ThoughtsDeltaOnly bool              `json:"thoughts_delta_only,omitempty"`
+	ContentAppends    map[string]string `json:"content_appends,omitempty"`
 }
 
 // StateSnapshot is an immutable, deep-copied projection across all hosts & sessions,
@@ -556,6 +562,9 @@ type projectionStore struct {
 	batchDepth         int
 	deltaBufs          map[string]*sessionDeltaBuffers
 	dirtyDeltaSessions map[string]struct{}
+
+	// mobileClient drops oversized diff patches at ingest. Desktop keeps them.
+	mobileClient bool
 }
 
 type seqFingerprint struct {
@@ -3285,6 +3294,9 @@ func (ps *projectionStore) applyEventWithFPAndMode(hostID string, ev protocol.Ev
 		p.Files = cloneDiffFileStats(p.Files)
 		wtID := strings.TrimSpace(p.WorktreeID)
 		p.WorktreeID = wtID
+		if ps.mobileClient {
+			p = boundMobileStoredDiff(p)
+		}
 		if sid != "" {
 			ps.diffs[sid] = p
 		}
@@ -3565,12 +3577,21 @@ func (ps *projectionStore) applyEventWithFPAndMode(hostID string, ev protocol.Ev
 		if sid == "" {
 			return
 		}
+		normItems := protocol.NormalizeBackgroundActivities(p.BackgroundActivities)
 		subagents := max(0, p.BackgroundSubagents)
 		tools := max(0, p.BackgroundTools)
+		if len(normItems) > 0 {
+			iSub, iTool := protocol.SummarizeBackgroundActivities(normItems)
+			subagents = max(subagents, iSub)
+			tools = max(tools, iTool)
+		}
 		if sess, ok := ps.sessions[sid]; ok {
-			if sess.BackgroundSubagents != subagents || sess.BackgroundTools != tools {
+			if sess.BackgroundSubagents != subagents ||
+				sess.BackgroundTools != tools ||
+				!protocol.EqualBackgroundActivities(sess.BackgroundActivities, normItems) {
 				sess.BackgroundSubagents = subagents
 				sess.BackgroundTools = tools
+				sess.BackgroundActivities = normItems
 				ps.sessions[sid] = sess
 				ps.bumpSessionRev(sid)
 			}
@@ -5236,9 +5257,19 @@ func mergeSessionUpdate(existing, incoming protocol.Session) protocol.Session {
 	if incoming.Status == protocol.SessionStopped || incoming.Status == protocol.SessionError {
 		merged.BackgroundSubagents = 0
 		merged.BackgroundTools = 0
-	} else if incoming.BackgroundSubagents > 0 || incoming.BackgroundTools > 0 {
-		merged.BackgroundSubagents = incoming.BackgroundSubagents
-		merged.BackgroundTools = incoming.BackgroundTools
+		merged.BackgroundActivities = nil
+	} else if len(incoming.BackgroundActivities) > 0 || incoming.BackgroundSubagents > 0 || incoming.BackgroundTools > 0 {
+		normItems := protocol.NormalizeBackgroundActivities(incoming.BackgroundActivities)
+		subagents := max(0, incoming.BackgroundSubagents)
+		tools := max(0, incoming.BackgroundTools)
+		if len(normItems) > 0 {
+			iSub, iTool := protocol.SummarizeBackgroundActivities(normItems)
+			subagents = max(subagents, iSub)
+			tools = max(tools, iTool)
+		}
+		merged.BackgroundSubagents = subagents
+		merged.BackgroundTools = tools
+		merged.BackgroundActivities = normItems
 	}
 	if incoming.Capabilities != (protocol.Capabilities{}) {
 		merged.Capabilities = incoming.Capabilities

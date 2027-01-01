@@ -156,6 +156,15 @@ private actor LiveActivityCoordinator {
 
     private var tokenSinkBox: UncheckedPushTokenSinkBox?
     private var lastSyncedState: SkeinAgentActivityAttributes.ContentState?
+    private var pendingPayload: SkeinLiveActivityPayload?
+    private var isDrainingSync = false
+    private var cachedActivity: Activity<SkeinAgentActivityAttributes>?
+    private var lastUpdateWallTime: Date = .distantPast
+    private let minNonCriticalUpdateInterval: TimeInterval = 0.5
+    private var syncEpoch: UInt64 = 0
+    private var lastFailedState: SkeinAgentActivityAttributes.ContentState?
+    private var lastFailureDate: Date = .distantPast
+    private let liveActivityByteBudget = 3500
     private var pushToStartTask: Task<Void, Never>?
     private var activityPushTokenTask: Task<Void, Never>?
     private var activityStateTask: Task<Void, Never>?
@@ -215,13 +224,50 @@ private actor LiveActivityCoordinator {
         if let existing = Activity<SkeinAgentActivityAttributes>.activities.first(where: {
             $0.activityState == .active || $0.activityState == .stale
         }) {
+            cachedActivity = existing
             observePushTokenUpdates(for: existing)
         }
     }
 
-    func sync(payload: SkeinLiveActivityPayload) async {
+    func sync(payload: SkeinLiveActivityPayload) {
+        pendingPayload = payload
+        guard !isDrainingSync else { return }
+        isDrainingSync = true
+        Task { [weak self] in
+            await self?.drainSyncLoop()
+        }
+    }
+
+    private func drainSyncLoop() async {
+        while true {
+            guard let next = pendingPayload else {
+                isDrainingSync = false
+                if pendingPayload == nil {
+                    return
+                }
+                isDrainingSync = true
+                continue
+            }
+            pendingPayload = nil
+            await applySyncPayload(next)
+        }
+    }
+
+    private func applySyncPayload(_ payload: SkeinLiveActivityPayload) async {
         guard payload.snapshot.active else {
             await endAll()
+            return
+        }
+
+        let epoch = syncEpoch
+        let nextState = fitToByteBudget(SkeinAgentActivityAttributes.ContentState(payload: payload))
+        if let lastSyncedState, lastSyncedState.isVisuallyEquivalent(to: nextState) {
+            return
+        }
+        if lastSyncedState == nil,
+           let lastFailedState,
+           lastFailedState.isVisuallyEquivalent(to: nextState),
+           Date().timeIntervalSince(lastFailureDate) < 10 {
             return
         }
 
@@ -231,20 +277,13 @@ private actor LiveActivityCoordinator {
             #endif
             return
         }
+        guard epoch == syncEpoch else { return }
 
-        let nextState = SkeinAgentActivityAttributes.ContentState(payload: payload)
-        let activeList = Activity<SkeinAgentActivityAttributes>.activities.filter {
-            $0.activityState == .active || $0.activityState == .stale
-        }
-
-        if let existing = activeList.first {
-            if activeList.count > 1 {
-                for extra in activeList.dropFirst() {
-                    await extra.end(nil, dismissalPolicy: .immediate)
-                }
-            }
+        if let existing = await resolveActiveActivity() {
+            guard epoch == syncEpoch else { return }
             observePushTokenUpdates(for: existing)
-            if let lastSyncedState, lastSyncedState.isVisuallyEquivalent(to: nextState) {
+            if !requiresImmediateUpdate(from: lastSyncedState, to: nextState),
+               Date().timeIntervalSince(lastUpdateWallTime) < minNonCriticalUpdateInterval {
                 return
             }
             let content = ActivityContent(
@@ -252,10 +291,15 @@ private actor LiveActivityCoordinator {
                 staleDate: Date().addingTimeInterval(staleIntervalSeconds)
             )
             await existing.update(content)
+            guard epoch == syncEpoch else { return }
+            lastUpdateWallTime = Date()
             lastSyncedState = nextState
+            lastFailedState = nil
+            cachedActivity = existing
             return
         }
 
+        guard epoch == syncEpoch else { return }
         let attributes = SkeinAgentActivityAttributes()
         let content = ActivityContent(
             state: nextState,
@@ -282,14 +326,149 @@ private actor LiveActivityCoordinator {
                 #if canImport(OSLog)
                 logger.error("Activity.request failed: \(error.localizedDescription, privacy: .public)")
                 #endif
+                guard epoch == syncEpoch else { return }
+                lastFailedState = nextState
+                lastFailureDate = Date()
                 return
             }
         }
+        guard epoch == syncEpoch else {
+            await created.end(nil, dismissalPolicy: .immediate)
+            return
+        }
+        lastUpdateWallTime = Date()
         lastSyncedState = nextState
+        lastFailedState = nil
+        cachedActivity = created
         observePushTokenUpdates(for: created)
     }
 
+    /// Uses the cached Activity when it is still active/stale. `Activity.activities` (XPC)
+    /// runs only after the cache is empty or the cached activity has ended.
+    private func resolveActiveActivity() async -> Activity<SkeinAgentActivityAttributes>? {
+        if let cachedActivity {
+            let state = cachedActivity.activityState
+            if state == .active || state == .stale {
+                return cachedActivity
+            }
+            self.cachedActivity = nil
+        }
+        let activeList = Activity<SkeinAgentActivityAttributes>.activities.filter {
+            $0.activityState == .active || $0.activityState == .stale
+        }
+        guard let existing = activeList.first else {
+            return nil
+        }
+        if activeList.count > 1 {
+            for extra in activeList.dropFirst() {
+                await extra.end(nil, dismissalPolicy: .immediate)
+            }
+        }
+        cachedActivity = existing
+        return existing
+    }
+
+    private func requiresImmediateUpdate(
+        from previous: SkeinAgentActivityAttributes.ContentState?,
+        to next: SkeinAgentActivityAttributes.ContentState
+    ) -> Bool {
+        guard let previous else { return true }
+        return previous.pendingApprovalCount != next.pendingApprovalCount
+            || previous.status != next.status
+            || previous.primaryPhase != next.primaryPhase
+    }
+
+    private func fitToByteBudget(
+        _ state: SkeinAgentActivityAttributes.ContentState
+    ) -> SkeinAgentActivityAttributes.ContentState {
+        if encodedByteCount(state) <= liveActivityByteBudget {
+            return state
+        }
+        let trimmed = copyState(
+            state,
+            rows: Array(state.rows.prefix(2)),
+            title: clip(state.title, 80),
+            activeTool: clip(state.activeTool, 80),
+            planCurrentStep: clip(state.planCurrentStep, 80),
+            topApprovalSummary: clip(state.topApprovalSummary, 80)
+        )
+        if encodedByteCount(trimmed) <= liveActivityByteBudget {
+            return trimmed
+        }
+        let noRows = copyState(
+            state,
+            rows: [],
+            title: clip(state.title, 80),
+            activeTool: clip(state.activeTool, 80),
+            planCurrentStep: clip(state.planCurrentStep, 80),
+            topApprovalSummary: clip(state.topApprovalSummary, 80)
+        )
+        if encodedByteCount(noRows) <= liveActivityByteBudget {
+            return noRows
+        }
+        return copyState(
+            state,
+            rows: [],
+            title: clip(state.title, 40),
+            activeTool: clip(state.activeTool, 40),
+            planCurrentStep: clip(state.planCurrentStep, 40),
+            topApprovalSummary: clip(state.topApprovalSummary, 40)
+        )
+    }
+
+    private func copyState(
+        _ state: SkeinAgentActivityAttributes.ContentState,
+        rows: [SkeinLiveActivityRowPayload],
+        title: String,
+        activeTool: String,
+        planCurrentStep: String,
+        topApprovalSummary: String
+    ) -> SkeinAgentActivityAttributes.ContentState {
+        SkeinAgentActivityAttributes.ContentState(
+            active: state.active,
+            sessionId: state.sessionId,
+            hostName: state.hostName,
+            projectName: state.projectName,
+            title: title,
+            harness: state.harness,
+            status: state.status,
+            activeTool: activeTool,
+            planDone: state.planDone,
+            planTotal: state.planTotal,
+            planCurrentStep: planCurrentStep,
+            pendingApprovalCount: state.pendingApprovalCount,
+            topApprovalBoundary: state.topApprovalBoundary,
+            topApprovalSummary: topApprovalSummary,
+            runningSessionCount: state.runningSessionCount,
+            updatedAtUnixMs: state.updatedAtUnixMs,
+            themeId: state.themeId,
+            locale: state.locale,
+            rows: rows,
+            activeCount: state.activeCount,
+            attentionCount: state.attentionCount,
+            failedCount: state.failedCount,
+            backgroundCount: state.backgroundCount,
+            backgroundKind: state.backgroundKind,
+            backgroundStartedAtMs: state.backgroundStartedAtMs,
+            primaryPhase: state.primaryPhase
+        )
+    }
+
+    private func clip(_ value: String, _ maxChars: Int) -> String {
+        if value.count <= maxChars { return value }
+        return String(value.prefix(maxChars))
+    }
+
+    private func encodedByteCount(_ state: SkeinAgentActivityAttributes.ContentState) -> Int {
+        (try? JSONEncoder().encode(state).count) ?? Int.max
+    }
+
     func endAll() async {
+        syncEpoch &+= 1
+        pendingPayload = nil
+        cachedActivity = nil
+        lastFailedState = nil
+        lastFailureDate = .distantPast
         stopActivityPushTokenObserver()
         lastSyncedState = nil
         clearActivityTokenIfNeeded()
@@ -300,6 +479,11 @@ private actor LiveActivityCoordinator {
     }
 
     func endWithTerminal(payload: SkeinLiveActivityPayload) async {
+        syncEpoch &+= 1
+        pendingPayload = nil
+        cachedActivity = nil
+        lastFailedState = nil
+        lastFailureDate = .distantPast
         stopActivityPushTokenObserver()
         lastSyncedState = nil
         clearActivityTokenIfNeeded()
@@ -312,7 +496,7 @@ private actor LiveActivityCoordinator {
             await extra.end(nil, dismissalPolicy: .immediate)
         }
 
-        let terminalState = SkeinAgentActivityAttributes.ContentState(payload: payload)
+        let terminalState = fitToByteBudget(SkeinAgentActivityAttributes.ContentState(payload: payload))
         let content = ActivityContent(state: terminalState, staleDate: nil)
         let dismissalDate = Date().addingTimeInterval(terminalRetentionSeconds)
         await primary.end(content, dismissalPolicy: .after(dismissalDate))
@@ -359,6 +543,13 @@ private actor LiveActivityCoordinator {
     }
 
     private func handleActivityTerminated(activityId: String) {
+        guard observedActivityId == activityId || cachedActivity?.id == activityId else {
+            return
+        }
+        syncEpoch &+= 1
+        if cachedActivity?.id == activityId {
+            cachedActivity = nil
+        }
         guard observedActivityId == activityId else {
             return
         }

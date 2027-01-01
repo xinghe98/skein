@@ -618,7 +618,7 @@ func (d *Driver) DiscoverCommands(ctx context.Context, cwd string) ([]protocol.S
 		}
 		transport, err = d.testTransportFactory(discCtx, adapter.SessionConfig{WorktreePath: resolvedCwd}, slices.Clone(args))
 		if err != nil {
-			return nil, convertACPError("ACP command discovery failed", err, "")
+			return nil, convertACPErrorForHarness(d.profile.kind, "ACP command discovery failed", err, "")
 		}
 	} else {
 		// Re-enforce Antigravity compliance gate (#2) prior to binary resolution & spawn.
@@ -681,7 +681,7 @@ func (d *Driver) DiscoverCommands(ctx context.Context, cwd string) ([]protocol.S
 		},
 	})
 	if err != nil {
-		return nil, convertACPError("ACP command discovery initialize failed", err, transport.StderrTail(stderrDiagnosticBytes))
+		return nil, convertACPErrorForHarness(d.profile.kind, "ACP command discovery initialize failed", err, transport.StderrTail(stderrDiagnosticBytes))
 	}
 
 	rawResp, err := acp.SendRequest[acpRawSessionResponse](conn, discCtx, "session/new", map[string]any{
@@ -689,7 +689,7 @@ func (d *Driver) DiscoverCommands(ctx context.Context, cwd string) ([]protocol.S
 		"mcpServers": []any{},
 	})
 	if err != nil {
-		return nil, convertACPError("ACP command discovery session/new failed", err, transport.StderrTail(stderrDiagnosticBytes))
+		return nil, convertACPErrorForHarness(d.profile.kind, "ACP command discovery session/new failed", err, transport.StderrTail(stderrDiagnosticBytes))
 	}
 
 	waitTimer := time.NewTimer(defaultCommandWaitTimeout)
@@ -812,7 +812,11 @@ func (d *Driver) spawnSubprocessTransport(cfg adapter.SessionConfig, cwd string,
 			protocol.CodeHarnessUnavailable,
 			protocol.ErrHarnessUnavailable,
 			"failed to spawn ACP harness subprocess: "+err.Error(),
-			map[string]any{"binary": binPath, "harness": string(d.profile.kind)},
+			map[string]any{
+				"binary":  binPath,
+				"harness": string(d.profile.kind),
+				"reason":  compactACPReason("failed to spawn ACP harness subprocess", err, ""),
+			},
 		)
 	}
 	return proc, nil

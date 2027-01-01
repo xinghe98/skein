@@ -65,6 +65,7 @@ import platform.CoreFoundation.CFMutableDictionaryRef
 import platform.CoreFoundation.CFRelease
 import platform.CoreFoundation.CFRetain
 import platform.CoreFoundation.CFTypeRef
+import platform.CoreFoundation.CFURLRef
 import platform.CoreFoundation.kCFAllocatorDefault
 import platform.CoreFoundation.kCFBooleanTrue
 import platform.CoreFoundation.kCFTypeDictionaryKeyCallBacks
@@ -92,6 +93,7 @@ import platform.Foundation.NSError
 import platform.Foundation.NSFileCoordinator
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSFileModificationDate
+import platform.Foundation.NSFileSize
 import platform.Foundation.NSLocale
 import platform.Foundation.NSLock
 import platform.Foundation.NSNotificationCenter
@@ -101,6 +103,7 @@ import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSThread
 import platform.Foundation.NSURL
 import platform.Foundation.NSUUID
+import platform.Foundation.NSItemProvider
 import platform.Foundation.base64EncodedStringWithOptions
 import platform.Foundation.currentLocale
 import platform.Foundation.dataWithBytes
@@ -114,6 +117,7 @@ import platform.Foundation.writeToURL
 import platform.ImageIO.CGImageSourceCopyPropertiesAtIndex
 import platform.ImageIO.CGImageSourceCreateThumbnailAtIndex
 import platform.ImageIO.CGImageSourceCreateWithData
+import platform.ImageIO.CGImageSourceCreateWithURL
 import platform.ImageIO.CGImageSourceRef
 import platform.ImageIO.kCGImagePropertyPixelHeight
 import platform.ImageIO.kCGImagePropertyPixelWidth
@@ -218,7 +222,7 @@ actual object PlatformBuildInfo {
         (NSBundle.mainBundle.infoDictionary?.get("CFBundleShortVersionString") as? String)
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
-            ?: "0.1.48"
+            ?: "0.1.49"
     actual val targetPlatform: String = ProtocolConstants.UPDATE_TARGET_IOS
     actual val hasNativeGoCore: Boolean
         get() = IosRuntimeBridgeHolder.delegate?.isLinked == true
@@ -285,21 +289,41 @@ actual fun rememberPlatformClipboard(): PlatformClipboard = remember {
 
         override suspend fun pasteAttachments(locale: String): ClipboardPasteResult = runCatching {
             val pb = UIPasteboard.generalPasteboard
-            if (!pb.hasImages) {
+            val providers = pb.itemProviders
+                .mapNotNull { it as? NSItemProvider }
+                .filter { it.hasItemConformingToTypeIdentifier(UTTypeImage.identifier) }
+                .take(2)
+            if (providers.isEmpty() && !pb.hasImages) {
                 return@runCatching ClipboardPasteResult(text = pb.string)
             }
-            val images = pb.images?.mapNotNull { it as? UIImage }.orEmpty().ifEmpty {
-                listOfNotNull(pb.image)
-            }
-            if (images.isEmpty()) {
-                return@runCatching ClipboardPasteResult(text = pb.string)
-            }
-            val (picked, firstError) = withContext(Dispatchers.IO) {
-                val collected = ArrayList<ContextAttachment>(images.size)
-                var errMsg: String? = null
-                images.forEachIndexed { idx, img ->
+            val collected = ArrayList<ContextAttachment>(2)
+            var errMsg: String? = null
+            if (providers.isNotEmpty()) {
+                providers.forEachIndexed { idx, provider ->
+                    val typeId = clipboardImageTypeId(provider)
+                    val loaded = loadNsItemProviderData(provider, typeId).getOrElse { err ->
+                        if (errMsg == null) {
+                            errMsg = formatIosAttachmentError(locale, err)
+                        }
+                        null
+                    } ?: return@forEachIndexed
                     val baseName = if (idx == 0) "clipboard-image.png" else "clipboard-image-${idx + 1}.png"
-                    encodeIosUiImageAttachment(image = img, fileName = baseName)
+                    val decoded = withContext(Dispatchers.IO) {
+                        decodeDownscaledIosImage(loaded, IMAGE_MAX_DIMENSION_PX)
+                    }
+                    if (decoded == null) {
+                        if (errMsg == null) {
+                            errMsg = formatIosAttachmentError(
+                                locale,
+                                IllegalArgumentException("Unable to decode clipboard image"),
+                            )
+                        }
+                        return@forEachIndexed
+                    }
+                    val encoded = withContext(Dispatchers.IO) {
+                        encodeIosUiImageAttachment(image = decoded, fileName = baseName)
+                    }
+                    encoded
                         .onSuccess { collected.add(it) }
                         .onFailure { err ->
                             if (errMsg == null) {
@@ -307,12 +331,35 @@ actual fun rememberPlatformClipboard(): PlatformClipboard = remember {
                             }
                         }
                 }
-                collected to errMsg
+            } else {
+                val raw = clipboardImageData(pb)
+                if (raw != null) {
+                    val decoded = withContext(Dispatchers.IO) {
+                        decodeDownscaledIosImage(raw, IMAGE_MAX_DIMENSION_PX)
+                    }
+                    if (decoded != null) {
+                        val encoded = withContext(Dispatchers.IO) {
+                            encodeIosUiImageAttachment(image = decoded, fileName = "clipboard-image.png")
+                        }
+                        encoded
+                            .onSuccess { collected.add(it) }
+                            .onFailure { err ->
+                                if (errMsg == null) {
+                                    errMsg = formatIosAttachmentError(locale, err)
+                                }
+                            }
+                    } else if (errMsg == null) {
+                        errMsg = formatIosAttachmentError(
+                            locale,
+                            IllegalArgumentException("Unable to decode clipboard image"),
+                        )
+                    }
+                }
             }
             ClipboardPasteResult(
-                attachments = picked,
-                text = if (picked.isEmpty()) pb.string else null,
-                errorMessage = firstError,
+                attachments = collected,
+                text = if (collected.isEmpty()) pb.string else null,
+                errorMessage = errMsg,
             )
         }.getOrElse { err ->
             ClipboardPasteResult(
@@ -668,16 +715,16 @@ private object IosCueAudioEngine {
         val wavBytes = encodePcm16MonoWavBytes(pcm, sampleRate)
         dispatch_async(queue) {
             runCatching {
+                val session = AVAudioSession.sharedInstance()
                 if (!sessionConfigured) {
-                    val session = AVAudioSession.sharedInstance()
                     session.setCategory(
                         AVAudioSessionCategoryAmbient,
                         withOptions = AVAudioSessionCategoryOptionMixWithOthers,
                         error = null,
                     )
-                    session.setActive(true, error = null)
                     sessionConfigured = true
                 }
+                session.setActive(true, error = null)
                 activePlayer?.stop()
                 activePlayer?.delegate = null
                 activePlayer = null
@@ -688,21 +735,13 @@ private object IosCueAudioEngine {
                 val delegate = object : NSObject(), AVAudioPlayerDelegateProtocol {
                     override fun audioPlayerDidFinishPlaying(player: AVAudioPlayer, successfully: Boolean) {
                         dispatch_async(queue) {
-                            if (activePlayer === player) {
-                                activePlayer?.delegate = null
-                                activePlayer = null
-                                activeDelegate = null
-                            }
+                            releaseFinishedPlayer(player)
                         }
                     }
 
                     override fun audioPlayerDecodeErrorDidOccur(player: AVAudioPlayer, error: NSError?) {
                         dispatch_async(queue) {
-                            if (activePlayer === player) {
-                                activePlayer?.delegate = null
-                                activePlayer = null
-                                activeDelegate = null
-                            }
+                            releaseFinishedPlayer(player)
                         }
                     }
                 }
@@ -714,8 +753,18 @@ private object IosCueAudioEngine {
                     player.delegate = null
                     activePlayer = null
                     activeDelegate = null
+                    session.setActive(false, error = null)
                 }
             }
+        }
+    }
+
+    private fun releaseFinishedPlayer(player: AVAudioPlayer) {
+        if (activePlayer === player) {
+            activePlayer?.delegate = null
+            activePlayer = null
+            activeDelegate = null
+            AVAudioSession.sharedInstance().setActive(false, error = null)
         }
     }
 }
@@ -969,7 +1018,7 @@ private fun decodeDownscaledIosImage(
         }
     }
 
-    return UIImage.imageWithData(nsData)?.let { scaleIosUiImageIfNeeded(it, maxDimensionPx) }
+    return null
 }
 
 @OptIn(ExperimentalForeignApi::class)
@@ -1108,6 +1157,92 @@ private fun readIosAttachmentFromData(
     )
 }
 
+private const val IOS_IMAGE_SOURCE_MAX_BYTES: Long = 100L * 1024L * 1024L
+
+private val IOS_CLIPBOARD_IMAGE_TYPES = listOf("public.png", "public.jpeg", "public.heic", "public.heif")
+
+private fun clipboardImageTypeId(provider: NSItemProvider): String {
+    return IOS_CLIPBOARD_IMAGE_TYPES.firstOrNull { provider.hasItemConformingToTypeIdentifier(it) }
+        ?: UTTypeImage.identifier
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun clipboardImageData(pb: UIPasteboard): NSData? {
+    for (typeId in IOS_CLIPBOARD_IMAGE_TYPES) {
+        val data = pb.dataForPasteboardType(typeId)
+        if (data != null && data.length > 0UL) return data
+    }
+    return null
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private suspend fun loadNsItemProviderData(
+    provider: NSItemProvider,
+    typeId: String,
+): Result<NSData> = suspendCancellableCoroutine { cont ->
+    val progress = provider.loadDataRepresentationForTypeIdentifier(typeId) { data, error ->
+        val outcome: Result<NSData> = if (error != null || data == null || data.length == 0UL) {
+            Result.failure(
+                IllegalStateException(error?.localizedDescription ?: "Unable to load clipboard image"),
+            )
+        } else {
+            Result.success(data)
+        }
+        if (cont.isActive) {
+            cont.resume(outcome)
+        }
+    }
+    cont.invokeOnCancellation {
+        runCatching { progress.cancel() }
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun iosFileSizeAtUrl(url: NSURL): Long? {
+    val path = url.path
+    if (path.isNullOrEmpty()) return null
+    val attrs = NSFileManager.defaultManager.attributesOfItemAtPath(path, error = null) ?: return null
+    val size = attrs[NSFileSize] as? NSNumber ?: return null
+    return size.longLongValue
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun decodeDownscaledIosImageFromUrl(
+    url: NSURL,
+    maxDimensionPx: Int = IMAGE_MAX_DIMENSION_PX,
+): UIImage? {
+    val cfUrlRaw = CFBridgingRetain(url) ?: return null
+    val cfUrl: CFURLRef = cfUrlRaw.reinterpret()
+    var imageSource: CGImageSourceRef? = null
+    var options: CFMutableDictionaryRef? = null
+    var cfMaxPixel: CFTypeRef? = null
+    var thumbnail: CGImageRef? = null
+    try {
+        imageSource = CGImageSourceCreateWithURL(cfUrl, null) ?: return null
+        options = CFDictionaryCreateMutable(
+            kCFAllocatorDefault,
+            4L,
+            kCFTypeDictionaryKeyCallBacks.ptr,
+            kCFTypeDictionaryValueCallBacks.ptr,
+        ) ?: return null
+        cfMaxPixel = CFBridgingRetain(NSNumber(int = maxDimensionPx))
+        CFDictionarySetValue(options, kCGImageSourceCreateThumbnailFromImageAlways, kCFBooleanTrue)
+        CFDictionarySetValue(options, kCGImageSourceCreateThumbnailWithTransform, kCFBooleanTrue)
+        CFDictionarySetValue(options, kCGImageSourceShouldCacheImmediately, kCFBooleanTrue)
+        if (cfMaxPixel != null) {
+            CFDictionarySetValue(options, kCGImageSourceThumbnailMaxPixelSize, cfMaxPixel)
+        }
+        thumbnail = CGImageSourceCreateThumbnailAtIndex(imageSource, 0UL, options) ?: return null
+        return UIImage.imageWithCGImage(thumbnail)
+    } finally {
+        if (thumbnail != null) CGImageRelease(thumbnail)
+        if (cfMaxPixel != null) CFRelease(cfMaxPixel)
+        if (options != null) CFRelease(options)
+        if (imageSource != null) CFRelease(imageSource)
+        CFRelease(cfUrl)
+    }
+}
+
 @OptIn(ExperimentalForeignApi::class)
 private fun readIosUrlBytesWithCoordination(url: NSURL): NSData? {
     val direct = runCatching { NSData.dataWithContentsOfURL(url) }.getOrNull()
@@ -1136,23 +1271,43 @@ private fun readIosAttachmentFromUrl(
     isImagePick: Boolean,
 ): Result<ContextAttachment> {
     val secured = url.startAccessingSecurityScopedResource()
-    val nsData = try {
-        readIosUrlBytesWithCoordination(url)
+    try {
+        val fileName = url.lastPathComponent ?: if (isImagePick) "image" else "attachment"
+        val ext = if (fileName.contains('.')) fileName.substringAfterLast('.', "").lowercase() else ""
+        val likelyImage = isImagePick || ext in IMAGE_INPUT_EXTENSIONS
+        val sizeBytes = iosFileSizeAtUrl(url)
+        if (sizeBytes != null) {
+            if (likelyImage && sizeBytes > IOS_IMAGE_SOURCE_MAX_BYTES) {
+                return Result.failure(AttachmentTooLargeException(ATTACHMENT_MAX_MB))
+            }
+            if (!likelyImage && sizeBytes > ATTACHMENT_MAX_BYTES.toLong()) {
+                return Result.failure(AttachmentTooLargeException(ATTACHMENT_MAX_MB))
+            }
+        }
+        if (likelyImage) {
+            val thumb = decodeDownscaledIosImageFromUrl(url, IMAGE_MAX_DIMENSION_PX)
+            if (thumb != null) {
+                return encodeIosUiImageAttachment(image = thumb, fileName = fileName)
+            }
+            if (sizeBytes != null && sizeBytes > ATTACHMENT_MAX_BYTES.toLong()) {
+                return Result.failure(AttachmentTooLargeException(ATTACHMENT_MAX_MB))
+            }
+        }
+        val nsData = readIosUrlBytesWithCoordination(url)
+        if (nsData == null || nsData.length == 0UL) {
+            return Result.failure(IllegalStateException("Unable to read selected file"))
+        }
+        return readIosAttachmentFromData(
+            nsData = nsData,
+            fileName = fileName,
+            preferredMimeType = null,
+            isImagePick = isImagePick,
+        )
     } finally {
         if (secured) {
             url.stopAccessingSecurityScopedResource()
         }
     }
-    if (nsData == null || nsData.length == 0UL) {
-        return Result.failure(IllegalStateException("Unable to read selected file"))
-    }
-    val fileName = url.lastPathComponent ?: if (isImagePick) "image" else "attachment"
-    return readIosAttachmentFromData(
-        nsData = nsData,
-        fileName = fileName,
-        preferredMimeType = null,
-        isImagePick = isImagePick,
-    )
 }
 
 internal fun resolvePhotoPickerCandidateTypeIds(
@@ -1237,18 +1392,31 @@ private suspend fun loadItemProviderFileBytes(
                 IllegalStateException(error?.localizedDescription ?: "Unable to load selected photo"),
             )
         } else {
-            // Copy temp file bytes synchronously BEFORE returning from Apple's completion block,
-            // because iOS deletes the temporary representation as soon as this callback returns.
-            val copiedData = readIosUrlBytesWithCoordination(url)
-            if (copiedData == null || copiedData.length == 0UL) {
-                Result.failure(IllegalStateException("Unable to read selected photo"))
+            // Thumbnail from the temp URL before this callback returns. iOS deletes the file
+            // as soon as the block ends, and reading the original into NSData blows the jetsam limit.
+            val resolvedName = resolvePhotoPickerFileName(
+                suggestedName = provider.suggestedName,
+                urlLeaf = url.lastPathComponent,
+                fallbackTypeId = typeId,
+            )
+            val sizeBytes = iosFileSizeAtUrl(url)
+            if (sizeBytes != null && sizeBytes > IOS_IMAGE_SOURCE_MAX_BYTES) {
+                Result.failure(AttachmentTooLargeException(ATTACHMENT_MAX_MB))
             } else {
-                val resolvedName = resolvePhotoPickerFileName(
-                    suggestedName = provider.suggestedName,
-                    urlLeaf = url.lastPathComponent,
-                    fallbackTypeId = typeId,
-                )
-                Result.success(copiedData to resolvedName)
+                val encoded = decodeDownscaledIosImageFromUrl(url, IMAGE_MAX_DIMENSION_PX)
+                    ?.let { encodeIosNormalizedImage(it, preferPng = false) }
+                if (encoded != null) {
+                    Result.success(encoded.first to resolvedName)
+                } else if (sizeBytes != null && sizeBytes > ATTACHMENT_MAX_BYTES.toLong()) {
+                    Result.failure(AttachmentTooLargeException(ATTACHMENT_MAX_MB))
+                } else {
+                    val copiedData = readIosUrlBytesWithCoordination(url)
+                    if (copiedData == null || copiedData.length == 0UL) {
+                        Result.failure(IllegalStateException("Unable to read selected photo"))
+                    } else {
+                        Result.success(copiedData to resolvedName)
+                    }
+                }
             }
         }
         if (cont.isActive) {
@@ -1300,15 +1468,15 @@ private suspend fun loadPhotoPickerResultData(
         genericImageTypeId = UTTypeImage.identifier,
     )
     var lastError: Throwable? = null
-    // Pass 1: Direct in-memory data representation (avoids temp-file sandbox errors on iCloud / Live Photos).
+    // Pass 1: file URL so ImageIO thumbnails without copying the original into RAM.
     for (typeId in candidates) {
-        val attempt = loadItemProviderDataBytes(result, typeId)
+        val attempt = loadItemProviderFileBytes(result, typeId)
         if (attempt.isSuccess) return attempt
         lastError = attempt.exceptionOrNull()
     }
-    // Pass 2: File representation fallback for providers that only export file URLs.
+    // Pass 2: in-memory data for providers that refuse a file URL (some iCloud / Live Photos).
     for (typeId in candidates) {
-        val attempt = loadItemProviderFileBytes(result, typeId)
+        val attempt = loadItemProviderDataBytes(result, typeId)
         if (attempt.isSuccess) return attempt
         lastError = attempt.exceptionOrNull()
     }
@@ -1365,6 +1533,7 @@ private class IosPhotoPickerDelegate(
                 val picked = ArrayList<ContextAttachment>(results.size)
                 var firstError: String? = null
                 for (result in results) {
+                    if (picked.size >= 8) break
                     loadPhotoPickerResultData(result).fold(
                         onSuccess = { (nsData, fileName) ->
                             readIosAttachmentFromData(
@@ -1488,7 +1657,7 @@ actual fun rememberPlatformAttachmentPicker(
                 runOnIosMainThread {
                     val config = PHPickerConfiguration().apply {
                         filter = PHPickerFilter.imagesFilter
-                        selectionLimit = 0L
+                        selectionLimit = 8L
                         preferredAssetRepresentationMode = PHPickerConfigurationAssetRepresentationModeCompatible
                     }
                     val delegate = IosPhotoPickerDelegate(

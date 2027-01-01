@@ -427,3 +427,140 @@ func TestResolveAndRollupActiveSubagents_BackgroundWaiting(t *testing.T) {
 		}
 	})
 }
+
+func TestStructuredBackgroundActivities_MultiTurnLiveStatusAndLiveActivity(t *testing.T) {
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	startedMs := now.Add(-11*time.Minute - 3*time.Second).UnixMilli()
+	const sid = "sess_struct_bg"
+
+	t.Run("exact_multi_turn_subagent_match_and_tool_map", func(t *testing.T) {
+		sess := protocol.Session{
+			ID:                  sid,
+			Status:              protocol.SessionIdle,
+			BackgroundSubagents: 1,
+			BackgroundTools:     1,
+			BackgroundActivities: []protocol.BackgroundActivity{
+				{
+					ID:           "conv-old",
+					Kind:         protocol.BackgroundActivitySubagent,
+					Title:        "Researcher",
+					SourceToolID: "disp-old",
+					StartedAtMs:  startedMs,
+				},
+				{
+					ID:           "cmd-1",
+					Kind:         protocol.BackgroundActivityCommand,
+					Title:        "./scripts/publish-desktop-update.sh",
+					SourceToolID: "cmd-1",
+					StartedAtMs:  startedMs + 5000,
+				},
+			},
+			UpdatedAt: now,
+		}
+		items := []ActivityItem{
+			makeDispatchedActivityItem("disp-old", "turn-1", 2, "Old Still Running"),
+			makeDispatchedActivityItem("disp-new", "turn-2", 11, "Settled Later"),
+		}
+		ids := ResolveBackgroundWaitingDispatchedIDs(sess, items)
+		if !ids["disp-old"] || ids["disp-new"] {
+			t.Fatalf("expected exact match on disp-old only, got %+v", ids)
+		}
+		toolMap := ResolveActiveBackgroundToolMap(sess)
+		if _, ok := toolMap["cmd-1"]; !ok {
+			t.Fatalf("expected cmd-1 in active background tool map, got %+v", toolMap)
+		}
+		matched := ResolveBackgroundWaitingActivities(sess, items)
+		if matched["disp-old"].StartedAtMs != startedMs {
+			t.Fatalf("expected startedMs=%d, got %+v", startedMs, matched)
+		}
+	})
+
+	t.Run("bottom_live_status_waiting_background_command", func(t *testing.T) {
+		sess := protocol.Session{
+			ID:              sid,
+			Status:          protocol.SessionIdle,
+			BackgroundTools: 1,
+			BackgroundActivities: []protocol.BackgroundActivity{
+				{
+					ID:           "cmd-1",
+					Kind:         protocol.BackgroundActivityCommand,
+					Title:        "./scripts/publish-desktop-update.sh",
+					SourceToolID: "cmd-1",
+					StartedAtMs:  startedMs,
+				},
+			},
+		}
+		st := ResolveTimelineLiveStatusFromSnapshot(sess, nil, "", false, false, false)
+		if !st.Active || st.Phase != TimelineLivePhaseWaitingBackground {
+			t.Fatalf("expected active waiting_background live status, got %+v", st)
+		}
+		if st.BackgroundKind != protocol.BackgroundActivityCommand || st.StartedAtMs != startedMs || st.ActiveCount != 1 {
+			t.Fatalf("unexpected waiting_background fields: %+v", st)
+		}
+	})
+
+	t.Run("live_activity_includes_pure_background_tools_and_bg_only_subagents", func(t *testing.T) {
+		toolOnlySnap := StateSnapshot{
+			Sessions: map[string]protocol.Session{
+				sid: {
+					ID:              sid,
+					Title:           "commit并push",
+					Status:          protocol.SessionIdle,
+					BackgroundTools: 1,
+					BackgroundActivities: []protocol.BackgroundActivity{
+						{
+							ID:           "cmd-1",
+							Kind:         protocol.BackgroundActivityCommand,
+							Title:        "publish",
+							SourceToolID: "cmd-1",
+							StartedAtMs:  startedMs,
+						},
+					},
+					UpdatedAt: now,
+				},
+			},
+		}
+		live := ComputeLiveActivityState(toolOnlySnap)
+		if !live.Active || live.Status != LiveStatusWaitingBackground || live.PrimaryPhase != LivePhaseWaitingBackground {
+			t.Fatalf("expected active waiting_background LiveActivity, got %+v", live)
+		}
+		if live.BackgroundCount != 1 || live.ActiveCount != 1 || live.BackgroundStartedAtMs != startedMs {
+			t.Fatalf("unexpected LiveActivity background counts: %+v", live)
+		}
+
+		subOnlySnap := StateSnapshot{
+			Sessions: map[string]protocol.Session{
+				sid: {
+					ID:                  sid,
+					Title:               "connection ui",
+					Status:              protocol.SessionIdle,
+					BackgroundSubagents: 1,
+					BackgroundActivities: []protocol.BackgroundActivity{
+						{
+							ID:           "conv-1",
+							Kind:         protocol.BackgroundActivitySubagent,
+							Title:        "Researcher",
+							SourceToolID: "disp-1",
+							StartedAtMs:  startedMs,
+						},
+					},
+					UpdatedAt: now,
+				},
+			},
+			Timelines: map[string]*SessionTimeline{
+				sid: {
+					SessionID: sid,
+					ActivitySummary: &ActivitySummary{
+						SubagentCount: 1,
+						TotalCount:    1,
+						Items:         []ActivityItem{makeDispatchedActivityItem("disp-1", "turn-1", 2, "Researcher")},
+					},
+				},
+			},
+		}
+		liveSub := ComputeLiveActivityState(subOnlySnap)
+		if !liveSub.Active || liveSub.Status != LiveStatusWaitingBackground || liveSub.BackgroundCount != 1 || liveSub.RunningSessionCount != 0 {
+			t.Fatalf("expected bg-only subagent LiveActivity waiting_background, got %+v", liveSub)
+		}
+	})
+}

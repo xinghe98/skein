@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -88,6 +87,7 @@ import io.github.xinghe98.skein.ui.components.DiffStatsText
 import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
 import io.github.xinghe98.skein.ui.components.SkeinExpandedCollapseFooter
+import io.github.xinghe98.skein.ui.components.clampCodeLineForDisplay
 import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.SkeinSlidingPillBar
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
@@ -98,6 +98,15 @@ import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+internal fun shouldDefaultCollapseDiffFile(file: ParsedDiffFile, totalFiles: Int): Boolean {
+    var lineCount = 0
+    for (hunk in file.hunks) {
+        lineCount += hunk.lines.size
+        if (lineCount > 300) return true
+    }
+    return totalFiles > 12 && lineCount > 80
+}
 
 private data class ActiveNoteTarget(
     val filePath: String,
@@ -231,6 +240,16 @@ fun DiffReviewPane(
 
     val chipRowState = rememberLazyListState()
     val diffListState = rememberLazyListState()
+
+    LaunchedEffect(displayedFileKeys, displayedFiles) {
+        val total = displayedFiles.size
+        displayedFiles.forEachIndexed { index, file ->
+            val key = displayedFileKeys.getOrNull(index) ?: return@forEachIndexed
+            if (!resolvedCollapsedFiles.containsKey(key) && shouldDefaultCollapseDiffFile(file, total)) {
+                resolvedCollapsedFiles[key] = true
+            }
+        }
+    }
 
     LaunchedEffect(activeSelectedPath, parsedFiles) {
         if (activeSelectedPath != null) {
@@ -382,62 +401,220 @@ fun DiffReviewPane(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                itemsIndexed(displayedFiles, key = { idx, _ -> displayedFileKeys[idx] }) { idx, file ->
+                displayedFiles.forEachIndexed { idx, file ->
                     val fileKey = displayedFileKeys[idx]
                     val expanded = resolvedCollapsedFiles[fileKey] != true
-                    DiffFileCard(
-                        file = file,
-                        expanded = expanded,
-                        onToggleExpanded = { resolvedCollapsedFiles[fileKey] = expanded },
-                        canMutateWorktree = canMutateWorktree,
-                        fileAnnotations = annotationsByFile[file.path].orEmpty(),
-                        activeNoteTarget = activeNoteTarget?.takeIf { it.filePath == file.path },
-                        noteDraftText = noteDraftText,
-                        onNoteDraftChanged = { noteDraftText = it },
-                        onOpenNoteComposer = { target ->
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            if (activeNoteTarget != target) {
-                                noteDraftText = ""
-                            }
-                            activeNoteTarget = target
-                        },
-                        onCancelNoteComposer = {
-                            activeNoteTarget = null
-                            noteDraftText = ""
-                        },
-                        onSaveNote = { target, comment ->
-                            val trimmed = comment.trim()
-                            if (trimmed.isNotEmpty()) {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                actions.onAddInlineAnnotation(
-                                    sessionId,
-                                    target.filePath,
-                                    target.side,
-                                    target.lineNo,
-                                    target.hunkIndex,
-                                    trimmed,
-                                )
+                    item(key = "$fileKey#head") {
+                        DiffFileCard(
+                            file = file,
+                            expanded = expanded,
+                            includeBody = false,
+                            onToggleExpanded = { resolvedCollapsedFiles[fileKey] = expanded },
+                            canMutateWorktree = canMutateWorktree,
+                            fileAnnotations = annotationsByFile[file.path].orEmpty(),
+                            activeNoteTarget = activeNoteTarget?.takeIf { it.filePath == file.path },
+                            noteDraftText = noteDraftText,
+                            onNoteDraftChanged = { noteDraftText = it },
+                            onOpenNoteComposer = { target ->
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (activeNoteTarget != target) {
+                                    noteDraftText = ""
+                                }
+                                activeNoteTarget = target
+                            },
+                            onCancelNoteComposer = {
                                 activeNoteTarget = null
                                 noteDraftText = ""
+                            },
+                            onSaveNote = { target, comment ->
+                                val trimmed = comment.trim()
+                                if (trimmed.isNotEmpty()) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    actions.onAddInlineAnnotation(
+                                        sessionId,
+                                        target.filePath,
+                                        target.side,
+                                        target.lineNo,
+                                        target.hunkIndex,
+                                        trimmed,
+                                    )
+                                    activeNoteTarget = null
+                                    noteDraftText = ""
+                                }
+                            },
+                            onRemoveAnnotation = { annotationId ->
+                                actions.onRemoveInlineAnnotation(sessionId, annotationId)
+                            },
+                            onKeepHunk = { hunkIndex ->
+                                if (canMutateWorktree) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    actions.onApplyDiffHunk(hostId, worktreeId, file, hunkIndex)
+                                }
+                            },
+                            onRevertHunk = { hunkIndex ->
+                                if (canMutateWorktree) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    actions.onRevertDiffHunk(hostId, worktreeId, file, hunkIndex)
+                                }
+                            },
+                            modifier = Modifier.animateItem(),
+                        )
+                    }
+                    if (expanded) {
+                        if (file.hunks.isEmpty()) {
+                            item(key = "$fileKey#empty") {
+                                Text(
+                                    text = skeinString(SkeinStr.diff_empty_hint),
+                                    color = colors.textMuted,
+                                    style = SkeinTypographyTokens.monoSmall,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                )
                             }
-                        },
-                        onRemoveAnnotation = { annotationId ->
-                            actions.onRemoveInlineAnnotation(sessionId, annotationId)
-                        },
-                        onKeepHunk = { hunkIndex ->
-                            if (canMutateWorktree) {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                actions.onApplyDiffHunk(hostId, worktreeId, file, hunkIndex)
+                        }
+                        file.hunks.forEach { hunk ->
+                            item(key = "$fileKey#hunk#${hunk.index}") {
+                                DiffHunkSection(
+                                    filePath = file.path,
+                                    hunk = hunk,
+                                    totalHunks = file.hunks.size,
+                                    canMutateWorktree = canMutateWorktree,
+                                    fileAnnotations = annotationsByFile[file.path].orEmpty(),
+                                    activeNoteTarget = activeNoteTarget?.takeIf { it.filePath == file.path && it.hunkIndex == hunk.index },
+                                    noteDraftText = noteDraftText,
+                                    onNoteDraftChanged = { noteDraftText = it },
+                                    onOpenNoteComposer = { target ->
+                                        if (activeNoteTarget != target) noteDraftText = ""
+                                        activeNoteTarget = target
+                                    },
+                                    onCancelNoteComposer = {
+                                        activeNoteTarget = null
+                                        noteDraftText = ""
+                                    },
+                                    onSaveNote = { target, comment ->
+                                        val trimmed = comment.trim()
+                                        if (trimmed.isNotEmpty()) {
+                                            actions.onAddInlineAnnotation(
+                                                sessionId,
+                                                target.filePath,
+                                                target.side,
+                                                target.lineNo,
+                                                target.hunkIndex,
+                                                trimmed,
+                                            )
+                                            activeNoteTarget = null
+                                            noteDraftText = ""
+                                        }
+                                    },
+                                    onRemoveAnnotation = { annotationId ->
+                                        actions.onRemoveInlineAnnotation(sessionId, annotationId)
+                                    },
+                                    onKeepHunk = {
+                                        if (canMutateWorktree) {
+                                            actions.onApplyDiffHunk(hostId, worktreeId, file, hunk.index)
+                                        }
+                                    },
+                                    onRevertHunk = {
+                                        if (canMutateWorktree) {
+                                            actions.onRevertDiffHunk(hostId, worktreeId, file, hunk.index)
+                                        }
+                                    },
+                                    headerOnly = true,
+                                )
                             }
-                        },
-                        onRevertHunk = { hunkIndex ->
-                            if (canMutateWorktree) {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                actions.onRevertDiffHunk(hostId, worktreeId, file, hunkIndex)
+                            hunk.lines.forEachIndexed { lineIdx, line ->
+                                item(key = "$fileKey#hunk#${hunk.index}#line#$lineIdx") {
+                                    val notes = annotationsByFile[file.path].orEmpty().filter {
+                                        annotationMatchesLine(it, hunk.index, line)
+                                    }
+                                    val selected = activeNoteTarget?.filePath == file.path &&
+                                        activeNoteTarget?.hunkIndex == hunk.index &&
+                                        activeNoteTarget?.lineIdxInHunk == lineIdx
+                                    val hScroll = rememberScrollState()
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(hScroll)
+                                                .padding(horizontal = 8.dp),
+                                        ) {
+                                            DiffCodeLineRow(
+                                                line = line,
+                                                hasNotes = notes.isNotEmpty(),
+                                                isSelected = selected,
+                                                onClick = {
+                                                    if (line.kind != ProtocolConstants.DIFF_LINE_NO_NEWLINE) {
+                                                        val side = if (line.kind == ProtocolConstants.DIFF_LINE_DEL) "old" else "new"
+                                                        val lineNo = if (side == "old") {
+                                                            line.oldLine.coerceAtLeast(1)
+                                                        } else {
+                                                            line.newLine.takeIf { it > 0 } ?: line.oldLine.coerceAtLeast(1)
+                                                        }
+                                                        if (activeNoteTarget?.lineIdxInHunk != lineIdx) {
+                                                            noteDraftText = ""
+                                                        }
+                                                        activeNoteTarget = ActiveNoteTarget(
+                                                            filePath = file.path,
+                                                            hunkIndex = hunk.index,
+                                                            side = side,
+                                                            lineNo = lineNo,
+                                                            lineIdxInHunk = lineIdx,
+                                                        )
+                                                    }
+                                                },
+                                            )
+                                        }
+                                        if (notes.isNotEmpty() || (selected && activeNoteTarget != null)) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                notes.forEach { ann ->
+                                                    StagedAnnotationCard(
+                                                        annotation = ann,
+                                                        onRemove = { actions.onRemoveInlineAnnotation(sessionId, ann.id) },
+                                                    )
+                                                }
+                                                if (selected && activeNoteTarget != null) {
+                                                    InlineAnnotationComposerCard(
+                                                        target = activeNoteTarget!!,
+                                                        draft = noteDraftText,
+                                                        onDraftChanged = { noteDraftText = it },
+                                                        onCancel = {
+                                                            activeNoteTarget = null
+                                                            noteDraftText = ""
+                                                        },
+                                                        onSave = {
+                                                            val trimmed = noteDraftText.trim()
+                                                            val target = activeNoteTarget
+                                                            if (trimmed.isNotEmpty() && target != null) {
+                                                                actions.onAddInlineAnnotation(
+                                                                    sessionId,
+                                                                    target.filePath,
+                                                                    target.side,
+                                                                    target.lineNo,
+                                                                    target.hunkIndex,
+                                                                    trimmed,
+                                                                )
+                                                                activeNoteTarget = null
+                                                                noteDraftText = ""
+                                                            }
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                        },
-                        modifier = Modifier.animateItem(),
-                    )
+                        }
+                        item(key = "$fileKey#foot") {
+                            SkeinExpandedCollapseFooter(
+                                onCollapse = { resolvedCollapsedFiles[fileKey] = true },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -462,6 +639,7 @@ fun DiffReviewPane(
 private fun DiffFileCard(
     file: ParsedDiffFile,
     expanded: Boolean,
+    includeBody: Boolean = true,
     onToggleExpanded: () -> Unit,
     canMutateWorktree: Boolean,
     fileAnnotations: List<InlineAnnotation>,
@@ -563,7 +741,7 @@ private fun DiffFileCard(
             }
 
             AnimatedVisibility(
-                visible = expanded,
+                visible = expanded && includeBody,
                 enter = SkeinMotion.expandEnter(reducedMotion),
                 exit = SkeinMotion.collapseExit(reducedMotion),
             ) {
@@ -646,6 +824,7 @@ private fun DiffHunkSection(
     onRemoveAnnotation: (String) -> Unit,
     onKeepHunk: () -> Unit,
     onRevertHunk: () -> Unit,
+    headerOnly: Boolean = false,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -764,8 +943,7 @@ private fun DiffHunkSection(
             out
         }
 
-        // Rounded 8.dp surfaceInset code well
-        Column(
+        if (!headerOnly) Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
@@ -780,7 +958,7 @@ private fun DiffHunkSection(
                         .horizontalScroll(hScroll),
                 ) {
                     Column(
-                        modifier = Modifier.width(IntrinsicSize.Max),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         for (idx in range) {
                             val line = hunk.lines[idx]
@@ -1054,7 +1232,7 @@ private fun DiffCodeLineRow(
             maxLines = 1,
         )
         Text(
-            text = line.text,
+            text = clampCodeLineForDisplay(line.text, softWrap = false),
             color = codeColor,
             style = SkeinTypographyTokens.monoSmall,
             softWrap = false,

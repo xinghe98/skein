@@ -22,6 +22,8 @@ private struct LiveActivityCopy: Sendable {
         switch status {
         case "waiting_approval":
             return isChinese ? "待审批" : "Needs Approval"
+        case "waiting_background":
+            return isChinese ? "后台等待" : "Waiting"
         case "running":
             return isChinese ? "运行中" : "Running"
         case "error":
@@ -37,6 +39,8 @@ private struct LiveActivityCopy: Sendable {
             return isChinese ? "待回复" : "Needs Input"
         case "waiting_approval":
             return isChinese ? "待审批" : "Needs Approval"
+        case "waiting_background":
+            return isChinese ? "后台等待" : "Waiting"
         case "running":
             return isChinese ? "运行中" : "Running"
         case "failed":
@@ -52,6 +56,8 @@ private struct LiveActivityCopy: Sendable {
             return isChinese ? "待回复" : "Input"
         case "waiting_approval":
             return isChinese ? "待审批" : "Approval"
+        case "waiting_background":
+            return isChinese ? "后台等待" : "Background"
         case "running":
             return isChinese ? "运行中" : "Working"
         case "failed":
@@ -127,6 +133,8 @@ private struct LiveActivityCopy: Sendable {
             return inputActionHint
         case "waiting_approval":
             return approvalActionHint
+        case "waiting_background":
+            return isChinese ? "后台等待中，完成后自动继续" : "Waiting in background · will resume"
         case "failed":
             return isChinese ? "需要关注" : "Attention needed"
         case "completed":
@@ -189,6 +197,8 @@ private enum LiveActivityStyle {
             return "waiting_input"
         case "waiting_approval", "waiting_for_approval", "approval":
             return "waiting_approval"
+        case "waiting_background", "background":
+            return "waiting_background"
         case "running", "working", "starting", "connecting":
             return "running"
         case "failed", "error":
@@ -208,6 +218,8 @@ private enum LiveActivityStyle {
         switch normalizedStatus {
         case "waiting_approval":
             return normalizedBoundary == "question" ? "waiting_input" : "waiting_approval"
+        case "waiting_background":
+            return "waiting_background"
         case "running":
             return "running"
         case "error":
@@ -241,6 +253,8 @@ private enum LiveActivityStyle {
             return palette.accent
         case "waiting_approval":
             return palette.badgeWarning
+        case "waiting_background":
+            return palette.statusBackground
         case "running":
             return palette.accent
         case "failed":
@@ -256,6 +270,8 @@ private enum LiveActivityStyle {
             return "questionmark.bubble.fill"
         case "waiting_approval":
             return "exclamationmark.shield.fill"
+        case "waiting_background":
+            return "clock.arrow.circlepath"
         case "running":
             return "waveform"
         case "failed":
@@ -311,7 +327,7 @@ private enum LiveActivityStyle {
 
     static func isActivePhase(_ phase: String) -> Bool {
         switch canonicalPhase(rawPhase: phase) {
-        case "running", "waiting_approval", "waiting_input":
+        case "running", "waiting_approval", "waiting_input", "waiting_background":
             return true
         default:
             return false
@@ -391,7 +407,7 @@ private struct PhaseSymbolPulseModifier: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 17.0, *) {
             if isActive {
-                content.symbolEffect(.pulse.byLayer, options: .repeating)
+                content.symbolEffect(.pulse.byLayer, options: .nonRepeating)
             } else {
                 content
             }
@@ -441,13 +457,16 @@ private struct StatusPillView: View {
     let phase: String
     let copy: LiveActivityCopy
     let palette: SkeinWidgetPalette
+    /// Lock Screen stays static. Repeating symbol pulses there run for the whole
+    /// activity lifetime and dominate battery. Dynamic Island may play one pulse.
+    var allowsSymbolPulse: Bool = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let canonical = LiveActivityStyle.canonicalPhase(rawPhase: phase)
         let tint = LiveActivityStyle.phaseColor(for: canonical, palette: palette)
-        let shouldPulse = !reduceMotion && LiveActivityStyle.shouldPulseSymbol(for: canonical)
+        let shouldPulse = allowsSymbolPulse && !reduceMotion && LiveActivityStyle.shouldPulseSymbol(for: canonical)
 
         ZStack {
             HStack(spacing: SkeinWidgetTokens.space1) {
@@ -774,7 +793,7 @@ private struct SkeinLockScreenBannerView: View {
                 }
                 .animation(reduceMotion ? nil : SkeinWidgetMotion.fast, value: headerBadgeMode)
 
-                StatusPillView(phase: phase, copy: copy, palette: palette)
+                StatusPillView(phase: phase, copy: copy, palette: palette, allowsSymbolPulse: false)
             }
 
             Group {

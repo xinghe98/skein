@@ -36,6 +36,7 @@
       "internal/client/context_usage.go",
       "internal/client/draft.go",
       "internal/client/active_subagents.go",
+      "internal/client/background_activity.go",
       "pkg/protocol/usage.go",
       "pkg/protocol/pricing.go",
       "pkg/protocol/pricing_catalog.go",
@@ -864,6 +865,7 @@
       "summary": "Pinned collapsible ActiveSubagents telescoping tray above the composer (showing animated subagent/approval indicator, running harness logos, deduplicated active count/title, live peer/child activity detail, and Inspect/Review/Locate actions), live ephemeral child session inspection with 1-click return to parent (banner + header pill on Desktop; smart Back + parent pill on Mobile), ColleagueLedgerDrawer Inspect CTA, and parent-level Working/Needs-You status rollup across sidebar, attention buckets, and Live Activity while keeping single-session Composer Send/Steer/Stop strictly accurate",
       "shared_go": [
         "internal/client/active_subagents.go",
+        "internal/client/background_activity.go",
         "internal/client/active_subagents_test.go",
         "internal/client/sidebar_group.go",
         "internal/client/presenter.go"

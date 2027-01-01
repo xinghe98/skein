@@ -239,12 +239,14 @@ import io.github.xinghe98.skein.protocol.hasBackgroundActivity
 import io.github.xinghe98.skein.protocol.hasComposerDraftContent
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
 import io.github.xinghe98.skein.protocol.resolveActiveSubagentsForParent
+import io.github.xinghe98.skein.protocol.resolveActiveBackgroundToolMap
 import io.github.xinghe98.skein.protocol.resolveBackgroundWaitingDispatchedIds
 import io.github.xinghe98.skein.state.DraftSessionState
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.AccessAndPlanSheet
+import io.github.xinghe98.skein.ui.components.CalmBackgroundPresenceRing
 import io.github.xinghe98.skein.ui.components.ActivitySummaryCard
 import io.github.xinghe98.skein.ui.components.AutocompleteKind
 import io.github.xinghe98.skein.ui.components.AutocompleteTrigger
@@ -266,6 +268,7 @@ import io.github.xinghe98.skein.ui.components.MarkdownSliceContent
 import io.github.xinghe98.skein.ui.components.MarkdownText
 import io.github.xinghe98.skein.ui.components.MarkdownVirtualSlice
 import io.github.xinghe98.skein.ui.components.computeHeadingAnchorSlug
+import io.github.xinghe98.skein.ui.components.buildPreviewSegmentedDocument
 import io.github.xinghe98.skein.ui.components.segmentMarkdownForTimeline
 import io.github.xinghe98.skein.ui.components.MentionAttachmentPill
 import io.github.xinghe98.skein.ui.components.MentionHighlightOutputTransformation
@@ -372,6 +375,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.compose.ui.tooling.preview.Preview
@@ -2526,9 +2530,30 @@ private const val PATCH_STATS_FNV_OFFSET_BASIS: Int = -2128831035 // 0x811c9dc5
 private const val PATCH_STATS_FNV_PRIME: Int = 16777619          // 0x01000193
 
 internal data class MarkdownSegmentCacheKey(
-    val content: String,
+    val contentLength: Int,
+    val contentHash: Int,
     val isStreaming: Boolean,
     val hasImageLoader: Boolean,
+)
+
+internal data class StreamingMarkdownSegmentKey(
+    val itemKey: String,
+    val contentLength: Int,
+    val contentHash: Int,
+    val hasImageLoader: Boolean,
+)
+
+internal fun shouldCacheTimelineMarkdownSegment(isStreaming: Boolean): Boolean = !isStreaming
+
+internal fun markdownSegmentCacheKeyOf(
+    content: String,
+    isStreaming: Boolean,
+    hasImageLoader: Boolean,
+): MarkdownSegmentCacheKey = MarkdownSegmentCacheKey(
+    contentLength = content.length,
+    contentHash = fastStringHash(content),
+    isStreaming = isStreaming,
+    hasImageLoader = hasImageLoader,
 )
 
 internal data class PatchStatsCacheKey(
@@ -2551,7 +2576,11 @@ internal fun patchStatsCacheKeyOf(patch: String): PatchStatsCacheKey {
 }
 
 private val markdownOutlineCache = BoundedLruCache<String, List<OutlineHeadingDto>>(128)
-private val markdownSegmentCache = BoundedLruCache<MarkdownSegmentCacheKey, MarkdownSegmentedDocument>(128)
+private val markdownSegmentCache = BoundedLruCache<MarkdownSegmentCacheKey, MarkdownSegmentedDocument>(
+    maxEntries = 128,
+    maxTotalWeight = 2L * 1024 * 1024,
+    weightOf = { key, doc -> key.contentLength * 2 + doc.slices.size * 512 },
+)
 private val unifiedPatchStatsCache = BoundedLruCache<PatchStatsCacheKey, List<DiffFileStat>>(32)
 
 internal fun getCachedUnifiedPatchStats(patch: String): List<DiffFileStat>? =
@@ -3376,6 +3405,7 @@ internal data class VirtualizedTimelineProjection(
 internal fun buildVirtualizedTimelineProjection(
     items: List<TimelineDisplayItem>,
     hasImageLoader: Boolean,
+    streamingSegments: Map<StreamingMarkdownSegmentKey, MarkdownSegmentedDocument> = emptyMap(),
 ): VirtualizedTimelineProjection {
     if (items.isEmpty()) {
         return VirtualizedTimelineProjection(
@@ -3397,14 +3427,35 @@ internal fun buildVirtualizedTimelineProjection(
         if (item is TimelineDisplayItem.AssistantTurnBlock) {
             val content = item.message?.content.orEmpty()
             if (content.length > LARGE_MARKDOWN_SLICE_THRESHOLD_CHARS) {
-                val cacheKey = MarkdownSegmentCacheKey(
+                val cacheKey = markdownSegmentCacheKeyOf(
                     content = content,
                     isStreaming = item.isStreaming,
                     hasImageLoader = hasImageLoader,
                 )
-                val cached = markdownSegmentCache.get(cacheKey)
+                val streamKey = StreamingMarkdownSegmentKey(
+                    itemKey = item.key,
+                    contentLength = content.length,
+                    contentHash = cacheKey.contentHash,
+                    hasImageLoader = hasImageLoader,
+                )
+                val cached = if (shouldCacheTimelineMarkdownSegment(item.isStreaming)) {
+                    markdownSegmentCache.get(cacheKey)
+                } else {
+                    null
+                }
+                val streamed = if (item.isStreaming) streamingSegments[streamKey] else null
+                if (item.isStreaming && streamed == null) {
+                    hasPendingCold = true
+                }
                 val segmented: MarkdownSegmentedDocument? = when {
                     cached != null -> cached
+                    streamed != null -> streamed
+                    item.isStreaming -> buildPreviewSegmentedDocument(
+                        markdown = content,
+                        showInlineGallery = true,
+                        hasImageLoader = hasImageLoader,
+                        forceWindow = true,
+                    )
                     logicalIdx >= eagerTailStart || coldCharsBudget > 0 -> {
                         coldCharsBudget -= content.length
                         segmentMarkdownForTimeline(
@@ -3413,7 +3464,9 @@ internal fun buildVirtualizedTimelineProjection(
                             showInlineGallery = true,
                             hasImageLoader = hasImageLoader,
                         ).also { computed ->
-                            markdownSegmentCache.put(cacheKey, computed)
+                            if (shouldCacheTimelineMarkdownSegment(item.isStreaming)) {
+                                markdownSegmentCache.put(cacheKey, computed)
+                            }
                         }
                     }
                     else -> {
@@ -3507,11 +3560,12 @@ internal fun collectUncachedMarkdownSegmentKeys(
     val missing = ArrayList<MarkdownSegmentCacheKey>()
     for (item in items) {
         val block = item as? TimelineDisplayItem.AssistantTurnBlock ?: continue
+        if (block.isStreaming || !shouldCacheTimelineMarkdownSegment(block.isStreaming)) continue
         val content = block.message?.content.orEmpty()
         if (content.length <= LARGE_MARKDOWN_SLICE_THRESHOLD_CHARS) continue
-        val key = MarkdownSegmentCacheKey(
+        val key = markdownSegmentCacheKeyOf(
             content = content,
-            isStreaming = block.isStreaming,
+            isStreaming = false,
             hasImageLoader = hasImageLoader,
         )
         if (markdownSegmentCache.get(key) == null) {
@@ -3519,6 +3573,29 @@ internal fun collectUncachedMarkdownSegmentKeys(
         }
     }
     return missing
+}
+
+private fun timelineMarkdownWarmSignature(
+    items: List<TimelineDisplayItem>,
+    hasImageLoader: Boolean,
+    streamingSegments: Map<StreamingMarkdownSegmentKey, MarkdownSegmentedDocument>,
+): List<Triple<String, Int, Int>> {
+    val out = ArrayList<Triple<String, Int, Int>>()
+    for (item in items) {
+        val block = item as? TimelineDisplayItem.AssistantTurnBlock ?: continue
+        val content = block.message?.content.orEmpty()
+        if (content.length <= LARGE_MARKDOWN_SLICE_THRESHOLD_CHARS) continue
+        val hash = fastStringHash(content)
+        if (block.isStreaming) {
+            val streamKey = StreamingMarkdownSegmentKey(block.key, content.length, hash, hasImageLoader)
+            if (streamingSegments[streamKey] == null) {
+                out.add(Triple(block.key, content.length, hash))
+            }
+        } else if (markdownSegmentCache.get(markdownSegmentCacheKeyOf(content, false, hasImageLoader)) == null) {
+            out.add(Triple(block.key, content.length, hash))
+        }
+    }
+    return out
 }
 
 private fun hexDigitValue(c: Char): Int = when (c) {
@@ -4553,7 +4630,7 @@ fun ThreadWorkspaceScreen(
         }
     }
     val bgWaitingIds = remember(session, isTurnActive, timelineItems) {
-        if (session == null || isTurnActive || session.backgroundSubagents <= 0) {
+        if (session == null || isTurnActive || !session.hasBackgroundActivity()) {
             emptySet()
         } else {
             val subagentItems = timelineItems.flatMap { entry ->
@@ -4563,6 +4640,13 @@ fun ThreadWorkspaceScreen(
                     .orEmpty()
             }
             resolveBackgroundWaitingDispatchedIds(session = session, items = subagentItems)
+        }
+    }
+    val activeBgTools = remember(session, isTurnActive) {
+        if (session == null || isTurnActive) {
+            emptyMap()
+        } else {
+            resolveActiveBackgroundToolMap(session)
         }
     }
     val searchMatchedIndices = remember(renderableTimelineItems, searchQuery) {
@@ -4601,39 +4685,56 @@ fun ThreadWorkspaceScreen(
     }
     val hasWorkspaceImageLoader = loadWorkspaceImage != null
     var segmentWarmGeneration by remember(activeSessionKey) { mutableIntStateOf(0) }
+    var streamingSegments by remember(activeSessionKey) {
+        mutableStateOf<Map<StreamingMarkdownSegmentKey, MarkdownSegmentedDocument>>(emptyMap())
+    }
+    val coldSegmentKeysSignature = remember(renderableTimelineItems, hasWorkspaceImageLoader, streamingSegments) {
+        timelineMarkdownWarmSignature(renderableTimelineItems, hasWorkspaceImageLoader, streamingSegments)
+    }
     val virtualizedTimeline = remember(
         renderableTimelineItems,
         hasWorkspaceImageLoader,
         segmentWarmGeneration,
+        streamingSegments,
     ) {
         buildVirtualizedTimelineProjection(
             items = renderableTimelineItems,
             hasImageLoader = hasWorkspaceImageLoader,
+            streamingSegments = streamingSegments,
         )
     }
-    LaunchedEffect(
-        renderableTimelineItems,
-        hasWorkspaceImageLoader,
-        virtualizedTimeline.hasPendingColdSegments,
-    ) {
-        if (!virtualizedTimeline.hasPendingColdSegments) return@LaunchedEffect
-        val keysToWarm = collectUncachedMarkdownSegmentKeys(
-            items = renderableTimelineItems,
-            hasImageLoader = hasWorkspaceImageLoader,
-        )
-        if (keysToWarm.isEmpty()) return@LaunchedEffect
-        val computedPairs = withContext(Dispatchers.Default) {
-            keysToWarm.map { key ->
-                key to segmentMarkdownForTimeline(
-                    markdown = key.content,
-                    isStreaming = key.isStreaming,
+    LaunchedEffect(coldSegmentKeysSignature, hasWorkspaceImageLoader) {
+        if (coldSegmentKeysSignature.isEmpty()) return@LaunchedEffect
+        val snapshot = renderableTimelineItems
+        val wanted = coldSegmentKeysSignature.toSet()
+        val produced = withContext(Dispatchers.Default) {
+            val streamingOut = LinkedHashMap<StreamingMarkdownSegmentKey, MarkdownSegmentedDocument>()
+            for (item in snapshot) {
+                if (!coroutineContext.isActive) break
+                val block = item as? TimelineDisplayItem.AssistantTurnBlock ?: continue
+                val content = block.message?.content.orEmpty()
+                if (content.length <= LARGE_MARKDOWN_SLICE_THRESHOLD_CHARS) continue
+                val hash = fastStringHash(content)
+                if (Triple(block.key, content.length, hash) !in wanted) continue
+                val cacheKey = markdownSegmentCacheKeyOf(content, false, hasWorkspaceImageLoader)
+                if (!block.isStreaming && markdownSegmentCache.get(cacheKey) != null) continue
+                val doc = segmentMarkdownForTimeline(
+                    markdown = content,
+                    isStreaming = block.isStreaming,
                     showInlineGallery = true,
-                    hasImageLoader = key.hasImageLoader,
+                    hasImageLoader = hasWorkspaceImageLoader,
                 )
+                if (!coroutineContext.isActive) break
+                if (shouldCacheTimelineMarkdownSegment(block.isStreaming)) {
+                    markdownSegmentCache.put(cacheKey, doc)
+                } else {
+                    streamingOut[StreamingMarkdownSegmentKey(block.key, content.length, hash, hasWorkspaceImageLoader)] = doc
+                }
             }
+            streamingOut
         }
-        for ((k, seg) in computedPairs) {
-            markdownSegmentCache.put(k, seg)
+        if (produced.isNotEmpty()) {
+            streamingSegments = streamingSegments + produced
         }
         segmentWarmGeneration++
     }
@@ -5391,6 +5492,7 @@ fun ThreadWorkspaceScreen(
                                                     searchQuery = searchQuery,
                                                     modifier = tailGrowthModifier,
                                                     bgWaitingIds = bgWaitingIds,
+                                                    activeBgTools = activeBgTools,
                                                     linkContext = markdownLinkContext,
                                                     onLinkClick = rowOnLinkClick,
                                                     peerPresences = uiState.peerPresences,
@@ -5647,6 +5749,7 @@ fun ThreadWorkspaceScreen(
                                     activeSubagents = activeSubagents,
                                     backgroundSubagents = session.backgroundSubagents,
                                     backgroundTools = session.backgroundTools,
+                                    backgroundActivities = session.backgroundActivities,
                                     sessionStatus = session.status,
                                     isArchived = session.archived,
                                     onStopBackgroundWait = { actions.onCancelTurn(sid) },
@@ -6679,6 +6782,11 @@ private fun ThreadComposerInputDock(
         hostName = hostName,
         hostPhase = hostPhase,
         isRunning = isTurnActive,
+        backgroundActive = !isTurnActive &&
+            !session.archived &&
+            session.status != ProtocolConstants.SESSION_STOPPED &&
+            session.status != ProtocolConstants.SESSION_ERROR &&
+            session.hasBackgroundActivity(),
         canSteer = session.capabilities.canSteer,
         supportsCancel = session.capabilities.supportsCancel,
         isSubmittingDraft = false,
@@ -8464,6 +8572,7 @@ private fun AssistantTurnCard(
     searchQuery: String,
     modifier: Modifier = Modifier,
     bgWaitingIds: Set<String> = emptySet(),
+    activeBgTools: Map<String, io.github.xinghe98.skein.protocol.BackgroundActivity> = emptyMap(),
     linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
     peerPresences: Map<String, PeerPresence> = emptyMap(),
@@ -8793,6 +8902,7 @@ private fun AssistantTurnCard(
                 onInspectActiveItem = onInspectActivityItem,
                 turnActive = block.isStreaming,
                 bgWaitingIds = bgWaitingIds,
+                activeBgTools = activeBgTools,
                 linkContext = linkContext,
                 onLinkClick = onLinkClick,
                 onLoadWorkspaceImage = onLoadWorkspaceImage,
@@ -10203,6 +10313,7 @@ internal data class ComposerActionPresentation(
 
 internal fun resolveComposerActionPresentation(
     isRunning: Boolean,
+    backgroundActive: Boolean = false,
     canSteer: Boolean,
 ): ComposerActionPresentation = when {
     isRunning && canSteer -> ComposerActionPresentation(
@@ -10307,6 +10418,7 @@ private fun ExplicitFourVerbComposer(
     @Suppress("UNUSED_PARAMETER") hostName: String,
     @Suppress("UNUSED_PARAMETER") hostPhase: String,
     isRunning: Boolean,
+    backgroundActive: Boolean = false,
     canSteer: Boolean,
     supportsCancel: Boolean,
     isSubmittingDraft: Boolean,
@@ -10516,6 +10628,7 @@ private fun ExplicitFourVerbComposer(
             val pillInnerShape = RoundedCornerShape(pillInnerRadius)
             val pillPlaceholder = when {
                 isRunning -> skeinString(SkeinStr.composer_pill_running_hint)
+                backgroundActive -> skeinString(SkeinStr.composer_pill_background_hint)
                 isDraftMode -> skeinString(SkeinStr.composer_pill_ask_placeholder)
                 else -> skeinString(SkeinStr.composer_pill_reply_placeholder)
             }
@@ -10598,12 +10711,21 @@ private fun ExplicitFourVerbComposer(
                                 strokeWidthDp = glyphStrokeWeight(!colors.isDark),
                                 modifier = Modifier.size(width = 16.dp, height = 11.dp),
                             )
+                        } else if (backgroundActive) {
+                            CalmBackgroundPresenceRing(
+                                color = tokens.statusBackground,
+                                size = 14.dp,
+                            )
                         }
                         Text(
                             text = pillPlaceholder,
-                            color = if (isRunning) colors.text else colors.textMuted,
+                            color = when {
+                                isRunning -> colors.text
+                                backgroundActive -> tokens.statusBackground
+                                else -> colors.textMuted
+                            },
                             style = SkeinTheme.chatStyle(SkeinChatTypography.composerInput).copy(
-                                fontWeight = if (isRunning) FontWeight.Medium else FontWeight.Normal,
+                                fontWeight = if (isRunning || backgroundActive) FontWeight.Medium else FontWeight.Normal,
                             ),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -11572,25 +11694,51 @@ fun ThreadTimelineScreen(
         )
     }
     var legacyWarmGen by remember(sessionKey) { mutableIntStateOf(0) }
-    val legacyVirtualized = remember(items, legacyWarmGen) {
-        buildVirtualizedTimelineProjection(items = items, hasImageLoader = false)
+    var legacyStreamingSegments by remember(sessionKey) {
+        mutableStateOf<Map<StreamingMarkdownSegmentKey, MarkdownSegmentedDocument>>(emptyMap())
     }
-    LaunchedEffect(items, legacyVirtualized.hasPendingColdSegments) {
-        if (!legacyVirtualized.hasPendingColdSegments) return@LaunchedEffect
-        val keysToWarm = collectUncachedMarkdownSegmentKeys(items = items, hasImageLoader = false)
-        if (keysToWarm.isEmpty()) return@LaunchedEffect
-        val computedPairs = withContext(Dispatchers.Default) {
-            keysToWarm.map { k ->
-                k to segmentMarkdownForTimeline(
-                    markdown = k.content,
-                    isStreaming = k.isStreaming,
+    val legacyWarmSignature = remember(items, legacyStreamingSegments) {
+        timelineMarkdownWarmSignature(items, hasImageLoader = false, legacyStreamingSegments)
+    }
+    val legacyVirtualized = remember(items, legacyWarmGen, legacyStreamingSegments) {
+        buildVirtualizedTimelineProjection(
+            items = items,
+            hasImageLoader = false,
+            streamingSegments = legacyStreamingSegments,
+        )
+    }
+    LaunchedEffect(legacyWarmSignature) {
+        if (legacyWarmSignature.isEmpty()) return@LaunchedEffect
+        val snapshot = items
+        val wanted = legacyWarmSignature.toSet()
+        val produced = withContext(Dispatchers.Default) {
+            val streamingOut = LinkedHashMap<StreamingMarkdownSegmentKey, MarkdownSegmentedDocument>()
+            for (item in snapshot) {
+                if (!coroutineContext.isActive) break
+                val block = item as? TimelineDisplayItem.AssistantTurnBlock ?: continue
+                val content = block.message?.content.orEmpty()
+                if (content.length <= LARGE_MARKDOWN_SLICE_THRESHOLD_CHARS) continue
+                val hash = fastStringHash(content)
+                if (Triple(block.key, content.length, hash) !in wanted) continue
+                val cacheKey = markdownSegmentCacheKeyOf(content, false, false)
+                if (!block.isStreaming && markdownSegmentCache.get(cacheKey) != null) continue
+                val doc = segmentMarkdownForTimeline(
+                    markdown = content,
+                    isStreaming = block.isStreaming,
                     showInlineGallery = true,
                     hasImageLoader = false,
                 )
+                if (!coroutineContext.isActive) break
+                if (shouldCacheTimelineMarkdownSegment(block.isStreaming)) {
+                    markdownSegmentCache.put(cacheKey, doc)
+                } else {
+                    streamingOut[StreamingMarkdownSegmentKey(block.key, content.length, hash, false)] = doc
+                }
             }
+            streamingOut
         }
-        for ((k, seg) in computedPairs) {
-            markdownSegmentCache.put(k, seg)
+        if (produced.isNotEmpty()) {
+            legacyStreamingSegments = legacyStreamingSegments + produced
         }
         legacyWarmGen++
     }

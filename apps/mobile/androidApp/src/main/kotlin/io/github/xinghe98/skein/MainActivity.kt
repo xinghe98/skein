@@ -11,8 +11,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.core.content.ContextCompat
 import io.github.xinghe98.skein.platform.markAndroidNotificationPermissionRequested
 import io.github.xinghe98.skein.ui.SkeinAppRoot
@@ -53,16 +56,34 @@ class MainActivity : AppCompatActivity() {
         )
 
         setContent {
-            val uiState by viewModel.uiState.collectAsState()
-            val palette = skeinColorsFor(uiState.theme)
+            // Subscribe only to the fields this root actually paints. Collecting the full
+            // uiState recomposes MainActivity on every token/PTY chunk.
+            val themeFlow = remember(viewModel) {
+                viewModel.uiState.map { it.theme }.distinctUntilChanged()
+            }
+            val theme by themeFlow.collectAsStateWithLifecycle(
+                initialValue = viewModel.uiState.value.theme,
+            )
+            val notificationGateFlow = remember(viewModel) {
+                viewModel.uiState
+                    .map { it.liveUpdatesEnabled to it.notificationPrefs.enabled }
+                    .distinctUntilChanged()
+            }
+            val notificationGate by notificationGateFlow.collectAsStateWithLifecycle(
+                initialValue = viewModel.uiState.value.let { state ->
+                    state.liveUpdatesEnabled to state.notificationPrefs.enabled
+                },
+            )
+            val (liveUpdatesEnabled, notificationsEnabled) = notificationGate
+            val palette = skeinColorsFor(theme)
 
-            LaunchedEffect(uiState.liveUpdatesEnabled, uiState.notificationPrefs.enabled) {
-                if (uiState.liveUpdatesEnabled || uiState.notificationPrefs.enabled) {
+            LaunchedEffect(liveUpdatesEnabled, notificationsEnabled) {
+                if (liveUpdatesEnabled || notificationsEnabled) {
                     maybeRequestNotificationPermission(true)
                 }
             }
 
-            LaunchedEffect(uiState.theme) {
+            LaunchedEffect(theme) {
                 val barStyle = if (palette.isDark) {
                     SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                 } else {

@@ -14,6 +14,9 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Hardware-backed AES/GCM/NoPadding credential store using AndroidKeyStore + private SharedPreferences.
@@ -37,6 +40,14 @@ class KeystoreTokenStore internal constructor(
 
     private val lock = Any()
     private var cachedRecords: List<StoredHostRecord>? = null
+    @Volatile
+    private var cachedKey: SecretKey? = null
+    private var persistGeneration: Long = 0L
+    private val seqWriteExecutor: ExecutorService by lazy {
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "skein-keystore-seq").apply { isDaemon = true }
+        }
+    }
 
     override fun saveHost(host: HostInfo, token: String) {
         if (host.id.isBlank()) return
@@ -73,12 +84,24 @@ class KeystoreTokenStore internal constructor(
 
     override fun updateHostSeq(hostId: String, lastSeq: Long) {
         if (hostId.isBlank() || lastSeq < 0L) return
-        synchronized(lock) {
+        val pending = synchronized(lock) {
             val records = loadRecordsLocked().associateBy { it.host.id }.toMutableMap()
-            val existing = records[hostId] ?: return
-            if (existing.lastSeq == lastSeq) return
+            val existing = records[hostId] ?: return@synchronized null
+            if (existing.lastSeq == lastSeq) return@synchronized null
             records[hostId] = existing.copy(lastSeq = lastSeq)
-            persistRecordsLocked(records.values.sortedBy { it.host.name.lowercase() })
+            val snapshot = records.values.sortedBy { it.host.name.lowercase() }
+            cachedRecords = snapshot
+            val serialized = try {
+                ProtocolJson.encodeToString(snapshot)
+            } catch (_: Throwable) {
+                persistGeneration += 1L
+                return@synchronized null
+            }
+            serialized to ++persistGeneration
+        } ?: return
+        val (serialized, generation) = pending
+        seqWriteExecutor.execute {
+            persistSerializedPayload(serialized, generation)
         }
     }
 
@@ -125,14 +148,11 @@ class KeystoreTokenStore internal constructor(
     private fun persistRecordsLocked(records: List<StoredHostRecord>) {
         val snapshot = records.toList()
         cachedRecords = snapshot
+        val generation = ++persistGeneration
         try {
             val serialized = ProtocolJson.encodeToString(snapshot)
-            val encrypted = try {
-                encryptPayload(serialized)
-            } catch (_: Throwable) {
-                resetKeyEntryBestEffort()
-                encryptPayload(serialized)
-            }
+            val encrypted = encryptPayloadWithKeyReset(serialized) ?: return
+            if (generation != persistGeneration) return
             prefs.edit().putString(KEY_ENCRYPTED_HOSTS, encrypted).apply()
         } catch (_: Throwable) {
             // Swallow unrecoverable hardware Keystore / SharedPreferences errors after key-reset
@@ -150,30 +170,37 @@ class KeystoreTokenStore internal constructor(
         val overrideFn = resetKeyOverride
         if (overrideFn != null) {
             runCatching { overrideFn.invoke() }
-            return
+        } else {
+            runCatching {
+                KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }.deleteEntry(keyAlias)
+            }
         }
-        runCatching {
-            KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }.deleteEntry(keyAlias)
+        synchronized(lock) {
+            cachedKey = null
         }
     }
 
     private fun getOrCreateKey(): SecretKey {
-        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val existing = ks.getKey(keyAlias, null) as? SecretKey
-        if (existing != null) {
-            return existing
+        synchronized(lock) {
+            cachedKey?.let { return it }
+            val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            val existing = ks.getKey(keyAlias, null) as? SecretKey
+            if (existing != null) {
+                cachedKey = existing
+                return existing
+            }
+            val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+            val spec = KeyGenParameterSpec.Builder(
+                keyAlias,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            keyGenerator.init(spec)
+            return keyGenerator.generateKey().also { cachedKey = it }
         }
-        val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        val spec = KeyGenParameterSpec.Builder(
-            keyAlias,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        keyGenerator.init(spec)
-        return keyGenerator.generateKey()
     }
 
     private fun encrypt(plainText: String): String {
@@ -196,6 +223,34 @@ class KeystoreTokenStore internal constructor(
         val plainBytes = cipher.doFinal(cipherBytes)
         return String(plainBytes, StandardCharsets.UTF_8)
     }
+    private fun persistSerializedPayload(serialized: String, generation: Long) {
+        val encrypted = encryptPayloadWithKeyReset(serialized) ?: return
+        synchronized(lock) {
+            if (generation != persistGeneration) return
+            try {
+                prefs.edit().putString(KEY_ENCRYPTED_HOSTS, encrypted).apply()
+            } catch (_: Throwable) {
+                // Cached records stay authoritative if the disk write fails.
+            }
+        }
+    }
+
+    private fun encryptPayloadWithKeyReset(serialized: String): String? =
+        try {
+            encryptPayload(serialized)
+        } catch (_: Throwable) {
+            resetKeyEntryBestEffort()
+            try {
+                encryptPayload(serialized)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+    internal fun awaitPendingWritesForTest(timeoutMs: Long = 2000L) {
+        seqWriteExecutor.submit {}.get(timeoutMs, TimeUnit.MILLISECONDS)
+    }
+
 
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"

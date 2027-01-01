@@ -66,6 +66,7 @@ type mockDaemonServer struct {
 	ptyResizeRows atomic.Uint32
 	ptyClosed     atomic.Bool
 	ptyCloseErr   *protocol.RPCError
+	ptyOpenWSPath string
 
 	lastWorktreeCreate client.CreateWorktreeParams
 	lastCreateSession  protocol.CreateSessionParams
@@ -1008,9 +1009,13 @@ func (m *mockDaemonServer) dispatch(
 		return map[string]any{"ok": true}, nil, false
 
 	case protocol.MethodPTYOpen:
+		wsPath := m.ptyOpenWSPath
+		if wsPath == "" {
+			wsPath = "/ws/pty/pty-01"
+		}
 		return protocol.PTYOpenResult{
 			PTYID:  "pty-01",
-			WSPath: "/ws/pty/pty-01",
+			WSPath: wsPath,
 		}, nil, false
 
 	case protocol.MethodPTYResize:
@@ -3095,6 +3100,43 @@ func TestPTYConnCloseReturnsRemoteRPCError(t *testing.T) {
 	// Idempotent second Close() returns the same captured close error.
 	if secondErr := ptyConn.Close(); !errors.Is(secondErr, closeErr) {
 		t.Fatalf("expected idempotent Close error %v, got %v", closeErr, secondErr)
+	}
+}
+
+func TestOpenPTYWebSocketDialFailureClosesRemotePTY(t *testing.T) {
+	token, err := transport.GenerateBearerToken()
+	if err != nil {
+		t.Fatalf("GenerateBearerToken: %v", err)
+	}
+	mock := newMockDaemonServer("host-pty-ws-fail", "pty-ws-fail", token, nil)
+	mock.ptyOpenWSPath = "/ws/pty/missing"
+	srv := startMockHTTPServer(t, mock)
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+
+	pool := client.NewPool(client.PoolOptions{DisableAutoReconnect: true})
+	defer pool.Close()
+	if err := pool.AddHost(protocol.HostInfo{
+		ID:      "host-pty-ws-fail",
+		Name:    "pty-ws-fail",
+		Mode:    protocol.TransportLocal,
+		Address: wsAddr,
+	}, token); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(context.Background(), "host-pty-ws-fail"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	_, err = pool.OpenPTY(context.Background(), "host-pty-ws-fail", protocol.PTYOpenParams{Cols: 80, Rows: 24})
+	if err == nil {
+		t.Fatal("expected OpenPTY to fail when the PTY websocket path is missing")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for !mock.ptyClosed.Load() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !mock.ptyClosed.Load() {
+		t.Fatal("expected MethodPTYClose after PTY websocket dial failure")
 	}
 }
 

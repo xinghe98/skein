@@ -77,12 +77,17 @@ import io.github.xinghe98.skein.protocol.WorkspaceStageAttachmentResult
 import io.github.xinghe98.skein.protocol.WorkspaceTablePreview
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.security.StoredHostRecord
+import io.github.xinghe98.skein.platform.PlatformLock
+import io.github.xinghe98.skein.protocol.HostState
+import io.github.xinghe98.skein.protocol.SessionTimeline
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -92,6 +97,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -104,6 +111,11 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+
+private sealed class PtyStreamEvent {
+    class Output(val event: PtyOutputEvent) : PtyStreamEvent()
+    class Closed(val event: PtyClosedEvent) : PtyStreamEvent()
+}
 
 /**
  * Android production implementation delegating blocking Go RPC calls onto Dispatchers.IO,
@@ -119,17 +131,36 @@ class GomobileBridgeClient(
     private val _state = MutableStateFlow(ClientBridgeState())
     override val state: StateFlow<ClientBridgeState> = _state.asStateFlow()
 
-    private val _issuedTokens = MutableSharedFlow<IssuedTokenEvent>(extraBufferCapacity = 16)
+    private val _issuedTokens = MutableSharedFlow<IssuedTokenEvent>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.SUSPEND,
+    )
     override val issuedTokens: Flow<IssuedTokenEvent> = _issuedTokens.asSharedFlow()
 
-    private val _securityAlerts = MutableSharedFlow<SecurityAlertEvent>(extraBufferCapacity = 8)
+    private val _securityAlerts = MutableSharedFlow<SecurityAlertEvent>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.SUSPEND,
+    )
     override val securityAlerts: Flow<SecurityAlertEvent> = _securityAlerts.asSharedFlow()
 
-    private val _ptyOutput = MutableSharedFlow<PtyOutputEvent>(extraBufferCapacity = 128)
+    private val _ptyOutput = MutableSharedFlow<PtyOutputEvent>(
+        extraBufferCapacity = 256,
+        onBufferOverflow = BufferOverflow.SUSPEND,
+    )
     override val ptyOutput: Flow<PtyOutputEvent> = _ptyOutput.asSharedFlow()
 
-    private val _ptyClosed = MutableSharedFlow<PtyClosedEvent>(extraBufferCapacity = 16)
+    private val _ptyClosed = MutableSharedFlow<PtyClosedEvent>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.SUSPEND,
+    )
     override val ptyClosed: Flow<PtyClosedEvent> = _ptyClosed.asSharedFlow()
+
+    private val issuedTokenChannel = Channel<IssuedTokenEvent>(Channel.UNLIMITED)
+    private val securityAlertChannel = Channel<SecurityAlertEvent>(Channel.UNLIMITED)
+    private val ptyChannel = Channel<PtyStreamEvent>(512)
+    private val closeSignal = CompletableDeferred<Unit>()
+    private val phaseLock = PlatformLock()
+    private val phaseEpochByHost = HashMap<String, Long>()
 
     private val scopeExceptionHandler = CoroutineExceptionHandler { _, _ -> }
     private val clientScope = CoroutineScope(SupervisorJob() + snapshotDispatcher + scopeExceptionHandler)
@@ -178,6 +209,7 @@ class GomobileBridgeClient(
 
         override fun onConnectionState(hostID: String, mode: String, connected: Boolean, errCode: String) {
             try {
+                bumpPhaseEpoch(hostID)
                 _state.update { cur ->
                     val hosts = cur.snapshot.hosts.map { hs ->
                         if (hs.host.id == hostID) {
@@ -197,11 +229,7 @@ class GomobileBridgeClient(
                             hs
                         }
                     }
-                    cur.copy(
-                        snapshot = cur.snapshot.copy(hosts = hosts),
-                        liveActivitySnapshot = null,
-                        precomputedGroupedSessions = emptyMap(),
-                    )
+                    cur.copy(snapshot = cur.snapshot.copy(hosts = hosts))
                 }
             } catch (_: Throwable) {
             }
@@ -218,6 +246,7 @@ class GomobileBridgeClient(
             errArgsJSON: String,
         ) {
             try {
+                bumpPhaseEpoch(hostID)
                 val argsMap = parseErrArgs(errArgsJSON)
                 _state.update { cur ->
                     val existing = cur.snapshot.hosts.firstOrNull { it.host.id == hostID }
@@ -243,11 +272,7 @@ class GomobileBridgeClient(
                     } else {
                         cur.snapshot.hosts
                     }
-                    cur.copy(
-                        snapshot = cur.snapshot.copy(hosts = updatedList),
-                        liveActivitySnapshot = null,
-                        precomputedGroupedSessions = emptyMap(),
-                    )
+                    cur.copy(snapshot = cur.snapshot.copy(hosts = updatedList))
                 }
 
                 if (errCode == ProtocolConstants.ERR_CERT_FINGERPRINT_MISMATCH ||
@@ -256,7 +281,7 @@ class GomobileBridgeClient(
                     val hostName = argsMap["host"]
                         ?: _state.value.snapshot.hosts.firstOrNull { it.host.id == hostID }?.host?.name
                         ?: hostID
-                    _securityAlerts.tryEmit(
+                    securityAlertChannel.trySend(
                         SecurityAlertEvent(
                             hostId = hostID,
                             hostName = hostName,
@@ -283,7 +308,7 @@ class GomobileBridgeClient(
         override fun onTokenIssued(hostID: String, accessToken: String) {
             try {
                 if (hostID.isNotBlank() && accessToken.isNotBlank()) {
-                    _issuedTokens.tryEmit(IssuedTokenEvent(hostID, accessToken))
+                    issuedTokenChannel.trySend(IssuedTokenEvent(hostID, accessToken))
                 }
             } catch (_: Throwable) {
             }
@@ -293,15 +318,23 @@ class GomobileBridgeClient(
     private val syncProgressListener = object : SyncProgressListener {
         override fun onSyncProgress(hostID: String, localSeq: Long, targetSeq: Long) {
             try {
+                val current = _state.value.snapshot.hosts.firstOrNull { it.host.id == hostID }
+                if (current != null && current.syncLocalSeq == localSeq && current.syncTargetSeq == targetSeq) {
+                    return
+                }
                 _state.update { cur ->
+                    var changed = false
                     val updatedHosts = cur.snapshot.hosts.map { hs ->
-                        if (hs.host.id == hostID) {
+                        if (hs.host.id == hostID &&
+                            (hs.syncLocalSeq != localSeq || hs.syncTargetSeq != targetSeq)
+                        ) {
+                            changed = true
                             hs.copy(syncLocalSeq = localSeq, syncTargetSeq = targetSeq)
                         } else {
                             hs
                         }
                     }
-                    cur.copy(snapshot = cur.snapshot.copy(hosts = updatedHosts))
+                    if (!changed) cur else cur.copy(snapshot = cur.snapshot.copy(hosts = updatedHosts))
                 }
             } catch (_: Throwable) {
             }
@@ -324,7 +357,7 @@ class GomobileBridgeClient(
         override fun onPTYOutput(ptyID: String, data: ByteArray?) {
             try {
                 if (ptyID.isNotBlank() && data != null && data.isNotEmpty()) {
-                    _ptyOutput.tryEmit(PtyOutputEvent(ptyId = ptyID, data = data.copyOf()))
+                    offerPty(PtyStreamEvent.Output(PtyOutputEvent(ptyId = ptyID, data = data)))
                 }
             } catch (_: Throwable) {
             }
@@ -333,7 +366,7 @@ class GomobileBridgeClient(
         override fun onPTYClosed(ptyID: String, errMsg: String) {
             try {
                 if (ptyID.isNotBlank()) {
-                    _ptyClosed.tryEmit(PtyClosedEvent(ptyId = ptyID, errorMessage = errMsg))
+                    offerPty(PtyStreamEvent.Closed(PtyClosedEvent(ptyId = ptyID, errorMessage = errMsg)))
                 }
             } catch (_: Throwable) {
             }
@@ -351,10 +384,11 @@ class GomobileBridgeClient(
     }
 
     init {
+        startEventPumps()
         clientScope.launch {
             for (@Suppress("UNUSED_VARIABLE") revision in snapshotSignals) {
-                val forceFull = snapshotImmediatePending.getAndSet(false)
-                runCatching { refreshSnapshotInternal(forceFull = forceFull) }
+                snapshotImmediatePending.set(false)
+                runCatching { refreshSnapshotInternal(forceFull = false) }
             }
         }
     }
@@ -515,7 +549,7 @@ class GomobileBridgeClient(
 
     override suspend fun refreshSnapshot(): Result<Unit> =
         withContext(ioDispatcher) {
-            runCatching { refreshSnapshotInternal() }
+            runCatching { refreshSnapshotInternal(forceFull = true) }
         }
 
     override suspend fun fetchSessionDigest(hostId: String, sessionId: String): Result<SessionDigest> =
@@ -1986,32 +2020,26 @@ class GomobileBridgeClient(
         }
 
     override fun setLocale(localeTag: String) {
-        runCatching { lockedJni { bridge.setLocale(localeTag) } }
+        if (closed.get()) return
+        clientScope.launch {
+            runCatching { lockedJni { bridge.setLocale(localeTag) } }
+        }
     }
 
     override fun parsePairingPreview(rawJson: String): Result<PairingBundle> =
-        runCatching {
-            lockedJni { bridge.parsePairingPreviewJSON(rawJson) }
-            val bundle = ProtocolJson.decodeFromString<PairingBundle>(rawJson)
-            require(bundle.schemaVersion == ProtocolConstants.SCHEMA_VERSION) {
-                "Unsupported schema_version: ${bundle.schemaVersion}"
-            }
-            require(bundle.hostName.isNotBlank() && (bundle.hasDirectWss || bundle.hasRelayFallback)) {
-                "PairingBundle requires host_name and wss_url or relay endpoint"
-            }
-            bundle
-        }
+        parsePairingPreviewBundleJson(rawJson)
 
     override fun trimMemory() {
         if (closed.get()) return
         clientScope.launch(ioDispatcher) {
             if (closed.get()) return@launch
-            runCatching { bridge.trimMemory() }
+            runCatching { lockedJni { bridge.trimMemory() } }
         }
     }
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        closeSignal.complete(Unit)
         runCatching { bridge.setEventListener(null) }
         runCatching { bridge.setSnapshotListener(null) }
         runCatching { bridge.setPhaseListener(null) }
@@ -2020,22 +2048,62 @@ class GomobileBridgeClient(
         runCatching { bridge.setTokenListener(null) }
         snapshotSignals.close()
         clientScope.cancel()
-        val closeJob = SupervisorJob()
-        CoroutineScope(closeJob + ioDispatcher + scopeExceptionHandler).launch {
-            try {
-                runCatching { bridge.close() }
-            } finally {
-                closeJob.cancel()
+        CoroutineScope(SupervisorJob() + ioDispatcher + scopeExceptionHandler).launch {
+            runCatching { bridge.close() }
+        }
+    }
+
+    private fun startEventPumps() {
+        clientScope.launch {
+            for (event in issuedTokenChannel) {
+                _issuedTokens.emit(event)
+            }
+        }
+        clientScope.launch {
+            for (event in securityAlertChannel) {
+                _securityAlerts.emit(event)
+            }
+        }
+        clientScope.launch {
+            for (event in ptyChannel) {
+                when (event) {
+                    is PtyStreamEvent.Output -> _ptyOutput.emit(event.event)
+                    is PtyStreamEvent.Closed -> _ptyClosed.emit(event.event)
+                }
             }
         }
     }
 
-    private suspend fun refreshSnapshotInternal(forceFull: Boolean = true) {
+    private fun offerPty(event: PtyStreamEvent) {
+        if (ptyChannel.trySend(event).isSuccess) return
+        if (closeSignal.isCompleted || closed.get()) return
+        runCatching {
+            runBlocking {
+                select<Unit> {
+                    ptyChannel.onSend(event) {}
+                    closeSignal.onAwait { }
+                }
+            }
+        }
+    }
+
+    private fun bumpPhaseEpoch(hostId: String) {
+        if (hostId.isBlank()) return
+        phaseLock.withLock {
+            phaseEpochByHost[hostId] = (phaseEpochByHost[hostId] ?: 0L) + 1L
+        }
+    }
+
+    private fun copyPhaseEpochs(): Map<String, Long> =
+        phaseLock.withLock { HashMap(phaseEpochByHost) }
+
+    private suspend fun refreshSnapshotInternal(forceFull: Boolean = false) {
         if (closed.get()) return
         snapshotExecutor.runExclusive {
             if (closed.get()) return@runExclusive
-            val wantsFull = forceFull || snapshotImmediatePending.getAndSet(false) || storedRevsJson.isEmpty()
+            val wantsFull = forceFull || storedRevsJson.isEmpty()
             if (!wantsFull) {
+                val epochAtStart = copyPhaseEpochs()
                 val deltaRaw = runCatching {
                     lockedJni { bridge.snapshotDeltaJSON(storedRevsJson) }
                 }.getOrNull()
@@ -2043,31 +2111,46 @@ class GomobileBridgeClient(
                     val decoded = runCatching { decodeSnapshotDeltaEnvelope(deltaRaw) }.getOrNull()
                     if (decoded != null) {
                         storedRevsJson = if (decoded.revsJson == "{}") "" else decoded.revsJson
-                        applySnapshot(
+                        val needsBackfill = applySnapshot(
                             decoded.snapshot,
                             partial = decoded.partial,
                             changedSessionIds = decoded.changedSessionIds,
+                            epochAtStart = epochAtStart,
                         )
+                        if (needsBackfill && !closed.get()) {
+                            storedRevsJson = ""
+                            pullFullSnapshotLocked()
+                        }
                         return@runExclusive
                     }
                 }
+                if (closed.get()) return@runExclusive
                 storedRevsJson = ""
-                val fullRaw = lockedJni { bridge.snapshotJSON() }
-                applySnapshot(ProtocolJson.decodeFromString<StateSnapshot>(fullRaw), partial = false)
+                pullFullSnapshotLocked()
                 return@runExclusive
             }
-            val fullEnvelope = runCatching {
-                val raw = lockedJni { bridge.snapshotDeltaJSON("{}") }
-                if (raw.isBlank()) null else decodeSnapshotDeltaEnvelope(raw)
-            }.getOrNull()
-            if (fullEnvelope != null) {
-                storedRevsJson = if (fullEnvelope.revsJson == "{}") "" else fullEnvelope.revsJson
-                applySnapshot(fullEnvelope.snapshot, partial = false)
-            } else {
-                storedRevsJson = ""
-                val fullRaw = lockedJni { bridge.snapshotJSON() }
-                applySnapshot(ProtocolJson.decodeFromString<StateSnapshot>(fullRaw), partial = false)
-            }
+            pullFullSnapshotLocked()
+        }
+    }
+
+    private fun pullFullSnapshotLocked() {
+        if (closed.get()) return
+        val epochAtStart = copyPhaseEpochs()
+        val fullEnvelope = runCatching {
+            val raw = lockedJni { bridge.snapshotDeltaJSON("{}") }
+            if (raw.isBlank()) null else decodeSnapshotDeltaEnvelope(raw)
+        }.getOrNull()
+        if (fullEnvelope != null) {
+            storedRevsJson = if (fullEnvelope.revsJson == "{}") "" else fullEnvelope.revsJson
+            applySnapshot(fullEnvelope.snapshot, partial = false, epochAtStart = epochAtStart)
+        } else {
+            storedRevsJson = ""
+            val fullRaw = lockedJni { bridge.snapshotJSON() }
+            applySnapshot(
+                ProtocolJson.decodeFromString<StateSnapshot>(fullRaw),
+                partial = false,
+                epochAtStart = epochAtStart,
+            )
         }
     }
 
@@ -2075,7 +2158,8 @@ class GomobileBridgeClient(
         decoded: StateSnapshot,
         partial: Boolean,
         changedSessionIds: Set<String> = emptySet(),
-    ) {
+        epochAtStart: Map<String, Long> = emptyMap(),
+    ): Boolean {
         val snap = if (hydratingHosts.isEmpty()) {
             decoded
         } else {
@@ -2090,38 +2174,45 @@ class GomobileBridgeClient(
             )
         }
         if (partial) {
+            var needsBackfill = false
             val rebuildIds = changedSessionIds + snap.timelines.keys
             _state.update { cur ->
-                val merged = mergePartialBridgeSnapshot(cur.snapshot, snap, changedSessionIds)
-                val presentDigests = buildDigestsForPresentTimelines(snap)
+                val adjusted = copyWithFreshConnectionFields(snap, cur.snapshot.hosts, epochAtStart)
+                val merged = mergePartialBridgeSnapshot(cur.snapshot, adjusted, changedSessionIds)
+                needsBackfill = merged.needsFullTimelineBackfill
+                val presentDigests = buildDigestsForPresentTimelines(adjusted)
                 cur.copy(
-                    snapshot = merged,
-                    digests = mergePartialDigests(cur.digests, presentDigests, merged, rebuildIds),
+                    snapshot = merged.snapshot,
+                    digests = mergePartialDigests(cur.digests, presentDigests, merged.snapshot, rebuildIds),
                     liveActivitySnapshot = null,
                     precomputedGroupedSessions = emptyMap(),
                     partial = true,
                     changedSessionIds = rebuildIds,
                 )
             }
-            return
+            return needsBackfill
         }
-        val digests = buildDigestsFromSnapshot(snap)
+        val published = clearPublishedTimelineFlags(snap)
+        val digests = buildDigestsFromSnapshot(published)
         val (prefMode, prefSort) = currentPreferredGrouping()
         val liveActivity = runCatching {
             val rawLive = lockedJni { bridge.computeLiveActivityStateJSON() }
             ProtocolJson.decodeFromString<LiveActivitySnapshotDto>(rawLive)
-        }.getOrElse { LocalPresenterRules.computeLiveActivityState(snap) }
+        }.getOrElse { LocalPresenterRules.computeLiveActivityState(published) }
         val grouped = SidebarGroupingFallback.sanitizeGroups(
             runCatching {
-                val rawGroups = lockedJni { bridge.groupedSessionsJSON(prefMode.wireValue, prefSort.wireValue, "") }
+                val rawGroups = lockedJni {
+                    bridge.groupedSessionsJSON(prefMode.wireValue, prefSort.wireValue, "")
+                }
                 ProtocolJson.decodeFromString<List<SidebarGroup>>(rawGroups)
             }.getOrElse {
-                SidebarGroupingFallback.groupSessions(snap, prefMode, prefSort, "")
+                SidebarGroupingFallback.groupSessions(published, prefMode, prefSort, "")
             },
         )
         _state.update { cur ->
+            val adjusted = copyWithFreshConnectionFields(published, cur.snapshot.hosts, epochAtStart)
             cur.copy(
-                snapshot = snap,
+                snapshot = adjusted,
                 digests = digests,
                 liveActivitySnapshot = liveActivity,
                 precomputedGroupedSessions = mapOf((prefMode to prefSort) to grouped),
@@ -2129,6 +2220,66 @@ class GomobileBridgeClient(
                 changedSessionIds = emptySet(),
             )
         }
+        return false
+    }
+
+    private fun copyWithFreshConnectionFields(
+        snap: StateSnapshot,
+        currentHosts: List<HostState>,
+        epochAtStart: Map<String, Long>,
+    ): StateSnapshot {
+        val hosts = overlayFreshConnectionFields(snap.hosts, currentHosts, epochAtStart)
+        return if (hosts === snap.hosts) snap else snap.copy(hosts = hosts)
+    }
+
+    private fun overlayFreshConnectionFields(
+        decodedHosts: List<HostState>,
+        currentHosts: List<HostState>,
+        epochAtStart: Map<String, Long>,
+    ): List<HostState> {
+        val currentEpochs = phaseLock.withLock { HashMap(phaseEpochByHost) }
+        if (currentEpochs.isEmpty()) return decodedHosts
+        val currentById = HashMap<String, HostState>(currentHosts.size)
+        for (hs in currentHosts) currentById[hs.host.id] = hs
+        var changed = false
+        val out = ArrayList<HostState>(decodedHosts.size)
+        for (hs in decodedHosts) {
+            val now = currentEpochs[hs.host.id] ?: 0L
+            val start = epochAtStart[hs.host.id] ?: 0L
+            val fresh = if (now > start) currentById[hs.host.id] else null
+            if (fresh != null) {
+                changed = true
+                out.add(
+                    hs.copy(
+                        phase = fresh.phase,
+                        activeMode = fresh.activeMode,
+                        host = hs.host.copy(connected = fresh.host.connected),
+                        lastError = fresh.lastError,
+                    ),
+                )
+            } else {
+                out.add(hs)
+            }
+        }
+        return if (changed) out else decodedHosts
+    }
+
+    private fun clearPublishedTimelineFlags(snap: StateSnapshot): StateSnapshot {
+        var changed = false
+        val cleaned = LinkedHashMap<String, SessionTimeline>(snap.timelines.size)
+        for ((sid, timeline) in snap.timelines) {
+            if (timeline.messagesDeltaOnly || timeline.thoughtsDeltaOnly || timeline.contentAppends.isNotEmpty()) {
+                changed = true
+                cleaned[sid] = timeline.copy(
+                    messagesDeltaOnly = false,
+                    thoughtsDeltaOnly = false,
+                    contentAppends = emptyMap(),
+                )
+            } else {
+                cleaned[sid] = timeline
+            }
+        }
+        return if (changed) snap.copy(timelines = cleaned) else snap
     }
 
     private fun parseErrArgs(errArgsJSON: String): Map<String, String> {

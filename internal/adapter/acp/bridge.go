@@ -185,16 +185,17 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 		}
 		normLocs := normalizeACPLocations(tc.Locations)
 		tracked := &trackedToolCall{
-			id:         toolID,
-			name:       name,
-			title:      title,
-			acpKind:    tc.Kind,
-			status:     tc.Status,
-			locations:  normLocs,
-			rawInput:   cloneRawJSON(tc.RawInput),
-			prevOutput: textOut,
-			additions:  add,
-			deletions:  del,
+			id:          toolID,
+			name:        name,
+			title:       title,
+			acpKind:     tc.Kind,
+			status:      tc.Status,
+			locations:   normLocs,
+			rawInput:    cloneRawJSON(tc.RawInput),
+			prevOutput:  textOut,
+			additions:   add,
+			deletions:   del,
+			startedAtMs: time.Now().UnixMilli(),
 		}
 		if tc.Status != acp.ToolCallStatusCompleted && tc.Status != acp.ToolCallStatusFailed {
 			s.tools[toolID] = tracked

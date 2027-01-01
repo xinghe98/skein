@@ -19,12 +19,13 @@ const (
 // SnapshotListener receives dual-speed StateSnapshot invalidation signals pushed
 // from Go to native mobile runtimes (Kotlin / Swift).
 //
-// High-frequency streaming events (`message.delta`, `thought.delta`, `tool.updated`)
+// High-frequency streaming and progress events (`message.delta`, `thought.delta`,
+// `tool.updated`, `tool.started`, `worklog.entry`, `plan.updated`, `commands.updated`)
 // are coalesced on a 50ms trailing-edge window (`immediate == false`). Critical state
-// transitions (approvals, turn lifecycle, session updates, diffs, plans, commands,
-// peer events, connection phase changes, and non-event projection updates such as
-// `harnesses.updated` or RPC hydration) cancel any pending timer and deliver
-// asynchronously immediately (`immediate == true`).
+// transitions (approvals, turn lifecycle, session errors/deletes, connection phase
+// changes, and non-event projection updates such as `harnesses.updated` or RPC
+// hydration) cancel any pending timer and deliver asynchronously immediately
+// (`immediate == true`).
 type SnapshotListener interface {
 	OnSnapshotUpdated(revision int64, immediate bool)
 }
@@ -344,6 +345,10 @@ func isCoalescedEventType(typ protocol.EventType) bool {
 	case protocol.EventMessageDelta,
 		protocol.EventThoughtDelta,
 		protocol.EventToolCallUpdated,
+		protocol.EventToolCallStarted,
+		protocol.EventWorkLogEntry,
+		protocol.EventPlanUpdated,
+		protocol.EventCommandsUpdated,
 		// Coalesce turn/session completion bursts (message.completed -> turn.completed ->
 		// session.updated -> diff.updated arrive back-to-back within a few ms) into a
 		// single 50ms trailing snapshot instead of 4-5 consecutive full JSON transfers.

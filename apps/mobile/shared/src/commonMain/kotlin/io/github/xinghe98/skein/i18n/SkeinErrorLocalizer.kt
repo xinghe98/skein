@@ -159,11 +159,23 @@ object SkeinErrorLocalizer {
                 )
             ProtocolConstants.ERR_SESSION_BUSY ->
                 UiMessageSpec.StringKeySpec(SkeinStr.err_session_busy)
-            ProtocolConstants.ERR_HARNESS_UNAVAILABLE ->
-                UiMessageSpec.StringKeySpec(
-                    SkeinStr.err_harness_unavailable,
-                    listOf(args["harness"].orEmpty().ifBlank { "?" }),
-                )
+            ProtocolConstants.ERR_HARNESS_UNAVAILABLE -> {
+                val harness = args["harness"].orEmpty().trim().ifBlank { "?" }
+                val reason = args["reason"].orEmpty().trim().ifEmpty {
+                    extractBracketErrorDetail(fallbackMessage)
+                }
+                if (reason.isNotEmpty()) {
+                    UiMessageSpec.StringKeySpec(
+                        SkeinStr.err_harness_unavailable_detail,
+                        listOf(harness, reason),
+                    )
+                } else {
+                    UiMessageSpec.StringKeySpec(
+                        SkeinStr.err_harness_unavailable,
+                        listOf(harness),
+                    )
+                }
+            }
             ProtocolConstants.ERR_CAPABILITY_UNSUPPORTED ->
                 UiMessageSpec.StringKeySpec(SkeinStr.err_capability_unsupported)
             ProtocolConstants.ERR_APPROVAL_EXPIRED ->
@@ -252,8 +264,14 @@ object SkeinErrorLocalizer {
         if (idx >= 0) {
             return trimmed.substring(idx + marker.length).trim()
         }
+        return extractBracketErrorDetail(trimmed)
+    }
+
+    private fun extractBracketErrorDetail(raw: String): String {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("[")) return ""
         val bracketIdx = trimmed.indexOf(']')
-        if (trimmed.startsWith("[") && bracketIdx in 1 until trimmed.length - 1) {
+        if (bracketIdx in 1 until trimmed.length - 1) {
             return trimmed.substring(bracketIdx + 1).trim()
         }
         return ""

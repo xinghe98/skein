@@ -2,6 +2,8 @@ package io.github.xinghe98.skein.platform
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.SystemClock
+import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
@@ -219,7 +221,9 @@ private fun AndroidCameraXQrViewport(
                     val preview = CameraXPreview.Builder().build().also {
                         it.surfaceProvider = previewView.surfaceProvider
                     }
+                    @Suppress("DEPRECATION")
                     val imageAnalysis = ImageAnalysis.Builder()
+                        .setTargetResolution(Size(640, 480))
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build()
                         .also { it.setAnalyzer(analysisExecutor, analyzer) }
@@ -435,13 +439,19 @@ private class OfflineZxingQrAnalyzer(
         setHints(
             mapOf(
                 DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-                DecodeHintType.TRY_HARDER to true,
             ),
         )
     }
+    private var lastReportedText: String? = null
+    private var lastAnalyzeAtMs: Long = 0L
 
     override fun analyze(image: ImageProxy) {
         try {
+            val now = SystemClock.elapsedRealtime()
+            if (lastAnalyzeAtMs != 0L && now - lastAnalyzeAtMs < MIN_ANALYZE_INTERVAL_MS) {
+                return
+            }
+            lastAnalyzeAtMs = now
             val plane = image.planes.firstOrNull() ?: return
             val buffer = plane.buffer
             val bytes = ByteArray(buffer.remaining())
@@ -459,8 +469,10 @@ private class OfflineZxingQrAnalyzer(
             )
             val bitmap = BinaryBitmap(HybridBinarizer(source))
             val result = runCatching { reader.decodeWithState(bitmap) }.getOrNull()
-            if (result != null && !result.text.isNullOrBlank()) {
-                onDecoded(result.text)
+            val text = result?.text
+            if (!text.isNullOrBlank() && text != lastReportedText) {
+                lastReportedText = text
+                onDecoded(text)
             }
         } catch (_: Throwable) {
             // Swallow closed-image or OEM YUV stride exceptions so the analyzer thread survives.
@@ -468,5 +480,9 @@ private class OfflineZxingQrAnalyzer(
             runCatching { reader.reset() }
             runCatching { image.close() }
         }
+    }
+
+    private companion object {
+        const val MIN_ANALYZE_INTERVAL_MS = 200L
     }
 }

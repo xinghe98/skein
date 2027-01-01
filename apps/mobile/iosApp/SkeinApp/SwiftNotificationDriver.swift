@@ -628,7 +628,10 @@ public final class SkeinNetworkMonitor: @unchecked Sendable {
         if path.usesInterfaceType(.wiredEthernet) { tags.append("ethernet") }
         if path.usesInterfaceType(.loopback) { tags.append("loopback") }
         if path.usesInterfaceType(.other) { tags.append("other") }
+        // Keep `availableInterfaces` so split-tunnel `utun*` stays visible. Drop only
+        // AirDrop / wireless-direct names (`awdl*`, `llw*`), which flap without a path change.
         let activeInterfaces = path.availableInterfaces
+            .filter { !$0.name.hasPrefix("awdl") && !$0.name.hasPrefix("llw") }
             .map { iface in "iface:\(interfaceTypeTag(iface.type)):\(iface.name)" }
             .sorted()
         tags.append(contentsOf: activeInterfaces)
@@ -689,13 +692,47 @@ public final class SkeinAppDelegate: NSObject, UIApplicationDelegate {
     ) {
         let deepLink = SwiftNotificationDriver.resolveDeepLink(from: userInfo)
         #if canImport(SkeinShared)
-        MainViewControllerKt.notifySkeinNetworkAvailable()
+        var producedNewData = false
+        if Self.shouldWakeForRemoteNotification(userInfo) {
+            MainViewControllerKt.notifySkeinNetworkAvailable()
+            producedNewData = true
+        }
         if application.applicationState == .inactive,
            deepLink.lowercased().hasPrefix("skein://") {
             MainViewControllerKt.handleSkeinDeepLink(url: deepLink)
+            producedNewData = true
         }
+        completionHandler(producedNewData ? .newData : .noData)
+        #else
+        completionHandler(.noData)
         #endif
-        completionHandler(.newData)
+    }
+
+    /// Silent pushes and connectivity/control payloads may resume sockets. Alert-only
+    /// deliveries must not, or iOS will rate-limit background wakes.
+    private static func shouldWakeForRemoteNotification(_ userInfo: [AnyHashable: Any]) -> Bool {
+        if let aps = userInfo["aps"] as? [AnyHashable: Any],
+           isTruthyFlag(aps["content-available"]) {
+            return true
+        }
+        let kind = ((userInfo["kind"] as? String) ?? (userInfo["type"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return kind == "connectivity" || kind == "control"
+    }
+
+    private static func isTruthyFlag(_ value: Any?) -> Bool {
+        switch value {
+        case let number as NSNumber:
+            return number.intValue != 0
+        case let number as Int:
+            return number != 0
+        case let text as String:
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !trimmed.isEmpty && trimmed != "0"
+        default:
+            return false
+        }
     }
 }
 #endif

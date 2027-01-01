@@ -127,7 +127,7 @@ func CompactSnapshotForMobile(snap StateSnapshot) StateSnapshot {
 func compactTimelineForMobile(tl *SessionTimeline) *SessionTimeline {
 	cp := *tl
 
-	if len(tl.Messages) > 0 {
+	if len(tl.Messages) > 0 && timelineMessagesNeedSanitize(tl.Messages) {
 		msgs := make([]TimelineMessage, len(tl.Messages))
 		for i, m := range tl.Messages {
 			m.Attachments = sanitizeProjectedAttachments(m.Attachments)
@@ -982,4 +982,38 @@ func isProjectedInlineBinary(content string) bool {
 		return false
 	}
 	return nonWS >= 512
+}
+
+func timelineMessagesNeedSanitize(msgs []TimelineMessage) bool {
+	for i := range msgs {
+		if projectedAttachmentsNeedSanitize(msgs[i].Attachments) {
+			return true
+		}
+	}
+	return false
+}
+
+func projectedAttachmentsNeedSanitize(atts []protocol.ContextAttachment) bool {
+	for i := range atts {
+		kind := strings.TrimSpace(atts[i].Kind)
+		if strings.EqualFold(kind, protocol.ContextAttachmentSession) || strings.EqualFold(kind, protocol.ContextAttachmentRole) {
+			continue
+		}
+		if isProjectedInlineBinary(atts[i].Content) {
+			return true
+		}
+	}
+	return false
+}
+
+// boundMobileStoredDiff keeps mobile projection memory bounded by dropping unified
+// patches that would be stripped again on the mobile wire. File stats stay so the
+// UI can still render the diff summary and fetch the full patch via DiffWorktree.
+func boundMobileStoredDiff(p protocol.DiffUpdatedPayload) protocol.DiffUpdatedPayload {
+	if len(p.Files) > 0 && len(p.Patch) > mobileInlineDiffPatchMaxBytes {
+		p.Patch = ""
+	} else if len(p.Files) == 0 && len(p.Patch) > mobileInlineDiffPatchTotalBudgetBytes {
+		p.Patch = ""
+	}
+	return p
 }

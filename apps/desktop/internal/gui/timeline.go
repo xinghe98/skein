@@ -491,6 +491,33 @@ func (app *App) renderChatHeader(_ ThemeSpec) {
 						})
 
 						renderHostStatusPills(8 * time.Second)
+
+						ui.Show(func() bool {
+							app.sidebarRev.Get()
+							app.timelineRev.Get()
+							cur := app.activeThread()
+							return cur != nil && !isThreadRunningItem(cur) && threadHasBackgroundActivity(cur)
+						}, func() {
+							ui.Text(func() string {
+								return app.msgs().HeaderBackgroundBadge()
+							}).Key("chat-header-bg-badge").
+								Style(
+									style.FontSize(11),
+									style.FontWeight(style.Medium),
+									style.SingleLine(true),
+									style.NoShrink(true),
+									style.TextColor(func() style.Color {
+										app.themeRev.Get()
+										return app.currentTheme().Tokens.StatusBackground
+									}),
+									style.Background(func() style.Color {
+										app.themeRev.Get()
+										return app.currentTheme().Tokens.StatusBackground.Alpha(0.14)
+									}),
+									style.Padding(SpaceHair, SpaceTight),
+									style.Radius(pillRadius),
+								)
+						})
 					})
 					return
 				}
@@ -7413,6 +7440,9 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 					if running && th != nil && !th.Capabilities.CanSteer && hasDraft {
 						return leadingStatusKey{mode: 2, themeRev: tRev}
 					}
+					if !running && !hasDraft && threadHasBackgroundActivity(th) {
+						return leadingStatusKey{mode: 5, themeRev: tRev}
+					}
 					if !hideEnterHint && !running && (centerW == 0 || centerW >= 660) {
 						return leadingStatusKey{mode: 3, themeRev: tRev}
 					}
@@ -7471,6 +7501,18 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 								style.Ellipsis("…"),
 								style.MinWidth(0),
 								style.TextColor(spec.Tokens.StatusApproval),
+							)
+					case 5:
+						spec := app.currentTheme()
+						ui.Text(m.ComposerBackgroundHint()).
+							Key("composer-background-hint").
+							Role(ui.RoleStatus).
+							Style(
+								style.FontSize(11),
+								style.SingleLine(true),
+								style.Ellipsis("…"),
+								style.MinWidth(0),
+								style.TextColor(spec.Tokens.StatusBackground),
 							)
 					}
 				})

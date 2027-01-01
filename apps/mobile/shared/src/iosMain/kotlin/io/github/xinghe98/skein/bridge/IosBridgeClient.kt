@@ -63,6 +63,8 @@ import io.github.xinghe98.skein.protocol.SidebarGroup
 import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.SlashCommand
 import io.github.xinghe98.skein.protocol.StateSnapshot
+import io.github.xinghe98.skein.protocol.HostState
+import io.github.xinghe98.skein.protocol.SessionTimeline
 import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
 import io.github.xinghe98.skein.protocol.UsageQuotasParams
 import io.github.xinghe98.skein.protocol.UsageQuotasResult
@@ -76,6 +78,7 @@ import io.github.xinghe98.skein.protocol.WorkspaceStageAttachmentResult
 import io.github.xinghe98.skein.protocol.WorkspaceTablePreview
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.security.StoredHostRecord
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -83,6 +86,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -92,6 +96,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -117,24 +124,25 @@ class IosLiveActivityBridge(
     private var enabled: Boolean = true
     private var inForeground: Boolean = true
     private var wasActive: Boolean = false
+    private var lastSentPayload: LiveActivityPayload? = null
 
     override fun sync(snapshot: LiveActivitySnapshotDto, themeId: String, locale: String) {
         if (!snapshot.active) {
             end(snapshot, themeId, locale)
             return
         }
+        val payload = LiveActivityPayload(
+            snapshot = snapshot,
+            themeId = themeId,
+            locale = locale,
+        )
         val payloadJson = lock.withLock {
             wasActive = true
-            if (!enabled) {
+            if (!enabled || payload == lastSentPayload) {
                 null
             } else {
-                ProtocolJson.encodeToString(
-                    LiveActivityPayload(
-                        snapshot = snapshot,
-                        themeId = themeId,
-                        locale = locale,
-                    ),
-                )
+                lastSentPayload = payload
+                ProtocolJson.encodeToString(payload)
             }
         }
         val activeDriver = driver
@@ -145,6 +153,7 @@ class IosLiveActivityBridge(
     override fun end() {
         lock.withLock {
             wasActive = false
+            lastSentPayload = null
         }
         runCatching { driver?.endLiveActivity() }
     }
@@ -152,6 +161,7 @@ class IosLiveActivityBridge(
     override fun end(terminalSnapshot: LiveActivitySnapshotDto, themeId: String, locale: String) {
         val terminalPayloadJson = lock.withLock {
             wasActive = false
+            lastSentPayload = null
             if (!enabled || inForeground || terminalSnapshot.active) {
                 null
             } else {
@@ -246,6 +256,11 @@ class IosNotificationBridge(
 private const val RAW_STRING_OK_PREFIX = "\u0001"
 private const val SNAPSHOT_SIGNAL_COALESCED_PREFIX = "\u0002"
 
+private sealed class PtyStreamEvent {
+    class Output(val event: PtyOutputEvent) : PtyStreamEvent()
+    class Closed(val event: PtyClosedEvent) : PtyStreamEvent()
+}
+
 /**
  * iOS Go XCFramework client dispatching every `pkg/mobile.Bridge` call through Swift
  * [IosNativeBridgeDelegate.invoke] and unwrapping `{"ok":true,"result":...}` / `{"ok":false,"error":...}`
@@ -258,27 +273,45 @@ class IosBridgeClient(
     private val _state = MutableStateFlow(ClientBridgeState())
     override val state: StateFlow<ClientBridgeState> = _state.asStateFlow()
 
-    private val _issuedTokens = MutableSharedFlow<IssuedTokenEvent>(extraBufferCapacity = 16)
+    private val _issuedTokens = MutableSharedFlow<IssuedTokenEvent>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.SUSPEND,
+    )
     override val issuedTokens: Flow<IssuedTokenEvent> = _issuedTokens.asSharedFlow()
 
-    private val _securityAlerts = MutableSharedFlow<SecurityAlertEvent>(extraBufferCapacity = 8)
+    private val _securityAlerts = MutableSharedFlow<SecurityAlertEvent>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.SUSPEND,
+    )
     override val securityAlerts: Flow<SecurityAlertEvent> = _securityAlerts.asSharedFlow()
 
-    private val _ptyOutput = MutableSharedFlow<PtyOutputEvent>(extraBufferCapacity = 128)
+    private val _ptyOutput = MutableSharedFlow<PtyOutputEvent>(
+        extraBufferCapacity = 256,
+        onBufferOverflow = BufferOverflow.SUSPEND,
+    )
     override val ptyOutput: Flow<PtyOutputEvent> = _ptyOutput.asSharedFlow()
 
-    private val _ptyClosed = MutableSharedFlow<PtyClosedEvent>(extraBufferCapacity = 16)
+    private val _ptyClosed = MutableSharedFlow<PtyClosedEvent>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.SUSPEND,
+    )
     override val ptyClosed: Flow<PtyClosedEvent> = _ptyClosed.asSharedFlow()
 
-    private val scopeExceptionHandler = CoroutineExceptionHandler { _, _ -> }
-    private val clientScope = CoroutineScope(
-        SupervisorJob() + ioDispatcher + scopeExceptionHandler,
-    )
+    private val issuedTokenChannel = Channel<IssuedTokenEvent>(Channel.UNLIMITED)
+    private val securityAlertChannel = Channel<SecurityAlertEvent>(Channel.UNLIMITED)
+    private val ptyChannel = Channel<PtyStreamEvent>(512)
+    private val closeSignal = CompletableDeferred<Unit>()
+    private val phaseLock = PlatformLock()
+    private val phaseEpochByHost = HashMap<String, Long>()
+    private val bridgeCallLock = PlatformLock()
     private val snapshotSignals = Channel<Long>(Channel.CONFLATED)
     private val snapshotSignalLock = PlatformLock()
     private var snapshotImmediatePending: Boolean = true
     private var storedRevsJson: String = ""
-    private val pushedSnapshotPayloads = Channel<String>(Channel.CONFLATED)
+    private val scopeExceptionHandler = CoroutineExceptionHandler { _, _ -> }
+    private val clientScope = CoroutineScope(
+        SupervisorJob() + ioDispatcher + scopeExceptionHandler,
+    )
     private val snapshotExecutor = SingleFlightSnapshotExecutor()
     private val closeLock = PlatformLock()
     private var closed: Boolean = false
@@ -308,6 +341,7 @@ class IosBridgeClient(
     private val eventSink = object : IosNativeEventSink {
         override fun onConnectionState(hostId: String, mode: String, connected: Boolean, errCode: String) {
             if (isClosed()) return
+            bumpPhaseEpoch(hostId)
             _state.update { cur ->
                 val hosts = cur.snapshot.hosts.map { hs ->
                     if (hs.host.id == hostId) {
@@ -327,11 +361,7 @@ class IosBridgeClient(
                         hs
                     }
                 }
-                cur.copy(
-                    snapshot = cur.snapshot.copy(hosts = hosts),
-                    liveActivitySnapshot = null,
-                    precomputedGroupedSessions = emptyMap(),
-                )
+                cur.copy(snapshot = cur.snapshot.copy(hosts = hosts))
             }
         }
 
@@ -339,6 +369,7 @@ class IosBridgeClient(
 
         override fun onPhaseEventJSON(hostId: String, phase: String, payloadJson: String) {
             if (isClosed()) return
+            bumpPhaseEpoch(hostId)
             val payload = runCatching { ProtocolJson.parseToJsonElement(payloadJson) as? JsonObject }.getOrNull()
             val mode = (payload?.get("mode") as? JsonPrimitive)?.contentOrNull.orEmpty()
             val connected = (payload?.get("connected") as? JsonPrimitive)?.booleanOrNull ?: (phase == ProtocolConstants.PHASE_LIVE)
@@ -369,11 +400,7 @@ class IosBridgeClient(
                         hs
                     }
                 }
-                cur.copy(
-                    snapshot = cur.snapshot.copy(hosts = updatedHosts),
-                    liveActivitySnapshot = null,
-                    precomputedGroupedSessions = emptyMap(),
-                )
+                cur.copy(snapshot = cur.snapshot.copy(hosts = updatedHosts))
             }
 
             if (errCode == ProtocolConstants.ERR_CERT_FINGERPRINT_MISMATCH ||
@@ -382,7 +409,7 @@ class IosBridgeClient(
                 val hostName = argsMap["host"]?.takeIf { it.isNotBlank() }
                     ?: _state.value.snapshot.hosts.firstOrNull { it.host.id == hostId }?.host?.name
                     ?: hostId
-                _securityAlerts.tryEmit(
+                securityAlertChannel.trySend(
                     SecurityAlertEvent(
                         hostId = hostId,
                         hostName = hostName,
@@ -397,7 +424,6 @@ class IosBridgeClient(
                 hydrateLock.withLock { hydratedHosts.remove(hostId) }
             } else if (phase == ProtocolConstants.PHASE_LIVE) {
                 triggerAutoHydrateOnce(hostId)
-                snapshotSignalLock.withLock { snapshotImmediatePending = true }
                 snapshotSignals.trySend(-1L)
             }
         }
@@ -407,18 +433,23 @@ class IosBridgeClient(
         override fun onTokenRotated(hostId: String, newToken: String) {
             if (isClosed()) return
             if (hostId.isNotBlank() && newToken.isNotBlank()) {
-                _issuedTokens.tryEmit(IssuedTokenEvent(hostId, newToken))
+                issuedTokenChannel.trySend(IssuedTokenEvent(hostId, newToken))
             }
         }
 
         override fun onSyncProgress(hostId: String, replayed: Long, target: Long, done: Boolean) {
             if (isClosed()) return
+            val current = _state.value.snapshot.hosts.firstOrNull { it.host.id == hostId }
+            if (current != null && current.syncLocalSeq == replayed && current.syncTargetSeq == target) {
+                return
+            }
             _state.update { cur ->
+                var changed = false
                 val updatedHosts = cur.snapshot.hosts.map { hs ->
-                    if (hs.host.id == hostId) {
-                        // Phase transitions are owned strictly by onPhaseEventJSON and authoritative
-                        // snapshots (matching Android GomobileBridgeClient). Never clobber PHASE_LIVE
-                        // or PHASE_DISCONNECTED from a progress tick.
+                    if (hs.host.id == hostId &&
+                        (hs.syncLocalSeq != replayed || hs.syncTargetSeq != target)
+                    ) {
+                        changed = true
                         hs.copy(
                             syncLocalSeq = replayed,
                             syncTargetSeq = target,
@@ -427,45 +458,40 @@ class IosBridgeClient(
                         hs
                     }
                 }
-                cur.copy(snapshot = cur.snapshot.copy(hosts = updatedHosts))
+                if (!changed) cur else cur.copy(snapshot = cur.snapshot.copy(hosts = updatedHosts))
             }
         }
 
         override fun onSnapshotJSON(snapshotJson: String) {
             if (isClosed()) return
             when {
-                snapshotJson.isBlank() -> {
-                    snapshotSignalLock.withLock { snapshotImmediatePending = true }
-                    snapshotSignals.trySend(-1L)
-                }
                 snapshotJson.startsWith(SNAPSHOT_SIGNAL_COALESCED_PREFIX) -> {
                     val rev = snapshotJson.substring(SNAPSHOT_SIGNAL_COALESCED_PREFIX.length).toLongOrNull() ?: -1L
                     snapshotSignals.trySend(rev)
                 }
                 else -> {
-                    pushedSnapshotPayloads.trySend(snapshotJson)
+                    snapshotSignals.trySend(-1L)
                 }
             }
         }
 
         override fun onPTYOutput(ptyId: String, dataBase64: String) {
-            if (isClosed()) return
             if (ptyId.isBlank() || dataBase64.isBlank()) return
             val bytes = PureBase64.decode(dataBase64)
             if (bytes.isNotEmpty()) {
-                _ptyOutput.tryEmit(PtyOutputEvent(ptyId = ptyId, data = bytes))
+                offerPty(PtyStreamEvent.Output(PtyOutputEvent(ptyId = ptyId, data = bytes)))
             }
         }
 
         override fun onPTYClosed(ptyId: String, errMsg: String) {
-            if (isClosed()) return
             if (ptyId.isNotBlank()) {
-                _ptyClosed.tryEmit(PtyClosedEvent(ptyId = ptyId, errorMessage = errMsg))
+                offerPty(PtyStreamEvent.Closed(PtyClosedEvent(ptyId = ptyId, errorMessage = errMsg)))
             }
         }
     }
 
     init {
+        startEventPumps()
         delegate.registerListeners(eventSink)
         runCatching { invokeUnit("SetEventStreamEnabled", arg(false)) }
         val ver = runCatching { invokeString("SchemaVersion") }.getOrDefault(ProtocolConstants.SCHEMA_VERSION)
@@ -473,25 +499,7 @@ class IosBridgeClient(
         clientScope.launch {
             for (@Suppress("UNUSED_VARIABLE") signal in snapshotSignals) {
                 if (isClosed()) break
-                val forceFull = snapshotSignalLock.withLock {
-                    val pending = snapshotImmediatePending
-                    snapshotImmediatePending = false
-                    pending
-                }
-                runCatching { refreshSnapshotInternal(forceFull = forceFull) }
-            }
-        }
-        clientScope.launch {
-            for (raw in pushedSnapshotPayloads) {
-                if (isClosed()) break
-                runCatching {
-                    snapshotExecutor.runExclusive {
-                        if (!isClosed()) {
-                            storedRevsJson = ""
-                            applySnapshot(ProtocolJson.decodeFromString<StateSnapshot>(raw), partial = false)
-                        }
-                    }
-                }
+                runCatching { refreshSnapshotInternal(forceFull = false) }
             }
         }
     }
@@ -508,14 +516,23 @@ class IosBridgeClient(
         return envelope["result"]
     }
 
+    private fun ensureOpen() {
+        if (isClosed()) throw IllegalStateException("ERR_BRIDGE_UNLINKED")
+    }
+
+    private fun <T> withBridgeInvoke(block: () -> T): T = bridgeCallLock.withLock { block() }
+
     private fun invokeRaw(method: String, vararg args: JsonElement): JsonElement? {
+        ensureOpen()
         val argsJson = JsonArray(args.toList()).toString()
-        return parseEnvelopeResult(method, delegate.invoke(method, argsJson))
+        val response = withBridgeInvoke { delegate.invoke(method, argsJson) }
+        return parseEnvelopeResult(method, response)
     }
 
     private fun invokeString(method: String, vararg args: JsonElement): String {
+        ensureOpen()
         val argsJson = JsonArray(args.toList()).toString()
-        val response = delegate.invoke(method, argsJson)
+        val response = withBridgeInvoke { delegate.invoke(method, argsJson) }
         if (response.startsWith(RAW_STRING_OK_PREFIX)) {
             return response.substring(RAW_STRING_OK_PREFIX.length)
         }
@@ -540,7 +557,8 @@ class IosBridgeClient(
         decoded: StateSnapshot,
         partial: Boolean,
         changedSessionIds: Set<String> = emptySet(),
-    ) {
+        epochAtStart: Map<String, Long> = emptyMap(),
+    ): Boolean {
         val activeHydrating = hydrateLock.withLock { hydratingHosts.toSet() }
         val snap = if (activeHydrating.isEmpty()) {
             decoded
@@ -556,25 +574,29 @@ class IosBridgeClient(
             )
         }
         if (partial) {
+            var needsBackfill = false
             val rebuildIds = changedSessionIds + snap.timelines.keys
             _state.update { cur ->
-                val merged = mergePartialBridgeSnapshot(cur.snapshot, snap, changedSessionIds)
-                val presentDigests = buildDigestsForPresentTimelines(snap)
+                val adjusted = copyWithFreshConnectionFields(snap, cur.snapshot.hosts, epochAtStart)
+                val merged = mergePartialBridgeSnapshot(cur.snapshot, adjusted, changedSessionIds)
+                needsBackfill = merged.needsFullTimelineBackfill
+                val presentDigests = buildDigestsForPresentTimelines(adjusted)
                 cur.copy(
-                    snapshot = merged,
-                    digests = mergePartialDigests(cur.digests, presentDigests, merged, rebuildIds),
+                    snapshot = merged.snapshot,
+                    digests = mergePartialDigests(cur.digests, presentDigests, merged.snapshot, rebuildIds),
                     liveActivitySnapshot = null,
                     precomputedGroupedSessions = emptyMap(),
                     partial = true,
                     changedSessionIds = rebuildIds,
                 )
             }
-            return
+            return needsBackfill
         }
+        val published = clearPublishedTimelineFlags(snap)
         val (prefMode, prefSort) = currentPreferredGrouping()
         val liveActivity = runCatching {
             ProtocolJson.decodeFromString<LiveActivitySnapshotDto>(invokeString("ComputeLiveActivityStateJSON"))
-        }.getOrElse { LocalPresenterRules.computeLiveActivityState(snap) }
+        }.getOrElse { LocalPresenterRules.computeLiveActivityState(published) }
         val grouped = SidebarGroupingFallback.sanitizeGroups(
             runCatching {
                 val groupedRaw = invokeString(
@@ -585,32 +607,30 @@ class IosBridgeClient(
                 )
                 ProtocolJson.decodeFromString<List<SidebarGroup>>(groupedRaw)
             }.getOrElse {
-                SidebarGroupingFallback.groupSessions(snap, prefMode, prefSort, "")
+                SidebarGroupingFallback.groupSessions(published, prefMode, prefSort, "")
             },
         )
         _state.update { cur ->
+            val adjusted = copyWithFreshConnectionFields(published, cur.snapshot.hosts, epochAtStart)
             cur.copy(
-                snapshot = snap,
-                digests = buildDigestsFromSnapshot(snap),
+                snapshot = adjusted,
+                digests = buildDigestsFromSnapshot(adjusted),
                 liveActivitySnapshot = liveActivity,
                 precomputedGroupedSessions = mapOf((prefMode to prefSort) to grouped),
                 partial = false,
                 changedSessionIds = emptySet(),
             )
         }
+        return false
     }
 
-    private suspend fun refreshSnapshotInternal(forceFull: Boolean = true) {
+    private suspend fun refreshSnapshotInternal(forceFull: Boolean = false) {
         if (isClosed()) return
         snapshotExecutor.runExclusive {
             if (isClosed()) return@runExclusive
-            val immediatePending = snapshotSignalLock.withLock {
-                val pending = snapshotImmediatePending
-                snapshotImmediatePending = false
-                pending
-            }
-            val wantsFull = forceFull || immediatePending || storedRevsJson.isEmpty()
+            val wantsFull = forceFull || storedRevsJson.isEmpty()
             if (!wantsFull) {
+                val epochAtStart = copyPhaseEpochs()
                 val deltaRaw = runCatching {
                     invokeString("SnapshotDeltaJSON", arg(storedRevsJson))
                 }.getOrNull()
@@ -618,31 +638,150 @@ class IosBridgeClient(
                     val decoded = runCatching { decodeSnapshotDeltaEnvelope(deltaRaw) }.getOrNull()
                     if (decoded != null) {
                         storedRevsJson = if (decoded.revsJson == "{}") "" else decoded.revsJson
-                        applySnapshot(
+                        val needsBackfill = applySnapshot(
                             decoded.snapshot,
                             partial = decoded.partial,
                             changedSessionIds = decoded.changedSessionIds,
+                            epochAtStart = epochAtStart,
                         )
+                        if (needsBackfill && !isClosed()) {
+                            storedRevsJson = ""
+                            pullFullSnapshotLocked()
+                        }
                         return@runExclusive
                     }
                 }
+                if (isClosed()) return@runExclusive
                 storedRevsJson = ""
-                applySnapshot(ProtocolJson.decodeFromString<StateSnapshot>(invokeString("SnapshotJSON")), partial = false)
+                pullFullSnapshotLocked()
                 return@runExclusive
             }
-            val fullEnvelope = runCatching {
-                val raw = invokeString("SnapshotDeltaJSON", arg("{}"))
-                if (raw.isBlank()) null else decodeSnapshotDeltaEnvelope(raw)
-            }.getOrNull()
-            if (fullEnvelope != null) {
-                storedRevsJson = if (fullEnvelope.revsJson == "{}") "" else fullEnvelope.revsJson
-                applySnapshot(fullEnvelope.snapshot, partial = false)
+            pullFullSnapshotLocked()
+        }
+    }
+
+    private fun pullFullSnapshotLocked() {
+        if (isClosed()) return
+        val epochAtStart = copyPhaseEpochs()
+        val fullEnvelope = runCatching {
+            val raw = invokeString("SnapshotDeltaJSON", arg("{}"))
+            if (raw.isBlank()) null else decodeSnapshotDeltaEnvelope(raw)
+        }.getOrNull()
+        if (fullEnvelope != null) {
+            storedRevsJson = if (fullEnvelope.revsJson == "{}") "" else fullEnvelope.revsJson
+            applySnapshot(fullEnvelope.snapshot, partial = false, epochAtStart = epochAtStart)
+        } else {
+            storedRevsJson = ""
+            applySnapshot(
+                ProtocolJson.decodeFromString<StateSnapshot>(invokeString("SnapshotJSON")),
+                partial = false,
+                epochAtStart = epochAtStart,
+            )
+        }
+    }
+
+    private fun copyWithFreshConnectionFields(
+        snap: StateSnapshot,
+        currentHosts: List<HostState>,
+        epochAtStart: Map<String, Long>,
+    ): StateSnapshot {
+        val hosts = overlayFreshConnectionFields(snap.hosts, currentHosts, epochAtStart)
+        return if (hosts === snap.hosts) snap else snap.copy(hosts = hosts)
+    }
+
+    private fun overlayFreshConnectionFields(
+        decodedHosts: List<HostState>,
+        currentHosts: List<HostState>,
+        epochAtStart: Map<String, Long>,
+    ): List<HostState> {
+        val currentEpochs = phaseLock.withLock { HashMap(phaseEpochByHost) }
+        if (currentEpochs.isEmpty()) return decodedHosts
+        val currentById = HashMap<String, HostState>(currentHosts.size)
+        for (hs in currentHosts) currentById[hs.host.id] = hs
+        var changed = false
+        val out = ArrayList<HostState>(decodedHosts.size)
+        for (hs in decodedHosts) {
+            val now = currentEpochs[hs.host.id] ?: 0L
+            val start = epochAtStart[hs.host.id] ?: 0L
+            val fresh = if (now > start) currentById[hs.host.id] else null
+            if (fresh != null) {
+                changed = true
+                out.add(
+                    hs.copy(
+                        phase = fresh.phase,
+                        activeMode = fresh.activeMode,
+                        host = hs.host.copy(connected = fresh.host.connected),
+                        lastError = fresh.lastError,
+                    ),
+                )
             } else {
-                storedRevsJson = ""
-                applySnapshot(ProtocolJson.decodeFromString<StateSnapshot>(invokeString("SnapshotJSON")), partial = false)
+                out.add(hs)
+            }
+        }
+        return if (changed) out else decodedHosts
+    }
+
+    private fun clearPublishedTimelineFlags(snap: StateSnapshot): StateSnapshot {
+        var changed = false
+        val cleaned = LinkedHashMap<String, SessionTimeline>(snap.timelines.size)
+        for ((sid, timeline) in snap.timelines) {
+            if (timeline.messagesDeltaOnly || timeline.thoughtsDeltaOnly || timeline.contentAppends.isNotEmpty()) {
+                changed = true
+                cleaned[sid] = timeline.copy(
+                    messagesDeltaOnly = false,
+                    thoughtsDeltaOnly = false,
+                    contentAppends = emptyMap(),
+                )
+            } else {
+                cleaned[sid] = timeline
+            }
+        }
+        return if (changed) snap.copy(timelines = cleaned) else snap
+    }
+
+    private fun startEventPumps() {
+        clientScope.launch {
+            for (event in issuedTokenChannel) {
+                _issuedTokens.emit(event)
+            }
+        }
+        clientScope.launch {
+            for (event in securityAlertChannel) {
+                _securityAlerts.emit(event)
+            }
+        }
+        clientScope.launch {
+            for (event in ptyChannel) {
+                when (event) {
+                    is PtyStreamEvent.Output -> _ptyOutput.emit(event.event)
+                    is PtyStreamEvent.Closed -> _ptyClosed.emit(event.event)
+                }
             }
         }
     }
+
+    private fun offerPty(event: PtyStreamEvent) {
+        if (ptyChannel.trySend(event).isSuccess) return
+        if (closeSignal.isCompleted || isClosed()) return
+        runCatching {
+            runBlocking {
+                select<Unit> {
+                    ptyChannel.onSend(event) {}
+                    closeSignal.onAwait { }
+                }
+            }
+        }
+    }
+
+    private fun bumpPhaseEpoch(hostId: String) {
+        if (hostId.isBlank()) return
+        phaseLock.withLock {
+            phaseEpochByHost[hostId] = (phaseEpochByHost[hostId] ?: 0L) + 1L
+        }
+    }
+
+    private fun copyPhaseEpochs(): Map<String, Long> =
+        phaseLock.withLock { HashMap(phaseEpochByHost) }
 
     private fun parseErrArgs(errArgsJSON: String): Map<String, String> {
         if (errArgsJSON.isBlank()) return emptyMap()
@@ -807,7 +946,7 @@ class IosBridgeClient(
 
     override suspend fun refreshSnapshot(): Result<Unit> =
         withContext(ioDispatcher) {
-            runCatching { refreshSnapshotInternal() }
+            runCatching { refreshSnapshotInternal(forceFull = true) }
         }
 
     override suspend fun fetchSessionDigest(hostId: String, sessionId: String): Result<SessionDigest> =
@@ -2125,21 +2264,14 @@ class IosBridgeClient(
         }
 
     override fun setLocale(localeTag: String) {
-        runCatching { invokeUnit("SetLocale", arg(localeTag)) }
+        if (isClosed()) return
+        clientScope.launch {
+            runCatching { invokeUnit("SetLocale", arg(localeTag)) }
+        }
     }
 
     override fun parsePairingPreview(rawJson: String): Result<PairingBundle> =
-        runCatching {
-            invokeString("ParsePairingPreviewJSON", arg(rawJson))
-            val bundle = ProtocolJson.decodeFromString<PairingBundle>(rawJson)
-            require(bundle.schemaVersion == ProtocolConstants.SCHEMA_VERSION) {
-                "Unsupported schema_version: ${bundle.schemaVersion}"
-            }
-            require(bundle.hostName.isNotBlank() && (bundle.hasDirectWss || bundle.hasRelayFallback)) {
-                "PairingBundle requires host_name and wss_url or relay endpoint"
-            }
-            bundle
-        }
+        parsePairingPreviewBundleJson(rawJson)
 
     override fun trimMemory() {
         if (isClosed()) return
@@ -2159,17 +2291,9 @@ class IosBridgeClient(
             }
         }
         if (!shouldClose) return
+        closeSignal.complete(Unit)
         runCatching { delegate.registerListeners(null) }
         snapshotSignals.close()
-        pushedSnapshotPayloads.close()
         clientScope.cancel()
-        val closeJob = SupervisorJob()
-        CoroutineScope(closeJob + ioDispatcher + scopeExceptionHandler).launch {
-            try {
-                runCatching { invokeUnit("Close") }
-            } finally {
-                closeJob.cancel()
-            }
-        }
     }
 }

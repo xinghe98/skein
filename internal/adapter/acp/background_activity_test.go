@@ -3,7 +3,6 @@ package acp
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +11,18 @@ import (
 	"github.com/xinghe98/skein/internal/adapter"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
+
+func backgroundCountsEqual(got, want []protocol.SessionBackgroundPayload) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i].BackgroundSubagents != want[i].BackgroundSubagents || got[i].BackgroundTools != want[i].BackgroundTools {
+			return false
+		}
+	}
+	return true
+}
 
 func backgroundEvents(sink *recordingSink) []protocol.SessionBackgroundPayload {
 	var out []protocol.SessionBackgroundPayload
@@ -162,8 +173,16 @@ func TestAntigravityBackgroundActivityEmitsCountsAndDeduplicates(t *testing.T) {
 		t.Fatal("missing EventTurnCompleted for turn-1")
 	}
 	want := []protocol.SessionBackgroundPayload{{BackgroundSubagents: 2, BackgroundTools: 0}}
-	if !slices.Equal(bgPayloads, want) {
+	if !backgroundCountsEqual(bgPayloads, want) {
 		t.Fatalf("EventSessionBackgroundUpdated payloads = %+v, want strictly %+v (loads=%d)", bgPayloads, want, loadStep.Load())
+	}
+	if len(bgPayloads[0].BackgroundActivities) != 2 {
+		t.Fatalf("expected 2 structured BackgroundActivities, got %+v", bgPayloads[0].BackgroundActivities)
+	}
+	for _, it := range bgPayloads[0].BackgroundActivities {
+		if it.Kind != protocol.BackgroundActivitySubagent || it.SourceToolID == "" || it.StartedAtMs <= 0 {
+			t.Fatalf("unexpected structured BackgroundActivity: %+v", it)
+		}
 	}
 	if bgIdx[0] <= turnDoneIdx {
 		t.Fatalf("expected EventSessionBackgroundUpdated (idx=%d) strictly after EventTurnCompleted (idx=%d)", bgIdx[0], turnDoneIdx)
@@ -257,7 +276,7 @@ func TestAntigravityBackgroundActivityClearedByCancelStartAndClose(t *testing.T)
 			{BackgroundSubagents: 2, BackgroundTools: 0},
 			{BackgroundSubagents: 0, BackgroundTools: 0},
 		}
-		if got := backgroundEvents(sink); !slices.Equal(got, want) {
+		if got := backgroundEvents(sink); !backgroundCountsEqual(got, want) {
 			t.Fatalf("background events = %+v, want %+v", got, want)
 		}
 	})
@@ -324,7 +343,7 @@ func TestAntigravityBackgroundActivityClearedByCancelStartAndClose(t *testing.T)
 			{BackgroundSubagents: 2, BackgroundTools: 0},
 			{BackgroundSubagents: 0, BackgroundTools: 0},
 		}
-		if got := backgroundEvents(sink); !slices.Equal(got, want) {
+		if got := backgroundEvents(sink); !backgroundCountsEqual(got, want) {
 			t.Fatalf("background events at turn-2 start = %+v, want %+v", got, want)
 		}
 
@@ -332,7 +351,7 @@ func TestAntigravityBackgroundActivityClearedByCancelStartAndClose(t *testing.T)
 		waitForMatchingEvent(t, sink, 3*time.Second, func(ev recordedEvent) bool {
 			return ev.typ == protocol.EventTurnCompleted && ev.turnID == "turn-2"
 		})
-		if got := backgroundEvents(sink); !slices.Equal(got, want) {
+		if got := backgroundEvents(sink); !backgroundCountsEqual(got, want) {
 			t.Fatalf("background events after turn-2 kill_all = %+v, want %+v", got, want)
 		}
 	})
@@ -360,7 +379,7 @@ func TestAntigravityBackgroundActivityClearedByCancelStartAndClose(t *testing.T)
 			{BackgroundSubagents: 2, BackgroundTools: 0},
 			{BackgroundSubagents: 0, BackgroundTools: 0},
 		}
-		if got := backgroundEvents(sink); !slices.Equal(got, want) {
+		if got := backgroundEvents(sink); !backgroundCountsEqual(got, want) {
 			t.Fatalf("background events after Close = %+v, want %+v", got, want)
 		}
 	})
@@ -435,7 +454,7 @@ func TestAntigravityBackgroundActivityClearedOnSubagentTimeout(t *testing.T) {
 		{BackgroundSubagents: 2, BackgroundTools: 0},
 		{BackgroundSubagents: 0, BackgroundTools: 0},
 	}
-	if got := backgroundEvents(sink); !slices.Equal(got, want) {
+	if got := backgroundEvents(sink); !backgroundCountsEqual(got, want) {
 		t.Fatalf("background events = %+v, want %+v", got, want)
 	}
 }

@@ -149,4 +149,58 @@ class AnsiScreenBufferTest {
         assertEquals(0, buf.cursorRow)
         assertEquals(0, buf.cursorCol)
     }
+
+    @Test
+    fun `utf8 chunks split across feeds reassemble cjk and emoji without replacement characters`() {
+        val buf = AnsiScreenBuffer(initialCols = 20, initialRows = 4)
+        val zhong = "中".encodeToByteArray()
+        assertEquals(3, zhong.size)
+        buf.feed(byteArrayOf(zhong[0], zhong[1]))
+        assertTrue(buf.snapshotLines().isEmpty() || buf.snapshotLines().none { it.plainText.contains('\uFFFD') })
+        buf.feed(byteArrayOf(zhong[2]))
+        assertEquals(listOf("中"), buf.snapshotLines().map { it.plainText })
+        assertFalse(buf.snapshotLines().single().plainText.contains('\uFFFD'))
+        assertEquals(2, buf.cursorCol)
+
+        val emoji = "😀".encodeToByteArray()
+        assertEquals(4, emoji.size)
+        buf.feed(byteArrayOf(emoji[0], emoji[1]))
+        buf.feed(byteArrayOf(emoji[2], emoji[3]))
+        val text = buf.snapshotLines().single().plainText
+        assertEquals("中😀", text)
+        assertFalse(text.contains('\uFFFD'))
+        assertEquals(4, buf.cursorCol)
+    }
+
+    @Test
+    fun `cjk advances the cursor by two columns and wraps when one column remains`() {
+        val buf = AnsiScreenBuffer(initialCols = 4, initialRows = 3)
+        buf.feed("ab中")
+        assertEquals(listOf("ab中"), buf.snapshotLines().map { it.plainText })
+        assertEquals(0, buf.cursorRow)
+        assertEquals(3, buf.cursorCol)
+
+        buf.feed("c")
+        buf.feed("中")
+        val lines = buf.snapshotLines().map { it.plainText }
+        assertEquals(listOf("ab中", "c中"), lines)
+        assertEquals(1, buf.cursorRow)
+        assertEquals(3, buf.cursorCol)
+    }
+
+    @Test
+    fun `surrogate pair split across two string feeds stays one emoji`() {
+        val buf = AnsiScreenBuffer(initialCols = 8, initialRows = 2)
+        val emoji = "😀"
+        assertEquals(2, emoji.length)
+        buf.feed(emoji.substring(0, 1))
+        assertTrue(buf.snapshotLines().isEmpty())
+        buf.feed(emoji.substring(1))
+        assertEquals(listOf("😀"), buf.snapshotLines().map { it.plainText })
+        assertFalse(buf.snapshotLines().single().plainText.contains('\uFFFD'))
+        assertEquals(2, buf.cursorCol)
+        val ids = buf.snapshotLineIds()
+        assertEquals(1, ids.size)
+        assertTrue(ids.single() > 0L)
+    }
 }

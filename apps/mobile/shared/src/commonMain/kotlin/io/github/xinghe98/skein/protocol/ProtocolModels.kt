@@ -220,14 +220,22 @@ object ProtocolConstants {
 
     const val LIVE_STATUS_WAITING_APPROVAL = "waiting_approval"
     const val LIVE_STATUS_RUNNING = "running"
+    const val LIVE_STATUS_WAITING_BACKGROUND = "waiting_background"
     const val LIVE_STATUS_IDLE = "idle"
     const val LIVE_STATUS_ERROR = "error"
 
     const val LIVE_PHASE_RUNNING = "running"
     const val LIVE_PHASE_WAITING_APPROVAL = "waiting_for_approval"
     const val LIVE_PHASE_WAITING_INPUT = "waiting_for_input"
+    const val LIVE_PHASE_WAITING_BACKGROUND = "waiting_background"
     const val LIVE_PHASE_COMPLETED = "completed"
     const val LIVE_PHASE_FAILED = "failed"
+
+    const val BG_ACTIVITY_COMMAND = "command"
+    const val BG_ACTIVITY_SUBAGENT = "subagent"
+    const val BG_ACTIVITY_TIMER = "timer"
+    const val BG_ACTIVITY_PEER_WATCH = "peer_watch"
+    const val BG_ACTIVITY_SWARM = "swarm"
 
     // Remote push device platforms, environments, and event kinds (pkg/protocol/push.go)
     const val PUSH_PLATFORM_APNS = "apns"
@@ -604,6 +612,7 @@ data class HostState(
     @SerialName("hosted_updates") val hostedUpdates: List<AppUpdateRelease> = emptyList(),
     @SerialName("updates_dir") val updatesDir: String = "",
     @SerialName("updates_url") val updatesUrl: String = "",
+    @SerialName("auto_reconnect_active") val autoReconnectActive: Boolean = false,
 ) {
     val effectiveMode: String get() = activeMode.ifBlank { host.mode }
     val isLive: Boolean get() = phase == ProtocolConstants.PHASE_LIVE
@@ -1070,10 +1079,28 @@ data class Session(
     @SerialName("last_completed_at") val lastCompletedAt: String? = null,
     @SerialName("background_subagents") val backgroundSubagents: Int = 0,
     @SerialName("background_tools") val backgroundTools: Int = 0,
+    @SerialName("background_activities") val backgroundActivities: List<BackgroundActivity> = emptyList(),
 )
 
+@Serializable
+data class BackgroundActivity(
+    val id: String = "",
+    val kind: String = ProtocolConstants.BG_ACTIVITY_COMMAND,
+    val title: String = "",
+    @SerialName("source_tool_id") val sourceToolId: String = "",
+    @SerialName("child_session_id") val childSessionId: String = "",
+    @SerialName("started_at_ms") val startedAtMs: Long = 0L,
+    @SerialName("timeout_at_ms") val timeoutAtMs: Long = 0L,
+) {
+    val isSubagentKind: Boolean
+        get() {
+            val k = kind.trim().lowercase()
+            return k == ProtocolConstants.BG_ACTIVITY_SUBAGENT || k == ProtocolConstants.BG_ACTIVITY_SWARM
+        }
+}
+
 fun Session.hasBackgroundActivity(): Boolean =
-    backgroundSubagents > 0 || backgroundTools > 0
+    backgroundActivities.isNotEmpty() || backgroundSubagents > 0 || backgroundTools > 0
 
 @Serializable
 data class SessionDigest(
@@ -1096,6 +1123,7 @@ data class SessionDigest(
     @SerialName("last_completed_at") val lastCompletedAt: String? = null,
     @SerialName("background_subagents") val backgroundSubagents: Int = 0,
     @SerialName("background_tools") val backgroundTools: Int = 0,
+    @SerialName("background_activities") val backgroundActivities: List<BackgroundActivity> = emptyList(),
 )
 
 @Serializable
@@ -1974,6 +2002,9 @@ data class LiveActivitySnapshotDto(
     @SerialName("active_count") val activeCount: Int = 0,
     @SerialName("attention_count") val attentionCount: Int = 0,
     @SerialName("failed_count") val failedCount: Int = 0,
+    @SerialName("background_count") val backgroundCount: Int = 0,
+    @SerialName("background_kind") val backgroundKind: String = "",
+    @SerialName("background_started_at_ms") val backgroundStartedAtMs: Long = 0L,
     @SerialName("primary_phase") val primaryPhase: String = "",
 )
 
@@ -2019,6 +2050,9 @@ data class SessionTimeline(
     @SerialName("peer_messages") val peerMessages: List<PeerMessage> = emptyList(),
     @SerialName("queued_turns") val queuedTurns: List<QueuedTurn> = emptyList(),
     @SerialName("timeline_incomplete") val timelineIncomplete: Boolean = false,
+    @SerialName("messages_delta_only") val messagesDeltaOnly: Boolean = false,
+    @SerialName("thoughts_delta_only") val thoughtsDeltaOnly: Boolean = false,
+    @SerialName("content_appends") val contentAppends: Map<String, String> = emptyMap(),
 ) {
     fun resolvedActivitySummary(): ActivitySummary =
         ActivitySummaryFallback.resolve(this)

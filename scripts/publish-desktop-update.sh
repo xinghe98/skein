@@ -27,6 +27,7 @@ INSTALL_LOCAL=0
 SKIP_DMG=0
 SKIP_NOTIFY=0
 SKIP_LOCAL_PUBLISH=0
+MACOS_SIGN_IDENTITY="${SKEIN_MACOS_SIGN_IDENTITY:-}"
 REMOTE_TARGET=""
 SSH_PORT=""
 SSH_KEY=""
@@ -57,7 +58,9 @@ Build & Local Publish Options:
   --updates-dir <dir>      Local updates dir (default: <home>/updates)
   --dist-dir <dir>         Output dir for macOS .dmg / .app tarballs (default: ./dist)
   --install-local          Atomically install native build into /Applications/skein.app (macOS)
-  --skip-dmg               Skip building macOS .app bundle and native .dmg
+  --sign-identity <id>     macOS codesign identity (default: $SKEIN_MACOS_SIGN_IDENTITY or auto-detect
+                           Developer ID Application -> Apple Development -> Skein cert; '-' for ad-hoc)
+  --skip-dmg               Skip packaging macOS .app tarball and native .dmg
   --skip-local-publish     Stage into a temp dir instead of writing local ~/.skein/updates
   --skip-notify            Skip triggering local/remote 'skeind updates refresh'
 
@@ -97,6 +100,7 @@ while [ $# -gt 0 ]; do
     --updates-dir) UPDATES_DIR="$2"; shift 2 ;;
     --dist-dir) DIST_DIR="$2"; shift 2 ;;
     --install-local) INSTALL_LOCAL=1; shift ;;
+    --sign-identity) MACOS_SIGN_IDENTITY="$2"; shift 2 ;;
     --skip-dmg) SKIP_DMG=1; shift ;;
     --skip-notify) SKIP_NOTIFY=1; shift ;;
     --skip-local-publish) SKIP_LOCAL_PUBLISH=1; shift ;;
@@ -191,6 +195,88 @@ printf '{}' > "${BUILT_DMGS_JSON}"
 
 LINUX_STAGED_DAEMON=""
 LOCAL_MAC_APP_BUNDLE=""
+LAST_MAC_APP_BUNDLE=""
+RESOLVED_MACOS_SIGN_ID=""
+RESOLVED_MACOS_SIGN_LABEL=""
+MACOS_SIGN_RESOLVED=0
+
+resolve_macos_sign_identity() {
+  if [ "${MACOS_SIGN_RESOLVED}" -eq 1 ]; then
+    return 0
+  fi
+  MACOS_SIGN_RESOLVED=1
+
+  if [ "${HOST_OS}" != "Darwin" ] || ! command -v codesign >/dev/null 2>&1; then
+    RESOLVED_MACOS_SIGN_ID=""
+    RESOLVED_MACOS_SIGN_LABEL=""
+    return 0
+  fi
+
+  local requested="${MACOS_SIGN_IDENTITY}"
+  if [ "${requested}" = "-" ] || [ "${requested}" = "adhoc" ] || [ "${requested}" = "ad-hoc" ]; then
+    RESOLVED_MACOS_SIGN_ID="-"
+    RESOLVED_MACOS_SIGN_LABEL="ad-hoc (-)"
+    echo "Warning: ad-hoc macOS code signing explicitly requested ('-'). macOS TCC permissions may prompt again after updates." >&2
+    return 0
+  fi
+
+  if [ -n "${requested}" ]; then
+    RESOLVED_MACOS_SIGN_ID="${requested}"
+    RESOLVED_MACOS_SIGN_LABEL="${requested}"
+    echo "==> Using explicit macOS signing identity: ${RESOLVED_MACOS_SIGN_LABEL}"
+    return 0
+  fi
+
+  local identities_out=""
+  if command -v security >/dev/null 2>&1; then
+    identities_out="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  fi
+
+  local resolved_line=""
+  resolved_line="$(python3 - "${identities_out}" <<'PY'
+import re, sys
+
+raw = sys.argv[1]
+entries = []
+for line in raw.splitlines():
+    m = re.match(r'^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"([^"]+)"', line)
+    if m:
+        entries.append((m.group(1).upper(), m.group(2)))
+
+def is_disallowed_dist(name: str) -> bool:
+    low = name.lower()
+    return (
+        low.startswith("apple distribution:")
+        or low.startswith("iphone distribution:")
+        or low.startswith("3rd party mac developer")
+        or low.startswith("mac installer distribution:")
+    )
+
+candidates = [(h, n) for (h, n) in entries if not is_disallowed_dist(n)]
+
+for prefix in ("Developer ID Application:", "Apple Development:"):
+    for h, n in candidates:
+        if n.startswith(prefix):
+            print(f"{h}\t{n}")
+            sys.exit(0)
+
+for h, n in candidates:
+    if "skein" in n.lower():
+        print(f"{h}\t{n}")
+        sys.exit(0)
+PY
+)"
+
+  if [ -n "${resolved_line}" ]; then
+    RESOLVED_MACOS_SIGN_ID="$(printf '%s' "${resolved_line}" | cut -f1)"
+    RESOLVED_MACOS_SIGN_LABEL="$(printf '%s' "${resolved_line}" | cut -f2-)"
+    echo "==> Auto-selected macOS signing identity: ${RESOLVED_MACOS_SIGN_LABEL} (${RESOLVED_MACOS_SIGN_ID:0:12}...)"
+  else
+    RESOLVED_MACOS_SIGN_ID="-"
+    RESOLVED_MACOS_SIGN_LABEL="ad-hoc (-)"
+    echo "Warning: no stable macOS code-signing identity (Developer ID Application / Apple Development / Skein) found in Keychain; falling back to ad-hoc ('-'). macOS TCC permissions may prompt again after updates." >&2
+  fi
+}
 
 build_icns_from_png() {
   local src_png="$1"
@@ -281,15 +367,35 @@ PLIST
   find "${app_dir}" -type f -exec chmod 644 {} +
   chmod 755 "${app_dir}/Contents/MacOS/skein" "${app_dir}/Contents/Resources/skeind"
 
-  if command -v codesign >/dev/null 2>&1; then
-    codesign --force --sign - "${app_dir}/Contents/Resources/skeind" >/dev/null 2>&1 || true
-    codesign --force --sign - "${app_dir}/Contents/MacOS/skein" >/dev/null 2>&1 || true
+  if [ "${HOST_OS}" = "Darwin" ] && command -v codesign >/dev/null 2>&1; then
+    resolve_macos_sign_identity
+    echo "==> [macos-bundle-${arch}] Signing skein.app with '${RESOLVED_MACOS_SIGN_LABEL}'..."
+    codesign --force --sign "${RESOLVED_MACOS_SIGN_ID}" \
+      --identifier "io.github.xinghe98.skein.skeind" \
+      "${app_dir}/Contents/Resources/skeind"
+    codesign --force --sign "${RESOLVED_MACOS_SIGN_ID}" \
+      --identifier "io.github.xinghe98.skein" \
+      "${app_dir}"
+    if [ -d "${app_dir}/Contents/_CodeSignature" ]; then
+      chmod 755 "${app_dir}/Contents/_CodeSignature"
+      find "${app_dir}/Contents/_CodeSignature" -type f -exec chmod 644 {} +
+    fi
+    codesign --verify --deep --strict "${app_dir}"
+    local req_summary=""
+    req_summary="$(codesign -d -r- "${app_dir}" 2>&1 | grep -m1 '^designated =>' || true)"
+    echo "  [OK] Signed & verified skein.app (${req_summary:-verified})"
   fi
+
+  LAST_MAC_APP_BUNDLE="${app_dir}"
 
   # Keep native host arch bundle path for optional --install-local
   if { [ "${HOST_ARCH}" = "arm64" ] && [ "${arch}" = "arm64" ]; } || \
      { [ "${HOST_ARCH}" = "x86_64" ] && [ "${arch}" = "amd64" ]; }; then
     LOCAL_MAC_APP_BUNDLE="${app_dir}"
+  fi
+
+  if [ "${SKIP_DMG}" -eq 1 ]; then
+    return 0
   fi
 
   # Pack .app bundle tarball (compatible with publish-web-ota.ps1)
@@ -386,22 +492,38 @@ for raw_t in "${TARGET_ARR[@]}"; do
   if [ "${t_os}" != "windows" ]; then
     chmod 755 "${staged_daemon}" "${staged_gui}"
   fi
-  if [ "${t_os}" = "darwin" ] && [ "${HOST_OS}" = "Darwin" ] && command -v codesign >/dev/null 2>&1; then
-    codesign --force --sign - "${staged_daemon}" >/dev/null 2>&1 || true
-    codesign --force --sign - "${staged_gui}" >/dev/null 2>&1 || true
-  fi
   if [ "${t_key}" = "desktop-linux-amd64" ]; then
     LINUX_STAGED_DAEMON="${staged_daemon}"
   fi
 
-  if [ "${t_os}" = "darwin" ] && [ "${SKIP_DMG}" -eq 0 ]; then
+  LAST_MAC_APP_BUNDLE=""
+  if [ "${t_os}" = "darwin" ]; then
     build_macos_bundle_and_dmg "${t_arch}" "${staged_gui}" "${staged_daemon}"
   fi
 
   archive_name="skein-${t_key}-${SAFE_VERSION}-${VERSION_CODE}${t_ext}"
   archive_out="${RESOLVED_UPDATES_DIR}/${archive_name}"
   echo "==> [${t_key}] Packing '${archive_name}' via cmd/skein-pack..."
-  pack_json="$(cd "${REPO_ROOT}" && CGO_ENABLED=0 go run ./cmd/skein-pack -format "${t_fmt}" -out "${archive_out}" -file "${gui_name}=${staged_gui}" -file "${daemon_name}=${staged_daemon}")"
+  pack_args=()
+  if [ "${t_os}" = "darwin" ] && [ -n "${LAST_MAC_APP_BUNDLE}" ] && [ -d "${LAST_MAC_APP_BUNDLE}" ]; then
+    pack_args+=(
+      -file "${gui_name}=${LAST_MAC_APP_BUNDLE}/Contents/MacOS/skein"
+      -file "${daemon_name}=${LAST_MAC_APP_BUNDLE}/Contents/Resources/skeind"
+      -file "Info.plist=${LAST_MAC_APP_BUNDLE}/Contents/Info.plist"
+    )
+    if [ -f "${LAST_MAC_APP_BUNDLE}/Contents/_CodeSignature/CodeResources" ]; then
+      pack_args+=(-file "CodeResources=${LAST_MAC_APP_BUNDLE}/Contents/_CodeSignature/CodeResources")
+    fi
+    if [ -f "${LAST_MAC_APP_BUNDLE}/Contents/Resources/AppIcon.icns" ]; then
+      pack_args+=(-file "AppIcon.icns=${LAST_MAC_APP_BUNDLE}/Contents/Resources/AppIcon.icns")
+    fi
+  else
+    pack_args+=(
+      -file "${gui_name}=${staged_gui}"
+      -file "${daemon_name}=${staged_daemon}"
+    )
+  fi
+  pack_json="$(cd "${REPO_ROOT}" && CGO_ENABLED=0 go run ./cmd/skein-pack -format "${t_fmt}" -out "${archive_out}" ${pack_args[@]+"${pack_args[@]}"})"
 
   built_at="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
   python3 - "${BUILT_RELEASES_JSON}" "${t_key}" "${VERSION_NAME}" "${VERSION_CODE}" "${archive_name}" "${pack_json}" "${GIT_COMMIT}" "${built_at}" "${NOTES}" <<'PY'
@@ -495,12 +617,28 @@ if [ "${INSTALL_LOCAL}" -eq 1 ]; then
       mv -f /Applications/skein.app/Contents/Resources/.skeind.new /Applications/skein.app/Contents/Resources/skeind
       cp -p "${LOCAL_MAC_APP_BUNDLE}/Contents/MacOS/skein" /Applications/skein.app/Contents/MacOS/.skein.new
       mv -f /Applications/skein.app/Contents/MacOS/.skein.new /Applications/skein.app/Contents/MacOS/skein
-      cp -p "${LOCAL_MAC_APP_BUNDLE}/Contents/Info.plist" /Applications/skein.app/Contents/Info.plist
+      cp -p "${LOCAL_MAC_APP_BUNDLE}/Contents/Info.plist" /Applications/skein.app/Contents/.Info.plist.new
+      mv -f /Applications/skein.app/Contents/.Info.plist.new /Applications/skein.app/Contents/Info.plist
       if [ -f "${LOCAL_MAC_APP_BUNDLE}/Contents/Resources/AppIcon.icns" ]; then
-        cp -p "${LOCAL_MAC_APP_BUNDLE}/Contents/Resources/AppIcon.icns" /Applications/skein.app/Contents/Resources/AppIcon.icns
+        cp -p "${LOCAL_MAC_APP_BUNDLE}/Contents/Resources/AppIcon.icns" /Applications/skein.app/Contents/Resources/.AppIcon.icns.new
+        mv -f /Applications/skein.app/Contents/Resources/.AppIcon.icns.new /Applications/skein.app/Contents/Resources/AppIcon.icns
+      fi
+      if [ -f "${LOCAL_MAC_APP_BUNDLE}/Contents/_CodeSignature/CodeResources" ]; then
+        mkdir -p /Applications/skein.app/Contents/_CodeSignature
+        chmod 755 /Applications/skein.app/Contents/_CodeSignature
+        cp -p "${LOCAL_MAC_APP_BUNDLE}/Contents/_CodeSignature/CodeResources" /Applications/skein.app/Contents/_CodeSignature/.CodeResources.new
+        mv -f /Applications/skein.app/Contents/_CodeSignature/.CodeResources.new /Applications/skein.app/Contents/_CodeSignature/CodeResources
+        chmod 644 /Applications/skein.app/Contents/_CodeSignature/CodeResources
+      else
+        rm -rf /Applications/skein.app/Contents/_CodeSignature
       fi
     else
       cp -Rp "${LOCAL_MAC_APP_BUNDLE}" /Applications/skein.app
+    fi
+    if command -v codesign >/dev/null 2>&1; then
+      codesign --verify --deep --strict /Applications/skein.app
+      local_req="$(codesign -d -r- /Applications/skein.app 2>&1 | grep -m1 '^designated =>' || true)"
+      echo "  [OK] Verified /Applications/skein.app code signature (${local_req:-verified})"
     fi
     echo "  [OK] Installed v${VERSION_NAME} into /Applications/skein.app (quit & reopen Skein if currently running)."
   fi
@@ -519,8 +657,8 @@ fi
 # 4. Optional Remote Linux Daemon Upgrade + Updates Push + LAN Web OTA Sync
 # -----------------------------------------------------------------------------
 if [ -n "${REMOTE_TARGET}" ]; then
-  SSH_OPTS=(-o BatchMode=no)
-  SCP_OPTS=()
+  SSH_OPTS=(-o BatchMode=no -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
+  SCP_OPTS=(-o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
   if [ -n "${SSH_PORT}" ]; then
     SSH_OPTS+=(-p "${SSH_PORT}")
     SCP_OPTS+=(-P "${SSH_PORT}")
@@ -537,8 +675,8 @@ if [ -n "${REMOTE_TARGET}" ]; then
   expand_remote_path() {
     local p="$1"
     case "${p}" in
-      "~") printf '%s' "${REMOTE_USER_HOME}" ;;
-      "~/"*) printf '%s/%s' "${REMOTE_USER_HOME%/}" "${p#~/}" ;;
+      "~") printf '%s' "${REMOTE_USER_HOME%/}" ;;
+      "~/"*) printf '%s/%s' "${REMOTE_USER_HOME%/}" "${p#"~/"}" ;;
       *) printf '%s' "${p%/}" ;;
     esac
   }
@@ -558,7 +696,7 @@ if [ -n "${REMOTE_TARGET}" ]; then
     fi
     echo "==> Upgrading remote skeind at '${REMOTE_TARGET}:${R_SKEIND_BIN}'..."
     ssh "${SSH_OPTS[@]}" "${REMOTE_TARGET}" "mkdir -p -- '$(dirname "${R_SKEIND_BIN}")'"
-    scp -q "${SCP_OPTS[@]}" "${LINUX_STAGED_DAEMON}" "${REMOTE_TARGET}:${R_SKEIND_BIN}.new"
+    scp -q ${SCP_OPTS[@]+"${SCP_OPTS[@]}"} "${LINUX_STAGED_DAEMON}" "${REMOTE_TARGET}:${R_SKEIND_BIN}.new"
     ssh "${SSH_OPTS[@]}" "${REMOTE_TARGET}" "chmod 755 -- '${R_SKEIND_BIN}.new' && mv -f -- '${R_SKEIND_BIN}.new' '${R_SKEIND_BIN}' && (systemctl --user restart skeind 2>/dev/null || true)"
     echo "  [OK] Remote skeind upgraded."
   fi
@@ -569,12 +707,15 @@ if [ -n "${REMOTE_TARGET}" ]; then
 
   while IFS=$'\t' read -r tk fname; do
     [ -n "${tk}" ] || continue
-    scp -q "${SCP_OPTS[@]}" "${RESOLVED_UPDATES_DIR}/${fname}" "${REMOTE_TARGET}:${R_UPDATES_DIR}/${fname}.tmp"
-    ssh "${SSH_OPTS[@]}" "${REMOTE_TARGET}" "chmod 644 -- '${R_UPDATES_DIR}/${fname}.tmp' && mv -f -- '${R_UPDATES_DIR}/${fname}.tmp' '${R_UPDATES_DIR}/${fname}'"
+    scp -q ${SCP_OPTS[@]+"${SCP_OPTS[@]}"} "${RESOLVED_UPDATES_DIR}/${fname}" "${REMOTE_TARGET}:${R_UPDATES_DIR}/${fname}.tmp"
+    ssh -n "${SSH_OPTS[@]}" "${REMOTE_TARGET}" "chmod 644 -- '${R_UPDATES_DIR}/${fname}.tmp' && mv -f -- '${R_UPDATES_DIR}/${fname}.tmp' '${R_UPDATES_DIR}/${fname}'"
     echo "  [OK] Uploaded ${fname}"
-  done < <(python3 -c 'import json,sys
-for k,v in json.load(open(sys.argv[1])).items():
-    print(f"{k}\t{v[\"file_name\"]}")' "${BUILT_RELEASES_JSON}")
+  done < <(python3 - "${BUILT_RELEASES_JSON}" <<'PY'
+import json, sys
+for k, v in json.load(open(sys.argv[1], encoding="utf-8")).items():
+    print(f"{k}\t{v['file_name']}")
+PY
+)
 
   REMOTE_OLD_MANIFEST="${WORK_TMP}/remote_manifest_old.json"
   ssh "${SSH_OPTS[@]}" "${REMOTE_TARGET}" "if [ -f '${R_UPDATES_DIR}/manifest.json' ]; then cat -- '${R_UPDATES_DIR}/manifest.json'; fi" > "${REMOTE_OLD_MANIFEST}" || true
@@ -601,7 +742,7 @@ with open(out_p, "w", encoding="utf-8", newline="\n") as f:
     json.dump(out, f, indent=2, ensure_ascii=False)
     f.write("\n")
 PY
-  scp -q "${SCP_OPTS[@]}" "${REMOTE_NEW_MANIFEST}" "${REMOTE_TARGET}:${R_UPDATES_DIR}/manifest.json.tmp"
+  scp -q ${SCP_OPTS[@]+"${SCP_OPTS[@]}"} "${REMOTE_NEW_MANIFEST}" "${REMOTE_TARGET}:${R_UPDATES_DIR}/manifest.json.tmp"
   ssh "${SSH_OPTS[@]}" "${REMOTE_TARGET}" "chmod 644 -- '${R_UPDATES_DIR}/manifest.json.tmp' && mv -f -- '${R_UPDATES_DIR}/manifest.json.tmp' '${R_UPDATES_DIR}/manifest.json'"
 
   if [ "${SKIP_NOTIFY}" -eq 0 ]; then
@@ -618,8 +759,8 @@ PY
     # Upload self-update archives & native macOS DMGs into releases/
     while IFS=$'\t' read -r src_path fname; do
       [ -n "${fname}" ] || continue
-      scp -q "${SCP_OPTS[@]}" "${src_path}" "${REMOTE_TARGET}:${R_REL}/${fname}.tmp"
-      ssh "${SSH_OPTS[@]}" "${REMOTE_TARGET}" "chmod 644 -- '${R_REL}/${fname}.tmp' && mv -f -- '${R_REL}/${fname}.tmp' '${R_REL}/${fname}'"
+      scp -q ${SCP_OPTS[@]+"${SCP_OPTS[@]}"} "${src_path}" "${REMOTE_TARGET}:${R_REL}/${fname}.tmp"
+      ssh -n "${SSH_OPTS[@]}" "${REMOTE_TARGET}" "chmod 644 -- '${R_REL}/${fname}.tmp' && mv -f -- '${R_REL}/${fname}.tmp' '${R_REL}/${fname}'"
     done < <(python3 - "${RESOLVED_UPDATES_DIR}" "${BUILT_RELEASES_JSON}" "${BUILT_DMGS_JSON}" <<'PY'
 import json, os, sys
 upd_dir, rel_p, dmg_p = sys.argv[1:]
@@ -723,8 +864,27 @@ with open(out_p, "w", encoding="utf-8", newline="\n") as f:
     json.dump(doc, f, indent=2, ensure_ascii=False)
     f.write("\n")
 PY
-    scp -q "${SCP_OPTS[@]}" "${REMOTE_NEW_VER}" "${REMOTE_TARGET}:${R_WWW}/version.json.tmp"
+    scp -q ${SCP_OPTS[@]+"${SCP_OPTS[@]}"} "${REMOTE_NEW_VER}" "${REMOTE_TARGET}:${R_WWW}/version.json.tmp"
     ssh "${SSH_OPTS[@]}" "${REMOTE_TARGET}" "chmod 644 -- '${R_WWW}/version.json.tmp' && mv -f -- '${R_WWW}/version.json.tmp' '${R_WWW}/version.json'"
+
+    # Update floating latest-* symlinks for uploaded desktop artifacts
+    while IFS=$'\t' read -r link_name target_rel; do
+      [ -n "${link_name}" ] || continue
+      ssh -n "${SSH_OPTS[@]}" "${REMOTE_TARGET}" "ln -sfn -- '${target_rel}' '${R_WWW}/${link_name}.tmp' && mv -Tf -- '${R_WWW}/${link_name}.tmp' '${R_WWW}/${link_name}'"
+    done < <(python3 - "${BUILT_RELEASES_JSON}" "${BUILT_DMGS_JSON}" <<'PY'
+import json, sys
+link_map = {
+    "desktop-windows-amd64": "latest-windows.zip",
+    "desktop-darwin-arm64": "latest-macos-arm64.tar.gz",
+    "desktop-linux-amd64": "latest-linux-amd64.tar.gz",
+    "macos-dmg-arm64": "latest-macos-arm64.dmg",
+}
+for p in sys.argv[1:]:
+    for tk, v in json.load(open(p, encoding="utf-8")).items():
+        if tk in link_map and v.get("file_name"):
+            print(f"{link_map[tk]}\treleases/{v['file_name']}")
+PY
+)
     echo "  [OK] Web OTA synced -> ${BASE_URL}/version.json"
   fi
 fi
@@ -739,7 +899,7 @@ if [ "${WITH_IOS_TESTFLIGHT}" -eq 1 ]; then
   if [ "${IOS_INTERNAL_ONLY}" -eq 1 ]; then
     ios_args+=(--internal-only)
   fi
-  "${SCRIPT_DIR}/publish-ios-testflight.sh" "${ios_args[@]}"
+  "${SCRIPT_DIR}/publish-ios-testflight.sh" ${ios_args[@]+"${ios_args[@]}"}
 fi
 
 echo ""

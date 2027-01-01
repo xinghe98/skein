@@ -1,6 +1,10 @@
 package protocol
 
-import "time"
+import (
+	"sort"
+	"strings"
+	"time"
+)
 
 // TransportMode identifies how the client connects to a skeind host.
 type TransportMode string
@@ -178,43 +182,176 @@ type Session struct {
 	Muted           bool                  `json:"muted,omitempty"`
 	Pinned          bool                  `json:"pinned,omitempty"`
 	Archived            bool                  `json:"archived,omitempty"`
-	Additions           int                   `json:"additions"`
-	Deletions           int                   `json:"deletions"`
-	BackgroundSubagents int                   `json:"background_subagents,omitempty"`
-	BackgroundTools     int                   `json:"background_tools,omitempty"`
-	CreatedAt           time.Time             `json:"created_at"`
-	UpdatedAt           time.Time             `json:"updated_at"`
-	LastCompletedAt     *time.Time            `json:"last_completed_at,omitempty"`
+	Additions            int                  `json:"additions"`
+	Deletions            int                  `json:"deletions"`
+	BackgroundSubagents  int                  `json:"background_subagents,omitempty"`
+	BackgroundTools      int                  `json:"background_tools,omitempty"`
+	BackgroundActivities []BackgroundActivity `json:"background_activities,omitempty"`
+	CreatedAt            time.Time            `json:"created_at"`
+	UpdatedAt            time.Time            `json:"updated_at"`
+	LastCompletedAt      *time.Time           `json:"last_completed_at,omitempty"`
+}
+
+// BackgroundActivityKind classifies a runtime background wait item attached to
+// an idle session (post-end_turn command/timer/subagent/swarm or daemon peer watch).
+type BackgroundActivityKind string
+
+const (
+	BackgroundActivityCommand   BackgroundActivityKind = "command"
+	BackgroundActivitySubagent  BackgroundActivityKind = "subagent"
+	BackgroundActivityTimer     BackgroundActivityKind = "timer"
+	BackgroundActivityPeerWatch BackgroundActivityKind = "peer_watch"
+	BackgroundActivitySwarm     BackgroundActivityKind = "swarm"
+)
+
+// MaxBackgroundActivities bounds serialized background activity entries per session
+// to protect snapshot memory and mobile rendering budgets.
+const MaxBackgroundActivities = 64
+
+// BackgroundActivity describes one active background command, timer, subagent,
+// swarm worker, or daemon peer watch keeping a session waiting asynchronously.
+type BackgroundActivity struct {
+	ID             string                 `json:"id"`
+	Kind           BackgroundActivityKind `json:"kind"`
+	Title          string                 `json:"title,omitempty"`
+	SourceToolID   string                 `json:"source_tool_id,omitempty"`
+	ChildSessionID string                 `json:"child_session_id,omitempty"`
+	StartedAtMs    int64                  `json:"started_at_ms,omitempty"`
+	TimeoutAtMs    int64                  `json:"timeout_at_ms,omitempty"`
+}
+
+// IsSubagentKind reports whether k represents a subagent or swarm collaborator wait.
+func (k BackgroundActivityKind) IsSubagentKind() bool {
+	return k == BackgroundActivitySubagent || k == BackgroundActivitySwarm
+}
+
+// NormalizeBackgroundActivities deduplicates, validates, deterministically sorts,
+// and bounds a slice of background activity entries.
+func NormalizeBackgroundActivities(in []BackgroundActivity) []BackgroundActivity {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]BackgroundActivity, len(in))
+	for _, it := range in {
+		id := strings.TrimSpace(it.ID)
+		if id == "" {
+			continue
+		}
+		kind := BackgroundActivityKind(strings.ToLower(strings.TrimSpace(string(it.Kind))))
+		switch kind {
+		case BackgroundActivityCommand, BackgroundActivitySubagent, BackgroundActivityTimer,
+			BackgroundActivityPeerWatch, BackgroundActivitySwarm:
+		default:
+			kind = BackgroundActivityCommand
+		}
+		norm := BackgroundActivity{
+			ID:             id,
+			Kind:           kind,
+			Title:          strings.TrimSpace(it.Title),
+			SourceToolID:   strings.TrimSpace(it.SourceToolID),
+			ChildSessionID: strings.TrimSpace(it.ChildSessionID),
+			StartedAtMs:    max(int64(0), it.StartedAtMs),
+			TimeoutAtMs:    max(int64(0), it.TimeoutAtMs),
+		}
+		if prev, exists := seen[id]; exists {
+			if norm.Title == "" {
+				norm.Title = prev.Title
+			}
+			if norm.SourceToolID == "" {
+				norm.SourceToolID = prev.SourceToolID
+			}
+			if norm.ChildSessionID == "" {
+				norm.ChildSessionID = prev.ChildSessionID
+			}
+			if norm.StartedAtMs == 0 || (prev.StartedAtMs > 0 && prev.StartedAtMs < norm.StartedAtMs) {
+				norm.StartedAtMs = prev.StartedAtMs
+			}
+			if norm.TimeoutAtMs == 0 {
+				norm.TimeoutAtMs = prev.TimeoutAtMs
+			}
+		}
+		seen[id] = norm
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]BackgroundActivity, 0, len(seen))
+	for _, it := range seen {
+		out = append(out, it)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.StartedAtMs != b.StartedAtMs {
+			if a.StartedAtMs == 0 {
+				return false
+			}
+			if b.StartedAtMs == 0 {
+				return true
+			}
+			return a.StartedAtMs < b.StartedAtMs
+		}
+		return a.ID < b.ID
+	})
+	if len(out) > MaxBackgroundActivities {
+		out = out[:MaxBackgroundActivities]
+	}
+	return out
+}
+
+// SummarizeBackgroundActivities counts subagent/swarm vs tool/timer/peer_watch entries.
+func SummarizeBackgroundActivities(items []BackgroundActivity) (subagents, tools int) {
+	for _, it := range items {
+		if it.Kind.IsSubagentKind() {
+			subagents++
+		} else {
+			tools++
+		}
+	}
+	return subagents, tools
+}
+
+// EqualBackgroundActivities reports whether two normalized or raw activity slices match.
+func EqualBackgroundActivities(a, b []BackgroundActivity) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // HasBackgroundActivity reports whether the session currently has active
-// background subagent wakeups or background tools watched by its harness adapter.
+// background subagent wakeups, background tools, timers, or daemon peer watches.
 func (s Session) HasBackgroundActivity() bool {
-	return s.BackgroundSubagents > 0 || s.BackgroundTools > 0
+	return len(s.BackgroundActivities) > 0 || s.BackgroundSubagents > 0 || s.BackgroundTools > 0
 }
 
 // SessionDigest is a compact state snapshot used for sidebar badges, fast reconnect,
 // and Phase 2 mobile companion views without replaying full transcripts.
 type SessionDigest struct {
-	SessionID           string           `json:"session_id"`
-	LastSeq             uint64           `json:"last_seq"`
-	Status              SessionStatus    `json:"status"`
-	Title               string           `json:"title"`
-	Role                string           `json:"role,omitempty"`
-	Ephemeral           bool             `json:"ephemeral,omitempty"`
-	LastTurnHarness     HarnessKind      `json:"last_turn_harness,omitempty"`
-	UsedHarnesses       []HarnessKind    `json:"used_harnesses,omitempty"`
-	Summary             string           `json:"summary,omitempty"`
-	ActiveTool          string           `json:"active_tool,omitempty"`
-	PendingApproval     *ApprovalRequest `json:"pending_approval,omitempty"`
-	Additions           int              `json:"additions"`
-	Deletions           int              `json:"deletions"`
-	OverlapCount        int              `json:"overlap_count,omitempty"`
-	UnreadPeerCount     int              `json:"unread_peer_count,omitempty"`
-	BackgroundSubagents int              `json:"background_subagents,omitempty"`
-	BackgroundTools     int              `json:"background_tools,omitempty"`
-	UpdatedAt           time.Time        `json:"updated_at"`
-	LastCompletedAt     *time.Time       `json:"last_completed_at,omitempty"`
+	SessionID            string               `json:"session_id"`
+	LastSeq              uint64               `json:"last_seq"`
+	Status               SessionStatus        `json:"status"`
+	Title                string               `json:"title"`
+	Role                 string               `json:"role,omitempty"`
+	Ephemeral            bool                 `json:"ephemeral,omitempty"`
+	LastTurnHarness      HarnessKind          `json:"last_turn_harness,omitempty"`
+	UsedHarnesses        []HarnessKind        `json:"used_harnesses,omitempty"`
+	Summary              string               `json:"summary,omitempty"`
+	ActiveTool           string               `json:"active_tool,omitempty"`
+	PendingApproval      *ApprovalRequest     `json:"pending_approval,omitempty"`
+	Additions            int                  `json:"additions"`
+	Deletions            int                  `json:"deletions"`
+	OverlapCount         int                  `json:"overlap_count,omitempty"`
+	UnreadPeerCount      int                  `json:"unread_peer_count,omitempty"`
+	BackgroundSubagents  int                  `json:"background_subagents,omitempty"`
+	BackgroundTools      int                  `json:"background_tools,omitempty"`
+	BackgroundActivities []BackgroundActivity `json:"background_activities,omitempty"`
+	UpdatedAt            time.Time            `json:"updated_at"`
+	LastCompletedAt      *time.Time           `json:"last_completed_at,omitempty"`
 }
 
 // ContextAttachment kind constants.

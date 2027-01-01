@@ -841,6 +841,11 @@ func (app *App) activeSubagentsTraySignature(th *threadItem, items []client.Acti
 		_, _ = h.Write([]byte{0})
 	}
 	writeStr(fmt.Sprintf("bg:%d|%d|%t|%t", bgSub, bgTools, canStop, running))
+	if th != nil {
+		for _, bg := range th.BackgroundActivities {
+			writeStr(fmt.Sprintf("bga:%s|%s|%s|%s|%s|%d", bg.ID, bg.Kind, bg.Title, bg.SourceToolID, bg.ChildSessionID, bg.StartedAtMs))
+		}
+	}
 	for _, it := range items {
 		writeStr(it.ID)
 		writeStr(it.ChildSessionID)
@@ -925,7 +930,8 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 							style.Cursor(style.CursorPointer),
 						)
 					toggle.OnClick(func() {
-						if len(app.activeSubagentsForThread(app.activeThread())) == 0 {
+						cur := app.activeThread()
+						if len(app.activeSubagentsForThread(cur)) == 0 && (cur == nil || len(cur.BackgroundActivities) == 0) {
 							return
 						}
 						app.subagentTrayExpanded = !app.subagentTrayExpanded
@@ -993,7 +999,11 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 								}
 								slowLoader := false
 								if bgOnly {
-									workCol = workCol.Alpha(0.62)
+									if spec.Tokens.StatusBackground.IsSet() {
+										workCol = spec.Tokens.StatusBackground
+									} else {
+										workCol = workCol.Alpha(0.62)
+									}
 									slowLoader = true
 								}
 								mutedCol := style.Palette.TextMuted
@@ -1029,7 +1039,11 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 							if anyWaiting {
 								labelCol = spec.Tokens.StatusApproval
 							} else if bgOnly {
-								labelCol = style.Palette.TextMuted
+								if spec.Tokens.StatusBackground.IsSet() {
+									labelCol = spec.Tokens.StatusBackground
+								} else {
+									labelCol = style.Palette.TextMuted
+								}
 							}
 							ui.Text(summary).
 								Style(
@@ -1057,10 +1071,13 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 											style.TextColor(style.Palette.TextMuted),
 										)
 								}
+							} else if bgOnly && !hk.expanded && cur != nil {
+								bgSum := threadBackgroundSummary(cur)
+								app.renderLiveWaitElapsedText(c, bgSum.EarliestStartedAtMs, true, 11)
 							}
 
-							// 5. Chevron toggle (only when expandable subagent rows exist)
-							if len(items) > 0 {
+							// 5. Chevron toggle (when expandable subagent or structured background rows exist)
+							if len(items) > 0 || (cur != nil && len(cur.BackgroundActivities) > 0) {
 								chevron := "▾"
 								if hk.expanded {
 									chevron = "▴"
@@ -1197,11 +1214,12 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 					})
 				})
 
-			// Expanded scrollable list of active subagents
+			// Expanded scrollable list of active subagents and background activities
 			ui.Show(func() bool {
 				app.timelineRev.Get()
 				app.sidebarRev.Get()
-				return app.subagentTrayExpanded && len(app.activeSubagentsForThread(app.activeThread())) > 0
+				cur := app.activeThread()
+				return app.subagentTrayExpanded && (len(app.activeSubagentsForThread(cur)) > 0 || (cur != nil && len(cur.BackgroundActivities) > 0))
 			}, func() {
 				ui.ScrollView().Key("subagent-tray-scroll").
 					Style(style.Width(style.Fill), style.MaxHeight(180), transitionDisclosureBody().attr()).
@@ -1211,6 +1229,7 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 							Children(func() {
 								type subagentListKey struct {
 									count    int
+									bgCount  int
 									sig      uint64
 									threadID string
 									locale   string
@@ -1220,27 +1239,98 @@ func (app *App) renderActiveSubagentsTray(_ ThemeSpec, _ *threadItem, maxW float
 									tRev := app.themeRev.Get()
 									cur, items := readItems()
 									tid := ""
+									bgCount := 0
 									if cur != nil {
 										tid = cur.ID
+										if threadHasBackgroundActivity(cur) {
+											bgCount = len(cur.BackgroundActivities)
+										}
 									}
 									return subagentListKey{
 										count:    len(items),
+										bgCount:  bgCount,
 										sig:      app.activeSubagentsTraySignature(cur, items),
 										threadID: tid,
 										locale:   app.effectiveLocale(),
 										themeRev: tRev,
 									}
 								}, func(lk subagentListKey) {
-									if lk.count == 0 {
+									if lk.count == 0 && lk.bgCount == 0 {
 										return
 									}
 									cur := app.activeThread()
 									items := app.activeSubagentsForThread(cur)
+									spec := app.currentTheme()
+									m := app.msgs()
+									if len(items) == 0 && cur != nil && len(cur.BackgroundActivities) > 0 {
+										bgCol := spec.Tokens.StatusBackground
+										if bgCol.A == 0 {
+											bgCol = spec.Tokens.StatusWorking
+										}
+										for _, bg := range cur.BackgroundActivities {
+											item := bg
+											kindLabel := m.BgActivityKindCommand()
+											switch item.Kind {
+											case protocol.BackgroundActivitySubagent:
+												kindLabel = m.BgActivityKindSubagent()
+											case protocol.BackgroundActivityTimer:
+												kindLabel = m.BgActivityKindTimer()
+											case protocol.BackgroundActivityPeerWatch:
+												kindLabel = m.BgActivityKindPeerWatch()
+											case protocol.BackgroundActivitySwarm:
+												kindLabel = m.BgActivityKindSwarm()
+											}
+											titleText := strings.TrimSpace(item.Title)
+											if titleText == "" {
+												titleText = item.ID
+											}
+											ui.Row().Key("bg-tray-item-"+item.ID).
+												Style(
+													style.Width(style.Fill),
+													style.Padding(SpaceTight, Space1),
+													style.Gap(Space2),
+													style.Align(style.Center),
+													style.BorderWidth(1, 0, 0, 0),
+													style.BorderColor(spec.Tokens.HairlineBorder),
+													style.Hover(style.Background(style.Palette.SurfaceHover)),
+												).
+												Children(func() {
+													ui.Box().AccessHidden(true).Style(
+														style.Width(7),
+														style.Height(7),
+														style.Radius(RadiusPill),
+														style.NoShrink(true),
+														style.Background(bgCol),
+													)
+													ui.Text(kindLabel).Style(
+														style.FontSize(10.5),
+														style.FontWeight(style.Medium),
+														style.SingleLine(true),
+														style.NoShrink(true),
+														style.Padding(1, SpaceTight),
+														style.Radius(RadiusSM),
+														style.TextColor(bgCol),
+														style.Background(bgCol.Alpha(0.14)),
+													)
+													ui.Text(titleText).
+														Tooltip(titleText).
+														Style(
+															style.Font(platformChatFont()),
+															style.FontSize(12),
+															style.SingleLine(true),
+															style.Ellipsis("…"),
+															style.MinWidth(0),
+															style.Grow(1),
+															style.TextColor(style.Palette.Text),
+														)
+													app.renderLiveWaitElapsedText(c, item.StartedAtMs, false, 11)
+												})
+										}
+										return
+									}
 									if len(items) == 0 {
 										return
 									}
-									spec := app.currentTheme()
-									m := app.msgs()
 									for _, it := range items {
 										item := it
 										dotCol := spec.Tokens.StatusWorking

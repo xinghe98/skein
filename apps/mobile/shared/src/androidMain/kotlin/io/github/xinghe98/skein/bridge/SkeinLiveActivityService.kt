@@ -7,7 +7,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.net.wifi.WifiManager
+import android.os.SystemClock
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -44,6 +44,21 @@ interface AndroidForegroundHost {
 }
 
 /**
+ * True only when a partial wake lock is still held and the last acquire is at least
+ * [minIntervalMs] old. An unheld lock, or one acquired recently, must not be reset.
+ */
+internal fun shouldRefreshWakeLock(
+    lastAcquireElapsedMs: Long,
+    nowElapsedMs: Long,
+    minIntervalMs: Long,
+    isHeld: Boolean,
+): Boolean {
+    if (!isHeld) return false
+    if (lastAcquireElapsedMs <= 0L) return true
+    return nowElapsedMs - lastAcquireElapsedMs >= minIntervalMs
+}
+
+/**
  * Lean Android Foreground Service (`remoteMessaging`) that hosts the active Live Updates /
  * ColorOS Fluid Cloud notification itself (same [AndroidFluidCloudNotifier.NOTIFICATION_ID],
  * zero duplicate notifications).
@@ -53,13 +68,14 @@ interface AndroidForegroundHost {
  * WSS/Relay socket in the background, ensuring Live Activity stays accurate in real time.
  *
  * The moment the run finishes (terminal card) or is dismissed, the service detaches/stops
- * and releases its Wi-Fi + partial wake locks so idle battery impact is zero.
+ * and releases its partial wake lock so idle battery impact is zero. Wi-Fi power-save stays
+ * available; the connection keepalive service owns the only transient reconnect WifiLock.
  */
 class SkeinLiveActivityService : Service() {
 
     private val keepAliveLockGuard = Any()
-    private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var lastWakeLockAcquireElapsedMs: Long = 0L
 
     @Volatile
     private var isInForeground: Boolean = false
@@ -311,25 +327,6 @@ class SkeinLiveActivityService : Service() {
 
     private fun acquireKeepAliveLocks() {
         synchronized(keepAliveLockGuard) {
-            if (wifiLock == null) {
-                try {
-                    val wifiMgr = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-                    if (wifiMgr != null) {
-                        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                        } else {
-                            @Suppress("DEPRECATION")
-                            WifiManager.WIFI_MODE_FULL_HIGH_PERF
-                        }
-                        wifiLock = wifiMgr.createWifiLock(mode, WIFI_LOCK_TAG).apply {
-                            setReferenceCounted(false)
-                            acquire()
-                        }
-                    }
-                } catch (_: Throwable) {
-                    // WifiLock is best-effort; FGS still keeps the process unfrozen.
-                }
-            }
             if (wakeLock == null) {
                 try {
                     val powerMgr = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -338,6 +335,7 @@ class SkeinLiveActivityService : Service() {
                             setReferenceCounted(false)
                             acquire(WAKE_LOCK_TIMEOUT_MS)
                         }
+                        lastWakeLockAcquireElapsedMs = SystemClock.elapsedRealtime()
                     }
                 } catch (_: Throwable) {
                     // Partial wake lock is best-effort if OEM restricts WAKE_LOCK.
@@ -345,8 +343,9 @@ class SkeinLiveActivityService : Service() {
             } else {
                 try {
                     wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
+                    lastWakeLockAcquireElapsedMs = SystemClock.elapsedRealtime()
                 } catch (_: Throwable) {
-                    // Ignore lock refresh errors.
+                    // Ignore lock refresh errors on a fresh service start.
                 }
             }
         }
@@ -354,8 +353,25 @@ class SkeinLiveActivityService : Service() {
 
     private fun refreshWakeLockTimeout() {
         synchronized(keepAliveLockGuard) {
+            val lock = wakeLock ?: return
+            val held = try {
+                lock.isHeld
+            } catch (_: Throwable) {
+                false
+            }
+            val now = SystemClock.elapsedRealtime()
+            if (!shouldRefreshWakeLock(
+                    lastAcquireElapsedMs = lastWakeLockAcquireElapsedMs,
+                    nowElapsedMs = now,
+                    minIntervalMs = WAKE_LOCK_REFRESH_MIN_INTERVAL_MS,
+                    isHeld = held,
+                )
+            ) {
+                return
+            }
             try {
-                wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
+                lock.acquire(WAKE_LOCK_TIMEOUT_MS)
+                lastWakeLockAcquireElapsedMs = now
             } catch (_: Throwable) {
                 // Ignore lock refresh errors.
             }
@@ -365,15 +381,6 @@ class SkeinLiveActivityService : Service() {
     private fun releaseKeepAliveLocks() {
         synchronized(keepAliveLockGuard) {
             try {
-                if (wifiLock?.isHeld == true) {
-                    wifiLock?.release()
-                }
-            } catch (_: Throwable) {
-                // Ignore double release.
-            } finally {
-                wifiLock = null
-            }
-            try {
                 if (wakeLock?.isHeld == true) {
                     wakeLock?.release()
                 }
@@ -381,16 +388,17 @@ class SkeinLiveActivityService : Service() {
                 // Ignore double release.
             } finally {
                 wakeLock = null
+                lastWakeLockAcquireElapsedMs = 0L
             }
         }
     }
 
     companion object {
         private const val ACTION_START_OR_UPDATE = "io.github.xinghe98.skein.action.LIVE_FGS_START"
-        private const val WIFI_LOCK_TAG = "skein:live-activity-wifi"
         private const val WAKE_LOCK_TAG = "skein:live-activity-cpu"
-        // Bounded 30-minute safety cap refreshed on every live event, released immediately when idle.
+        // 30-minute safety cap. Notification updates may refresh it only every 10 minutes.
         private const val WAKE_LOCK_TIMEOUT_MS = 30L * 60L * 1000L
+        private const val WAKE_LOCK_REFRESH_MIN_INTERVAL_MS = 10L * 60L * 1000L
 
         private val stateLock = Any()
         private var activeService: SkeinLiveActivityService? = null

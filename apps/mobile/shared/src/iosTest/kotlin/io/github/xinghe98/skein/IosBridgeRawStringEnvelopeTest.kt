@@ -115,4 +115,30 @@ class IosBridgeRawStringEnvelopeTest {
             client.close()
         }
     }
+
+    @Test
+    fun closeAndParsePairingPreviewDoNotInvokeTheNativeBridge() = runTest {
+        val calls = mutableListOf<String>()
+        val fakeDelegate = object : IosNativeBridgeDelegate {
+            override val isLinked: Boolean = true
+            override fun registerListeners(sink: IosNativeEventSink?) {
+                calls += "register:${sink != null}"
+            }
+            override fun invoke(method: String, argsJson: String): String {
+                calls += method
+                return """{"ok":true,"result":null}"""
+            }
+        }
+        val client = IosBridgeClient(delegate = fakeDelegate)
+        val preview = client.parsePairingPreview(
+            """{"schema_version":"v1","host_name":"ios-box","wss_url":"wss://example/ws"}""",
+        )
+        assertTrue(preview.isSuccess)
+        assertTrue(calls.none { it == "ParsePairingPreviewJSON" })
+        client.close()
+        client.close()
+        assertTrue(calls.none { it == "Close" })
+        assertEquals(listOf("register:true", "register:false"), calls.filter { it.startsWith("register:") })
+    }
+
 }

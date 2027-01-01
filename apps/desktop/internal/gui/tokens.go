@@ -73,6 +73,7 @@ type SurfaceTokens struct {
 	ModalShadow      s.Color
 	MutedFileText    s.Color
 	StatusWorking    s.Color
+	StatusBackground s.Color
 	StatusNeedsInput s.Color
 	StatusApproval   s.Color
 	StatusPlan       s.Color

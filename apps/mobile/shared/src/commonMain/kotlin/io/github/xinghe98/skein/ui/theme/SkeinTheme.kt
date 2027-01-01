@@ -35,6 +35,7 @@ data class SkeinSurfaceTokens(
     val backdropScrim: Color,
     val mutedFileText: Color,
     val statusWorking: Color,
+    val statusBackground: Color,
     val statusNeedsInput: Color,
     val statusApproval: Color,
     val statusPlan: Color,
@@ -155,6 +156,7 @@ private fun deriveSurfaceTokens(
     backdropScrim: Color? = null,
     mutedFileText: Color? = null,
     statusWorking: Color? = null,
+    statusBackground: Color? = null,
     statusNeedsInput: Color? = null,
     statusApproval: Color? = null,
     statusPlan: Color? = null,
@@ -232,6 +234,13 @@ private fun deriveSurfaceTokens(
 
     val resolvedStatusWorking = ensureContrastOnSurfaces(
         statusWorking ?: statusInfo,
+        allSurfaces,
+        isDark,
+        WcagAaMinContrast,
+        checkPill = true,
+    )
+    val resolvedStatusBackground = ensureContrastOnSurfaces(
+        statusBackground ?: mixOklab(resolvedStatusMuted, resolvedStatusWorking, 0.45f),
         allSurfaces,
         isDark,
         WcagAaMinContrast,
@@ -368,6 +377,7 @@ private fun deriveSurfaceTokens(
         backdropScrim = resolvedBackdropScrim,
         mutedFileText = resolvedMutedFileText,
         statusWorking = resolvedStatusWorking,
+        statusBackground = resolvedStatusBackground,
         statusNeedsInput = resolvedStatusNeedsInput,
         statusApproval = resolvedStatusApproval,
         statusPlan = resolvedStatusPlan,
@@ -461,6 +471,7 @@ private fun buildSkeinColors(
             dropScrim = scrimBase.copy(alpha = dropScrimAlpha),
             backdropScrim = scrimBase.copy(alpha = backdropScrimAlpha),
             statusWorking = gen.statusInfo,
+            statusBackground = gen.statusBackground,
             statusNeedsInput = gen.badgeWarning,
             statusApproval = gen.badgeWarning,
             statusPlan = gen.accent,

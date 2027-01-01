@@ -431,8 +431,9 @@ func TestStaggeredWSSRelayRacingAndSecurityGate(t *testing.T) {
 	})
 }
 
-// Verify ResumeConnections cancels a stale pre-VPN in-flight WSS dial (>250ms old)
-// and immediately re-dials over the newly activated VPN route instead of hanging.
+// VPN activation is a route-generation change. ResumeConnectionsForRouteChange
+// cancels an in-flight dial that started before the new route and re-dials immediately.
+// Ordinary ResumeConnections must not do this; see TestResumeConnectionsKeepsYoungDial.
 func TestResumeConnectionsCancelsStaleInFlightDialOnVPNActivation(t *testing.T) {
 	mock := newMockDaemonServer("host-vpn-resume", "vpn-resume", "tok-resume", nil)
 	liveURL, fp := startPinnedWSSMock(t, mock, nil)
@@ -496,9 +497,9 @@ func TestResumeConnectionsCancelsStaleInFlightDialOnVPNActivation(t *testing.T) 
 		t.Fatal("timed out waiting for first pre-VPN dial to start")
 	}
 
-	// Wait past staleDialCancelGrace (250ms), then simulate VPN turning on -> ResumeConnections().
+	// The pre-VPN dial is older than this route change, so it must be cancelled.
 	time.Sleep(320 * time.Millisecond)
-	pool.ResumeConnections(context.Background())
+	pool.ResumeConnectionsForRouteChange(context.Background(), time.Now())
 
 	select {
 	case <-firstDialCancelled:

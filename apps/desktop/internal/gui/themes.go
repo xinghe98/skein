@@ -538,8 +538,17 @@ func finalizeThemeSpec(spec ThemeSpec) ThemeSpec {
 	} else {
 		tok.StatusMuted = ensureContrastOnSurfaces(tok.StatusMuted, surfaces, spec.Dark, wcagAAMinContrast, false)
 	}
+	if tok.StatusBackground.A == 0 {
+		tok.StatusBackground = style.Color{
+			R: uint8(float64(tok.StatusMuted.R)*0.55 + float64(tok.StatusWorking.R)*0.45),
+			G: uint8(float64(tok.StatusMuted.G)*0.55 + float64(tok.StatusWorking.G)*0.45),
+			B: uint8(float64(tok.StatusMuted.B)*0.55 + float64(tok.StatusWorking.B)*0.45),
+			A: 255,
+		}
+	}
 
 	tok.StatusWorking = ensureContrastOnSurfaces(tok.StatusWorking, surfaces, spec.Dark, wcagAAMinContrast, true)
+	tok.StatusBackground = ensureContrastOnSurfaces(tok.StatusBackground, surfaces, spec.Dark, wcagAAMinContrast, true)
 	tok.StatusNeedsInput = ensureContrastOnSurfaces(tok.StatusNeedsInput, surfaces, spec.Dark, wcagAAMinContrast, true)
 	tok.StatusApproval = ensureContrastOnSurfaces(tok.StatusApproval, surfaces, spec.Dark, wcagAAMinContrast, true)
 	tok.StatusPlan = ensureContrastOnSurfaces(tok.StatusPlan, surfaces, spec.Dark, wcagAAMinContrast, true)
@@ -980,11 +989,12 @@ func buildSkeinDark() ThemeSpec {
 		Dark: p.Dark,
 		UI:   &t,
 		Tokens: SurfaceTokens{
-			InsetFrameBg:   style.Hex(p.InsetFrameBg),
-			PopoverBg:      style.Hex(p.PopoverBg),
-			MenuSelectedBg: style.Hex(p.Text).Alpha(0.10),
-			SliderTrackBg:  style.Hex(p.SliderTrackBg),
-			EffortLow:      style.Hex(p.EffortLow),
+			InsetFrameBg:     style.Hex(p.InsetFrameBg),
+			PopoverBg:        style.Hex(p.PopoverBg),
+			MenuSelectedBg:   style.Hex(p.Text).Alpha(0.10),
+			SliderTrackBg:    style.Hex(p.SliderTrackBg),
+			StatusBackground: style.Hex(p.StatusBackground),
+			EffortLow:        style.Hex(p.EffortLow),
 			EffortMedium:   style.Hex(p.EffortMedium),
 			EffortHigh:     style.Hex(p.EffortHigh),
 			EffortMax:      style.Hex(p.EffortMax),
@@ -1023,11 +1033,12 @@ func buildEverforest() ThemeSpec {
 		Dark: p.Dark,
 		UI:   &t,
 		Tokens: SurfaceTokens{
-			InsetFrameBg:   style.Hex(p.InsetFrameBg),
-			PopoverBg:      style.Hex(p.PopoverBg),
-			MenuSelectedBg: style.Hex(p.Text).Alpha(0.08),
-			SliderTrackBg:  style.Hex(p.SliderTrackBg),
-			EffortLow:      style.Hex(p.EffortLow),
+			InsetFrameBg:     style.Hex(p.InsetFrameBg),
+			PopoverBg:        style.Hex(p.PopoverBg),
+			MenuSelectedBg:   style.Hex(p.Text).Alpha(0.08),
+			SliderTrackBg:    style.Hex(p.SliderTrackBg),
+			StatusBackground: style.Hex(p.StatusBackground),
+			EffortLow:        style.Hex(p.EffortLow),
 			EffortMedium:   style.Hex(p.EffortMedium),
 			EffortHigh:     style.Hex(p.EffortHigh),
 			EffortMax:      style.Hex(p.EffortMax),
@@ -1066,11 +1077,12 @@ func buildGruvbox() ThemeSpec {
 		Dark: p.Dark,
 		UI:   &t,
 		Tokens: SurfaceTokens{
-			InsetFrameBg:   style.Hex(p.InsetFrameBg),
-			PopoverBg:      style.Hex(p.PopoverBg),
-			MenuSelectedBg: style.Hex(p.Text).Alpha(0.10),
-			SliderTrackBg:  style.Hex(p.SliderTrackBg),
-			EffortLow:      style.Hex(p.EffortLow),
+			InsetFrameBg:     style.Hex(p.InsetFrameBg),
+			PopoverBg:        style.Hex(p.PopoverBg),
+			MenuSelectedBg:   style.Hex(p.Text).Alpha(0.10),
+			SliderTrackBg:    style.Hex(p.SliderTrackBg),
+			StatusBackground: style.Hex(p.StatusBackground),
+			EffortLow:        style.Hex(p.EffortLow),
 			EffortMedium:   style.Hex(p.EffortMedium),
 			EffortHigh:     style.Hex(p.EffortHigh),
 			EffortMax:      style.Hex(p.EffortMax),
@@ -1109,11 +1121,12 @@ func buildSkeinLight() ThemeSpec {
 		Dark: p.Dark,
 		UI:   &t,
 		Tokens: SurfaceTokens{
-			InsetFrameBg:   style.Hex(p.InsetFrameBg),
-			PopoverBg:      style.Hex(p.PopoverBg),
-			MenuSelectedBg: style.Hex(p.Text).Alpha(menuSelectedAlphaLight),
-			SliderTrackBg:  style.Hex(p.SliderTrackBg),
-			EffortLow:      style.Hex(p.EffortLow),
+			InsetFrameBg:     style.Hex(p.InsetFrameBg),
+			PopoverBg:        style.Hex(p.PopoverBg),
+			MenuSelectedBg:   style.Hex(p.Text).Alpha(menuSelectedAlphaLight),
+			SliderTrackBg:    style.Hex(p.SliderTrackBg),
+			StatusBackground: style.Hex(p.StatusBackground),
+			EffortLow:        style.Hex(p.EffortLow),
 			EffortMedium:   style.Hex(p.EffortMedium),
 			EffortHigh:     style.Hex(p.EffortHigh),
 			EffortMax:      style.Hex(p.EffortMax),
@@ -1167,6 +1180,7 @@ func buildDuskDark() ThemeSpec {
 			ComposerShadow:   style.RGBA(0, 0, 0, 0.28),
 			ModalShadow:      style.RGBA(0, 0, 0, 0.46),
 			StatusWorking:    style.Hex(p.StatusInfo),
+			StatusBackground: style.Hex(p.StatusBackground),
 			StatusNeedsInput: style.Hex(p.BadgeWarning),
 			StatusApproval:   style.Hex(p.BadgeWarning),
 			StatusPlan:       accent,
@@ -1227,6 +1241,7 @@ func buildDuskLight() ThemeSpec {
 			ComposerShadow:   style.RGBA(0, 0, 0, 0.10),
 			ModalShadow:      style.RGBA(0, 0, 0, 0.18),
 			StatusWorking:    style.Hex(p.StatusInfo),
+			StatusBackground: style.Hex(p.StatusBackground),
 			StatusNeedsInput: style.Hex(p.BadgeWarning),
 			StatusApproval:   style.Hex(p.BadgeWarning),
 			StatusPlan:       accent,

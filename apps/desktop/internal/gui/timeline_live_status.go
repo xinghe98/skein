@@ -3,6 +3,7 @@ package gui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -45,13 +46,24 @@ func (app *App) resolveTimelineLiveStatus(th *threadItem) client.TimelineLiveSta
 	}
 
 	isRunning := app.isThreadRunning(th)
+	bgSum := threadBackgroundSummary(th)
+	bgCount := len(bgSum.Items)
+	if bgCount == 0 && bgSum.Active {
+		bgCount = bgSum.SubagentCount + bgSum.ToolCount
+	}
 	in := client.TimelineLiveStatusInput{
-		SessionStatus:      th.Status,
-		Archived:           th.Archived,
-		IsRunning:          isRunning,
-		HasPendingApproval: th.PendingApproval != nil && th.Status != protocol.SessionIdle && th.Status != protocol.SessionError && th.Status != protocol.SessionStopped,
-		IsQuestionApproval: isQuestionApproval(th.PendingApproval),
-		IsStartingSession:  isStarting,
+		SessionStatus:         th.Status,
+		Archived:              th.Archived,
+		IsRunning:             isRunning,
+		HasPendingApproval:    th.PendingApproval != nil && th.Status != protocol.SessionIdle && th.Status != protocol.SessionError && th.Status != protocol.SessionStopped,
+		IsQuestionApproval:    isQuestionApproval(th.PendingApproval),
+		IsStartingSession:     isStarting,
+		BackgroundSubagents:   bgSum.SubagentCount,
+		BackgroundTools:       bgSum.ToolCount,
+		BackgroundKind:        bgSum.PrimaryKind,
+		BackgroundTitle:       bgSum.PrimaryTitle,
+		BackgroundStartedAtMs: bgSum.EarliestStartedAtMs,
+		BackgroundCount:       bgCount,
 	}
 	if !isRunning || th.Status == protocol.SessionError || th.Status == protocol.SessionStopped {
 		return client.ResolveTimelineLiveStatus(in)
@@ -115,12 +127,32 @@ func (app *App) resolveTimelineLiveStatus(th *threadItem) client.TimelineLiveSta
 
 // timelineLiveStatusLabel maps a canonical Layer 1 TimelineLivePhase onto its
 // localized desktop status text.
+func timelineLiveStatusLabelFor(m locales.Messages, st client.TimelineLiveStatus) string {
+	if st.Phase == client.TimelineLivePhaseWaitingBackground {
+		switch st.BackgroundKind {
+		case protocol.BackgroundActivityCommand:
+			return m.TimelineLiveStatusWaitingBackgroundCommand()
+		case protocol.BackgroundActivitySubagent, protocol.BackgroundActivitySwarm:
+			return m.TimelineLiveStatusWaitingBackgroundSubagent()
+		case protocol.BackgroundActivityTimer:
+			return m.TimelineLiveStatusWaitingBackgroundTimer()
+		case protocol.BackgroundActivityPeerWatch:
+			return m.TimelineLiveStatusWaitingBackgroundPeer()
+		default:
+			return m.TimelineLiveStatusWaitingBackground()
+		}
+	}
+	return timelineLiveStatusLabel(m, st.Phase)
+}
+
 func timelineLiveStatusLabel(m locales.Messages, phase client.TimelineLivePhase) string {
 	switch phase {
 	case client.TimelineLivePhaseWaitingApproval:
 		return m.TimelineLiveStatusWaitingApproval()
 	case client.TimelineLivePhaseWaitingQuestion:
 		return m.TimelineLiveStatusWaitingQuestion()
+	case client.TimelineLivePhaseWaitingBackground:
+		return m.TimelineLiveStatusWaitingBackground()
 	case client.TimelineLivePhaseStarting:
 		return m.TimelineLiveStatusStarting()
 	case client.TimelineLivePhaseRunningCommand:
@@ -157,6 +189,14 @@ func TimelineLiveStatusColor(spec ThemeSpec, phase client.TimelineLivePhase) sty
 			return spec.Tokens.StatusApproval
 		}
 		return fallback
+	case client.TimelineLivePhaseWaitingBackground:
+		if spec.Tokens.StatusBackground.IsSet() {
+			return spec.Tokens.StatusBackground
+		}
+		if spec.Tokens.StatusWorking.IsSet() {
+			return spec.Tokens.StatusWorking.Alpha(0.75)
+		}
+		return fallback
 	case client.TimelineLivePhaseNone:
 		if spec.UI != nil && spec.UI.TextMuted.IsSet() {
 			return spec.UI.TextMuted
@@ -179,7 +219,7 @@ func formatTimelineLiveStatusTexts(st client.TimelineLiveStatus, locale string) 
 		return "", "", ""
 	}
 	m := locales.In(locale)
-	label = timelineLiveStatusLabel(m, st.Phase)
+	label = timelineLiveStatusLabelFor(m, st)
 	if label == "" {
 		return "", "", ""
 	}
@@ -196,6 +236,39 @@ func formatTimelineLiveStatusTexts(st client.TimelineLiveStatus, locale string) 
 		a11yText = label + " " + detailText
 	}
 	return label, detailText, a11yText
+}
+
+func (app *App) renderLiveWaitElapsedText(c *ui.Context, startedAtMs int64, withPrefix bool, fontSize float32) {
+	if startedAtMs <= 0 {
+		return
+	}
+	tick := ui.NewSignal(uint64(0))
+	ui.Watch(func() uint64 {
+		return tick.Get()
+	}, func(_, _ uint64) {
+		if c == nil || !app.shouldAnimateThinkingIn(c) {
+			return
+		}
+		cancel := c.After(time.Second, func() {
+			tick.Set(tick.Peek() + 1)
+		})
+		ui.OnCleanup(cancel)
+	})
+	ui.Text(func() string {
+		_ = tick.Get()
+		dur := formatThinkingElapsed(max(time.Duration(0), time.Since(time.UnixMilli(startedAtMs))))
+		if withPrefix {
+			return app.msgs().BgActivityElapsed(dur)
+		}
+		return dur
+	}).Style(
+		style.Font(platformChatFont()),
+		style.FontSize(fontSize),
+		style.FontFeatures("tnum"),
+		style.SingleLine(true),
+		style.NoShrink(true),
+		style.TextColor(style.Palette.TextMuted),
+	)
 }
 
 // renderTimelineBottomLiveStatus renders the always-visible, borderless live
@@ -303,6 +376,8 @@ func (app *App) renderTimelineBottomLiveStatus(_ ThemeSpec, threadID string) {
 								switch phase {
 								case client.TimelineLivePhaseWaitingApproval, client.TimelineLivePhaseWaitingQuestion:
 									drawGentleEllipsisLoader(p, r, statusCol, anim, rm)
+								case client.TimelineLivePhaseWaitingBackground:
+									drawSubagentRelayLoader(p, r, statusCol, muted, strokeW, anim, rm, true)
 								case client.TimelineLivePhaseRunningCommand,
 									client.TimelineLivePhaseEditingFiles,
 									client.TimelineLivePhaseSearching,
@@ -343,6 +418,16 @@ func (app *App) renderTimelineBottomLiveStatus(_ ThemeSpec, threadID string) {
 								style.Grow(1),
 								style.TextColor(style.Palette.TextMuted),
 							).TruncateMiddle()
+
+							ui.DynamicOn(func() int64 {
+								st, _, _, _ := readLiveStatus()
+								if !st.Active || st.Phase != client.TimelineLivePhaseWaitingBackground || st.StartedAtMs <= 0 {
+									return 0
+								}
+								return st.StartedAtMs
+							}, func(startedAtMs int64) {
+								app.renderLiveWaitElapsedText(c, startedAtMs, true, chatDetailFontSize)
+							})
 						})
 				})
 			})

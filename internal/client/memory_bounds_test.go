@@ -1,9 +1,11 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,7 +33,7 @@ func TestProjectionAndCompactSnapshotForMobileEliminateOOMAmplification(t *testi
 	// - Raw base64 JPEG attachments (200 KiB each) on user turns
 	// - 3 archived sessions that receive EventSessionUpdated(archived=true)
 	sharedPatch := strings.Repeat("+func example() { return 42 }\n", 18000) // ~540 KiB
-	hugeToolOut := strings.Repeat("source line 0123456789abcdef\n", 1100)  // ~32 KiB
+	hugeToolOut := strings.Repeat("source line 0123456789abcdef\n", 1100)   // ~32 KiB
 	rawB64JPEG := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("\xff\xd8\xff\xe0DATA", 18000)))
 	var seq uint64
 
@@ -746,18 +748,21 @@ func TestPTYConnNaturalEOFNoGoroutineLeakAndFullChunkChNonBlocking(t *testing.T)
 		t.Fatalf("expected cleanupTransport called exactly once, got %d", got)
 	}
 
-	// Part B: deliverOutput must NEVER block when chunkCh (cap 128) is full.
+	// Part B: RPC deliverOutput must NEVER block. Within the 8MiB overflow budget
+	// every chunk is readable, in order. Past that budget the stream is marked
+	// overflow and the caller still is not blocked.
 	rpcPTY := newPTYConn("pty-full", nil, nil, nil, nil)
+	const rpcN = 512
 	done := make(chan struct{})
 	go func() {
-		for i := 0; i < 512; i++ {
+		for i := range rpcN {
 			rpcPTY.deliverOutput([]byte(fmt.Sprintf("chunk-%03d\n", i)))
 		}
 		close(done)
 	}()
 	select {
 	case <-done:
-	case <-time.After(1 * time.Second):
+	case <-time.After(2 * time.Second):
 		t.Fatal("deliverOutput blocked indefinitely on full chunkCh")
 	}
 	rpcPTY.markEOF()
@@ -765,8 +770,92 @@ func TestPTYConnNaturalEOFNoGoroutineLeakAndFullChunkChNonBlocking(t *testing.T)
 	if err != nil {
 		t.Fatalf("ReadAll(rpcPTY): %v", err)
 	}
-	if !strings.Contains(string(out), "chunk-511") {
-		t.Fatalf("expected newest chunk-511 retained after oldest eviction, got tail=%q", string(out[max(0, len(out)-64):]))
+	var want strings.Builder
+	for i := range rpcN {
+		fmt.Fprintf(&want, "chunk-%03d\n", i)
+	}
+	if string(out) != want.String() {
+		t.Fatalf("RPC PTY dropped or reordered output: got %d bytes, want %d", len(out), want.Len())
+	}
+
+	// Part C: dedicated websocket delivery blocks instead of dropping.
+	wsPTY := newPTYConn("pty-ws-bp", nil, nil, nil, nil)
+	const wsN = 200
+	wsDone := make(chan struct{})
+	go func() {
+		for i := range wsN {
+			wsPTY.deliverOutputWs([]byte{byte(i)})
+		}
+		wsPTY.markEOF()
+		close(wsDone)
+	}()
+	wsOut, err := io.ReadAll(wsPTY)
+	if err != nil {
+		t.Fatalf("ReadAll(wsPTY): %v", err)
+	}
+	select {
+	case <-wsDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("deliverOutputWs did not finish once the reader caught up")
+	}
+	if len(wsOut) != wsN {
+		t.Fatalf("websocket PTY lost bytes: got %d, want %d", len(wsOut), wsN)
+	}
+	for i := range wsN {
+		if wsOut[i] != byte(i) {
+			t.Fatalf("websocket PTY reordered at %d: got %d", i, wsOut[i])
+		}
+	}
+
+	// Part D: RPC overflow past 8MiB still does not block, and the retained prefix
+	// is delivered in order before the reset error.
+	overPTY := newPTYConn("pty-over", nil, nil, nil, nil)
+	const overChunk = 64 << 10
+	payload := bytes.Repeat([]byte{'Z'}, overChunk)
+	overDone := make(chan int, 1)
+	go func() {
+		n := 0
+		for range 300 {
+			overPTY.deliverOutput(payload)
+			n++
+		}
+		overDone <- n
+	}()
+	var gotOver []byte
+	buf := make([]byte, 32<<10)
+	var readErr error
+	overDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(overDeadline) {
+		n, rerr := overPTY.Read(buf)
+		if n > 0 {
+			gotOver = append(gotOver, buf[:n]...)
+		}
+		if rerr != nil {
+			readErr = rerr
+			break
+		}
+	}
+	select {
+	case sent := <-overDone:
+		if sent != 300 {
+			t.Fatalf("overflow producer sent %d, want 300", sent)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("deliverOutput blocked once the overflow budget was exhausted")
+	}
+	if !errors.Is(readErr, errPTYOutputOverflow) {
+		t.Fatalf("expected overflow reset after drain, got %v (read %d bytes)", readErr, len(gotOver))
+	}
+	if !overPTY.ConsumeOverflow() {
+		t.Fatal("expected ConsumeOverflow after the retained prefix was drained")
+	}
+	if len(gotOver) == 0 || len(gotOver)%overChunk != 0 || len(gotOver) >= 300*overChunk {
+		t.Fatalf("retained overflow prefix = %d bytes, want a positive multiple of %d below %d", len(gotOver), overChunk, 300*overChunk)
+	}
+	for i, b := range gotOver {
+		if b != 'Z' {
+			t.Fatalf("retained prefix corrupted at %d", i)
+		}
 	}
 }
 
@@ -807,7 +896,7 @@ func TestRPCConnNotifyBufCapPreservesSyncFences(t *testing.T) {
 func TestCompactSnapshotForMobileOmitsWorktreeFilesAndCompactsCoveredWorkLog(t *testing.T) {
 	hugePrompt := strings.Repeat("detailed subagent prompt context ", 400)
 	hugeReply := strings.Repeat("detailed subagent final reply text ", 400)
-	longSummary := strings.Repeat("工作摘要内容测试", 80) // 640 runes > 200
+	longSummary := strings.Repeat("工作摘要内容测试", 80)                                 // 640 runes > 200
 	giantNoFilesPatch := strings.Repeat("+raw_patch_line_without_files\n", 10000) // ~300 KiB > 256 KiB
 
 	wl := protocol.WorkLogPayload{

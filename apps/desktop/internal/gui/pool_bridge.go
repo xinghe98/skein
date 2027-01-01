@@ -165,7 +165,15 @@ func localizeRPCErrorWith(m locales.Messages, err error) string {
 		case protocol.ErrSessionBusy:
 			return m.ErrSessionBusy()
 		case protocol.ErrHarnessUnavailable:
-			return m.ErrHarnessUnavailable(extractRPCStringArg(rpcErr.Args, "harness"))
+			harness := extractRPCStringArg(rpcErr.Args, "harness")
+			reason := extractRPCStringArg(rpcErr.Args, "reason")
+			if reason != "" {
+				if harness == "" {
+					harness = "?"
+				}
+				return m.ErrHarnessUnavailableDetail(harness, reason)
+			}
+			return m.ErrHarnessUnavailable(harness)
 		case protocol.ErrCapabilityUnsupported:
 			return m.ErrCapabilityUnsupported(extractRPCStringArg(rpcErr.Args, "capability"))
 		case protocol.ErrWorktreeNotFound:
@@ -2266,6 +2274,7 @@ func (app *App) syncFromPool() {
 			prevTh.Status = sess.Status
 			prevTh.BackgroundSubagents = sess.BackgroundSubagents
 			prevTh.BackgroundTools = sess.BackgroundTools
+			prevTh.BackgroundActivities = append([]protocol.BackgroundActivity(nil), sess.BackgroundActivities...)
 			prevTh.Unread = sess.Unread
 			prevTh.Muted = sess.Muted
 			prevTh.Pinned = sess.Pinned
@@ -2422,8 +2431,9 @@ func (app *App) syncFromPool() {
 			PeerOverlaps:        overlaps,
 			PeerPresence:        presence,
 			TimelineToolActive:  client.SessionTimelineHasOpenToolStep(tl),
-			BackgroundSubagents: sess.BackgroundSubagents,
-			BackgroundTools:     sess.BackgroundTools,
+			BackgroundSubagents:  sess.BackgroundSubagents,
+			BackgroundTools:      sess.BackgroundTools,
+			BackgroundActivities: append([]protocol.BackgroundActivity(nil), sess.BackgroundActivities...),
 			ContextUsage:        contextUsage,
 			Messages:            msgs,
 		}
@@ -3144,6 +3154,7 @@ func (app *App) syncEphemeralThreadsFromSnapshot(
 			prevTh.Status = sess.Status
 			prevTh.BackgroundSubagents = sess.BackgroundSubagents
 			prevTh.BackgroundTools = sess.BackgroundTools
+			prevTh.BackgroundActivities = append([]protocol.BackgroundActivity(nil), sess.BackgroundActivities...)
 			prevTh.Unread = sess.Unread
 			prevTh.Muted = sess.Muted
 			prevTh.Pinned = false
@@ -3289,8 +3300,9 @@ func (app *App) syncEphemeralThreadsFromSnapshot(
 			PeerOverlaps:        overlaps,
 			PeerPresence:        presence,
 			TimelineToolActive:  client.SessionTimelineHasOpenToolStep(tl),
-			BackgroundSubagents: sess.BackgroundSubagents,
-			BackgroundTools:     sess.BackgroundTools,
+			BackgroundSubagents:  sess.BackgroundSubagents,
+			BackgroundTools:      sess.BackgroundTools,
+			BackgroundActivities: append([]protocol.BackgroundActivity(nil), sess.BackgroundActivities...),
 			ContextUsage:        contextUsage,
 			Messages:            msgs,
 		}

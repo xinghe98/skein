@@ -132,8 +132,10 @@ enum class AndroidLiveActivityPhase(
                 "working",
                 -> return RUNNING
 
+                ProtocolConstants.LIVE_PHASE_WAITING_BACKGROUND,
                 "stale",
                 "waiting",
+                "background",
                 -> return STALE
 
                 ProtocolConstants.LIVE_PHASE_FAILED,
@@ -148,6 +150,7 @@ enum class AndroidLiveActivityPhase(
             return when (status.trim().lowercase()) {
                 ProtocolConstants.LIVE_STATUS_WAITING_APPROVAL -> APPROVAL
                 ProtocolConstants.LIVE_STATUS_RUNNING -> RUNNING
+                ProtocolConstants.LIVE_STATUS_WAITING_BACKGROUND -> STALE
                 ProtocolConstants.LIVE_STATUS_ERROR -> FAILED
                 ProtocolConstants.LIVE_STATUS_IDLE -> COMPLETED
                 else -> RUNNING

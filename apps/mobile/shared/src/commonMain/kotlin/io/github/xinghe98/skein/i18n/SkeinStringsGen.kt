@@ -109,6 +109,13 @@ enum class SkeinStringKey(val id: String) {
     BACKUPS_RESTORE_BTN("backups_restore_btn"),
     BACKUPS_RESTORED_TOAST("backups_restored_toast"),
     BACKUPS_SHEET_TITLE("backups_sheet_title"),
+    BG_ACTIVITY_ELAPSED("bg_activity_elapsed"),
+    BG_ACTIVITY_KIND_COMMAND("bg_activity_kind_command"),
+    BG_ACTIVITY_KIND_PEER_WATCH("bg_activity_kind_peer_watch"),
+    BG_ACTIVITY_KIND_SUBAGENT("bg_activity_kind_subagent"),
+    BG_ACTIVITY_KIND_SWARM("bg_activity_kind_swarm"),
+    BG_ACTIVITY_KIND_TIMER("bg_activity_kind_timer"),
+    BG_ACTIVITY_RUNNING_BADGE("bg_activity_running_badge"),
     BG_TOOLS_TRAY_MANY("bg_tools_tray_many"),
     BG_TOOLS_TRAY_SINGLE("bg_tools_tray_single"),
     BG_TRAY_STOP_WAITING("bg_tray_stop_waiting"),
@@ -206,6 +213,7 @@ enum class SkeinStringKey(val id: String) {
     COMPOSER_PASTE_CLIPBOARD("composer_paste_clipboard"),
     COMPOSER_PASTE_CLIPBOARD_HINT("composer_paste_clipboard_hint"),
     COMPOSER_PILL_ASK_PLACEHOLDER("composer_pill_ask_placeholder"),
+    COMPOSER_PILL_BACKGROUND_HINT("composer_pill_background_hint"),
     COMPOSER_PILL_REPLY_PLACEHOLDER("composer_pill_reply_placeholder"),
     COMPOSER_PILL_RUNNING_HINT("composer_pill_running_hint"),
     COMPOSER_PLACEHOLDER_AUTO_STEER("composer_placeholder_auto_steer"),
@@ -259,6 +267,7 @@ enum class SkeinStringKey(val id: String) {
     ERR_GIT_CLONE_FAILED("err_git_clone_failed"),
     ERR_GIT_CLONE_FAILED_GENERIC("err_git_clone_failed_generic"),
     ERR_HARNESS_UNAVAILABLE("err_harness_unavailable"),
+    ERR_HARNESS_UNAVAILABLE_DETAIL("err_harness_unavailable_detail"),
     ERR_HARNESS_UPGRADE_BUSY_SESSIONS("err_harness_upgrade_busy_sessions"),
     ERR_HARNESS_UPGRADE_FAILED("err_harness_upgrade_failed"),
     ERR_HARNESS_UPGRADE_IN_PROGRESS("err_harness_upgrade_in_progress"),
@@ -347,6 +356,7 @@ enum class SkeinStringKey(val id: String) {
     LIVE_ACTIVITY_RUNNING("live_activity_running"),
     LIVE_ACTIVITY_TITLE("live_activity_title"),
     LIVE_ACTIVITY_WAITING_APPROVAL("live_activity_waiting_approval"),
+    LIVE_ACTIVITY_WAITING_BACKGROUND("live_activity_waiting_background"),
     MARKDOWN_ALERT_CAUTION("markdown_alert_caution"),
     MARKDOWN_ALERT_IMPORTANT("markdown_alert_important"),
     MARKDOWN_ALERT_NOTE("markdown_alert_note"),
@@ -1052,6 +1062,11 @@ enum class SkeinStringKey(val id: String) {
     TIMELINE_LIVE_STATUS_STREAMING("timeline_live_status_streaming"),
     TIMELINE_LIVE_STATUS_THINKING("timeline_live_status_thinking"),
     TIMELINE_LIVE_STATUS_WAITING_APPROVAL("timeline_live_status_waiting_approval"),
+    TIMELINE_LIVE_STATUS_WAITING_BACKGROUND("timeline_live_status_waiting_background"),
+    TIMELINE_LIVE_STATUS_WAITING_BACKGROUND_COMMAND("timeline_live_status_waiting_background_command"),
+    TIMELINE_LIVE_STATUS_WAITING_BACKGROUND_PEER("timeline_live_status_waiting_background_peer"),
+    TIMELINE_LIVE_STATUS_WAITING_BACKGROUND_SUBAGENT("timeline_live_status_waiting_background_subagent"),
+    TIMELINE_LIVE_STATUS_WAITING_BACKGROUND_TIMER("timeline_live_status_waiting_background_timer"),
     TIMELINE_LIVE_STATUS_WAITING_QUESTION("timeline_live_status_waiting_question"),
     TIMELINE_LIVE_STATUS_WORKING("timeline_live_status_working"),
     TIMELINE_LOADING_HISTORY("timeline_loading_history"),
@@ -1401,6 +1416,13 @@ object SkeinStr {
     const val backups_restore_btn: String = "backups_restore_btn"
     const val backups_restored_toast: String = "backups_restored_toast"
     const val backups_sheet_title: String = "backups_sheet_title"
+    const val bg_activity_elapsed: String = "bg_activity_elapsed"
+    const val bg_activity_kind_command: String = "bg_activity_kind_command"
+    const val bg_activity_kind_peer_watch: String = "bg_activity_kind_peer_watch"
+    const val bg_activity_kind_subagent: String = "bg_activity_kind_subagent"
+    const val bg_activity_kind_swarm: String = "bg_activity_kind_swarm"
+    const val bg_activity_kind_timer: String = "bg_activity_kind_timer"
+    const val bg_activity_running_badge: String = "bg_activity_running_badge"
     const val bg_tools_tray_many: String = "bg_tools_tray_many"
     const val bg_tools_tray_single: String = "bg_tools_tray_single"
     const val bg_tray_stop_waiting: String = "bg_tray_stop_waiting"
@@ -1498,6 +1520,7 @@ object SkeinStr {
     const val composer_paste_clipboard: String = "composer_paste_clipboard"
     const val composer_paste_clipboard_hint: String = "composer_paste_clipboard_hint"
     const val composer_pill_ask_placeholder: String = "composer_pill_ask_placeholder"
+    const val composer_pill_background_hint: String = "composer_pill_background_hint"
     const val composer_pill_reply_placeholder: String = "composer_pill_reply_placeholder"
     const val composer_pill_running_hint: String = "composer_pill_running_hint"
     const val composer_placeholder_auto_steer: String = "composer_placeholder_auto_steer"
@@ -1551,6 +1574,7 @@ object SkeinStr {
     const val err_git_clone_failed: String = "err_git_clone_failed"
     const val err_git_clone_failed_generic: String = "err_git_clone_failed_generic"
     const val err_harness_unavailable: String = "err_harness_unavailable"
+    const val err_harness_unavailable_detail: String = "err_harness_unavailable_detail"
     const val err_harness_upgrade_busy_sessions: String = "err_harness_upgrade_busy_sessions"
     const val err_harness_upgrade_failed: String = "err_harness_upgrade_failed"
     const val err_harness_upgrade_in_progress: String = "err_harness_upgrade_in_progress"
@@ -1639,6 +1663,7 @@ object SkeinStr {
     const val live_activity_running: String = "live_activity_running"
     const val live_activity_title: String = "live_activity_title"
     const val live_activity_waiting_approval: String = "live_activity_waiting_approval"
+    const val live_activity_waiting_background: String = "live_activity_waiting_background"
     const val markdown_alert_caution: String = "markdown_alert_caution"
     const val markdown_alert_important: String = "markdown_alert_important"
     const val markdown_alert_note: String = "markdown_alert_note"
@@ -2344,6 +2369,11 @@ object SkeinStr {
     const val timeline_live_status_streaming: String = "timeline_live_status_streaming"
     const val timeline_live_status_thinking: String = "timeline_live_status_thinking"
     const val timeline_live_status_waiting_approval: String = "timeline_live_status_waiting_approval"
+    const val timeline_live_status_waiting_background: String = "timeline_live_status_waiting_background"
+    const val timeline_live_status_waiting_background_command: String = "timeline_live_status_waiting_background_command"
+    const val timeline_live_status_waiting_background_peer: String = "timeline_live_status_waiting_background_peer"
+    const val timeline_live_status_waiting_background_subagent: String = "timeline_live_status_waiting_background_subagent"
+    const val timeline_live_status_waiting_background_timer: String = "timeline_live_status_waiting_background_timer"
     const val timeline_live_status_waiting_question: String = "timeline_live_status_waiting_question"
     const val timeline_live_status_working: String = "timeline_live_status_working"
     const val timeline_loading_history: String = "timeline_loading_history"
@@ -2666,7 +2696,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1280) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1295) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2772,6 +2802,13 @@ object SkeinStringCatalog {
         put("backups_restore_btn", "Restore")
         put("backups_restored_toast", "Restored %1\$s from backup.")
         put("backups_sheet_title", "File Backups")
+        put("bg_activity_elapsed", "Waiting %1\$s")
+        put("bg_activity_kind_command", "Command")
+        put("bg_activity_kind_peer_watch", "Watch")
+        put("bg_activity_kind_subagent", "Colleague")
+        put("bg_activity_kind_swarm", "Swarm")
+        put("bg_activity_kind_timer", "Timer")
+        put("bg_activity_running_badge", "In background")
         put("bg_tools_tray_many", "%1\$d background tasks running · will report back")
         put("bg_tools_tray_single", "Background task running · will report back")
         put("bg_tray_stop_waiting", "Stop waiting")
@@ -2869,6 +2906,7 @@ object SkeinStringCatalog {
         put("composer_paste_clipboard", "Paste Image from Clipboard")
         put("composer_paste_clipboard_hint", "Attach copied images or screenshots directly")
         put("composer_pill_ask_placeholder", "Ask anything…")
+        put("composer_pill_background_hint", "Waiting in background… Tap to reply")
         put("composer_pill_reply_placeholder", "Reply…")
         put("composer_pill_running_hint", "Working… Tap to steer")
         put("composer_placeholder_auto_steer", "Send message (auto-steers after this turn)…")
@@ -2922,6 +2960,7 @@ object SkeinStringCatalog {
         put("err_git_clone_failed", "Failed to clone Git repository (%1\$s): %2\$s")
         put("err_git_clone_failed_generic", "Failed to clone Git repository.")
         put("err_harness_unavailable", "Harness %1\$s is unavailable on this host.")
+        put("err_harness_unavailable_detail", "Harness %1\$s is unavailable on this host: %2\$s")
         put("err_harness_upgrade_busy_sessions", "Active sessions are running on this harness. Confirm to force upgrade.")
         put("err_harness_upgrade_failed", "Harness upgrade failed. Inspect the output log for details.")
         put("err_harness_upgrade_in_progress", "An upgrade is already running for this harness.")
@@ -3010,6 +3049,7 @@ object SkeinStringCatalog {
         put("live_activity_running", "Running · %1\$s")
         put("live_activity_title", "Skein Agent Activity")
         put("live_activity_waiting_approval", "Approval needed (%1\$d)")
+        put("live_activity_waiting_background", "Waiting in background (%1\$d)")
         put("markdown_alert_caution", "Caution")
         put("markdown_alert_important", "Important")
         put("markdown_alert_note", "Note")
@@ -3715,6 +3755,11 @@ object SkeinStringCatalog {
         put("timeline_live_status_streaming", "Generating reply")
         put("timeline_live_status_thinking", "Thinking")
         put("timeline_live_status_waiting_approval", "Waiting for approval")
+        put("timeline_live_status_waiting_background", "Waiting in background")
+        put("timeline_live_status_waiting_background_command", "Waiting for background command")
+        put("timeline_live_status_waiting_background_peer", "Waiting for peer session")
+        put("timeline_live_status_waiting_background_subagent", "Waiting for colleague")
+        put("timeline_live_status_waiting_background_timer", "Waiting for scheduled timer")
         put("timeline_live_status_waiting_question", "Waiting for answer")
         put("timeline_live_status_working", "Working")
         put("timeline_loading_history", "Loading conversation…")
@@ -3949,7 +3994,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1280) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1295) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -4055,6 +4100,13 @@ object SkeinStringCatalog {
         put("backups_restore_btn", "一键恢复")
         put("backups_restored_toast", "已从备份恢复 %1\$s。")
         put("backups_sheet_title", "文件备份快照")
+        put("bg_activity_elapsed", "已等待 %1\$s")
+        put("bg_activity_kind_command", "命令")
+        put("bg_activity_kind_peer_watch", "监听")
+        put("bg_activity_kind_subagent", "协作者")
+        put("bg_activity_kind_swarm", "集群")
+        put("bg_activity_kind_timer", "定时")
+        put("bg_activity_running_badge", "后台运行中")
         put("bg_tools_tray_many", "%1\$d 个后台任务运行中，完成后自动回传")
         put("bg_tools_tray_single", "后台任务运行中，完成后自动回传")
         put("bg_tray_stop_waiting", "停止等待")
@@ -4152,6 +4204,7 @@ object SkeinStringCatalog {
         put("composer_paste_clipboard", "粘贴剪贴板图片")
         put("composer_paste_clipboard_hint", "直接上传剪贴板中的图片或截图")
         put("composer_pill_ask_placeholder", "输入指令…")
+        put("composer_pill_background_hint", "后台等待中… 可随时补充")
         put("composer_pill_reply_placeholder", "回复…")
         put("composer_pill_running_hint", "运行中… 点击可引导")
         put("composer_placeholder_auto_steer", "直接发送，本轮结束后自动引导…")
@@ -4205,6 +4258,7 @@ object SkeinStringCatalog {
         put("err_git_clone_failed", "克隆 Git 仓库失败（%1\$s）：%2\$s")
         put("err_git_clone_failed_generic", "克隆 Git 仓库失败。")
         put("err_harness_unavailable", "当前主机不可用 Harness：%1\$s。")
+        put("err_harness_unavailable_detail", "当前主机不可用 Harness：%1\$s（%2\$s）。")
         put("err_harness_upgrade_busy_sessions", "该引擎仍有活跃会话正在运行，请确认是否强制升级。")
         put("err_harness_upgrade_failed", "引擎升级失败，请查看输出日志了解详情。")
         put("err_harness_upgrade_in_progress", "该引擎的升级任务正在进行中。")
@@ -4293,6 +4347,7 @@ object SkeinStringCatalog {
         put("live_activity_running", "运行中 · %1\$s")
         put("live_activity_title", "Skein 智能体动态")
         put("live_activity_waiting_approval", "等待审批 (%1\$d)")
+        put("live_activity_waiting_background", "后台等待中 (%1\$d)")
         put("markdown_alert_caution", "注意")
         put("markdown_alert_important", "重要")
         put("markdown_alert_note", "说明")
@@ -4998,6 +5053,11 @@ object SkeinStringCatalog {
         put("timeline_live_status_streaming", "正在输出")
         put("timeline_live_status_thinking", "正在思考")
         put("timeline_live_status_waiting_approval", "等待审批")
+        put("timeline_live_status_waiting_background", "后台等待中")
+        put("timeline_live_status_waiting_background_command", "等待后台命令完成")
+        put("timeline_live_status_waiting_background_peer", "等待协作会话")
+        put("timeline_live_status_waiting_background_subagent", "等待协作者回传")
+        put("timeline_live_status_waiting_background_timer", "等待定时唤醒")
         put("timeline_live_status_waiting_question", "等待回答")
         put("timeline_live_status_working", "处理中")
         put("timeline_loading_history", "正在加载对话记录…")

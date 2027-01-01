@@ -19,7 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -41,12 +41,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -68,7 +69,10 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
+import io.github.xinghe98.skein.platform.PlatformLock
+import io.github.xinghe98.skein.platform.currentEpochMillis
 import io.github.xinghe98.skein.platform.rememberPlatformClipboard
+import io.github.xinghe98.skein.protocol.PtyOutputEvent
 import io.github.xinghe98.skein.state.ActivePtyState
 import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
 import io.github.xinghe98.skein.ui.components.SkeinIconTile
@@ -80,7 +84,15 @@ import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTokens
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun RemotePtySheet(
@@ -91,6 +103,7 @@ fun RemotePtySheet(
     onClear: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    ptyOutputEvents: Flow<PtyOutputEvent> = emptyFlow(),
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -103,63 +116,103 @@ fun RemotePtySheet(
     val buffer = remember(ptyState.ptyId) {
         AnsiScreenBuffer(initialCols = 80, initialRows = 24)
     }
-    var consumedCount by remember(ptyState.ptyId) { mutableIntStateOf(0) }
-    var lastChunksSnapshot by remember(ptyState.ptyId) { mutableStateOf<List<String>>(emptyList()) }
-    var renderVersion by remember(ptyState.ptyId) { mutableIntStateOf(0) }
+    val bufferLock = remember(ptyState.ptyId) { PlatformLock() }
+    var publishedLines by remember(ptyState.ptyId) { mutableStateOf<List<PtyPublishedLine>>(emptyList()) }
     var lastReportedSize by remember(ptyState.ptyId) { mutableStateOf<Pair<Int, Int>?>(null) }
+    val follow = remember(ptyState.ptyId) { PtyFollowState() }
+    val resizeDebounceJob = remember(ptyState.ptyId) { arrayOfNulls<Job>(1) }
 
     var ctrlArmed by remember(ptyState.ptyId) { mutableStateOf(false) }
     var commandInput by remember(ptyState.ptyId) { mutableStateOf("") }
 
-    // Incrementally consume output chunks without replaying already processed chunks.
-    LaunchedEffect(ptyState.ptyId, ptyState.outputChunks) {
-        val incoming = ptyState.outputChunks
-        when {
-            incoming.isEmpty() -> {
-                if (consumedCount > 0 || lastChunksSnapshot.isNotEmpty()) {
-                    buffer.clear()
-                    consumedCount = 0
-                    lastChunksSnapshot = emptyList()
-                    renderVersion++
+    fun mergePublished(entries: List<AnsiLineEntry>): List<PtyPublishedLine> {
+        val prev = publishedLines
+        if (entries.isEmpty()) return emptyList()
+        val next = ArrayList<PtyPublishedLine>(entries.size)
+        for (i in entries.indices) {
+            val entry = entries[i]
+            val old = prev.getOrNull(i)
+            if (old != null && old.lineId == entry.lineId && old.line == entry.line) {
+                next.add(old)
+            } else {
+                next.add(PtyPublishedLine(entry.lineId, entry.line))
+            }
+        }
+        return next
+    }
+
+    LaunchedEffect(ptyState.ptyId, ptyOutputEvents) {
+        withContext(Dispatchers.Default) {
+            var lastPublishMs = 0L
+            var dirty = false
+            var trailing: Job? = null
+            suspend fun publishNow() {
+                val entries = bufferLock.withLock { buffer.snapshotEntries() }
+                val merged = withContext(Dispatchers.Main.immediate) { mergePublished(entries) }
+                withContext(Dispatchers.Main.immediate) {
+                    publishedLines = merged
                 }
+                lastPublishMs = currentEpochMillis()
             }
-            consumedCount == 0 -> {
-                incoming.forEach { buffer.feed(it) }
-                consumedCount = incoming.size
-                lastChunksSnapshot = incoming
-                renderVersion++
-            }
-            incoming.size > consumedCount && isPrefixMatch(lastChunksSnapshot, incoming) -> {
-                for (i in consumedCount until incoming.size) {
-                    buffer.feed(incoming[i])
-                }
-                consumedCount = incoming.size
-                lastChunksSnapshot = incoming
-                renderVersion++
-            }
-            else -> {
-                val shift = findSlidingWindowShift(lastChunksSnapshot, incoming)
-                if (shift in 1..incoming.size) {
-                    for (i in (incoming.size - shift) until incoming.size) {
-                        buffer.feed(incoming[i])
+            fun ensureTrailing() {
+                if (trailing?.isActive == true) return
+                trailing = launch {
+                    while (isActive) {
+                        val wait = (PTY_FRAME_INTERVAL_MS - (currentEpochMillis() - lastPublishMs)).coerceAtLeast(0L)
+                        if (wait > 0L) delay(wait)
+                        if (!dirty) break
+                        dirty = false
+                        publishNow()
+                        if (!dirty) break
                     }
-                } else if (incoming != lastChunksSnapshot) {
-                    buffer.clear()
-                    incoming.forEach { buffer.feed(it) }
+                    trailing = null
                 }
-                consumedCount = incoming.size
-                lastChunksSnapshot = incoming
-                renderVersion++
+            }
+            ptyOutputEvents.collect { ev ->
+                if (ev.ptyId != ptyState.ptyId) return@collect
+                bufferLock.withLock { buffer.feed(ev.data) }
+                dirty = true
+                val now = currentEpochMillis()
+                if (now - lastPublishMs >= PTY_FRAME_INTERVAL_MS && trailing?.isActive != true) {
+                    dirty = false
+                    publishNow()
+                } else {
+                    ensureTrailing()
+                }
             }
         }
     }
 
-    val lines = remember(renderVersion) { buffer.snapshotLines() }
     val listState = rememberLazyListState()
-
-    LaunchedEffect(lines.size, renderVersion) {
-        if (lines.isNotEmpty()) {
-            listState.scrollToItem(lines.lastIndex)
+    val isAtBottom by remember(listState) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            if (total <= 0) return@derivedStateOf true
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible >= (total - 2).coerceAtLeast(0)
+        }
+    }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress to isAtBottom }
+            .distinctUntilChanged()
+            .collect { (scrolling, atBottom) ->
+                if (atBottom) {
+                    follow.autoFollow = true
+                } else if (scrolling && !follow.programmatic) {
+                    follow.autoFollow = false
+                }
+            }
+    }
+    val tailLineKey = publishedLines.lastOrNull()?.let { it.lineId to it.line.plainText }
+    LaunchedEffect(publishedLines.size, tailLineKey) {
+        if (follow.autoFollow && publishedLines.isNotEmpty()) {
+            follow.programmatic = true
+            try {
+                listState.scrollToItem(publishedLines.lastIndex)
+            } finally {
+                follow.programmatic = false
+            }
         }
     }
 
@@ -278,10 +331,8 @@ fun RemotePtySheet(
                         contentDescription = skeinString(SkeinStr.pty_action_clear),
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            buffer.clear()
-                            consumedCount = 0
-                            lastChunksSnapshot = emptyList()
-                            renderVersion++
+                            bufferLock.withLock { buffer.clear() }
+                            publishedLines = emptyList()
                             onClear()
                         },
                         size = 30.dp,
@@ -333,15 +384,22 @@ fun RemotePtySheet(
                             val nextSize = computedCols to computedRows
                             if (nextSize != lastReportedSize) {
                                 lastReportedSize = nextSize
-                                buffer.resize(computedCols, computedRows)
-                                renderVersion++
-                                if (!ptyState.closed) {
-                                    onResize(computedCols, computedRows)
+                                val entries = bufferLock.withLock {
+                                    buffer.resize(computedCols, computedRows)
+                                    buffer.snapshotEntries()
+                                }
+                                publishedLines = mergePublished(entries)
+                                resizeDebounceJob[0]?.cancel()
+                                resizeDebounceJob[0] = coroutineScope.launch {
+                                    delay(PTY_RESIZE_DEBOUNCE_MS)
+                                    if (!ptyState.closed) {
+                                        onResize(computedCols, computedRows)
+                                    }
                                 }
                             }
                         },
                 ) {
-                    if (lines.isEmpty()) {
+                    if (publishedLines.isEmpty()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -363,12 +421,13 @@ fun RemotePtySheet(
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(SkeinTokens.Space3),
                             ) {
-                                itemsIndexed(
-                                    items = lines,
-                                    key = { idx, _ -> idx },
-                                ) { _, line ->
+                                items(
+                                    items = publishedLines,
+                                    key = { it.lineId },
+                                    contentType = { _ -> "pty_line" },
+                                ) { entry ->
                                     AnsiTerminalLineText(
-                                        line = line,
+                                        line = entry.line,
                                         colors = colors,
                                     )
                                 }
@@ -549,16 +608,18 @@ private fun AnsiTerminalLineText(
         return
     }
 
-    val annotated = buildAnnotatedString {
-        line.spans.forEach { span ->
-            val fg = resolveAnsiForegroundColor(span.style.fgColorIndex, colors)
-            withStyle(
-                SpanStyle(
-                    color = fg,
-                    fontWeight = if (span.style.bold) FontWeight.Bold else FontWeight.Normal,
-                ),
-            ) {
-                append(span.text)
+    val annotated = remember(line, colors) {
+        buildAnnotatedString {
+            line.spans.forEach { span ->
+                val fg = resolveAnsiForegroundColor(span.style.fgColorIndex, colors)
+                withStyle(
+                    SpanStyle(
+                        color = fg,
+                        fontWeight = if (span.style.bold) FontWeight.Bold else FontWeight.Normal,
+                    ),
+                ) {
+                    append(span.text)
+                }
             }
         }
     }
@@ -703,30 +764,18 @@ private fun toControlByte(ch: Char): Byte? =
         else -> null
     }
 
-private fun isPrefixMatch(prefix: List<String>, full: List<String>): Boolean {
-    if (prefix.size > full.size) return false
-    for (i in prefix.indices) {
-        if (prefix[i] != full[i]) return false
-    }
-    return true
+private class PtyFollowState {
+    var autoFollow: Boolean = true
+    var programmatic: Boolean = false
 }
 
-private fun findSlidingWindowShift(prev: List<String>, next: List<String>): Int {
-    if (prev.isEmpty() || next.isEmpty() || prev.size != next.size) return -1
-    val n = prev.size
-    val maxShift = minOf(n, 32)
-    for (shift in 1..maxShift) {
-        var matches = true
-        for (i in 0 until (n - shift)) {
-            if (prev[i + shift] != next[i]) {
-                matches = false
-                break
-            }
-        }
-        if (matches) return shift
-    }
-    return -1
-}
+private data class PtyPublishedLine(
+    val lineId: Long,
+    val line: AnsiLine,
+)
+
+private const val PTY_FRAME_INTERVAL_MS: Long = 33L
+private const val PTY_RESIZE_DEBOUNCE_MS: Long = 120L
 
 private val KEY_ARROW_UP: ByteArray = "\u001B[A".encodeToByteArray()
 private val KEY_ARROW_DOWN: ByteArray = "\u001B[B".encodeToByteArray()

@@ -394,4 +394,54 @@ func TestBackgroundCountersClearedOnCancelStoppedAndClose(t *testing.T) {
 		}
 		assertAllCounts(t, f, 0, 0)
 	})
+
+	t.Run("daemon_background_activities_merge_and_clear", func(t *testing.T) {
+		ctx := context.Background()
+		f := newBackgroundDaemonFixture(t, "sess-bg-daemon-merge")
+		sub, unsub := f.hub.Subscribe([]string{f.sessionID})
+		defer unsub()
+
+		if err := f.sink.Emit(ctx, protocol.EventSessionBackgroundUpdated, "", protocol.SessionBackgroundPayload{
+			BackgroundSubagents: 0,
+			BackgroundTools:     1,
+			BackgroundActivities: []protocol.BackgroundActivity{
+				{
+					ID:           "cmd-1",
+					Kind:         protocol.BackgroundActivityCommand,
+					Title:        "build",
+					SourceToolID: "cmd-1",
+					StartedAtMs:  1000,
+				},
+			},
+		}); err != nil {
+			t.Fatalf("sink.Emit bg: %v", err)
+		}
+		_, _ = waitForBackgroundHubEvent(t, sub, f.sessionID)
+
+		f.orch.SetDaemonBackgroundActivities(f.sessionID, []protocol.BackgroundActivity{
+			{
+				ID:             "pwatch_1",
+				Kind:           protocol.BackgroundActivityPeerWatch,
+				Title:          "waiting for review",
+				ChildSessionID: "sess_peer_1",
+				StartedAtMs:    2000,
+			},
+		})
+		_, merged := waitForBackgroundHubEvent(t, sub, f.sessionID)
+		if merged.BackgroundTools != 2 || len(merged.BackgroundActivities) != 2 {
+			t.Fatalf("expected 2 merged background tools, got %+v", merged)
+		}
+		sess := protocol.Session{ID: f.sessionID}
+		f.orch.EnrichSession(&sess)
+		if sess.BackgroundTools != 2 || len(sess.BackgroundActivities) != 2 {
+			t.Fatalf("EnrichSession mismatch: %+v", sess)
+		}
+
+		// Clearing daemon watch leaves adapter command intact.
+		f.orch.SetDaemonBackgroundActivities(f.sessionID, nil)
+		_, afterClear := waitForBackgroundHubEvent(t, sub, f.sessionID)
+		if afterClear.BackgroundTools != 1 || len(afterClear.BackgroundActivities) != 1 || afterClear.BackgroundActivities[0].ID != "cmd-1" {
+			t.Fatalf("expected only cmd-1 after clearing daemon watch, got %+v", afterClear)
+		}
+	})
 }

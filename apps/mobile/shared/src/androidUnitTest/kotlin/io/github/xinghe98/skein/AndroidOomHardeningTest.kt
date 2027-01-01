@@ -35,7 +35,9 @@ import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionDigest
+import io.github.xinghe98.skein.protocol.SessionTimeline
 import io.github.xinghe98.skein.protocol.StateSnapshot
+import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.ToolCallState
 import io.github.xinghe98.skein.protocol.WorkspaceArtifactsResult
 import io.github.xinghe98.skein.protocol.WorkspaceBackupEntry
@@ -523,6 +525,8 @@ class AndroidOomHardeningTest {
             val wtOther1 = WorktreeInfo(id = "wt-other-1", projectId = "p1", branch = "feat/other-1")
             val wtOther2 = WorktreeInfo(id = "wt-other-2", projectId = "p1", branch = "feat/other-2")
             val sessActive = Session(id = "s-active", hostId = "h1", projectId = "p1", worktreeId = "wt-active")
+            val sessOther = Session(id = "s-other", hostId = "h1", projectId = "p1", worktreeId = "wt-other-1")
+            val heavyMessage = TimelineMessage(id = "m-heavy", content = "timeline-body")
 
             val patch300k = "A".repeat(300 * 1024)
             val fileStat = listOf(DiffFileStat(path = "main.go", additions = 10))
@@ -536,7 +540,11 @@ class AndroidOomHardeningTest {
                     hosts = listOf(host),
                     projects = listOf(project),
                     worktrees = mapOf("p1" to listOf(wtActive, wtOther1, wtOther2)),
-                    sessions = mapOf(sessActive.id to sessActive),
+                    sessions = mapOf(sessActive.id to sessActive, sessOther.id to sessOther),
+                    timelines = mapOf(
+                        sessActive.id to SessionTimeline(sessionId = sessActive.id, messages = listOf(heavyMessage)),
+                        sessOther.id to SessionTimeline(sessionId = sessOther.id, messages = listOf(heavyMessage)),
+                    ),
                     diffs = initialDiffs,
                 ),
             )
@@ -598,6 +606,25 @@ class AndroidOomHardeningTest {
             assertEquals(0, WorkspaceImageBitmapCache.sizeForTest())
             assertEquals(0, ProjectIconBitmapCache.sizeForTest())
             assertEquals(2, client.trimMemoryCalls.get())
+            assertEquals(
+                "Severe pressure keeps the open thread transcript",
+                "timeline-body",
+                vm.uiState.value.timelines[sessActive.id]?.messages?.singleOrNull()?.content,
+            )
+            assertTrue(
+                "Severe pressure releases non-visible heavy transcripts",
+                vm.uiState.value.timelines[sessOther.id]?.messages.isNullOrEmpty(),
+            )
+
+            client.emitSnapshot { snap -> snap.copy() }
+            assertEquals(
+                "timeline-body",
+                vm.uiState.value.timelines[sessActive.id]?.messages?.singleOrNull()?.content,
+            )
+            assertTrue(
+                "A later snapshot must not restore a memory-trimmed non-visible transcript",
+                vm.uiState.value.timelines[sessOther.id]?.messages.isNullOrEmpty(),
+            )
 
             // Entering background also requests gentle Go heap trim.
             vm.setAppInForeground(false)

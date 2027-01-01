@@ -32,8 +32,8 @@ func TestColleaguePhasePresentationBackground(t *testing.T) {
 	if enLabel != en.CollabPhaseBackground() || enLabel != "In background" {
 		t.Fatalf("en background label = %q, want %q", enLabel, "In background")
 	}
-	if zhCol != spec.Tokens.StatusWorking || enCol != spec.Tokens.StatusWorking {
-		t.Fatalf("background color = (%v, %v), want StatusWorking (%v)", zhCol, enCol, spec.Tokens.StatusWorking)
+	if zhCol != spec.Tokens.StatusBackground || enCol != spec.Tokens.StatusBackground {
+		t.Fatalf("background color = (%v, %v), want StatusBackground (%v)", zhCol, enCol, spec.Tokens.StatusBackground)
 	}
 	if zhCol == spec.Tokens.StatusApproval {
 		t.Fatal("background phase must not use alarm StatusApproval color")

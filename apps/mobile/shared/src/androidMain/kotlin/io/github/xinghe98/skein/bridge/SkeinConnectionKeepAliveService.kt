@@ -18,6 +18,10 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import io.github.xinghe98.skein.shared.R
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 /**
  * Injectable host abstraction over [SkeinConnectionKeepAliveService] so
@@ -32,8 +36,8 @@ interface AndroidKeepAliveHost {
     fun ensureForeground(state: BackgroundKeepAliveState): Boolean
 
     /**
-     * Notifies the host whether the UI is currently foregrounded so background-only Wi-Fi locks
-     * are acquired only while the screen is off / app is backgrounded.
+     * Notifies the host of UI foreground transitions. This does not take a persistent WifiLock;
+     * [BackgroundKeepAliveState.reconnecting] owns the transient low-latency lock.
      */
     fun setAppInForeground(inForeground: Boolean)
 
@@ -41,6 +45,116 @@ interface AndroidKeepAliveHost {
      * Stops the keepalive Foreground Service and cancels its silent notification immediately.
      */
     fun stopAndRemove()
+}
+
+/** AOSP ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE. */
+internal const val TRIM_MEMORY_RUNNING_MODERATE_LEVEL = 5
+
+/** AOSP ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN. */
+internal const val TRIM_MEMORY_UI_HIDDEN_LEVEL = 20
+
+/** Background and complete trim levels (20/40/60/80). Foreground RUNNING_LOW (10) is not severe. */
+fun shouldSeverelyTrimOnLevel(level: Int): Boolean = level >= TRIM_MEMORY_UI_HIDDEN_LEVEL
+
+/** Foreground pressure (5/10/15) shrinks bitmap caches without clearing every UI cache. */
+fun shouldApplyModerateMemoryTrim(level: Int): Boolean =
+    level >= TRIM_MEMORY_RUNNING_MODERATE_LEVEL && !shouldSeverelyTrimOnLevel(level)
+
+/**
+ * Push wakes resume only when some host is not live, or a host is still reconnecting.
+ * All-live and idle must not churn sockets. An empty host list has nothing to resume.
+ */
+fun shouldWakeNetworkForPush(
+    hasHosts: Boolean,
+    allHostsLive: Boolean,
+    anyReconnecting: Boolean,
+): Boolean {
+    if (!hasHosts) return false
+    return !allHostsLive || anyReconnecting
+}
+
+/**
+ * Process-wide transient Wi-Fi lock. [WifiManager.WifiLock] has no public timed acquire, so the
+ * 30s cap is enforced here. Idle background does not hold [WifiManager.WIFI_MODE_FULL_LOW_LATENCY].
+ * Only the connection keepalive service takes the lock, and only while reconnecting.
+ */
+internal object SkeinSharedWifiLock {
+    private const val WIFI_LOCK_TAG = "skein:shared-wifi"
+    private const val TRANSIENT_HOLD_MS = 30_000L
+
+    private val guard = Any()
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var holder: Any? = null
+    private var generation: Long = 0L
+    private var releaseFuture: ScheduledFuture<*>? = null
+    private val scheduler: ScheduledExecutorService by lazy {
+        Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "skein-shared-wifi").apply { isDaemon = true }
+        }
+    }
+
+    fun acquireTransient(holderKey: Any, context: Context, timeoutMs: Long = TRANSIENT_HOLD_MS) {
+        synchronized(guard) {
+            try {
+                val existing = wifiLock
+                if (existing == null || !existing.isHeld) {
+                    val wifiMgr = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                        ?: return
+                    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    } else {
+                        @Suppress("DEPRECATION")
+                        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    }
+                    wifiLock = wifiMgr.createWifiLock(mode, WIFI_LOCK_TAG).apply {
+                        setReferenceCounted(false)
+                        acquire()
+                    }
+                }
+                holder = holderKey
+                scheduleReleaseLocked(timeoutMs)
+            } catch (_: Throwable) {
+                // WifiLock is best-effort; remoteMessaging FGS already prevents process freeze.
+            }
+        }
+    }
+
+    fun release(holderKey: Any) {
+        synchronized(guard) {
+            if (holder !== holderKey) return
+            holder = null
+            generation += 1L
+            releaseFuture?.cancel(false)
+            releaseFuture = null
+            releaseHeldLocked()
+        }
+    }
+
+    private fun scheduleReleaseLocked(timeoutMs: Long) {
+        releaseFuture?.cancel(false)
+        releaseFuture = null
+        val token = ++generation
+        releaseFuture = scheduler.schedule({
+            synchronized(guard) {
+                if (token != generation) return@synchronized
+                holder = null
+                releaseFuture = null
+                releaseHeldLocked()
+            }
+        }, timeoutMs, TimeUnit.MILLISECONDS)
+    }
+
+    private fun releaseHeldLocked() {
+        try {
+            if (wifiLock?.isHeld == true) {
+                wifiLock?.release()
+            }
+        } catch (_: Throwable) {
+            // Ignore double release.
+        } finally {
+            wifiLock = null
+        }
+    }
 }
 
 /**
@@ -53,15 +167,14 @@ interface AndroidKeepAliveHost {
  *   and [NOTIFICATION_ID] (74002), completely separate from [AndroidFluidCloudNotifier] (74001)
  *   so promoted Live Updates / ColorOS Fluid Cloud cards remain untouched.
  * - Never holds a continuous CPU `PARTIAL_WAKE_LOCK` while idle (active-run wake locks stay
- *   scoped exclusively to [SkeinLiveActivityService]); holds a lightweight `WifiLock` only
- *   while backgrounded so Wi-Fi keeps the persistent tunnel responsive across screen-off.
+ *   scoped exclusively to [SkeinLiveActivityService]). Does not hold `WIFI_MODE_FULL_LOW_LATENCY`
+ *   while background-idle, so Wi-Fi can enter PSM. [SkeinSharedWifiLock] is acquired only while
+ *   [BackgroundKeepAliveState.reconnecting] and drops when that ends, or 30s after the last refresh.
  * - Starts while foregrounded once a non-demo host is configured and notifications or live
  *   updates are enabled, avoiding Android 12+ `ForegroundServiceStartNotAllowedException`.
  */
 class SkeinConnectionKeepAliveService : Service() {
 
-    private val wifiLockGuard = Any()
-    private var wifiLock: WifiManager.WifiLock? = null
 
     @Volatile
     private var isInForeground: Boolean = false
@@ -71,13 +184,11 @@ class SkeinConnectionKeepAliveService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val stateSnapshot: BackgroundKeepAliveState?
         val fallbackState: BackgroundKeepAliveState?
-        val appForeground: Boolean
 
         synchronized(stateLock) {
             startForegroundPending = false
             stateSnapshot = latestDesiredState
             fallbackState = lastStartFallbackState
-            appForeground = appInForegroundFlag
         }
 
         if (stateSnapshot == null || !stateSnapshot.enabled) {
@@ -112,16 +223,17 @@ class SkeinConnectionKeepAliveService : Service() {
                     activeService = null
                 }
             }
+            // Promotion failed after startForegroundService(). Same signal as onTimeout:
+            // serviceActive=false, pendingForegroundPromotion=true, no immediate restart.
+            AndroidConnectionKeepAliveBridge.dispatchForegroundTimeout()
             stopSelfSafely()
             return START_NOT_STICKY
         }
 
         var postPromotionStop = false
         var newerState: BackgroundKeepAliveState? = null
-        var latestAppForeground = appForeground
         synchronized(stateLock) {
             val latest = latestDesiredState
-            latestAppForeground = appInForegroundFlag
             if (latest == null || !latest.enabled) {
                 postPromotionStop = true
                 if (activeService === this) {
@@ -143,7 +255,7 @@ class SkeinConnectionKeepAliveService : Service() {
         }
 
         newerState?.let { notifyDirect(this, buildNotification(this, it)) }
-        syncWifiLock(inForeground = latestAppForeground)
+        syncTransientWifiLock(reconnecting = (newerState ?: stateSnapshot).reconnecting)
         return START_NOT_STICKY
     }
 
@@ -176,25 +288,23 @@ class SkeinConnectionKeepAliveService : Service() {
                 activeService = null
             }
         }
-        releaseWifiLock()
+        SkeinSharedWifiLock.release(this)
         isInForeground = false
         super.onDestroy()
     }
 
-    internal fun updateNotification(state: BackgroundKeepAliveState, inForeground: Boolean) {
+    internal fun updateNotification(state: BackgroundKeepAliveState) {
         val notification = buildNotification(this, state)
         if (!isInForeground) {
             promoteNotification(notification)
         } else {
             notifyDirect(this, notification)
         }
-        syncWifiLock(inForeground)
+        syncTransientWifiLock(state.reconnecting)
     }
 
-    internal fun updateForegroundState(inForeground: Boolean) {
-        if (isInForeground) {
-            syncWifiLock(inForeground)
-        }
+    internal fun updateForegroundState(@Suppress("UNUSED_PARAMETER") inForeground: Boolean) {
+        // WifiLock follows reconnecting state, not app foreground. Idle background may enter PSM.
     }
 
     internal fun removeAndStop() {
@@ -239,7 +349,7 @@ class SkeinConnectionKeepAliveService : Service() {
     }
 
     private fun stopForegroundAndRelease() {
-        releaseWifiLock()
+        SkeinSharedWifiLock.release(this)
         if (isInForeground) {
             isInForeground = false
             try {
@@ -250,47 +360,11 @@ class SkeinConnectionKeepAliveService : Service() {
         }
     }
 
-    private fun syncWifiLock(inForeground: Boolean) {
-        if (inForeground) {
-            releaseWifiLock()
+    private fun syncTransientWifiLock(reconnecting: Boolean) {
+        if (reconnecting) {
+            SkeinSharedWifiLock.acquireTransient(this, applicationContext)
         } else {
-            acquireWifiLock()
-        }
-    }
-
-    private fun acquireWifiLock() {
-        synchronized(wifiLockGuard) {
-            if (wifiLock?.isHeld == true) return
-            try {
-                val wifiMgr = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-                    ?: return
-                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                } else {
-                    @Suppress("DEPRECATION")
-                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
-                }
-                wifiLock = wifiMgr.createWifiLock(mode, WIFI_LOCK_TAG).apply {
-                    setReferenceCounted(false)
-                    acquire()
-                }
-            } catch (_: Throwable) {
-                // WifiLock is best-effort; remoteMessaging FGS already prevents process freeze.
-            }
-        }
-    }
-
-    private fun releaseWifiLock() {
-        synchronized(wifiLockGuard) {
-            try {
-                if (wifiLock?.isHeld == true) {
-                    wifiLock?.release()
-                }
-            } catch (_: Throwable) {
-                // Ignore double release.
-            } finally {
-                wifiLock = null
-            }
+            SkeinSharedWifiLock.release(this)
         }
     }
 
@@ -299,14 +373,12 @@ class SkeinConnectionKeepAliveService : Service() {
         const val NOTIFICATION_ID = 74002
         private const val REQUEST_CODE_OPEN = 74003
         private const val ACTION_START_OR_UPDATE = "io.github.xinghe98.skein.action.KEEPALIVE_FGS_START"
-        private const val WIFI_LOCK_TAG = "skein:bg-connection-wifi"
 
         private val stateLock = Any()
         private var activeService: SkeinConnectionKeepAliveService? = null
         private var latestDesiredState: BackgroundKeepAliveState? = null
         private var lastStartFallbackState: BackgroundKeepAliveState? = null
         private var startForegroundPending: Boolean = false
-        private var appInForegroundFlag: Boolean = true
 
         @Volatile
         private var lastChannelLanguageKey: String? = null
@@ -317,19 +389,17 @@ class SkeinConnectionKeepAliveService : Service() {
                 override fun ensureForeground(state: BackgroundKeepAliveState): Boolean {
                     val running: SkeinConnectionKeepAliveService?
                     val alreadyPending: Boolean
-                    val inForeground: Boolean
                     synchronized(stateLock) {
                         lastStartFallbackState = state
                         latestDesiredState = state
                         running = activeService
                         alreadyPending = startForegroundPending
-                        inForeground = appInForegroundFlag
                         if (running == null && !alreadyPending) {
                             startForegroundPending = true
                         }
                     }
                     if (running != null) {
-                        running.updateNotification(state, inForeground)
+                        running.updateNotification(state)
                         return true
                     }
                     if (alreadyPending) {
@@ -350,10 +420,7 @@ class SkeinConnectionKeepAliveService : Service() {
                 }
 
                 override fun setAppInForeground(inForeground: Boolean) {
-                    val running = synchronized(stateLock) {
-                        appInForegroundFlag = inForeground
-                        activeService
-                    }
+                    val running = synchronized(stateLock) { activeService }
                     running?.updateForegroundState(inForeground)
                 }
 

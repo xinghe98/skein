@@ -186,8 +186,10 @@ import io.github.xinghe98.skein.protocol.effectiveSessionWorkingSinceEpochMillis
 import io.github.xinghe98.skein.protocol.evaluateEscalationTier
 import io.github.xinghe98.skein.protocol.formatComposerDraftSnippet
 import io.github.xinghe98.skein.protocol.formatElapsedCompact
+import io.github.xinghe98.skein.protocol.formatLiveWaitElapsedCompact
 import io.github.xinghe98.skein.protocol.hasComposerDraftContent
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
+import io.github.xinghe98.skein.protocol.resolveBackgroundActivitySummary
 import io.github.xinghe98.skein.protocol.resolveSessionCardMascotMotion
 import io.github.xinghe98.skein.protocol.resolveSessionCardStatusDot
 import io.github.xinghe98.skein.protocol.sessionCardToolActive
@@ -2712,6 +2714,7 @@ private fun LazyListScope.skeinSessionBucketItems(
                     subagentApprovalCount = subRollup.approvalCount,
                     backgroundSubagents = session.backgroundSubagents,
                     backgroundTools = session.backgroundTools,
+                    backgroundStartedAtMs = resolveBackgroundActivitySummary(session).earliestStartedAtMs,
                     waitingSinceEpochMs = rowWaitingSinceMs,
                     workingSinceEpochMs = rowWorkingSinceMs,
                     waitingEscalationEnabled = uiState.waitingEscalationEnabled,
@@ -3966,6 +3969,7 @@ internal fun SkeinSessionRow(
     subagentApprovalCount: Int = 0,
     backgroundSubagents: Int = 0,
     backgroundTools: Int = 0,
+    backgroundStartedAtMs: Long = 0L,
     shape: Shape,
     showBottomDivider: Boolean,
     selected: Boolean,
@@ -4251,6 +4255,7 @@ internal fun SkeinSessionRow(
                             allSubagentsBackgroundWaiting = allSubagentsBackgroundWaiting,
                             bgOnlySubagentCount = bgOnlySubagentCount,
                             showBackgroundToolsBadge = showBackgroundToolsBadge,
+                            backgroundStartedAtMs = backgroundStartedAtMs,
                             completedAtIso = completedAtIso,
                             waitingSinceEpochMs = waitingSinceEpochMs,
                             workingSinceEpochMs = workingSinceEpochMs,
@@ -5165,6 +5170,7 @@ private fun SessionStatusInline(
     allSubagentsBackgroundWaiting: Boolean = false,
     bgOnlySubagentCount: Int = 0,
     showBackgroundToolsBadge: Boolean = false,
+    backgroundStartedAtMs: Long = 0L,
     completedAtIso: String = "",
     waitingSinceEpochMs: Long? = null,
     workingSinceEpochMs: Long? = null,
@@ -5172,23 +5178,29 @@ private fun SessionStatusInline(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
-    val calmBgTextColor = lerp(colors.textMuted, tokens.statusWorking, 0.55f)
+    val calmBgTextColor = tokens.statusBackground
+    val bgElapsedSuffix = if (backgroundStartedAtMs > 0L) {
+        val elapsedLabel = formatLiveWaitElapsedCompact(currentEpochMillis() - backgroundStartedAtMs)
+        if (elapsedLabel.isNotEmpty()) " · $elapsedLabel" else ""
+    } else {
+        ""
+    }
     if (bgOnlySubagentCount > 0) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             CalmBackgroundPresenceRing(
-                color = tokens.statusWorking,
+                color = tokens.statusBackground,
                 size = 12.dp,
                 strokeWidth = 1.3.dp,
             )
             Text(
-                text = if (bgOnlySubagentCount == 1) {
+                text = (if (bgOnlySubagentCount == 1) {
                     skeinString(SkeinStr.sidebar_subagent_running_one)
                 } else {
                     skeinString(SkeinStr.sidebar_subagent_running_many, bgOnlySubagentCount)
-                },
+                }) + bgElapsedSuffix,
                 color = calmBgTextColor,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontSize = 11.sp,
@@ -5208,12 +5220,12 @@ private fun SessionStatusInline(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             CalmBackgroundPresenceRing(
-                color = tokens.statusWorking,
+                color = tokens.statusBackground,
                 size = 12.dp,
                 strokeWidth = 1.3.dp,
             )
             Text(
-                text = skeinString(SkeinStr.sidebar_background_badge),
+                text = skeinString(SkeinStr.sidebar_background_badge) + bgElapsedSuffix,
                 color = calmBgTextColor,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontSize = 11.sp,

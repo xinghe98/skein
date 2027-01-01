@@ -52,20 +52,22 @@ const (
 
 // LiveActivityStatus constants exposed to iOS ActivityKit and Android Live Updates.
 const (
-	LiveStatusWaitingApproval = "waiting_approval"
-	LiveStatusRunning         = "running"
-	LiveStatusIdle            = "idle"
-	LiveStatusError           = "error"
+	LiveStatusWaitingApproval   = "waiting_approval"
+	LiveStatusRunning           = "running"
+	LiveStatusWaitingBackground = "waiting_background"
+	LiveStatusIdle              = "idle"
+	LiveStatusError             = "error"
 )
 
 // LiveActivityPhase constants for multi-row Android Live Updates /
 // ColorOS Fluid Cloud and iOS Dynamic Island cards.
 const (
-	LivePhaseRunning         = "running"
-	LivePhaseWaitingApproval = "waiting_for_approval"
-	LivePhaseWaitingInput    = "waiting_for_input"
-	LivePhaseCompleted       = "completed"
-	LivePhaseFailed          = "failed"
+	LivePhaseRunning           = "running"
+	LivePhaseWaitingApproval   = "waiting_for_approval"
+	LivePhaseWaitingInput      = "waiting_for_input"
+	LivePhaseWaitingBackground = "waiting_background"
+	LivePhaseCompleted         = "completed"
+	LivePhaseFailed            = "failed"
 )
 
 const maxLiveActivityRows = 5
@@ -180,27 +182,30 @@ type LiveActivityRow struct {
 // LiveActivitySnapshot is the unified live-surface projection consumed by iOS
 // ActivityKit (Dynamic Island / Lock Screen) and Android Live Updates.
 type LiveActivitySnapshot struct {
-	Active               bool                 `json:"active"`
-	SessionID            string               `json:"session_id"`
-	HostName             string               `json:"host_name"`
-	ProjectName          string               `json:"project_name"`
-	Title                string               `json:"title"`
-	Harness              protocol.HarnessKind `json:"harness"`
-	Status               string               `json:"status"`
-	ActiveTool           string               `json:"active_tool"`
-	PlanDone             int                  `json:"plan_done"`
-	PlanTotal            int                  `json:"plan_total"`
-	PlanCurrentStep      string               `json:"plan_current_step"`
-	PendingApprovalCount int                  `json:"pending_approval_count"`
-	TopApprovalBoundary  string               `json:"top_approval_boundary"`
-	TopApprovalSummary   string               `json:"top_approval_summary"`
-	RunningSessionCount  int                  `json:"running_session_count"`
-	UpdatedAtUnixMs      int64                `json:"updated_at_unix_ms"`
-	Rows                 []LiveActivityRow    `json:"rows,omitempty"`
-	ActiveCount          int                  `json:"active_count,omitempty"`
-	AttentionCount       int                  `json:"attention_count,omitempty"`
-	FailedCount          int                  `json:"failed_count,omitempty"`
-	PrimaryPhase         string               `json:"primary_phase,omitempty"`
+	Active                bool                 `json:"active"`
+	SessionID             string               `json:"session_id"`
+	HostName              string               `json:"host_name"`
+	ProjectName           string               `json:"project_name"`
+	Title                 string               `json:"title"`
+	Harness               protocol.HarnessKind `json:"harness"`
+	Status                string               `json:"status"`
+	ActiveTool            string               `json:"active_tool"`
+	PlanDone              int                  `json:"plan_done"`
+	PlanTotal             int                  `json:"plan_total"`
+	PlanCurrentStep       string               `json:"plan_current_step"`
+	PendingApprovalCount  int                  `json:"pending_approval_count"`
+	TopApprovalBoundary   string               `json:"top_approval_boundary"`
+	TopApprovalSummary    string               `json:"top_approval_summary"`
+	RunningSessionCount   int                  `json:"running_session_count"`
+	UpdatedAtUnixMs       int64                `json:"updated_at_unix_ms"`
+	Rows                  []LiveActivityRow    `json:"rows,omitempty"`
+	ActiveCount           int                  `json:"active_count,omitempty"`
+	AttentionCount        int                  `json:"attention_count,omitempty"`
+	FailedCount           int                  `json:"failed_count,omitempty"`
+	BackgroundCount       int                  `json:"background_count,omitempty"`
+	BackgroundKind        string               `json:"background_kind,omitempty"`
+	BackgroundStartedAtMs int64                `json:"background_started_at_ms,omitempty"`
+	PrimaryPhase          string               `json:"primary_phase,omitempty"`
 }
 
 // IsToolCallActive reports whether a tool call or worklog status represents in-flight work.
@@ -1853,6 +1858,28 @@ func WindowPlanSteps(steps []protocol.PlanStep, maxUnwindowed, windowSize int) [
 	return slices.Clone(steps[start : start+clampedWindow])
 }
 
+func finalizeLiveActivitySnapshot(out LiveActivitySnapshot) LiveActivitySnapshot {
+	const maxChars = 120
+	out.TopApprovalSummary = truncateLiveActivityText(out.TopApprovalSummary, maxChars)
+	out.PlanCurrentStep = truncateLiveActivityText(out.PlanCurrentStep, maxChars)
+	out.ActiveTool = truncateLiveActivityText(out.ActiveTool, maxChars)
+	out.Title = truncateLiveActivityText(out.Title, maxChars)
+	for i := range out.Rows {
+		out.Rows[i].Title = truncateLiveActivityText(out.Rows[i].Title, maxChars)
+	}
+	return out
+}
+
+func truncateLiveActivityText(s string, maxChars int) string {
+	s = strings.TrimSpace(s)
+	if s == "" || maxChars <= 1 || utf8.RuneCountInString(s) <= maxChars {
+		return s
+	}
+	runes := []rune(s)
+	head := strings.TrimRight(string(runes[:maxChars-1]), " \t\r\n\v\f")
+	return head + "…"
+}
+
 // ComputeLiveActivityState derives the unified Live Activity snapshot for iOS
 // ActivityKit (Dynamic Island) and Android Live Updates from StateSnapshot.
 // Priority: sessions waiting for approval > waiting for input > running sessions
@@ -1897,6 +1924,7 @@ func ComputeLiveActivityState(snap StateSnapshot) LiveActivitySnapshot {
 		waitingApprovalItems []waitingSessionItem
 		waitingInputItems    []waitingSessionItem
 		runningSessions      []protocol.Session
+		bgWaitingSessions    []protocol.Session
 		errorSessions        []protocol.Session
 		idleSessions         []protocol.Session
 		totalApprovals       int
@@ -1931,10 +1959,18 @@ func ComputeLiveActivityState(snap StateSnapshot) LiveActivitySnapshot {
 		switch {
 		case sess.Status == protocol.SessionError:
 			errorSessions = append(errorSessions, sess)
-		case IsSessionEffectivelyRunning(sess, snap.Timelines[sess.ID]) || RollupParentActiveSubagents(activeSubsByParent, sess.ID).Count > 0:
+		case IsSessionEffectivelyRunning(sess, snap.Timelines[sess.ID]):
 			runningSessions = append(runningSessions, sess)
 		default:
-			idleSessions = append(idleSessions, sess)
+			rollup := RollupParentActiveSubagents(activeSubsByParent, sess.ID)
+			switch {
+			case rollup.Count > 0 && rollup.BackgroundCount < rollup.Count:
+				runningSessions = append(runningSessions, sess)
+			case rollup.Count > 0 || ResolveBackgroundActivitySummary(sess).Active:
+				bgWaitingSessions = append(bgWaitingSessions, sess)
+			default:
+				idleSessions = append(idleSessions, sess)
+			}
 		}
 	}
 
@@ -2035,7 +2071,7 @@ func ComputeLiveActivityState(snap StateSnapshot) LiveActivitySnapshot {
 	}
 
 	attentionCount := len(waitingItems) + len(orphanSessionRows)
-	activeCount := attentionCount + len(runningSessions)
+	activeCount := attentionCount + len(runningSessions) + len(bgWaitingSessions)
 	hasActive := activeCount > 0
 
 	var rows []LiveActivityRow
@@ -2055,6 +2091,9 @@ func ComputeLiveActivityState(snap StateSnapshot) LiveActivitySnapshot {
 		for _, sess := range runningSessions {
 			appendRow(buildSessionRow(sess, LivePhaseRunning, nil))
 		}
+		for _, sess := range bgWaitingSessions {
+			appendRow(buildSessionRow(sess, LivePhaseWaitingBackground, nil))
+		}
 	case len(errorSessions) > 0:
 		for _, sess := range errorSessions {
 			appendRow(buildSessionRow(sess, LivePhaseFailed, nil))
@@ -2072,6 +2111,7 @@ func ComputeLiveActivityState(snap StateSnapshot) LiveActivitySnapshot {
 
 	out.PendingApprovalCount = totalApprovals
 	out.RunningSessionCount = len(runningSessions)
+	out.BackgroundCount = len(bgWaitingSessions)
 	out.Rows = rows
 	out.ActiveCount = activeCount
 	out.AttentionCount = attentionCount
@@ -2111,11 +2151,18 @@ func ComputeLiveActivityState(snap StateSnapshot) LiveActivitySnapshot {
 			out.UpdatedAtUnixMs = top.req.CreatedAt.UTC().UnixMilli()
 		}
 		out.PrimaryPhase = resolvePrimaryPhase(out.Status)
-		return out
+		return finalizeLiveActivitySnapshot(out)
 	case len(runningSessions) > 0:
 		primary = &runningSessions[0]
 		liveStatus = LiveStatusRunning
 		active = true
+	case len(bgWaitingSessions) > 0:
+		primary = &bgWaitingSessions[0]
+		liveStatus = LiveStatusWaitingBackground
+		active = true
+		bgSum := ResolveBackgroundActivitySummary(*primary)
+		out.BackgroundKind = string(bgSum.PrimaryKind)
+		out.BackgroundStartedAtMs = bgSum.EarliestStartedAtMs
 	case len(errorSessions) > 0:
 		primary = &errorSessions[0]
 		liveStatus = LiveStatusError
@@ -2126,7 +2173,7 @@ func ComputeLiveActivityState(snap StateSnapshot) LiveActivitySnapshot {
 		active = false
 	default:
 		out.PrimaryPhase = resolvePrimaryPhase(out.Status)
-		return out
+		return finalizeLiveActivitySnapshot(out)
 	}
 
 	out.Active = active
@@ -2169,7 +2216,7 @@ func ComputeLiveActivityState(snap StateSnapshot) LiveActivitySnapshot {
 		out.UpdatedAtUnixMs = latestTS.UTC().UnixMilli()
 	}
 	out.PrimaryPhase = resolvePrimaryPhase(out.Status)
-	return out
+	return finalizeLiveActivitySnapshot(out)
 }
 
 // --- Presenter internal helpers ---

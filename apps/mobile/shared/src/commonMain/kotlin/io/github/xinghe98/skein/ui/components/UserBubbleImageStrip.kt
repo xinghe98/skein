@@ -43,6 +43,7 @@ import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.WorkspaceImageBitmapCache
 import io.github.xinghe98.skein.platform.decodeImageBitmapDownsampled
+import io.github.xinghe98.skein.platform.withImageDecodePermit
 import io.github.xinghe98.skein.platform.decodeInlineAttachmentImageBytes
 import io.github.xinghe98.skein.platform.inlineContentImageCacheKey
 import io.github.xinghe98.skein.platform.optimisticImageCacheKey
@@ -150,14 +151,18 @@ internal fun UserBubbleImageAttachmentStrip(
             if (target.attachment.content.isNotBlank()) {
                 val decoded = try {
                     withContext(Dispatchers.Default) {
-                        val bytes = decodeInlineAttachmentImageBytes(target.attachment.content)
-                            ?: return@withContext null
-                        val bmp = decodeImageBitmapDownsampled(bytes, USER_BUBBLE_ZOOM_FULL_MAX_DIM_PX)
-                            ?: return@withContext null
-                        if (target.fullResKey.isNotEmpty()) {
-                            WorkspaceImageBitmapCache.putDecoded(target.fullResKey, bmp)
+                        withImageDecodePermit {
+                            val bytes = decodeInlineAttachmentImageBytes(target.attachment.content)
+                            val bmp = if (bytes == null) {
+                                null
+                            } else {
+                                decodeImageBitmapDownsampled(bytes, USER_BUBBLE_ZOOM_FULL_MAX_DIM_PX)
+                            }
+                            if (bmp != null && target.fullResKey.isNotEmpty()) {
+                                WorkspaceImageBitmapCache.putDecoded(target.fullResKey, bmp)
+                            }
+                            bmp
                         }
-                        bmp
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -174,14 +179,16 @@ internal fun UserBubbleImageAttachmentStrip(
                     val bytes = onLoadWorkspaceImage(target.fetchPath)
                     if (bytes != null && bytes.isNotEmpty()) {
                         withContext(Dispatchers.Default) {
-                            if (target.fullResKey.isNotEmpty()) {
-                                WorkspaceImageBitmapCache.putAndDecode(
-                                    target.fullResKey,
-                                    bytes,
-                                    maxDimensionPx = USER_BUBBLE_ZOOM_FULL_MAX_DIM_PX,
-                                )
-                            } else {
-                                decodeImageBitmapDownsampled(bytes, USER_BUBBLE_ZOOM_FULL_MAX_DIM_PX)
+                            withImageDecodePermit {
+                                if (target.fullResKey.isNotEmpty()) {
+                                    WorkspaceImageBitmapCache.putAndDecode(
+                                        target.fullResKey,
+                                        bytes,
+                                        maxDimensionPx = USER_BUBBLE_ZOOM_FULL_MAX_DIM_PX,
+                                    )
+                                } else {
+                                    decodeImageBitmapDownsampled(bytes, USER_BUBBLE_ZOOM_FULL_MAX_DIM_PX)
+                                }
                             }
                         }
                     } else {
@@ -335,19 +342,27 @@ private fun UserBubbleImageTile(
         if (attachment.content.isNotBlank()) {
             val inlineDecoded = try {
                 withContext(Dispatchers.Default) {
-                    val bytes = decodeInlineAttachmentImageBytes(attachment.content) ?: return@withContext null
-                    val decoded = decodeImageBitmapDownsampled(bytes, thumbMaxDim) ?: return@withContext null
-                    val primaryKey = wsThumbKey.ifEmpty { optThumbKey.ifEmpty { inlineThumbKey } }
-                    if (primaryKey.isNotEmpty()) {
-                        WorkspaceImageBitmapCache.putDecoded(primaryKey, decoded)
+                    withImageDecodePermit {
+                        val bytes = decodeInlineAttachmentImageBytes(attachment.content)
+                        val decoded = if (bytes == null) {
+                            null
+                        } else {
+                            decodeImageBitmapDownsampled(bytes, thumbMaxDim)
+                        }
+                        if (decoded != null) {
+                            val primaryKey = wsThumbKey.ifEmpty { optThumbKey.ifEmpty { inlineThumbKey } }
+                            if (primaryKey.isNotEmpty()) {
+                                WorkspaceImageBitmapCache.putDecoded(primaryKey, decoded)
+                            }
+                            if (optThumbKey.isNotEmpty() && optThumbKey != primaryKey) {
+                                WorkspaceImageBitmapCache.putDecoded(optThumbKey, decoded)
+                            }
+                            if (inlineThumbKey.isNotEmpty() && inlineThumbKey != primaryKey && inlineThumbKey != optThumbKey) {
+                                WorkspaceImageBitmapCache.putDecoded(inlineThumbKey, decoded)
+                            }
+                        }
+                        decoded
                     }
-                    if (optThumbKey.isNotEmpty() && optThumbKey != primaryKey) {
-                        WorkspaceImageBitmapCache.putDecoded(optThumbKey, decoded)
-                    }
-                    if (inlineThumbKey.isNotEmpty() && inlineThumbKey != primaryKey && inlineThumbKey != optThumbKey) {
-                        WorkspaceImageBitmapCache.putDecoded(inlineThumbKey, decoded)
-                    }
-                    decoded
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -367,11 +382,13 @@ private fun UserBubbleImageTile(
                 val bytes = onLoadWorkspaceImage(fetchPath)
                 if (bytes != null && bytes.isNotEmpty()) {
                     withContext(Dispatchers.Default) {
-                        WorkspaceImageBitmapCache.putAndDecode(
-                            wsThumbKey,
-                            bytes,
-                            maxDimensionPx = thumbMaxDim,
-                        )
+                        withImageDecodePermit {
+                            WorkspaceImageBitmapCache.putAndDecode(
+                                wsThumbKey,
+                                bytes,
+                                maxDimensionPx = thumbMaxDim,
+                            )
+                        }
                     }
                 } else {
                     null

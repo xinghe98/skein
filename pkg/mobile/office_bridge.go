@@ -82,10 +82,20 @@ func (b *Bridge) PreviewWorkspaceTableJSON(
 
 // StageWorkspaceAttachmentJSON uploads a base64-encoded file into the workspace staging inbox
 // on hostID and returns the serialized protocol.WorkspaceStageAttachmentResult JSON.
+// Payloads larger than the 25 MiB staging cap (internal/office.MaxStageFileBytes) are rejected
+// locally so the oversized base64 body never enters an RPC frame.
 func (b *Bridge) StageWorkspaceAttachmentJSON(
 	hostID, projectID, worktreeID, fileName, mimeType, dataBase64 string,
 ) (_ string, err error) {
 	defer recoverErr(&err, "Bridge.StageWorkspaceAttachmentJSON")
+	const maxStageFileBytes = 25 << 20 // internal/office.MaxStageFileBytes
+	maxB64 := maxStageFileBytes*4/3 + 16
+	if len(dataBase64) > maxB64 {
+		return "", protocol.NewRPCError(protocol.CodeInvalidParams, protocol.ErrInvalidParams, "attachment exceeds 25 MiB staging limit", map[string]any{
+			"max_bytes": maxStageFileBytes,
+			"b64_len":   len(dataBase64),
+		})
+	}
 	ctx, cancel := b.rpcContext()
 	defer cancel()
 	res, err := b.pool.StageWorkspaceAttachment(ctx, hostID, protocol.WorkspaceStageAttachmentParams{

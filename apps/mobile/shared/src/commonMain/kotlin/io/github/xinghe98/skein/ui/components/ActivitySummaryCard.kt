@@ -408,6 +408,7 @@ fun ActivitySummaryCard(
     modifier: Modifier = Modifier,
     turnActive: Boolean = false,
     bgWaitingIds: Set<String> = emptySet(),
+    activeBgTools: Map<String, io.github.xinghe98.skein.protocol.BackgroundActivity> = emptyMap(),
     nowEpochMsProvider: () -> Long = ::currentEpochMillis,
     linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
@@ -610,6 +611,7 @@ fun ActivitySummaryCard(
                                 item = item,
                                 expanded = expandedItemIds[item.id] ?: false,
                                 onToggle = { onToggleItem(item.id) },
+                                bgActivity = if (!turnActive) activeBgTools[item.id.trim()] else null,
                                 linkContext = linkContext,
                                 onLinkClick = onLinkClick,
                                 onLoadWorkspaceImage = onLoadWorkspaceImage,
@@ -687,6 +689,7 @@ private fun ActivityDetailRow(
     item: ActivityItem,
     expanded: Boolean,
     onToggle: () -> Unit,
+    bgActivity: io.github.xinghe98.skein.protocol.BackgroundActivity? = null,
     linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
     onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
@@ -699,8 +702,10 @@ private fun ActivityDetailRow(
         expanded = expanded,
         label = "activity-row-chevron",
     )
+    val isBgRunning = !item.active && bgActivity != null
     val normalizedStatus = ActivitySummaryFallback.normalizeStatus(item.status)
     val statusTint = when {
+        isBgRunning -> tokens.statusBackground
         normalizedStatus == "failed" -> tokens.statusFailed
         normalizedStatus == "done" -> tokens.statusDone
         normalizedStatus == "pending" -> tokens.statusApproval
@@ -708,12 +713,14 @@ private fun ActivityDetailRow(
         else -> tokens.statusApproval
     }
     val statusLabel = when {
+        isBgRunning -> skeinString(SkeinStr.bg_activity_running_badge)
         normalizedStatus == "failed" -> skeinString(SkeinStr.timeline_tool_failed)
         normalizedStatus == "done" -> skeinString(SkeinStr.timeline_tool_done)
         normalizedStatus == "pending" -> skeinString(SkeinStr.timeline_tool_pending)
         else -> skeinString(SkeinStr.timeline_activity_running_status)
     }
     val iconTint = when {
+        isBgRunning -> tokens.statusBackground
         normalizedStatus == "failed" -> tokens.statusFailed
         item.active || normalizedStatus == "running" -> tokens.statusWorking
         item.category == ProtocolConstants.ACTIVITY_CATEGORY_EDIT -> colors.badgeAddition
@@ -781,7 +788,7 @@ private fun ActivityDetailRow(
                             .semantics { contentDescription = accessLabel },
                     )
                     AnimatedContent(
-                        targetState = item.active,
+                        targetState = item.active || isBgRunning,
                         transitionSpec = {
                             if (reducedMotion) {
                                 fadeIn(snap()) togetherWith fadeOut(snap())
@@ -792,7 +799,12 @@ private fun ActivityDetailRow(
                         },
                         label = "activity-detail-row-icon",
                     ) { isActive ->
-                        if (isActive) {
+                        if (isActive && isBgRunning) {
+                            CalmBackgroundPresenceRing(
+                                color = tokens.statusBackground,
+                                size = 14.dp,
+                            )
+                        } else if (isActive) {
                             ActivityCategoryLoader(
                                 category = item.category,
                                 kind = item.kind,

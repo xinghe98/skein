@@ -106,13 +106,13 @@ class AndroidSystemAlertNotificationPoster(
                 .setCategory(category)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setSilent(false)
+                .setOnlyAlertOnce(true)
 
             if (spec.vibrate) {
                 builder.setDefaults(NotificationCompat.DEFAULT_ALL)
             } else {
-                builder.setDefaults(
-                    NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_LIGHTS,
-                )
+                // No sound when vibration is off. A zero pattern blocks OEM default vibration.
+                builder.setDefaults(NotificationCompat.DEFAULT_LIGHTS)
                 builder.setVibrate(longArrayOf(0L))
             }
 

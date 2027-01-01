@@ -575,7 +575,7 @@ private fun phaseSemanticColor(
     phase == ProtocolConstants.COLLAB_PHASE_REPORTED -> tokens.statusDone
     phase == ProtocolConstants.COLLAB_PHASE_PENDING -> tokens.statusApproval
     live -> tone
-    bgWaiting -> tokens.statusWorking
+    bgWaiting -> tokens.statusBackground
     phase == ProtocolConstants.COLLAB_PHASE_DISPATCHED -> colors.textMuted
     else -> tone
 }
@@ -1331,6 +1331,44 @@ private fun ColleagueWideCard(
  * - `failed`: solid failed ring
  * - `pending`: dotted approval ring
  */
+private class AvatarRingDrawCache {
+    private var solidWidth = Float.NaN
+    private var solidStroke: Stroke? = null
+    private var roundWidth = Float.NaN
+    private var roundStroke: Stroke? = null
+    private var dashWidth = Float.NaN
+    private var dashOn = Float.NaN
+    private var dashOff = Float.NaN
+    private var dashStroke: Stroke? = null
+    val checkPath = Path()
+
+    fun solid(width: Float): Stroke {
+        val existing = solidStroke
+        if (existing != null && solidWidth == width) return existing
+        solidWidth = width
+        return Stroke(width = width).also { solidStroke = it }
+    }
+
+    fun round(width: Float): Stroke {
+        val existing = roundStroke
+        if (existing != null && roundWidth == width) return existing
+        roundWidth = width
+        return Stroke(width = width, cap = StrokeCap.Round).also { roundStroke = it }
+    }
+
+    fun dashed(width: Float, on: Float, off: Float): Stroke {
+        val existing = dashStroke
+        if (existing != null && dashWidth == width && dashOn == on && dashOff == off) return existing
+        dashWidth = width
+        dashOn = on
+        dashOff = off
+        return Stroke(
+            width = width,
+            cap = StrokeCap.Round,
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(on, off), 0f),
+        ).also { dashStroke = it }
+    }
+}
 @Composable
 private fun ColleagueAvatarRing(
     monogram: String,
@@ -1392,6 +1430,7 @@ private fun ColleagueAvatarRing(
         }
     }
 
+    val ringDraw = remember { AvatarRingDrawCache() }
     Box(
         modifier = Modifier.size(size),
         contentAlignment = Alignment.Center,
@@ -1422,14 +1461,7 @@ private fun ColleagueAvatarRing(
                         color = tokens.statusApproval.copy(alpha = 0.80f),
                         radius = outerR,
                         center = Offset(cx, cy),
-                        style = Stroke(
-                            width = strokePx,
-                            cap = StrokeCap.Round,
-                            pathEffect = PathEffect.dashPathEffect(
-                                intervals = floatArrayOf(1.6.dp.toPx(), 2.6.dp.toPx()),
-                                phase = 0f,
-                            ),
-                        ),
+                        style = ringDraw.dashed(strokePx, 1.6.dp.toPx(), 2.6.dp.toPx()),
                     )
                 }
 
@@ -1438,7 +1470,7 @@ private fun ColleagueAvatarRing(
                         color = tokens.statusFailed.copy(alpha = 0.85f),
                         radius = outerR,
                         center = Offset(cx, cy),
-                        style = Stroke(width = strokePx),
+                        style = ringDraw.solid(strokePx),
                     )
                 }
 
@@ -1449,14 +1481,14 @@ private fun ColleagueAvatarRing(
                             color = tokens.statusDone.copy(alpha = 0.78f),
                             radius = outerR,
                             center = Offset(cx, cy),
-                            style = Stroke(width = strokePx),
+                        style = ringDraw.solid(strokePx),
                         )
                     } else {
                         drawCircle(
                             color = tokens.statusDone.copy(alpha = 0.18f),
                             radius = outerR,
                             center = Offset(cx, cy),
-                            style = Stroke(width = strokePx),
+                        style = ringDraw.solid(strokePx),
                         )
                         drawArc(
                             color = tokens.statusDone.copy(alpha = 0.86f),
@@ -1465,7 +1497,7 @@ private fun ColleagueAvatarRing(
                             useCenter = false,
                             topLeft = Offset(cx - outerR, cy - outerR),
                             size = Size(outerR * 2f, outerR * 2f),
-                            style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                        style = ringDraw.round(strokePx),
                         )
                     }
                     // Subtle corner completion badge with crisp check glyph settling cleanly
@@ -1483,7 +1515,8 @@ private fun ColleagueAvatarRing(
                             radius = pipR,
                             center = pipCenter,
                         )
-                        val checkPath = Path().apply {
+                        val checkPath = ringDraw.checkPath.apply {
+                            reset()
                             moveTo(pipCenter.x - 1.8.dp.toPx() * pipScale, pipCenter.y)
                             lineTo(
                                 pipCenter.x - 0.3.dp.toPx() * pipScale,

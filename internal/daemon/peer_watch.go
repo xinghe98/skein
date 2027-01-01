@@ -37,6 +37,7 @@ type peerWatchEntry struct {
 	until     string
 	note      string
 	nextHop   int
+	startedAt time.Time
 	expiresAt time.Time
 
 	sub       *Subscription
@@ -362,7 +363,8 @@ func (c *PeerCoordinator) WatchPeer(
 		cancelSub()
 		return protocol.PeerWatchResult{}, idErr
 	}
-	expiresAt := c.now().Add(ttl)
+	startedAt := c.now()
+	expiresAt := startedAt.Add(ttl)
 
 	entry := &peerWatchEntry{
 		id:        watchID,
@@ -374,6 +376,7 @@ func (c *PeerCoordinator) WatchPeer(
 		until:     until,
 		note:      note,
 		nextHop:   nextHop,
+		startedAt: startedAt,
 		expiresAt: expiresAt,
 		sub:       sub,
 		subCancel: cancelSub,
@@ -423,6 +426,7 @@ func (c *PeerCoordinator) WatchPeer(
 	if replaced != nil {
 		replaced.cancel()
 	}
+	c.syncDaemonBackgroundActivities(callerSessionID)
 
 	// Arming a watch on target also authorizes target to send a direct wake/reply to caller.
 	if targetID != "" {
@@ -445,11 +449,16 @@ func (c *PeerCoordinator) unregisterPeerWatch(watchID string, entry *peerWatchEn
 	if c == nil {
 		return
 	}
+	callerID := ""
 	c.mu.Lock()
 	if cur, ok := c.peerWatches[watchID]; ok && (entry == nil || cur == entry) {
+		callerID = cur.callerID
 		delete(c.peerWatches, watchID)
 	}
 	c.mu.Unlock()
+	if callerID != "" {
+		c.syncDaemonBackgroundActivities(callerID)
+	}
 }
 
 func (c *PeerCoordinator) cancelPeerWatches(callerID, targetID, replyToID string) int {
@@ -457,6 +466,7 @@ func (c *PeerCoordinator) cancelPeerWatches(callerID, targetID, replyToID string
 		return 0
 	}
 	var toCancel []*peerWatchEntry
+	affected := make(map[string]struct{})
 	c.mu.Lock()
 	for id, w := range c.peerWatches {
 		if callerID != "" && w.callerID != callerID {
@@ -469,12 +479,16 @@ func (c *PeerCoordinator) cancelPeerWatches(callerID, targetID, replyToID string
 			continue
 		}
 		toCancel = append(toCancel, w)
+		affected[w.callerID] = struct{}{}
 		delete(c.peerWatches, id)
 	}
 	c.mu.Unlock()
 
 	for _, w := range toCancel {
 		w.cancel()
+	}
+	for sid := range affected {
+		c.syncDaemonBackgroundActivities(sid)
 	}
 	return len(toCancel)
 }
@@ -523,6 +537,9 @@ func (c *PeerCoordinator) cancelWatchesSupersededByDirectWake(
 	for _, w := range toCancel {
 		w.cancel()
 	}
+	if len(toCancel) > 0 {
+		c.syncDaemonBackgroundActivities(callerID)
+	}
 }
 
 // supersedeOrDeferLifecycleWatchForSubagent atomically claims a matched peerWatchEntry
@@ -538,19 +555,22 @@ func (c *PeerCoordinator) supersedeOrDeferLifecycleWatchForSubagent(
 		return false
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	if c.closing || c.bgCtx.Err() != nil {
+		c.mu.Unlock()
 		return false
 	}
 	cur, exists := c.peerWatches[w.id]
 	if !exists || cur != w {
+		c.mu.Unlock()
 		return false
 	}
+	callerID := w.callerID
 	delete(c.peerWatches, w.id)
 
 	if res.Reply == nil && w.targetID != "" {
 		if env.Type == protocol.EventTurnCompleted && env.TurnID != "" && c.settledSubagentTurns[env.TurnID] == w.callerID {
+			c.mu.Unlock()
+			c.syncDaemonBackgroundActivities(callerID)
 			return false
 		}
 		if sw := c.subagentWatchers[w.targetID]; sw != nil &&
@@ -560,9 +580,13 @@ func (c *PeerCoordinator) supersedeOrDeferLifecycleWatchForSubagent(
 			if w.note != "" && sw.watchNote == "" {
 				sw.watchNote = w.note
 			}
+			c.mu.Unlock()
+			c.syncDaemonBackgroundActivities(callerID)
 			return false
 		}
 	}
+	c.mu.Unlock()
+	c.syncDaemonBackgroundActivities(callerID)
 	return true
 }
 

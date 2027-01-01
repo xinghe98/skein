@@ -1620,8 +1620,11 @@ object MarkdownParser {
                             ) {
                                 break
                             }
-                            val rawCells = splitTableCells(rowLine)
-                            rows += List(headers.size) { col -> resolveRefs(rawCells.getOrElse(col) { "" }) }
+                            val cellBudget = headers.size.toLong() * (rows.size + 1)
+                            if (rows.size < MAX_TABLE_PARSE_ROWS && cellBudget <= MAX_TABLE_PARSE_CELLS) {
+                                val rawCells = splitTableCells(rowLine)
+                                rows += List(headers.size) { col -> resolveRefs(rawCells.getOrElse(col) { "" }) }
+                            }
                             idx++
                         }
                         if (startedAtTopLevel && tableIndentLevel == 0) {
@@ -2306,6 +2309,11 @@ const val LARGE_MARKDOWN_SLICE_THRESHOLD_CHARS: Int = 3_200
 private const val MARKDOWN_SLICE_TARGET_CHARS: Int = 2_600
 private const val MARKDOWN_SLICE_TARGET_BLOCKS: Int = 14
 private const val MARKDOWN_PARAGRAPH_SPLIT_TARGET_CHARS: Int = 2_400
+private const val INLINE_BOUNDARY_LOOKBACK_CHARS: Int = 16_384
+private const val MAX_TABLE_PARSE_ROWS: Int = 5_000
+private const val MAX_TABLE_PARSE_CELLS: Long = 200_000L
+private const val MAX_TABLE_LAYOUT_COLS: Int = 32
+private const val MAX_TABLE_WIDTH_SAMPLE_ROWS: Int = 32
 private const val MARKDOWN_COLD_SEGMENT_THRESHOLD_CHARS: Int = 16_384
 private const val MARKDOWN_PREVIEW_WINDOW_CHARS: Int = 6_000
 
@@ -2634,6 +2642,7 @@ private fun splitParagraphTextSafely(text: String): List<String> {
     val parts = ArrayList<String>()
     var start = 0
     val length = text.length
+    val budget = InlineScanBudget(MAX_INLINE_SCAN_BUDGET_CHARS)
     while (start < length) {
         if (length - start <= MARKDOWN_PARAGRAPH_SPLIT_TARGET_CHARS) {
             val tail = text.substring(start).trim()
@@ -2642,28 +2651,21 @@ private fun splitParagraphTextSafely(text: String): List<String> {
         }
         val limit = start + MARKDOWN_PARAGRAPH_SPLIT_TARGET_CHARS
         val floor = start + MARKDOWN_PARAGRAPH_SPLIT_TARGET_CHARS / 3
+        val windowEnd = minOf(length, limit + MARKDOWN_PARAGRAPH_SPLIT_TARGET_CHARS)
+        val points = findSafeParagraphSplitPoints(text, start, windowEnd, budget)
         var split = -1
-        var scan = limit
-        while (scan > floor) {
-            val c = text[scan - 1]
-            if (c == '\n' || c == '。' || c == '！' || c == '？' || c == '；' ||
-                ((c == '.' || c == '!' || c == '?' || c == ';') && scan < length && text[scan] == ' ')
-            ) {
-                if (isSafeInlineBoundary(text, scan)) {
-                    split = scan
-                    break
-                }
-            }
-            scan--
-        }
-        if (split <= start) {
-            var back = limit
-            while (back > start + 64) {
-                if (isSafeInlineBoundary(text, back) && (text[back - 1].isWhitespace() || text[back - 1] == '。' || text[back - 1] == '.')) {
-                    split = back
-                    break
-                }
-                back--
+        var lo = 0
+        var hi = points.lastIndex
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val point = points[mid]
+            if (point <= floor) {
+                lo = mid + 1
+            } else if (point <= limit) {
+                split = point
+                lo = mid + 1
+            } else {
+                hi = mid - 1
             }
         }
         if (split <= start) split = limit
@@ -2675,28 +2677,92 @@ private fun splitParagraphTextSafely(text: String): List<String> {
     return parts
 }
 
-private fun isSafeInlineBoundary(text: String, boundary: Int): Boolean {
-    var i = 0
+internal fun findSafeParagraphSplitPoints(
+    text: String,
+    start: Int,
+    endExclusive: Int,
+    budget: InlineScanBudget,
+): IntArray {
+    val end = endExclusive.coerceIn(0, text.length)
+    var i = start.coerceIn(0, end)
+    var inCode = false
+    var openTickRun = 0
     var bracketDepth = 0
-    while (i < boundary) {
+    val points = ArrayList<Int>()
+    while (i < end) {
+        if (!budget.consumeOne()) break
         val c = text[i]
-        if (c == '\\' && i + 1 < boundary) {
+        if (c == '\\' && !inCode && i + 1 < end) {
             i += 2
             continue
         }
         if (c == '`') {
             var run = 0
             while (i + run < text.length && text[i + run] == '`') run++
-            val close = findClosingBackticks(text, fromIndex = i + run, tickCount = run)
+            if (!inCode) {
+                val close = findClosingBackticks(text, fromIndex = i + run, tickCount = run, budget = budget)
+                if (close >= 0 && close + run <= end) {
+                    i = close + run
+                    continue
+                }
+                inCode = true
+                openTickRun = run
+                i += run
+                continue
+            }
+            if (run == openTickRun) inCode = false
+            i += run
+            continue
+        }
+        if (!inCode) {
+            if (c == '[') bracketDepth++
+            else if (c == ']' && bracketDepth > 0) bracketDepth--
+            if (bracketDepth == 0 && isParagraphSplitChar(text, i)) {
+                points.add(i + 1)
+            }
+        }
+        i++
+    }
+    return points.toIntArray()
+}
+
+private fun isParagraphSplitChar(text: String, index: Int): Boolean {
+    val c = text[index]
+    if (c == '\n' || c == '。' || c == '！' || c == '？' || c == '；' || c.isWhitespace()) return true
+    if ((c == '.' || c == '!' || c == '?' || c == ';') && index + 1 < text.length && text[index + 1] == ' ') {
+        return true
+    }
+    return false
+}
+
+internal fun isSafeInlineBoundary(
+    text: String,
+    boundary: Int,
+    budget: InlineScanBudget = InlineScanBudget(MAX_INLINE_SCAN_BUDGET_CHARS),
+): Boolean {
+    if (boundary <= 0) return true
+    val limit = boundary.coerceAtMost(text.length)
+    var i = maxOf(0, limit - INLINE_BOUNDARY_LOOKBACK_CHARS)
+    var bracketDepth = 0
+    while (i < limit) {
+        if (!budget.consumeOne()) return false
+        val c = text[i]
+        if (c == '\\' && i + 1 < limit) {
+            i += 2
+            continue
+        }
+        if (c == '`') {
+            var run = 0
+            while (i + run < text.length && text[i + run] == '`') run++
+            val close = findClosingBackticks(text, fromIndex = i + run, tickCount = run, budget = budget)
             if (close >= 0) {
-                if (close + run <= boundary) {
+                if (close + run <= limit) {
                     i = close + run
                     continue
                 }
                 return false
             }
-            i += run
-            continue
+            return false
         }
         if (c == '[') bracketDepth++
         else if (c == ']' && bracketDepth > 0) bracketDepth--
@@ -2751,12 +2817,22 @@ fun rememberSegmentedMarkdown(
     return computed ?: preview
 }
 
-private fun buildPreviewSegmentedDocument(
+internal fun buildPreviewSegmentedDocument(
     markdown: String,
     showInlineGallery: Boolean,
     hasImageLoader: Boolean,
+    forceWindow: Boolean = false,
 ): MarkdownSegmentedDocument {
-    if (markdown.length <= MARKDOWN_PREVIEW_WINDOW_CHARS * 2) {
+    if (forceWindow && markdown.length <= MARKDOWN_PREVIEW_WINDOW_CHARS) {
+        val blocks = MarkdownParser.parseStreaming(markdown)
+        val slices = if (blocks.isEmpty()) {
+            emptyList()
+        } else {
+            listOf(MarkdownVirtualSlice(0, "s0", blocks, emptyMap(), 0, emptyList()))
+        }
+        return MarkdownSegmentedDocument(slices, emptyList(), isComplete = false)
+    }
+    if (!forceWindow && markdown.length <= MARKDOWN_PREVIEW_WINDOW_CHARS * 2) {
         return segmentMarkdownForTimeline(
             markdown = markdown,
             isStreaming = false,
@@ -4920,12 +4996,18 @@ private fun MarkdownTableGridContent(
     } else {
         SkeinChatTypography.tableInlineCodeSize
     }
-    val lastCol = block.headers.lastIndex
+    val layoutColCount = block.headers.size.coerceAtMost(MAX_TABLE_LAYOUT_COLS)
+    val lastCol = (layoutColCount - 1).coerceAtLeast(0)
 
     val naturalColWidths = remember(block) {
-        block.headers.indices.map { col ->
+        val sampleRows = if (block.rows.size > MAX_TABLE_WIDTH_SAMPLE_ROWS) {
+            block.rows.take(MAX_TABLE_WIDTH_SAMPLE_ROWS)
+        } else {
+            block.rows
+        }
+        (0 until layoutColCount).map { col ->
             val headerLen = estimateTableCellWidthFast(block.headers[col])
-            val maxRowLen = block.rows.maxOfOrNull { row ->
+            val maxRowLen = sampleRows.maxOfOrNull { row ->
                 estimateTableCellWidthFast(row.getOrElse(col) { "" })
             } ?: 0
             val units = maxOf(headerLen, maxRowLen)
@@ -4966,7 +5048,7 @@ private fun MarkdownTableGridContent(
         @Composable
         fun HeaderRowContent() {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                block.headers.forEachIndexed { col, headerText ->
+                block.headers.take(layoutColCount).forEachIndexed { col, headerText ->
                     val align = block.alignments.getOrElse(col) { TableColumnAlign.START }.toTextAlign()
                     val startPad = if (col == 0) 0.dp else 12.dp
                     val endPad = if (col == lastCol) 0.dp else 12.dp
@@ -4998,7 +5080,7 @@ private fun MarkdownTableGridContent(
         @Composable
         fun BodyRowContent(row: List<String>) {
             Row(verticalAlignment = Alignment.Top) {
-                block.headers.indices.forEach { col ->
+                for (col in 0 until layoutColCount) {
                     val cellText = row.getOrElse(col) { "" }
                     val align = block.alignments.getOrElse(col) { TableColumnAlign.START }.toTextAlign()
                     val startPad = if (col == 0) 0.dp else 12.dp
@@ -6458,7 +6540,7 @@ private data class InlineStyleEnv(
  * budget is exhausted, lookahead scanners return not-found in O(1) so the parser falls back to its
  * literal-text path and advances monotonically, preserving exact output text and O(n) total work.
  */
-private class InlineScanBudget(initialChars: Int) {
+internal class InlineScanBudget(initialChars: Int) {
     var remaining: Int = initialChars
         private set
 

@@ -1291,3 +1291,237 @@ func assertNoStagingDirs(t *testing.T, dir string) {
 		}
 	}
 }
+
+func TestApplyArchive_MacOSBundleMetadataAndRollback(t *testing.T) {
+	noEnv := func(string) (string, bool) { return "", false }
+
+	t.Run("replaces binaries and bundle metadata cleanly with zero stray files", func(t *testing.T) {
+		root := t.TempDir()
+		bundle := filepath.Join(root, "skein.app")
+		macOSDir := filepath.Join(bundle, "Contents", "MacOS")
+		resourcesDir := filepath.Join(bundle, "Contents", "Resources")
+		mustMkdirAll(t, macOSDir)
+		mustMkdirAll(t, resourcesDir)
+
+		appPath := filepath.Join(macOSDir, "skein")
+		daemonPath := filepath.Join(resourcesDir, "skeind")
+		infoPlistPath := filepath.Join(bundle, "Contents", "Info.plist")
+		iconPath := filepath.Join(resourcesDir, "AppIcon.icns")
+		codeResPath := filepath.Join(bundle, "Contents", "_CodeSignature", "CodeResources")
+
+		mustWriteFile(t, appPath, []byte("skein-v1"))
+		mustWriteFile(t, daemonPath, []byte("skeind-v1"))
+		mustWriteFile(t, infoPlistPath, []byte("<plist>v1</plist>"))
+		mustWriteFile(t, iconPath, []byte("icns-v1"))
+
+		target, err := ResolveInstallTargetForExe(appPath, "darwin", noEnv)
+		if err != nil || !target.CanSelfUpdate() {
+			t.Fatalf("ResolveInstallTargetForExe = (%+v, %v), want updatable", target, err)
+		}
+
+		// Archive 1: upgrades a legacy bundle lacking Contents/_CodeSignature.
+		archive1 := filepath.Join(t.TempDir(), "skein-darwin-v2.tar.gz")
+		sha1 := buildTarGzArchive(t, archive1, []tarSpec{
+			{name: "skein", data: []byte("skein-v2")},
+			{name: "skeind", data: []byte("skeind-v2")},
+			{name: "Info.plist", data: []byte("<plist>v2</plist>")},
+			{name: "AppIcon.icns", data: []byte("icns-v2")},
+			{name: "CodeResources", data: []byte("<plist>code-resources-v2</plist>")},
+		})
+		res1, err := ApplyArchive(archive1, sha1, target)
+		if err != nil {
+			t.Fatalf("ApplyArchive v2 failed: %v", err)
+		}
+		if !res1.AppReplaced || !res1.DaemonReplaced || !res1.BundleMetadataReplaced {
+			t.Fatalf("unexpected ApplyResult v2: %+v", res1)
+		}
+		if len(res1.BackupPaths) != 0 {
+			t.Fatalf("expected no lingering backup paths, got %v", res1.BackupPaths)
+		}
+
+		assertFileContent(t, appPath, "skein-v2")
+		assertFileContent(t, daemonPath, "skeind-v2")
+		assertFileContent(t, infoPlistPath, "<plist>v2</plist>")
+		assertFileContent(t, iconPath, "icns-v2")
+		assertFileContent(t, codeResPath, "<plist>code-resources-v2</plist>")
+
+		if runtime.GOOS != "windows" {
+			if info, err := os.Stat(appPath); err != nil || info.Mode().Perm() != 0o755 {
+				t.Fatalf("skein perm = %v (err=%v), want 0755", info.Mode().Perm(), err)
+			}
+			if info, err := os.Stat(codeResPath); err != nil || info.Mode().Perm() != 0o644 {
+				t.Fatalf("CodeResources perm = %v (err=%v), want 0644", info.Mode().Perm(), err)
+			}
+			if info, err := os.Stat(infoPlistPath); err != nil || info.Mode().Perm() != 0o644 {
+				t.Fatalf("Info.plist perm = %v (err=%v), want 0644", info.Mode().Perm(), err)
+			}
+		}
+
+		// Archive 2: subsequent OTA update swaps existing CodeResources cleanly.
+		archive2 := filepath.Join(t.TempDir(), "skein-darwin-v3.tar.gz")
+		sha2 := buildTarGzArchive(t, archive2, []tarSpec{
+			{name: "skein", data: []byte("skein-v3")},
+			{name: "skeind", data: []byte("skeind-v3")},
+			{name: "Info.plist", data: []byte("<plist>v3</plist>")},
+			{name: "AppIcon.icns", data: []byte("icns-v3")},
+			{name: "CodeResources", data: []byte("<plist>code-resources-v3</plist>")},
+		})
+		res2, err := ApplyArchive(archive2, sha2, target)
+		if err != nil {
+			t.Fatalf("ApplyArchive v3 failed: %v", err)
+		}
+		if !res2.BundleMetadataReplaced {
+			t.Fatalf("expected BundleMetadataReplaced=true on v3")
+		}
+		assertFileContent(t, codeResPath, "<plist>code-resources-v3</plist>")
+
+		// Verify zero stray backup or staging entries exist anywhere inside skein.app.
+		err = filepath.WalkDir(bundle, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			base := d.Name()
+			if strings.HasPrefix(base, ".skein-update-stage-") || strings.HasPrefix(base, ".backup-") || strings.Contains(base, ".old-") {
+				t.Errorf("stray updater file left inside signed bundle: %s", path)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk bundle: %v", err)
+		}
+
+		// Legacy archive without metadata leaves existing Info.plist / CodeResources untouched.
+		legacyArchive := filepath.Join(t.TempDir(), "skein-darwin-legacy.tar.gz")
+		legacySHA := buildTarGzArchive(t, legacyArchive, []tarSpec{
+			{name: "skein", data: []byte("skein-legacy")},
+			{name: "skeind", data: []byte("skeind-legacy")},
+		})
+		resLegacy, err := ApplyArchive(legacyArchive, legacySHA, target)
+		if err != nil {
+			t.Fatalf("ApplyArchive legacy failed: %v", err)
+		}
+		if resLegacy.BundleMetadataReplaced {
+			t.Fatalf("expected BundleMetadataReplaced=false for legacy archive")
+		}
+		assertFileContent(t, appPath, "skein-legacy")
+		assertFileContent(t, infoPlistPath, "<plist>v3</plist>")
+		assertFileContent(t, codeResPath, "<plist>code-resources-v3</plist>")
+	})
+
+	t.Run("rolls back all binaries, metadata, and newly created _CodeSignature dir on failure", func(t *testing.T) {
+		root := t.TempDir()
+		bundle := filepath.Join(root, "skein.app")
+		macOSDir := filepath.Join(bundle, "Contents", "MacOS")
+		resourcesDir := filepath.Join(bundle, "Contents", "Resources")
+		mustMkdirAll(t, macOSDir)
+		mustMkdirAll(t, resourcesDir)
+
+		appPath := filepath.Join(macOSDir, "skein")
+		daemonPath := filepath.Join(resourcesDir, "skeind")
+		infoPlistPath := filepath.Join(bundle, "Contents", "Info.plist")
+		iconPath := filepath.Join(resourcesDir, "AppIcon.icns")
+		codeSigDir := filepath.Join(bundle, "Contents", "_CodeSignature")
+
+		mustWriteFile(t, appPath, []byte("skein-orig"))
+		mustWriteFile(t, daemonPath, []byte("skeind-orig"))
+		mustWriteFile(t, infoPlistPath, []byte("<plist>orig</plist>"))
+		mustWriteFile(t, iconPath, []byte("icns-orig"))
+
+		target, err := ResolveInstallTargetForExe(appPath, "darwin", noEnv)
+		if err != nil || !target.CanSelfUpdate() {
+			t.Fatalf("ResolveInstallTargetForExe = (%+v, %v), want updatable", target, err)
+		}
+
+		archivePath := filepath.Join(t.TempDir(), "skein-darwin-fail.tar.gz")
+		archiveSHA := buildTarGzArchive(t, archivePath, []tarSpec{
+			{name: "skein", data: []byte("skein-new")},
+			{name: "skeind", data: []byte("skeind-new")},
+			{name: "Info.plist", data: []byte("<plist>new</plist>")},
+			{name: "AppIcon.icns", data: []byte("icns-new")},
+			{name: "CodeResources", data: []byte("<plist>new-res</plist>")},
+		})
+
+		origRename := renameFileFn
+		defer func() { renameFileFn = origRename }()
+		renameFileFn = func(oldPath, newPath string) error {
+			if filepath.Base(newPath) == bundleMetaCodeResources {
+				return errors.New("injected code_resources placement failure")
+			}
+			return origRename(oldPath, newPath)
+		}
+
+		if _, err := ApplyArchive(archivePath, archiveSHA, target); err == nil {
+			t.Fatal("expected ApplyArchive to fail when CodeResources placement fails")
+		}
+
+		assertFileContent(t, appPath, "skein-orig")
+		assertFileContent(t, daemonPath, "skeind-orig")
+		assertFileContent(t, infoPlistPath, "<plist>orig</plist>")
+		assertFileContent(t, iconPath, "icns-orig")
+		if dirExists(codeSigDir) {
+			t.Fatalf("expected newly created %q to be removed on rollback", codeSigDir)
+		}
+		assertNoStagingDirs(t, macOSDir)
+	})
+
+	t.Run("non-bundle target ignores macOS bundle metadata entries", func(t *testing.T) {
+		dir := t.TempDir()
+		appPath := filepath.Join(dir, "skein")
+		daemonPath := filepath.Join(dir, "skeind")
+		mustWriteFile(t, appPath, []byte("linux-app-v1"))
+		mustWriteFile(t, daemonPath, []byte("linux-daemon-v1"))
+
+		target, err := ResolveInstallTargetForExe(appPath, "linux", noEnv)
+		if err != nil || !target.CanSelfUpdate() {
+			t.Fatalf("ResolveInstallTargetForExe = (%+v, %v), want updatable", target, err)
+		}
+
+		archivePath := filepath.Join(t.TempDir(), "skein-non-bundle.tar.gz")
+		archiveSHA := buildTarGzArchive(t, archivePath, []tarSpec{
+			{name: "skein", data: []byte("linux-app-v2")},
+			{name: "skeind", data: []byte("linux-daemon-v2")},
+			{name: "Info.plist", data: []byte("<plist>ignored</plist>")},
+			{name: "CodeResources", data: []byte("<plist>ignored</plist>")},
+		})
+		res, err := ApplyArchive(archivePath, archiveSHA, target)
+		if err != nil {
+			t.Fatalf("ApplyArchive failed: %v", err)
+		}
+		if res.BundleMetadataReplaced {
+			t.Fatalf("expected BundleMetadataReplaced=false for non-bundle target")
+		}
+		assertFileContent(t, appPath, "linux-app-v2")
+		assertFileContent(t, daemonPath, "linux-daemon-v2")
+		if fileExists(filepath.Join(dir, "Info.plist")) || fileExists(filepath.Join(dir, "CodeResources")) {
+			t.Fatalf("non-bundle target must not materialize macOS metadata entries")
+		}
+	})
+
+	t.Run("rejects duplicate CodeResources entry inside bundle archive", func(t *testing.T) {
+		root := t.TempDir()
+		bundle := filepath.Join(root, "skein.app")
+		macOSDir := filepath.Join(bundle, "Contents", "MacOS")
+		resourcesDir := filepath.Join(bundle, "Contents", "Resources")
+		mustMkdirAll(t, macOSDir)
+		mustMkdirAll(t, resourcesDir)
+
+		appPath := filepath.Join(macOSDir, "skein")
+		mustWriteFile(t, appPath, []byte("skein-orig"))
+
+		target, err := ResolveInstallTargetForExe(appPath, "darwin", noEnv)
+		if err != nil || !target.CanSelfUpdate() {
+			t.Fatalf("ResolveInstallTargetForExe = (%+v, %v), want updatable", target, err)
+		}
+
+		archivePath := filepath.Join(t.TempDir(), "dup-coderes.tar.gz")
+		archiveSHA := buildTarGzArchive(t, archivePath, []tarSpec{
+			{name: "skein", data: []byte("skein-v2")},
+			{name: "CodeResources", data: []byte("first")},
+			{name: "CodeResources", data: []byte("second")},
+		})
+		if _, err := ApplyArchive(archivePath, archiveSHA, target); err == nil || !strings.Contains(err.Error(), "duplicate") {
+			t.Fatalf("expected duplicate CodeResources error, got %v", err)
+		}
+		assertFileContent(t, appPath, "skein-orig")
+	})
+}

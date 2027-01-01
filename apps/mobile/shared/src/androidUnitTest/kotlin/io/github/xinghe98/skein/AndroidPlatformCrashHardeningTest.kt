@@ -31,12 +31,16 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.lang.reflect.Proxy
 import java.security.InvalidKeyException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class AndroidPlatformCrashHardeningTest {
 
@@ -269,7 +273,7 @@ class AndroidPlatformCrashHardeningTest {
         store.updateHostSeq("h-1", 0L)
         assertEquals(0, decryptCalls)
         assertEquals(2, encryptCalls)
-
+        store.awaitPendingWritesForTest()
         // Cold store instance over the same persisted preferences decrypts once then serves from cache
         val coldStore = KeystoreTokenStore(
             prefs = backingPrefs,
@@ -295,6 +299,46 @@ class AndroidPlatformCrashHardeningTest {
         )
         brokenHardwareStore.saveToken("h-ram", "tok-ram-only")
         assertEquals("tok-ram-only", brokenHardwareStore.getToken("h-ram"))
+    }
+
+    @Test
+    fun `updateHostSeq publishes the cursor in memory before the background encrypt finishes`() {
+        val backingPrefs = createMapBackedSharedPreferences()
+        val encryptEntered = CountDownLatch(1)
+        val allowEncrypt = CountDownLatch(1)
+        val blockFirstSeq42 = AtomicBoolean(true)
+        val store = KeystoreTokenStore(
+            prefs = backingPrefs,
+            keyAlias = "seq_alias",
+            encryptOverride = { plain ->
+                if (plain.contains("\"last_seq\":42") && blockFirstSeq42.compareAndSet(true, false)) {
+                    encryptEntered.countDown()
+                    check(allowEncrypt.await(2, TimeUnit.SECONDS)) {
+                        "timed out waiting to release blocked seq encrypt"
+                    }
+                }
+                "enc:$plain"
+            },
+            decryptOverride = { it.removePrefix("enc:") },
+        )
+        store.saveHost(HostInfo(id = "h-1", name = "Workstation"), token = "tok-seq")
+        store.updateHostSeq("h-1", 42L)
+        assertEquals(42L, store.getAllHosts().single().lastSeq)
+        assertTrue(encryptEntered.await(2, TimeUnit.SECONDS))
+        val persistedWhileBlocked = backingPrefs.getString("hosts_encrypted_v1", null)
+        assertNotNull(persistedWhileBlocked)
+        assertFalse(persistedWhileBlocked!!.contains("\"last_seq\":42"))
+        store.saveToken("h-1", "tok-seq-2")
+        allowEncrypt.countDown()
+        store.awaitPendingWritesForTest()
+        val coldStore = KeystoreTokenStore(
+            prefs = backingPrefs,
+            keyAlias = "seq_alias",
+            encryptOverride = { "enc:$it" },
+            decryptOverride = { it.removePrefix("enc:") },
+        )
+        assertEquals("tok-seq-2", coldStore.getToken("h-1"))
+        assertEquals(42L, coldStore.getAllHosts().single().lastSeq)
     }
 
     @Test

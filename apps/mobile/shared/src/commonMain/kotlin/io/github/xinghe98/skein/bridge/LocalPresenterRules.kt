@@ -4,6 +4,7 @@ import io.github.xinghe98.skein.platform.IsoTimeParser
 import io.github.xinghe98.skein.protocol.ApprovalRequest
 import io.github.xinghe98.skein.protocol.AttentionBucketsDto
 import io.github.xinghe98.skein.protocol.AttentionEntryDto
+import io.github.xinghe98.skein.protocol.BackgroundActivitySummary
 import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
 import io.github.xinghe98.skein.protocol.LiveActivityRowDto
 import io.github.xinghe98.skein.protocol.LiveActivitySnapshotDto
@@ -30,6 +31,7 @@ import io.github.xinghe98.skein.protocol.effectiveLastTurnHarness
 import io.github.xinghe98.skein.protocol.effectiveSessionWaitingSinceEpochMillis
 import io.github.xinghe98.skein.protocol.effectiveSessionWorkingSinceEpochMillis
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
+import io.github.xinghe98.skein.protocol.resolveBackgroundActivitySummary
 import io.github.xinghe98.skein.protocol.rollupParentActiveSubagents
 import kotlin.math.max
 import kotlin.math.min
@@ -45,6 +47,8 @@ object LocalPresenterRules {
     const val DEFAULT_PLAN_MAX_UNWINDOWED = 6
     const val DEFAULT_PLAN_WINDOW_SIZE = 3
     private const val MAX_LIVE_ACTIVITY_ROWS = 5
+    private const val LIVE_ACTIVITY_TEXT_MAX_CODE_POINTS = 120
+    private const val MAX_MERGED_PEER_MESSAGES = 200
 
     private val bareMergeRegex = Regex("""(?i)^\s*merge\s+branch\b""")
 
@@ -1395,7 +1399,10 @@ object LocalPresenterRules {
         return steps.subList(start, start + clampedWindow).toList()
     }
 
-    fun computeLiveActivityState(snap: StateSnapshot): LiveActivitySnapshotDto {
+    fun computeLiveActivityState(snap: StateSnapshot): LiveActivitySnapshotDto =
+        truncateLiveActivitySnapshot(projectLiveActivityState(snap))
+
+    private fun projectLiveActivityState(snap: StateSnapshot): LiveActivitySnapshotDto {
         val projectMap = snap.projects.associateBy { it.id }
         val worktreeMap = snap.worktrees.values.flatten().associateBy { it.id }
         val hostNames = snap.hosts.associate { it.host.id to it.host.name.ifBlank { it.host.id } }
@@ -1417,6 +1424,7 @@ object LocalPresenterRules {
         val waitingInputSessions = mutableListOf<Session>()
         val waitingPhaseBySessionId = HashMap<String, String>()
         val runningSessions = mutableListOf<Session>()
+        val bgWaitingSessions = mutableListOf<Session>()
         val errorSessions = mutableListOf<Session>()
         val idleSessions = mutableListOf<Session>()
         var totalApprovals = 0
@@ -1450,9 +1458,15 @@ object LocalPresenterRules {
             }
             when {
                 sess.status == ProtocolConstants.SESSION_ERROR -> errorSessions += sess
-                isSessionEffectivelyRunning(sess, snap.timelines[sess.id]) ||
-                    rollupParentActiveSubagents(activeSubsByParent, sess.id).count > 0 -> runningSessions += sess
-                else -> idleSessions += sess
+                isSessionEffectivelyRunning(sess, snap.timelines[sess.id]) -> runningSessions += sess
+                else -> {
+                    val rollup = rollupParentActiveSubagents(activeSubsByParent, sess.id)
+                    when {
+                        rollup.count > 0 && rollup.backgroundCount < rollup.count -> runningSessions += sess
+                        rollup.count > 0 || resolveBackgroundActivitySummary(sess).active -> bgWaitingSessions += sess
+                        else -> idleSessions += sess
+                    }
+                }
             }
         }
         val waitingSessions = waitingApprovalSessions + waitingInputSessions
@@ -1485,11 +1499,12 @@ object LocalPresenterRules {
         }
 
         val attentionCount = waitingSessions.size + orphanSessionRows.size
-        val activeCount = attentionCount + runningSessions.size
-        val active = waitingSessions.isNotEmpty() || orphanApprovals.isNotEmpty() || runningSessions.isNotEmpty()
+        val activeCount = attentionCount + runningSessions.size + bgWaitingSessions.size
+        val active = waitingSessions.isNotEmpty() || orphanApprovals.isNotEmpty() || runningSessions.isNotEmpty() || bgWaitingSessions.isNotEmpty()
         val liveStatus = when {
             waitingSessions.isNotEmpty() || orphanApprovals.isNotEmpty() -> ProtocolConstants.LIVE_STATUS_WAITING_APPROVAL
             runningSessions.isNotEmpty() -> ProtocolConstants.LIVE_STATUS_RUNNING
+            bgWaitingSessions.isNotEmpty() -> ProtocolConstants.LIVE_STATUS_WAITING_BACKGROUND
             errorSessions.isNotEmpty() -> ProtocolConstants.LIVE_STATUS_ERROR
             else -> ProtocolConstants.LIVE_STATUS_IDLE
         }
@@ -1531,6 +1546,10 @@ object LocalPresenterRules {
                     if (size >= MAX_LIVE_ACTIVITY_ROWS) break
                     add(sessionToRow(sess, ProtocolConstants.LIVE_PHASE_RUNNING))
                 }
+                for (sess in bgWaitingSessions) {
+                    if (size >= MAX_LIVE_ACTIVITY_ROWS) break
+                    add(sessionToRow(sess, ProtocolConstants.LIVE_PHASE_WAITING_BACKGROUND))
+                }
             } else if (errorSessions.isNotEmpty()) {
                 for (sess in errorSessions) {
                     if (size >= MAX_LIVE_ACTIVITY_ROWS) break
@@ -1569,6 +1588,7 @@ object LocalPresenterRules {
         val primary: Session = when {
             waitingSessions.isNotEmpty() -> waitingSessions.first()
             runningSessions.isNotEmpty() -> runningSessions.first()
+            bgWaitingSessions.isNotEmpty() -> bgWaitingSessions.first()
             errorSessions.isNotEmpty() -> errorSessions.first()
             idleSessions.isNotEmpty() -> idleSessions.first()
             else -> return LiveActivitySnapshotDto(
@@ -1580,8 +1600,14 @@ object LocalPresenterRules {
                 activeCount = activeCount,
                 attentionCount = attentionCount,
                 failedCount = failedCount,
+                backgroundCount = bgWaitingSessions.size,
                 primaryPhase = primaryPhase,
             )
+        }
+        val bgPrimarySum = if (liveStatus == ProtocolConstants.LIVE_STATUS_WAITING_BACKGROUND) {
+            resolveBackgroundActivitySummary(primary)
+        } else {
+            BackgroundActivitySummary()
         }
 
         val planSteps = snap.plans[primary.id].orEmpty()
@@ -1623,6 +1649,9 @@ object LocalPresenterRules {
             activeCount = activeCount,
             attentionCount = attentionCount,
             failedCount = failedCount,
+            backgroundCount = bgWaitingSessions.size,
+            backgroundKind = bgPrimarySum.primaryKind,
+            backgroundStartedAtMs = bgPrimarySum.earliestStartedAtMs,
             primaryPhase = primaryPhase,
         )
     }
@@ -1916,17 +1945,95 @@ object LocalPresenterRules {
     ): List<PeerMessage> {
         if (existing.isEmpty() && incoming.isEmpty()) return emptyList()
         val mergedById = LinkedHashMap<String, PeerMessage>(existing.size + incoming.size)
-        existing.forEachIndexed { idx, pm ->
-            mergedById[pm.id.trim().ifEmpty { "_local_$idx" }] = pm
+        existing.forEach { pm ->
+            mergedById[peerMessageMergeKey(pm)] = pm
         }
-        incoming.forEachIndexed { idx, pm ->
-            mergedById[pm.id.trim().ifEmpty { "_remote_$idx" }] = pm
+        incoming.forEach { pm ->
+            mergedById[peerMessageMergeKey(pm)] = pm
         }
-        return mergedById.values.sortedWith(
+        val sorted = mergedById.values.sortedWith(
             compareBy<PeerMessage> { IsoTimeParser.parseEpochMillis(it.createdAt) ?: Long.MAX_VALUE }
                 .thenBy { it.deliveredSeq }
                 .thenBy { it.id },
         )
+        return if (sorted.size > MAX_MERGED_PEER_MESSAGES) sorted.takeLast(MAX_MERGED_PEER_MESSAGES) else sorted
+    }
+
+    private fun peerMessageMergeKey(pm: PeerMessage): String {
+        val id = pm.id.trim()
+        if (id.isNotEmpty()) return id
+        return "seq:${pm.deliveredSeq}:${pm.createdAt}"
+    }
+
+    private fun truncateLiveActivitySnapshot(dto: LiveActivitySnapshotDto): LiveActivitySnapshotDto {
+        val title = truncateLiveActivityField(dto.title)
+        val activeTool = truncateLiveActivityField(dto.activeTool)
+        val planCurrentStep = truncateLiveActivityField(dto.planCurrentStep)
+        val topApprovalSummary = truncateLiveActivityField(dto.topApprovalSummary)
+        var rowsChanged = false
+        val rows = ArrayList<LiveActivityRowDto>(dto.rows.size)
+        for (row in dto.rows) {
+            val rowTitle = truncateLiveActivityField(row.title)
+            if (rowTitle != row.title) {
+                rowsChanged = true
+                rows.add(row.copy(title = rowTitle))
+            } else {
+                rows.add(row)
+            }
+        }
+        if (
+            !rowsChanged &&
+            title == dto.title &&
+            activeTool == dto.activeTool &&
+            planCurrentStep == dto.planCurrentStep &&
+            topApprovalSummary == dto.topApprovalSummary
+        ) {
+            return dto
+        }
+        return dto.copy(
+            title = title,
+            activeTool = activeTool,
+            planCurrentStep = planCurrentStep,
+            topApprovalSummary = topApprovalSummary,
+            rows = if (rowsChanged) rows else dto.rows,
+        )
+    }
+
+    private fun truncateLiveActivityField(raw: String): String {
+        val trimmed = raw.trim()
+        if (utf16CodePointCount(trimmed) <= LIVE_ACTIVITY_TEXT_MAX_CODE_POINTS) return trimmed
+        val end = offsetByCodePoints(trimmed, LIVE_ACTIVITY_TEXT_MAX_CODE_POINTS - 1)
+        return trimmed.substring(0, end).trimEnd() + "…"
+    }
+
+    private fun utf16CodePointCount(value: String): Int {
+        var count = 0
+        var i = 0
+        while (i < value.length) {
+            val ch = value[i]
+            if (ch.code in 0xD800..0xDBFF && i + 1 < value.length && value[i + 1].code in 0xDC00..0xDFFF) {
+                i += 2
+            } else {
+                i += 1
+            }
+            count++
+        }
+        return count
+    }
+
+    private fun offsetByCodePoints(value: String, codePoints: Int): Int {
+        var count = 0
+        var i = 0
+        while (i < value.length && count < codePoints) {
+            val ch = value[i]
+            if (ch.code in 0xD800..0xDBFF && i + 1 < value.length && value[i + 1].code in 0xDC00..0xDFFF) {
+                i += 2
+            } else {
+                i += 1
+            }
+            count++
+        }
+        return i
     }
 
     private fun orderPeers(peers: List<PeerMessage>): List<PeerMessage> =

@@ -8,6 +8,7 @@ import io.github.xinghe98.skein.protocol.TurnSummary
 import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.protocol.resolveSessionCardMascotMotion
 import io.github.xinghe98.skein.protocol.sessionCardToolActive
+import io.github.xinghe98.skein.ui.components.sidebarMascotSpriteAnimationEnabled
 import io.github.xinghe98.skein.protocol.sessionTimelineHasOpenToolStep
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -34,6 +35,13 @@ class SidebarMascotMotionParityTest {
         for ((dot, toolActive, want) in cases) {
             assertEquals(want, resolveSessionCardMascotMotion(dot, toolActive), "motion($dot, toolActive=$toolActive)")
         }
+    }
+
+    @Test
+    fun `sprite clock stays off when animations are gated or motion is reduced`() {
+        assertFalse(sidebarMascotSpriteAnimationEnabled(reducedMotion = true, animationsActive = true))
+        assertFalse(sidebarMascotSpriteAnimationEnabled(reducedMotion = false, animationsActive = false))
+        assertEquals(true, sidebarMascotSpriteAnimationEnabled(reducedMotion = false, animationsActive = true))
     }
 
     @Test

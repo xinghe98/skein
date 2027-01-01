@@ -102,6 +102,7 @@ import io.github.xinghe98.skein.protocol.ProjectBrowseRoot
 import io.github.xinghe98.skein.protocol.ProjectDirEntry
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.ProtocolJson
+import io.github.xinghe98.skein.protocol.PtyOutputEvent
 import io.github.xinghe98.skein.protocol.PushStatusResultDto
 import io.github.xinghe98.skein.protocol.QuestionAnswer
 import io.github.xinghe98.skein.protocol.RPCError
@@ -144,10 +145,16 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -558,12 +565,9 @@ data class ActivePtyState(
     val hostId: String,
     val worktreeId: String = "",
     val cwd: String = "",
-    val outputChunks: List<String> = emptyList(),
     val closed: Boolean = false,
     val closeError: String = "",
-) {
-    val fullOutput: String get() = outputChunks.joinToString("")
-}
+)
 
 data class SecurityBlockingAlert(
     val hostId: String,
@@ -1317,6 +1321,13 @@ class SkeinAppViewModel(
     )
     val uiState: StateFlow<SkeinUiState> = _uiState.asStateFlow()
 
+    private val _ptyOutputEvents = MutableSharedFlow<PtyOutputEvent>(
+        replay = 64,
+        extraBufferCapacity = 512,
+        onBufferOverflow = BufferOverflow.SUSPEND,
+    )
+    val ptyOutputEvents: SharedFlow<PtyOutputEvent> = _ptyOutputEvents.asSharedFlow()
+
     private val vmJob = SupervisorJob(scope.coroutineContext[Job])
     private val vmScope = CoroutineScope(
         if (scope.coroutineContext[CoroutineExceptionHandler] != null) {
@@ -1407,6 +1418,25 @@ class SkeinAppViewModel(
     private val lastRegisteredPushSignatureByHost = HashMap<String, String>()
     private val inFlightPushSignatureByHost = HashMap<String, String>()
     private var pushTokenJob: Job? = null
+    private var ptyWriteJob: Job? = null
+    private var ptyWriteChannel: Channel<ByteArray>? = null
+    private var ptyWritePtyId: String? = null
+    private var ptyOpenGen: Long = 0L
+    private var ptyOpenJob: Job? = null
+    private var ptyResizeJob: Job? = null
+    private var lastNetworkResumeHandledMs: Long = Long.MIN_VALUE
+    private val sessionFlagMutationSeq = HashMap<String, Long>()
+    private var refreshSessionsSeq: Long = 0L
+    private var refreshListSeq: Long = 0L
+    private val refreshBranchesSeqByProject = HashMap<String, Long>()
+    private val refreshWorktreeFilesSeqByKey = HashMap<String, Long>()
+    private val refreshPeersSeqByKey = HashMap<String, Long>()
+    private val memoryTrimmedSessionIds = HashSet<String>()
+    private var cachedPeerAlerts: Map<String, Pair<String, PeerMessage>> = emptyMap()
+    private val cachedPeerAlertSessionIds = HashSet<String>()
+    private var lastForwardedLiveSnapshot: LiveActivitySnapshotDto? = null
+    private var lastForwardedLiveThemeId: String? = null
+    private var lastForwardedLiveLocale: String? = null
 
     init {
         soundPlayer.setPrefs(preferences.getSoundPrefs())
@@ -1604,6 +1634,7 @@ class SkeinAppViewModel(
     }
 
     fun openThread(sessionId: String) {
+        unmarkMemoryTrimmed(sessionId)
         cancelPendingUnreadDwell()
         updateArchivingActiveDraft { cur, archivedNewDrafts ->
             cur.copy(
@@ -2070,7 +2101,7 @@ class SkeinAppViewModel(
                 parentId.isNotEmpty() &&
                 currentState.sessions.any { it.id == parentId }
             ) {
-                DetailRoute.ThreadTimeline(parentId)
+                DetailRoute.ThreadTimeline(parentId).also { unmarkMemoryTrimmed(parentId) }
             } else {
                 null
             }
@@ -2138,6 +2169,7 @@ class SkeinAppViewModel(
             "session", "sessions", "thread" -> {
                 val sid = segments.getOrNull(1)?.let(::percentDecode)?.trim().orEmpty()
                 if (sid.isNotEmpty()) {
+                    unmarkMemoryTrimmed(sid)
                     val hostId = queryParams["host"]?.trim().orEmpty()
                     updateArchivingActiveDraft { cur, archivedNewDrafts ->
                         cur.copy(
@@ -3073,6 +3105,10 @@ class SkeinAppViewModel(
             }
             return
         }
+        val currentDraft = _uiState.value.pairingDraft
+        if (currentDraft.rawInput == raw && (currentDraft.previewBundle != null || currentDraft.parseError != null)) {
+            return
+        }
         val parsed = activeClient?.parsePairingPreview(trimmed)
         if (parsed != null && parsed.isSuccess) {
             val bundle = parsed.getOrThrow()
@@ -3455,6 +3491,12 @@ class SkeinAppViewModel(
      * UI state caches, releasing bitmap / UI render caches, and requesting Go heap trimming.
      */
     fun onMemoryPressure(severe: Boolean) {
+        val beforeTimelines = if (severe) _uiState.value.timelines else null
+        val beforeActiveSid = if (severe) {
+            (_uiState.value.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
+        } else {
+            null
+        }
         _uiState.update { cur ->
             val activeSid = (cur.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
             val activeSession = activeSid?.let { cur.findSession(it) }
@@ -3496,9 +3538,21 @@ class SkeinAppViewModel(
                 } else {
                     emptyList()
                 },
+                timelines = if (severe) trimNonVisibleTimelines(cur.timelines, activeSid) else cur.timelines,
                 diffs = trimmedDiffs,
                 worktreeFiles = trimmedWorktreeFiles,
             )
+        }
+        if (severe && beforeTimelines != null) {
+            val afterHeavy = _uiState.value.timelines.filterValues { timelineHasHeavyContent(it) }.keys
+            val stripped = beforeTimelines.keys.filter { sid ->
+                sid != beforeActiveSid &&
+                    timelineHasHeavyContent(beforeTimelines[sid] ?: return@filter false) &&
+                    sid !in afterHeavy
+            }
+            if (stripped.isNotEmpty()) {
+                mapLock.withLock { memoryTrimmedSessionIds.addAll(stripped) }
+            }
         }
         if (severe) {
             runCatching { clearAllMobileUiCaches() }
@@ -3516,11 +3570,26 @@ class SkeinAppViewModel(
      * waiting for backoff.
      */
     fun onNetworkAvailable() {
+        val nowMs = nowMsProvider()
+        val shouldRun = mapLock.withLock {
+            val last = lastNetworkResumeHandledMs
+            if (last != Long.MIN_VALUE && nowMs - last < NETWORK_RESUME_MIN_INTERVAL_MS) {
+                false
+            } else {
+                lastNetworkResumeHandledMs = nowMs
+                true
+            }
+        }
+        if (!shouldRun) return
         vmScope.launch {
             if (_uiState.value.demoMode) return@launch
             val client = activeClient ?: return@launch
+            // Network changes still always probe via Go. ResumeConnections no longer aborts a
+            // fresh dial; skip only the Kotlin launcher when every host is already one.
             client.resumeConnections()
-            resumeDisconnectedHostsWithRetry(client)
+            if (!hasOnlyFreshInFlightDials(client)) {
+                resumeDisconnectedHostsWithRetry(client)
+            }
             hydrateOpenIncompleteTimelineIfLive()
         }
     }
@@ -3561,6 +3630,20 @@ class SkeinAppViewModel(
             val hid = hs.host.id.trim()
             if (hid.isEmpty()) return@forEach
             if (hid == securityHostId || isSecurityErrorCode(hs.lastError?.errorCode)) return@forEach
+            if (hs.autoReconnectActive) {
+                val cleared = mapLock.withLock {
+                    if (hid !in manualDisconnectHostIds && connectionFailedHostIdSet.remove(hid)) {
+                        updatedFailedSnapshot = connectionFailedHostIdSet.toSet()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (cleared) {
+                    unlockedBridgeConnectingIds += hid
+                }
+                return@forEach
+            }
             if (hs.isConnectingOrSyncing) {
                 // Go Pool.ResumeConnections() already started reconnecting this host; do NOT
                 // invoke connectHost() (which would cancel Go's in-flight dial). Just lift any
@@ -5172,8 +5255,10 @@ class SkeinAppViewModel(
 
     fun refreshWorktrees(hostId: String, projectId: String) {
         val client = activeClient ?: return
+        val seq = bumpRefreshListSeq()
         vmScope.launch {
             client.listWorktrees(hostId, projectId).onSuccess { list ->
+                if (!isRefreshListCurrent(client, seq)) return@onSuccess
                 _uiState.update { cur ->
                     cur.copy(worktrees = cur.worktrees + (projectId to list))
                 }
@@ -5206,8 +5291,11 @@ class SkeinAppViewModel(
 
     fun refreshBranches(hostId: String, projectId: String) {
         val client = activeClient ?: return
+        val key = "$hostId\u0000$projectId"
+        val seq = bumpKeyedSeq(refreshBranchesSeqByProject, key)
         vmScope.launch {
             client.listBranches(hostId, projectId).onSuccess { list ->
+                if (!isKeyedSeqCurrent(refreshBranchesSeqByProject, key, seq, client)) return@onSuccess
                 _uiState.update { cur ->
                     cur.copy(branches = cur.branches + (projectId to list))
                 }
@@ -5217,15 +5305,18 @@ class SkeinAppViewModel(
 
     fun refreshWorktreeFiles(hostId: String, worktreeId: String, query: String = "", limit: Int = 1500) {
         val client = activeClient ?: return
+        val key = "$hostId\u0000$worktreeId\u0000$query\u0000$limit"
+        val seq = bumpKeyedSeq(refreshWorktreeFilesSeqByKey, key)
         vmScope.launch {
             client.listWorktreeFiles(hostId, worktreeId, query, limit).onSuccess { res ->
-                val key = res.worktreeId.ifBlank { worktreeId }
-                if (key.isNotBlank()) {
+                if (!isKeyedSeqCurrent(refreshWorktreeFilesSeqByKey, key, seq, client)) return@onSuccess
+                val fileKey = res.worktreeId.ifBlank { worktreeId }
+                if (fileKey.isNotBlank()) {
                     _uiState.update { cur ->
                         cur.copy(
                             worktreeFiles = putBoundedMapEntry(
                                 cur.worktreeFiles,
-                                key,
+                                fileKey,
                                 res.files,
                                 MAX_CACHED_WORKTREE_FILES_MAPS,
                             ),
@@ -5235,13 +5326,23 @@ class SkeinAppViewModel(
             }
         }
     }
-
     fun refreshDiff(hostId: String, worktreeId: String) {
         val client = activeClient ?: return
         vmScope.launch {
             client.diffWorktree(hostId, worktreeId).onSuccess { diff ->
+                if (activeClient !== client) return@onSuccess
+                val key = diff.worktreeId.ifBlank { worktreeId }
+                if (key.isBlank()) return@onSuccess
+                val bounded = capDiffPatch(diff)
                 _uiState.update { cur ->
-                    cur.copy(diffs = (cur.diffs - worktreeId) + (worktreeId to diff))
+                    val merged = mergeBoundedDiffs(
+                        previousDiffs = cur.diffs,
+                        incomingDiffs = mapOf(key to bounded),
+                        priorityKeys = setOf(key),
+                        maxCarriedPatchBytes = MAX_RETAINED_DIFF_PATCH_BYTES,
+                    )
+                    val resolved = capDiffPatch(merged[key] ?: bounded)
+                    cur.copy(diffs = (cur.diffs - worktreeId - key) + (key to resolved))
                 }
             }
         }
@@ -5720,10 +5821,11 @@ class SkeinAppViewModel(
                     title = SkeinErrorLocalizer.fromThrowable(err),
                     tone = SkeinToastTone.DANGER,
                 ) { cur ->
-                    val stillOnThisDraft = cur.isAwaitingDraftSubmission(submissionId)
-                    cur.copy(
-                        draftSession = if (stillOnThisDraft) restoredDraft else cur.draftSession,
-                        newSessionDrafts = cur.newSessionDrafts + (draftKey to restoredDraft),
+                    restoreFailedDraft(
+                        cur = cur,
+                        draftKey = draftKey,
+                        restoredDraft = restoredDraft,
+                        stillOnThisDraft = cur.isAwaitingDraftSubmission(submissionId),
                     )
                 }
                 flushComposerDraftsNow(_uiState.value)
@@ -5764,10 +5866,11 @@ class SkeinAppViewModel(
                     title = SkeinErrorLocalizer.fromThrowable(err),
                     tone = SkeinToastTone.DANGER,
                 ) { cur ->
-                    val stillOnThisDraft = cur.isAwaitingDraftSubmission(submissionId)
-                    cur.copy(
-                        draftSession = if (stillOnThisDraft) restoredDraft else cur.draftSession,
-                        newSessionDrafts = cur.newSessionDrafts + (draftKey to restoredDraft),
+                    restoreFailedDraft(
+                        cur = cur,
+                        draftKey = draftKey,
+                        restoredDraft = restoredDraft,
+                        stillOnThisDraft = cur.isAwaitingDraftSubmission(submissionId),
                     )
                 }
                 flushComposerDraftsNow(_uiState.value)
@@ -6041,6 +6144,7 @@ class SkeinAppViewModel(
             cancelPendingUnreadDwell()
         }
         val previousUnread = session.unread
+        val flagSeq = bumpSessionFlagSeq(sessionId, "unread")
         _uiState.update { cur ->
             val nextSessions = if (cur.sessions.any { it.id == sessionId && it.unread != unread }) {
                 cur.sessions.map { s ->
@@ -6065,6 +6169,7 @@ class SkeinAppViewModel(
         vmScope.launch {
             client.setSessionState(session.hostId, sessionId, unread = unread).onSuccess { updated ->
                 if (activeClient !== client) return@onSuccess
+                if (!isSessionFlagCurrent(sessionId, "unread", flagSeq)) return@onSuccess
                 val resolvedUnread = if (updated.id.isNotBlank()) updated.unread else unread
                 _uiState.update { cur ->
                     val nextSessions = if (cur.sessions.any { it.id == sessionId && it.unread != resolvedUnread }) {
@@ -6089,6 +6194,7 @@ class SkeinAppViewModel(
                 }
             }.onFailure { err ->
                 if (activeClient !== client) return@onFailure
+                if (!isSessionFlagCurrent(sessionId, "unread", flagSeq)) return@onFailure
                 updateStateWithToast(
                     title = SkeinErrorLocalizer.fromThrowable(err),
                     tone = SkeinToastTone.DANGER,
@@ -6117,6 +6223,7 @@ class SkeinAppViewModel(
         val session = _uiState.value.findSession(sessionId) ?: return
         val client = activeClient ?: return
         val previousMuted = session.muted
+        val flagSeq = bumpSessionFlagSeq(sessionId, "muted")
         if (muted) {
             attentionPingHistoryBySession.remove(sessionId)
             chattyOfferShownAtBySession.remove(sessionId)
@@ -6145,6 +6252,7 @@ class SkeinAppViewModel(
         vmScope.launch {
             client.setSessionState(session.hostId, sessionId, muted = muted).onSuccess { updated ->
                 if (activeClient !== client) return@onSuccess
+                if (!isSessionFlagCurrent(sessionId, "muted", flagSeq)) return@onSuccess
                 val resolvedMuted = if (updated.id.isNotBlank()) updated.muted else muted
                 _uiState.update { cur ->
                     val nextSessions = if (cur.sessions.any { it.id == sessionId && it.muted != resolvedMuted }) {
@@ -6169,6 +6277,7 @@ class SkeinAppViewModel(
                 }
             }.onFailure { err ->
                 if (activeClient !== client) return@onFailure
+                if (!isSessionFlagCurrent(sessionId, "muted", flagSeq)) return@onFailure
                 updateStateWithToast(
                     title = SkeinErrorLocalizer.fromThrowable(err),
                     tone = SkeinToastTone.DANGER,
@@ -6198,6 +6307,7 @@ class SkeinAppViewModel(
         if (session.archived && pinned) return
         val client = activeClient ?: return
         val previousPinned = session.pinned
+        val flagSeq = bumpSessionFlagSeq(sessionId, "pinned")
         val targetPinned = if (session.archived) false else pinned
         _uiState.update { cur ->
             val nextSessions = cur.sessions.map { s ->
@@ -6217,6 +6327,7 @@ class SkeinAppViewModel(
             client.setSessionState(session.hostId, sessionId, pinned = targetPinned)
                 .onSuccess { updated ->
                     if (activeClient !== client) return@onSuccess
+                    if (!isSessionFlagCurrent(sessionId, "pinned", flagSeq)) return@onSuccess
                     val resolvedPinned = if (updated.id.isNotBlank()) updated.pinned else targetPinned
                     _uiState.update { cur ->
                         val nextSessions = cur.sessions.map { s ->
@@ -6235,6 +6346,7 @@ class SkeinAppViewModel(
                 }
                 .onFailure { err ->
                     if (activeClient !== client) return@onFailure
+                    if (!isSessionFlagCurrent(sessionId, "pinned", flagSeq)) return@onFailure
                     updateStateWithToast(
                         title = SkeinErrorLocalizer.fromThrowable(err),
                         tone = SkeinToastTone.DANGER,
@@ -7209,12 +7321,31 @@ class SkeinAppViewModel(
 
     fun refreshSessions(hostId: String, projectId: String = "", includeArchived: Boolean = false) {
         val client = activeClient ?: return
+        val seq = bumpRefreshSessionsSeq()
         vmScope.launch {
             client.listSessions(hostId, projectId, includeArchived).onSuccess { list ->
+                if (!isRefreshSessionsCurrent(client, seq)) return@onSuccess
                 if (list.isEmpty()) return@onSuccess
                 _uiState.update { cur ->
                     val merged = cur.sessions.associateBy { it.id }.toMutableMap()
-                    list.forEach { s -> merged[s.id] = s }
+                    list.forEach { incoming ->
+                        val existing = merged[incoming.id]
+                        merged[incoming.id] = if (existing == null) {
+                            incoming
+                        } else {
+                            existing.copy(
+                                title = incoming.title.ifBlank { existing.title },
+                                harness = incoming.harness.ifBlank { existing.harness },
+                                model = incoming.model.ifBlank { existing.model },
+                                reasoningEffort = incoming.reasoningEffort.ifBlank { existing.reasoningEffort },
+                                accessMode = incoming.accessMode.ifBlank { existing.accessMode },
+                                worktreeId = incoming.worktreeId.ifBlank { existing.worktreeId },
+                                projectId = incoming.projectId.ifBlank { existing.projectId },
+                                hostId = incoming.hostId.ifBlank { existing.hostId },
+                                parentSessionId = incoming.parentSessionId.ifBlank { existing.parentSessionId },
+                            )
+                        }
+                    }
                     val ordered = merged.values.sortedWith(
                         compareByDescending<Session> { it.unreadApprovals > 0 }
                             .thenByDescending { it.status == ProtocolConstants.SESSION_RUNNING }
@@ -7675,8 +7806,11 @@ class SkeinAppViewModel(
 
     fun refreshPeers(hostId: String, projectId: String) {
         val client = activeClient ?: return
+        val key = "$hostId\u0000$projectId"
+        val seq = bumpKeyedSeq(refreshPeersSeqByKey, key)
         vmScope.launch {
             client.listPeers(hostId, projectId).onSuccess { res ->
+                if (!isKeyedSeqCurrent(refreshPeersSeqByKey, key, seq, client)) return@onSuccess
                 _uiState.update { cur ->
                     val nextPresences = cur.peerPresences.toMutableMap()
                     res.peers.forEach { p -> nextPresences[p.sessionId] = p }
@@ -7848,23 +7982,48 @@ class SkeinAppViewModel(
     ) {
         val client = activeClient ?: return
         val previousPty = _uiState.value.activePty
-        vmScope.launch {
-            if (previousPty != null && !previousPty.closed) {
-                runCatching { client.closePty(previousPty.ptyId) }
-            }
-            client.openPty(hostId, worktreeId, cwd, cols, rows).onSuccess { ptyId ->
-                _uiState.update {
-                    it.copy(
-                        activePty = ActivePtyState(
-                            ptyId = ptyId,
-                            hostId = hostId,
-                            worktreeId = worktreeId,
-                            cwd = cwd,
-                        ),
-                    )
+        val gen = mapLock.withLock {
+            ptyOpenJob?.cancel()
+            ptyOpenGen += 1L
+            ptyOpenGen
+        }
+        val job = vmScope.launch {
+            withContext(NonCancellable) {
+                if (previousPty != null && !previousPty.closed) {
+                    runCatching { client.closePty(previousPty.ptyId) }
+                    stopPtyWriteQueueIfMatches(previousPty.ptyId)
                 }
-            }.onFailure { err ->
-                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
+                if (!isPtyOpenStale(gen, client)) {
+                    client.openPty(hostId, worktreeId, cwd, cols, rows).onSuccess { ptyId ->
+                        val publish = mapLock.withLock {
+                            ptyOpenGen == gen && activeClient === client
+                        }
+                        if (!publish) {
+                            runCatching { client.closePty(ptyId) }
+                        } else {
+                            _uiState.update {
+                                it.copy(
+                                    activePty = ActivePtyState(
+                                        ptyId = ptyId,
+                                        hostId = hostId,
+                                        worktreeId = worktreeId,
+                                        cwd = cwd,
+                                    ),
+                                )
+                            }
+                            startPtyWriteQueue(client, ptyId)
+                        }
+                    }.onFailure { err ->
+                        if (!isPtyOpenStale(gen, client)) {
+                            showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
+                        }
+                    }
+                }
+            }
+        }
+        mapLock.withLock {
+            if (ptyOpenGen == gen) {
+                ptyOpenJob = job
             }
         }
     }
@@ -7874,12 +8033,21 @@ class SkeinAppViewModel(
     }
 
     fun writePtyBytes(bytes: ByteArray) {
+        if (bytes.isEmpty()) return
         val pty = _uiState.value.activePty ?: return
-        if (pty.closed || bytes.isEmpty()) return
-        val client = activeClient ?: return
-        vmScope.launch {
-            client.writePty(pty.ptyId, bytes).onFailure { err ->
-                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
+        if (pty.closed) return
+        val channel = mapLock.withLock {
+            if (ptyWritePtyId == pty.ptyId) ptyWriteChannel else null
+        }
+        if (channel == null) return
+        val result = channel.trySend(bytes)
+        if (result.isFailure) {
+            val stillCurrent = _uiState.value.activePty?.ptyId == pty.ptyId
+            if (stillCurrent) {
+                showToast(
+                    title = UiMessageSpec.StringKeySpec(SkeinStr.err_session_busy),
+                    tone = SkeinToastTone.DANGER,
+                )
             }
         }
     }
@@ -7888,21 +8056,32 @@ class SkeinAppViewModel(
         val pty = _uiState.value.activePty ?: return
         if (pty.closed) return
         val client = activeClient ?: return
-        vmScope.launch {
-            client.resizePty(pty.ptyId, cols, rows)
+        val ptyId = pty.ptyId
+        mapLock.withLock { ptyResizeJob?.cancel() }
+        val job = vmScope.launch {
+            if (activeClient !== client) return@launch
+            val current = _uiState.value.activePty
+            if (current == null || current.closed || current.ptyId != ptyId) return@launch
+            client.resizePty(ptyId, cols, rows)
         }
+        mapLock.withLock { ptyResizeJob = job }
     }
 
     fun clearPtyOutput() {
-        _uiState.update { cur ->
-            val pty = cur.activePty ?: return@update cur
-            cur.copy(activePty = pty.copy(outputChunks = emptyList()))
-        }
+        // Terminal bytes live on ptyOutputEvents; nothing in SkeinUiState to clear.
     }
 
     fun closePty() {
         val pty = _uiState.value.activePty
         val client = activeClient
+        mapLock.withLock {
+            ptyOpenJob?.cancel()
+            ptyOpenJob = null
+            ptyOpenGen += 1L
+            ptyResizeJob?.cancel()
+            ptyResizeJob = null
+        }
+        stopPtyWriteQueue()
         _uiState.update { it.copy(activePty = null) }
         if (pty != null && !pty.closed && client != null) {
             vmScope.launch {
@@ -8045,6 +8224,218 @@ class SkeinAppViewModel(
 
     fun onCleared() = close()
 
+    private fun bumpSessionFlagSeq(sessionId: String, field: String): Long = mapLock.withLock {
+        val key = "$sessionId:$field"
+        val next = (sessionFlagMutationSeq[key] ?: 0L) + 1L
+        sessionFlagMutationSeq[key] = next
+        next
+    }
+
+    private fun isSessionFlagCurrent(sessionId: String, field: String, seq: Long): Boolean = mapLock.withLock {
+        sessionFlagMutationSeq["$sessionId:$field"] == seq
+    }
+
+    private fun bumpRefreshSessionsSeq(): Long = mapLock.withLock {
+        refreshSessionsSeq += 1L
+        refreshSessionsSeq
+    }
+
+    private fun isRefreshSessionsCurrent(client: SkeinMobileClient, seq: Long): Boolean =
+        activeClient === client && mapLock.withLock { refreshSessionsSeq == seq }
+
+    private fun bumpRefreshListSeq(): Long = mapLock.withLock {
+        refreshListSeq += 1L
+        refreshListSeq
+    }
+
+    private fun isRefreshListCurrent(client: SkeinMobileClient, seq: Long): Boolean =
+        activeClient === client && mapLock.withLock { refreshListSeq == seq }
+
+    private fun bumpKeyedSeq(seqs: HashMap<String, Long>, key: String): Long = mapLock.withLock {
+        val next = (seqs[key] ?: 0L) + 1L
+        seqs[key] = next
+        next
+    }
+
+    private fun isKeyedSeqCurrent(
+        seqs: HashMap<String, Long>,
+        key: String,
+        seq: Long,
+        client: SkeinMobileClient,
+    ): Boolean = activeClient === client && mapLock.withLock { seqs[key] == seq }
+
+    private fun withFailedDraftRestored(
+        cur: SkeinUiState,
+        draftKey: String,
+        restoredDraft: DraftSessionState,
+    ): Map<String, DraftSessionState> {
+        val current = cur.newSessionDrafts[draftKey]
+        if (current != null && !sameComposerContent(current, restoredDraft)) {
+            return cur.newSessionDrafts
+        }
+        if (current != null) return cur.newSessionDrafts
+        return cur.newSessionDrafts + (draftKey to restoredDraft)
+    }
+
+    private fun restoreFailedDraft(
+        cur: SkeinUiState,
+        draftKey: String,
+        restoredDraft: DraftSessionState,
+        stillOnThisDraft: Boolean,
+    ): SkeinUiState {
+        val restoredNewDrafts = withFailedDraftRestored(cur, draftKey, restoredDraft)
+        val keptUserDraft = restoredNewDrafts[draftKey]?.let { !sameComposerContent(it, restoredDraft) } == true
+        return cur.copy(
+            draftSession = when {
+                keptUserDraft -> cur.draftSession
+                stillOnThisDraft -> restoredDraft
+                else -> cur.draftSession
+            },
+            newSessionDrafts = restoredNewDrafts,
+        )
+    }
+
+    private fun sameComposerContent(a: DraftSessionState, b: DraftSessionState): Boolean =
+        a.prompt == b.prompt && a.attachments == b.attachments
+
+    private fun capDiffPatch(diff: DiffUpdatedPayload): DiffUpdatedPayload {
+        if (diff.patch.isEmpty()) return diff
+        if (utf8ByteLength(diff.patch) <= MAX_RETAINED_DIFF_PATCH_BYTES) return diff
+        return diff.copy(patch = "")
+    }
+
+    private fun unmarkMemoryTrimmed(sessionId: String) {
+        val sid = sessionId.trim()
+        if (sid.isEmpty()) return
+        mapLock.withLock { memoryTrimmedSessionIds.remove(sid) }
+    }
+
+    private fun timelineHasHeavyContent(tl: SessionTimeline): Boolean =
+        tl.messages.isNotEmpty() ||
+            tl.thoughts.isNotEmpty() ||
+            tl.workLog.isNotEmpty() ||
+            tl.toolCalls.isNotEmpty() ||
+            tl.turns.isNotEmpty() ||
+            tl.activitySummary != null
+
+    private fun trimNonVisibleTimelines(
+        timelines: Map<String, SessionTimeline>,
+        activeSid: String?,
+    ): Map<String, SessionTimeline> {
+        if (timelines.isEmpty()) return timelines
+        var changed = false
+        val next = LinkedHashMap<String, SessionTimeline>(timelines.size)
+        for ((sid, tl) in timelines) {
+            if (sid == activeSid || !timelineHasHeavyContent(tl)) {
+                next[sid] = tl
+                continue
+            }
+            changed = true
+            if (tl.optimistic.isNotEmpty() || tl.queuedTurns.isNotEmpty()) {
+                next[sid] = tl.copy(
+                    messages = emptyList(),
+                    thoughts = emptyList(),
+                    workLog = emptyList(),
+                    toolCalls = emptyList(),
+                    activitySummary = null,
+                    turns = emptyMap(),
+                )
+            }
+        }
+        return if (changed) next else timelines
+    }
+
+    private fun collectPeerAlerts(
+        sid: String,
+        tl: SessionTimeline,
+        into: MutableMap<String, Pair<String, PeerMessage>>,
+    ) {
+        for (pm in tl.peerMessages) {
+            if (pm.kind != ProtocolConstants.PEER_MSG_ALERT) continue
+            val key = pm.id.ifBlank { "$sid:${pm.deliveredSeq}:${pm.createdAt}" }
+            into[key] = sid to pm
+        }
+    }
+
+    private fun isPtyOpenStale(gen: Long, client: SkeinMobileClient): Boolean = mapLock.withLock {
+        ptyOpenGen != gen || activeClient !== client
+    }
+
+    private fun cancelPtyTransport() {
+        mapLock.withLock {
+            ptyOpenJob?.cancel()
+            ptyOpenJob = null
+            ptyOpenGen += 1L
+            ptyResizeJob?.cancel()
+            ptyResizeJob = null
+        }
+        stopPtyWriteQueue()
+    }
+
+    private fun stopPtyWriteQueue() {
+        val stopped = mapLock.withLock {
+            val currentJob = ptyWriteJob
+            val currentChannel = ptyWriteChannel
+            ptyWriteJob = null
+            ptyWriteChannel = null
+            ptyWritePtyId = null
+            currentJob to currentChannel
+        }
+        stopped.first?.cancel()
+        stopped.second?.close()
+    }
+
+    private fun stopPtyWriteQueueIfMatches(ptyId: String) {
+        val stopped = mapLock.withLock {
+            if (ptyWritePtyId != ptyId) {
+                null
+            } else {
+                val currentJob = ptyWriteJob
+                val currentChannel = ptyWriteChannel
+                ptyWriteJob = null
+                ptyWriteChannel = null
+                ptyWritePtyId = null
+                currentJob to currentChannel
+            }
+        } ?: return
+        stopped.first?.cancel()
+        stopped.second?.close()
+    }
+
+    private fun startPtyWriteQueue(client: SkeinMobileClient, ptyId: String) {
+        stopPtyWriteQueue()
+        val channel = Channel<ByteArray>(MAX_PTY_CHUNKS)
+        val job = vmScope.launch(Dispatchers.Default) {
+            for (bytes in channel) {
+                if (activeClient !== client) continue
+                client.writePty(ptyId, bytes).onFailure { err ->
+                    val stillCurrent = mapLock.withLock {
+                        ptyWritePtyId == ptyId && activeClient === client
+                    }
+                    if (stillCurrent) {
+                        vmScope.launch(Dispatchers.Main.immediate) {
+                            showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
+                        }
+                    }
+                }
+            }
+        }
+        val published = mapLock.withLock {
+            if (activeClient !== client || _uiState.value.activePty?.ptyId != ptyId) {
+                false
+            } else {
+                ptyWriteChannel = channel
+                ptyWriteJob = job
+                ptyWritePtyId = ptyId
+                true
+            }
+        }
+        if (!published) {
+            job.cancel()
+            channel.close()
+        }
+    }
+
     fun close() {
         if (mapLock.withLock { draftPersistDirty }) {
             flushComposerDraftsNow(_uiState.value)
@@ -8065,6 +8456,7 @@ class SkeinAppViewModel(
         cancelAllHostConnectJobs()
         cancelAllToastJobs()
         pushTokenJob?.cancel()
+        cancelPtyTransport()
         collectorJobs.forEach { it.cancel() }
         runCatching { liveActivityBridge.end() }
         runCatching { backgroundKeepAliveBridge.stop() }
@@ -8093,6 +8485,7 @@ class SkeinAppViewModel(
         cancelAllHostConnectJobs()
         lastUsageRefreshAtMs = 0L
         lastSnapshotUpdatesKey = ""
+        cancelPtyTransport()
         collectorJobs.forEach { it.cancel() }
         runCatching { activeClient?.close() }
         hasSeenInitialSnapshot = false
@@ -8126,6 +8519,18 @@ class SkeinAppViewModel(
             inFlightReactivationCounts.clear()
             locallyPromotedReactivatingIds.clear()
             peerPolicySeq.clear()
+            sessionFlagMutationSeq.clear()
+            refreshBranchesSeqByProject.clear()
+            refreshWorktreeFilesSeqByKey.clear()
+            refreshPeersSeqByKey.clear()
+            refreshSessionsSeq += 1L
+            refreshListSeq += 1L
+            memoryTrimmedSessionIds.clear()
+            cachedPeerAlerts = emptyMap()
+            cachedPeerAlertSessionIds.clear()
+            lastForwardedLiveSnapshot = null
+            lastForwardedLiveThemeId = null
+            lastForwardedLiveLocale = null
             optimisticPeerPolicyKeys.clear()
             lastPersistedSeqByHost.clear()
             lastSeqFlushMsByHost.clear()
@@ -8283,16 +8688,9 @@ class SkeinAppViewModel(
                 )
             }
         }
-        val ptyOutJob = vmScope.launch {
+        val ptyOutJob = vmScope.launch(Dispatchers.Default) {
             client.ptyOutput.collect { ev ->
-                val chunk = ev.text
-                if (chunk.isEmpty()) return@collect
-                _uiState.update { cur ->
-                    val active = cur.activePty ?: return@update cur
-                    if (active.ptyId != ev.ptyId) return@update cur
-                    val nextChunks = (active.outputChunks + chunk).takeLast(MAX_PTY_CHUNKS)
-                    cur.copy(activePty = active.copy(outputChunks = nextChunks))
-                }
+                _ptyOutputEvents.emit(ev)
             }
         }
         val ptyClosedJob = vmScope.launch {
@@ -8802,20 +9200,36 @@ class SkeinAppViewModel(
             }
         }
         val currentHostPhases = snap.hosts.associate { it.host.id to it.phase }
-        val currentPeerAlerts = LinkedHashMap<String, Pair<String, PeerMessage>>()
-        snap.timelines.forEach { (sid, tl) ->
-            tl.peerMessages.forEach { pm ->
-                if (pm.kind == ProtocolConstants.PEER_MSG_ALERT) {
-                    val key = pm.id.ifBlank { "$sid:${pm.deliveredSeq}:${pm.createdAt}" }
-                    currentPeerAlerts[key] = sid to pm
+        val currentPeerAlerts = if (isPartial && bridgeState.changedSessionIds.isEmpty()) {
+            cachedPeerAlerts
+        } else {
+            val nextPeerAlerts = LinkedHashMap<String, Pair<String, PeerMessage>>()
+            val changedSessions = if (isPartial) bridgeState.changedSessionIds else null
+            if (changedSessions != null) {
+                for ((key, pair) in cachedPeerAlerts) {
+                    if (pair.first !in changedSessions) nextPeerAlerts[key] = pair
+                }
+                for (sid in changedSessions) {
+                    val tl = snap.timelines[sid] ?: continue
+                    collectPeerAlerts(sid, tl, nextPeerAlerts)
+                }
+            } else {
+                snap.timelines.forEach { (sid, tl) ->
+                    collectPeerAlerts(sid, tl, nextPeerAlerts)
                 }
             }
+            cachedPeerAlerts = nextPeerAlerts
+            nextPeerAlerts
         }
         val currentPeerAlertIds = currentPeerAlerts.keys.toSet()
 
         val curUiState = _uiState.value
         val isDemo = curUiState.demoMode
         val viewedSessionId = (curUiState.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
+        val memoryTrimmedSnapshot = mapLock.withLock {
+            if (!viewedSessionId.isNullOrBlank()) memoryTrimmedSessionIds.remove(viewedSessionId)
+            memoryTrimmedSessionIds.toSet()
+        }
         val effectiveLocale = resolveEffectiveLocaleTag(curUiState.language.tag)
         val notifPrefs = curUiState.notificationPrefs
         val hostNameById = snap.hosts.associate { it.host.id to it.host.name.ifBlank { it.host.id } }
@@ -9005,6 +9419,7 @@ class SkeinAppViewModel(
             val prevPhase = prevHostPhaseById[hid]
             val lastErr = hs.lastError
             val isUnexpectedDisconnect = !isDemo &&
+                !hs.autoReconnectActive &&
                 (prevPhase == ProtocolConstants.PHASE_LIVE || isConnectingPhase(prevPhase.orEmpty())) &&
                 hs.phase == ProtocolConstants.PHASE_DISCONNECTED &&
                 lastErr != null &&
@@ -9481,6 +9896,29 @@ class SkeinAppViewModel(
                     }
                 }
             }
+            if (memoryTrimmedSnapshot.isNotEmpty()) {
+                val blocked = if (effectiveDetailSid.isNullOrBlank()) {
+                    memoryTrimmedSnapshot
+                } else {
+                    memoryTrimmedSnapshot - effectiveDetailSid
+                }
+                for (sid in blocked) {
+                    val kept = mergedTimelines[sid] ?: continue
+                    if (!timelineHasHeavyContent(kept)) continue
+                    if (kept.optimistic.isNotEmpty() || kept.queuedTurns.isNotEmpty()) {
+                        mergedTimelines[sid] = kept.copy(
+                            messages = emptyList(),
+                            thoughts = emptyList(),
+                            workLog = emptyList(),
+                            toolCalls = emptyList(),
+                            activitySummary = null,
+                            turns = emptyMap(),
+                        )
+                    } else {
+                        mergedTimelines.remove(sid)
+                    }
+                }
+            }
             val nextDismissedSessionErrorKeys = cur.dismissedSessionErrorKeys.toMutableMap()
             if (nextDismissedSessionErrorKeys.isNotEmpty()) {
                 val entries = nextDismissedSessionErrorKeys.entries.toList()
@@ -9800,6 +10238,7 @@ class SkeinAppViewModel(
         if (!postState.demoMode) {
             val openSid = (postState.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
             if (!openSid.isNullOrBlank()) {
+                unmarkMemoryTrimmed(openSid)
                 val openTl = postState.timelines[openSid]
                 val openSess = postState.findSession(openSid)
                 val openHostState = postState.resolveHostState(openSess?.hostId.orEmpty())
@@ -10072,14 +10511,30 @@ class SkeinAppViewModel(
                 wasLiveActivityActive = false
                 runCatching { liveActivityBridge.end() }
             }
+            lastForwardedLiveSnapshot = null
+            lastForwardedLiveThemeId = null
+            lastForwardedLiveLocale = null
             return
         }
         val effLocale = resolveEffectiveLocaleTag(state.language.tag)
         if (snapshot.active) {
+            if (wasLiveActivityActive &&
+                snapshot == lastForwardedLiveSnapshot &&
+                state.theme.id == lastForwardedLiveThemeId &&
+                effLocale == lastForwardedLiveLocale
+            ) {
+                return
+            }
             wasLiveActivityActive = true
+            lastForwardedLiveSnapshot = snapshot
+            lastForwardedLiveThemeId = state.theme.id
+            lastForwardedLiveLocale = effLocale
             runCatching { liveActivityBridge.sync(snapshot, state.theme.id, effLocale) }
         } else if (wasLiveActivityActive) {
             wasLiveActivityActive = false
+            lastForwardedLiveSnapshot = null
+            lastForwardedLiveThemeId = null
+            lastForwardedLiveLocale = null
             runCatching { liveActivityBridge.end(snapshot, state.theme.id, effLocale) }
         }
     }
@@ -10183,6 +10638,7 @@ class SkeinAppViewModel(
         internal const val USAGE_AUTO_REFRESH_INTERVAL_MS = 120_000L
         internal const val MAX_CONNECT_RETRIES = 5
         internal const val FOREGROUND_DIAL_PROTECT_MS = 2_500L
+        private const val NETWORK_RESUME_MIN_INTERVAL_MS = 500L
         internal const val SUPERSEDED_DIAL_WAIT_MS = 12_000L
         internal val DEFAULT_CONNECT_RETRY_DELAYS_MS: LongArray =
             longArrayOf(300L, 800L, 1_200L, 1_600L, 2_000L)
@@ -10512,35 +10968,37 @@ class SkeinAppViewModel(
         )
 
         internal data class SessionActivitySignature(
-            val sessions: List<SessionMetaKey>,
+            val sessions: Map<String, SessionMetaKey>,
             val approvalIds: Set<String>,
         )
 
         private fun buildSessionActivitySignature(
             sessions: List<Session>,
             approvalIds: Set<String>,
-        ): SessionActivitySignature = SessionActivitySignature(
-            sessions = sessions
-                .map {
-                    SessionMetaKey(
-                        id = it.id,
-                        status = it.status,
-                        unread = it.unread,
-                        title = it.title,
-                        pinned = it.pinned,
-                        muted = it.muted,
-                        archived = it.archived,
-                        ephemeral = it.ephemeral,
-                        projectId = it.projectId,
-                        hostId = it.hostId,
-                        harness = it.harness,
-                        parentSessionId = it.parentSessionId,
-                        unreadApprovals = it.unreadApprovals,
-                    )
-                }
-                .sortedBy { it.id },
-            approvalIds = approvalIds,
-        )
+        ): SessionActivitySignature {
+            val sessionsById = HashMap<String, SessionMetaKey>(sessions.size)
+            for (it in sessions) {
+                sessionsById[it.id] = SessionMetaKey(
+                    id = it.id,
+                    status = it.status,
+                    unread = it.unread,
+                    title = it.title,
+                    pinned = it.pinned,
+                    muted = it.muted,
+                    archived = it.archived,
+                    ephemeral = it.ephemeral,
+                    projectId = it.projectId,
+                    hostId = it.hostId,
+                    harness = it.harness,
+                    parentSessionId = it.parentSessionId,
+                    unreadApprovals = it.unreadApprovals,
+                )
+            }
+            return SessionActivitySignature(
+                sessions = sessionsById,
+                approvalIds = approvalIds,
+            )
+        }
 
         private fun buildSessionWorktreeById(
             active: List<Session>,

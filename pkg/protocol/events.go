@@ -101,10 +101,11 @@ const (
 
 // SessionBackgroundPayload is carried by the ephemeral live event
 // EventSessionBackgroundUpdated to report adapter-watched background subagent
-// wakeups or background tools remaining active after a parent turn yields.
+// wakeups, background tools/timers, or daemon peer watches active while a session waits.
 type SessionBackgroundPayload struct {
-	BackgroundSubagents int `json:"background_subagents"`
-	BackgroundTools     int `json:"background_tools"`
+	BackgroundSubagents  int                  `json:"background_subagents"`
+	BackgroundTools      int                  `json:"background_tools"`
+	BackgroundActivities []BackgroundActivity `json:"background_activities,omitempty"`
 }
 
 // TurnStartedPayload is carried by EventTurnStarted.

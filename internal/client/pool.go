@@ -3,12 +3,13 @@ package client
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
+	cryptorand "crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	mathrand "math/rand/v2"
 	"runtime"
 	"slices"
 	"sort"
@@ -24,20 +25,27 @@ import (
 )
 
 const (
-	defaultClientName         = "skein-client"
-	defaultClientVersion      = "0.1.48"
-	defaultWSSDialTimeout     = 4 * time.Second
-	defaultResumePingTimeout  = 2 * time.Second
-	defaultWSSCandidateStagger = 150 * time.Millisecond
-	defaultRelayHeadStart     = 1200 * time.Millisecond
-	defaultRelayWarmHeadStart = 400 * time.Millisecond
-	staleDialCancelGrace      = 250 * time.Millisecond
-	staleConnectCancelGrace   = 5 * time.Second
-	connectStepRPCTimeout     = 15 * time.Second
-	connectReplayPageTimeout  = 20 * time.Second
-	replayPageLimit           = 500
-	backfillReplayLimit       = 500
-	maxSeqGapRetries          = 3
+	defaultClientName           = "skein-client"
+	defaultClientVersion        = "0.1.49"
+	defaultWSSDialTimeout       = 4 * time.Second
+	defaultResumePingTimeout    = 2 * time.Second
+	relaxedResumePingTimeout    = 4 * time.Second
+	maxAutoReconnectWait        = 15 * time.Second
+	maxConcurrentReconnectDials = 2
+	maxCatchupQueueEvents       = 2000
+	maxCatchupQueueBytes        = 4 << 20
+	reconnectDormantMin         = 30 * time.Second
+	reconnectDormantSpan        = 30 * time.Second
+	staleDialCancelGrace        = 250 * time.Millisecond
+	defaultWSSCandidateStagger  = 150 * time.Millisecond
+	defaultRelayHeadStart       = 1200 * time.Millisecond
+	defaultRelayWarmHeadStart   = 400 * time.Millisecond
+	staleConnectCancelGrace     = 5 * time.Second
+	connectStepRPCTimeout       = 15 * time.Second
+	connectReplayPageTimeout    = 20 * time.Second
+	replayPageLimit             = 500
+	backfillReplayLimit         = 500
+	maxSeqGapRetries            = 3
 
 	defaultLiveReorderGrace  = 200 * time.Millisecond
 	defaultResumeLagGrace    = 350 * time.Millisecond
@@ -102,9 +110,12 @@ type PoolOptions struct {
 
 	// DisableAutoReconnect disables exponential-backoff reconnection after unexpected disconnects.
 	DisableAutoReconnect bool
-	// ReconnectSchedule overrides the default backoff intervals (1s -> 2s -> 4s -> 15s).
+	// ReconnectSchedule overrides the default backoff intervals (300ms -> 1s -> 2s -> 4s -> 15s).
 	ReconnectSchedule []time.Duration
-	// ResumePingTimeout overrides the default liveness probe timeout (4s) used by ResumeConnections.
+	// ResumePingTimeout overrides the liveness probe timeout used by ResumeConnections.
+	// The zero value becomes defaultResumePingTimeout (2s). Ordinary resume widens that
+	// default to 4s so a slow socket after screen-on is not declared dead. An explicit
+	// shorter timeout (tests) is honored. Route-change resume keeps the configured value.
 	ResumePingTimeout time.Duration
 	// LiveReorderGrace overrides the default grace window (200ms) for absorbing transient
 	// out-of-order live event bursts before escalating to PhaseSyncingSeq.
@@ -131,24 +142,25 @@ var defaultReconnectSchedule = []time.Duration{
 	1 * time.Second,
 	2 * time.Second,
 	4 * time.Second,
-	8 * time.Second,
+	15 * time.Second,
 }
 
 type hostEntry struct {
-	state                HostState
-	token                string
-	pendingPairCode      string
-	lastConsumedPairCode string
-	pairingExpiresAt     time.Time
-	localLastSeq         uint64
-	liveEpoch            uint64
-	lastGoodWSSAddr      string
-	lastLiveMode         protocol.TransportMode
+	state                  HostState
+	token                  string
+	pendingPairCode        string
+	lastConsumedPairCode   string
+	pairingExpiresAt       time.Time
+	localLastSeq           uint64
+	liveEpoch              uint64
+	lastGoodWSSAddr        string
+	lastLiveMode           protocol.TransportMode
 	manualDisconnect       bool
 	immediateNextReconnect bool
 	reconnSeq              uint64
 	reconnFailures         int
 	reconnCancel           context.CancelFunc
+	reconnWakeCh           chan struct{}
 	activeDialID           uint64
 	activeDialCancel       context.CancelFunc
 	activeDialAborted      *atomic.Bool
@@ -165,6 +177,8 @@ type hostEntry struct {
 	backfilling            bool
 	lastEventAt            time.Time
 	catchupQueue           []protocol.EventEnvelope
+	catchupQueueBytes      int
+	catchupOverflow        bool
 	ptys                   map[string]*PTYConn
 
 	// deliverMu serializes OnEvent callbacks per host across connectHost, backfillGap,
@@ -227,12 +241,14 @@ type Pool struct {
 	nextSubID   atomic.Uint64
 	subscribers map[uint64]func(string, PoolUpdateSource)
 
-	bgCtx      context.Context
-	bgCancel   context.CancelFunc
-	closed     atomic.Bool
-	reconnWG   sync.WaitGroup
-	backfillWG sync.WaitGroup
-	probeWG    sync.WaitGroup
+	bgCtx            context.Context
+	bgCancel         context.CancelFunc
+	closed           atomic.Bool
+	reconnWG         sync.WaitGroup
+	backfillWG       sync.WaitGroup
+	probeWG          sync.WaitGroup
+	dialSem          chan struct{}
+	reconnectDormant atomic.Bool
 }
 
 // NewPool constructs a multi-host client Pool with all four zero-telemetry transport modes.
@@ -271,19 +287,22 @@ func NewPool(opts PoolOptions) *Pool {
 	}
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())
+	proj := newProjectionStore()
+	proj.mobileClient = isMobileClientPlatform(opts.ClientPlatform)
 
 	return &Pool{
-		opts:        opts,
-		localDialer: localD,
-		sshDialer:   sshD,
-		wssDialer:   wssD,
-		relayDialer: relayD,
+		opts:              opts,
+		localDialer:       localD,
+		sshDialer:         sshD,
+		wssDialer:         wssD,
+		relayDialer:       relayD,
 		hosts:             make(map[string]*hostEntry),
-		proj:              newProjectionStore(),
+		proj:              proj,
 		hydratingSessions: make(map[string]*hydrateSessionFlight),
 		subscribers:       make(map[uint64]func(string, PoolUpdateSource)),
-		bgCtx:       bgCtx,
-		bgCancel:    bgCancel,
+		bgCtx:             bgCtx,
+		bgCancel:          bgCancel,
+		dialSem:           make(chan struct{}, maxConcurrentReconnectDials),
 	}
 }
 
@@ -1222,7 +1241,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 	entry.catchingUp = false
 	entry.backfilling = false
 	entry.lastEventAt = time.Time{}
-	entry.catchupQueue = nil
+	clearCatchupQueueLocked(entry)
 	p.cancelReorderTimerLocked(entry)
 	p.cancelResumeLagTimerLocked(entry)
 
@@ -1283,7 +1302,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 			return dialErr
 		}
 		rpcErr := normalizeSecurityOrTransportError(host, dialErr)
-		p.failHostConnection(hostID, nil, rpcErr)
+		p.failHostConnection(hostID, nil, rpcErr, fromAutoReconnect)
 		return dialErr
 	}
 
@@ -1323,6 +1342,8 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 	currentEntry.catchingUp = true
 	currentEntry.backfilling = false
 	currentEntry.catchupQueue = nil
+	currentEntry.catchupQueueBytes = 0
+	currentEntry.catchupOverflow = false
 	p.cancelReorderTimerLocked(currentEntry)
 	p.cancelResumeLagTimerLocked(currentEntry)
 	deliverMu := ensureDeliverMuLocked(currentEntry)
@@ -1341,7 +1362,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 		pairCancel()
 		if err != nil {
 			_ = rpcConn.CloseNow()
-			p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, err))
+			p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, err), fromAutoReconnect)
 			return err
 		}
 
@@ -1376,7 +1397,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 	hsCancel()
 	if hsErr != nil {
 		_ = rpcConn.CloseNow()
-		p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, hsErr))
+		p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, hsErr), fromAutoReconnect)
 		return hsErr
 	}
 
@@ -1399,7 +1420,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 		if hsResp.CurrentSeq < localLastSeq {
 			localLastSeq = 0
 			e.localLastSeq = 0
-			e.catchupQueue = nil
+			clearCatchupQueueLocked(e)
 			e.backfilling = false
 			e.lastEventAt = time.Time{}
 			p.cancelReorderTimerLocked(e)
@@ -1450,7 +1471,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 			pageCancel()
 			if pageErr != nil {
 				_ = rpcConn.CloseNow()
-				p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, pageErr))
+				p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, pageErr), fromAutoReconnect)
 				return pageErr
 			}
 
@@ -1513,12 +1534,12 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 				if gapRetries > maxSeqGapRetries {
 					gapErr := fmt.Errorf("client: persistent event sequence gap on host %s at seq %d", hostID, localLastSeq+1)
 					_ = rpcConn.CloseNow()
-					p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, gapErr))
+					p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, gapErr), fromAutoReconnect)
 					return gapErr
 				}
 				if err := sleepWithContext(ctx, time.Duration(gapRetries)*50*time.Millisecond); err != nil {
 					_ = rpcConn.CloseNow()
-					p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, err))
+					p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, err), fromAutoReconnect)
 					return err
 				}
 				continue
@@ -1556,7 +1577,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 	subCancel()
 	if subErr != nil {
 		_ = rpcConn.CloseNow()
-		p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, subErr))
+		p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, subErr), fromAutoReconnect)
 		return subErr
 	}
 	syncCtx, syncCancel := context.WithTimeout(ctx, connectStepRPCTimeout)
@@ -1564,7 +1585,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 	syncCancel()
 	if syncErr != nil {
 		_ = rpcConn.CloseNow()
-		p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, syncErr))
+		p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, syncErr), fromAutoReconnect)
 		return syncErr
 	}
 
@@ -1593,6 +1614,13 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 		}
 
 		prefix, e.catchupQueue, gapDetected = p.applyContiguousLocked(hostID, e, e.catchupQueue)
+		noteCatchupQueueLocked(e, e.catchupQueue)
+		if e.catchupOverflow {
+			// Side-queue overflow must not look like a caught-up cursor. Replay again
+			// from localLastSeq; that cursor was not advanced past undelivered events.
+			gapDetected = true
+			e.catchupOverflow = false
+		}
 		localLastSeq = e.localLastSeq
 		if localLastSeq > targetSeq {
 			targetSeq = localLastSeq
@@ -1623,8 +1651,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 			}
 			e.state.SyncLocalSeq = localLastSeq
 			e.state.SyncTargetSeq = localLastSeq
-			e.reconnFailures = 0
-			e.state.ReconnectFailures = 0
+			p.finishReconnectSuccessLocked(e)
 			e.state.LastError = nil
 			p.cancelReorderTimerLocked(e)
 			p.cancelResumeLagTimerLocked(e)
@@ -1665,7 +1692,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 		catchupPageCancel()
 		if catchupPageErr != nil {
 			_ = rpcConn.CloseNow()
-			p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, catchupPageErr))
+			p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, catchupPageErr), fromAutoReconnect)
 			return catchupPageErr
 		}
 
@@ -1705,6 +1732,11 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 		}
 		pageAdvanced = len(pageDelivered) > 0 || e.localLastSeq > prevLocalSeq
 		queueDelivered, e.catchupQueue, queueGap = p.applyContiguousLocked(hostID, e, e.catchupQueue)
+		noteCatchupQueueLocked(e, e.catchupQueue)
+		replayOverflow := e.catchupOverflow
+		if replayOverflow {
+			e.catchupOverflow = false
+		}
 		localLastSeq = e.localLastSeq
 		if localLastSeq > targetSeq {
 			targetSeq = localLastSeq
@@ -1721,7 +1753,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 			e.catchupQueue[0].Seq > page.CurrentSeq &&
 			e.catchupQueue[0].Seq-e.localLastSeq <= maxLiveReorderGap &&
 			p.liveReorderGrace() > 0
-		caughtUp = (!page.HasMore && !pageGap && !queueGap && len(e.catchupQueue) == 0) || canHandoffTailToReorder
+		caughtUp = (!page.HasMore && !pageGap && !queueGap && len(e.catchupQueue) == 0 && !replayOverflow) || (canHandoffTailToReorder && !replayOverflow)
 		if caughtUp {
 			e.catchingUp = false
 			e.backfilling = false
@@ -1741,8 +1773,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 			}
 			e.state.SyncLocalSeq = localLastSeq
 			e.state.SyncTargetSeq = localLastSeq
-			e.reconnFailures = 0
-			e.state.ReconnectFailures = 0
+			p.finishReconnectSuccessLocked(e)
 			e.state.LastError = nil
 			if canHandoffTailToReorder {
 				p.armReorderTimerLocked(hostID, e, rpcConn)
@@ -1780,7 +1811,7 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 			p.emitPhaseAndSubscribers(pageState)
 		}
 
-		if len(prefix) > 0 || len(pageDelivered) > 0 || len(queueDelivered) > 0 || pageAdvanced {
+		if len(prefix) > 0 || len(pageDelivered) > 0 || len(queueDelivered) > 0 || pageAdvanced || replayOverflow {
 			catchupGapRetries = 0
 			continue
 		}
@@ -1788,12 +1819,12 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 		if catchupGapRetries > maxSeqGapRetries {
 			gapErr := fmt.Errorf("client: persistent event sequence gap on host %s at seq %d", hostID, localLastSeq+1)
 			_ = rpcConn.CloseNow()
-			p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, gapErr))
+			p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, gapErr), fromAutoReconnect)
 			return gapErr
 		}
 		if err := sleepWithContext(ctx, time.Duration(catchupGapRetries)*50*time.Millisecond); err != nil {
 			_ = rpcConn.CloseNow()
-			p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, err))
+			p.failHostConnection(hostID, rpcConn, normalizeSecurityOrTransportError(host, err), fromAutoReconnect)
 			return err
 		}
 	}
@@ -2290,7 +2321,7 @@ func connectingPhaseForMode(mode protocol.TransportMode) ConnectionPhase {
 	}
 }
 
-func (p *Pool) failHostConnection(hostID string, expectedConn *RPCConn, rpcErr *protocol.RPCError) {
+func (p *Pool) failHostConnection(hostID string, expectedConn *RPCConn, rpcErr *protocol.RPCError, fromAutoReconnect bool) {
 	var st HostState
 	var updated bool
 
@@ -2305,12 +2336,18 @@ func (p *Pool) failHostConnection(hostID string, expectedConn *RPCConn, rpcErr *
 			e.catchingUp = false
 			e.backfilling = false
 			e.lastEventAt = time.Time{}
-			e.catchupQueue = nil
+			clearCatchupQueueLocked(e)
 			p.cancelReorderTimerLocked(e)
 			p.cancelResumeLagTimerLocked(e)
 			e.state.Phase = PhaseDisconnected
 			e.state.Host.Connected = false
 			e.state.LastError = cloneRPCError(rpcErr)
+			// A failure inside runAutoReconnect must not cancel that loop. A manual
+			// ConnectHost failure (Kotlin's bounded retries) still arms the unlimited
+			// Go loop so recovery continues after the caller gives up.
+			if !fromAutoReconnect && !e.manualDisconnect && !p.closed.Load() && !p.opts.DisableAutoReconnect && !isNonFallbackSecurityError(rpcErr) && e.reconnCancel == nil {
+				p.scheduleReconnectLocked(e, hostID, false)
+			}
 			st = cloneHostState(e.state)
 			updated = true
 		}
@@ -2349,22 +2386,21 @@ func (p *Pool) handleUnexpectedDisconnect(hostID string, conn *RPCConn, err erro
 		e.catchingUp = false
 		e.backfilling = false
 		e.lastEventAt = time.Time{}
-		e.catchupQueue = nil
+		clearCatchupQueueLocked(e)
 		p.cancelReorderTimerLocked(e)
 		p.cancelResumeLagTimerLocked(e)
 		e.state.Phase = PhaseDisconnected
 		e.state.Host.Connected = false
 		e.state.LastError = rpcErr
-		st = cloneHostState(e.state)
-		updated = true
 		for _, pty := range e.ptys {
 			orphanPTYs = append(orphanPTYs, pty)
 		}
 		clear(e.ptys)
-
 		if !isNonFallbackSecurityError(rpcErr) {
 			p.scheduleReconnectLocked(e, hostID, immediate)
 		}
+		st = cloneHostState(e.state)
+		updated = true
 	}
 	p.mu.Unlock()
 
@@ -2380,7 +2416,11 @@ func (p *Pool) handleUnexpectedDisconnect(hostID string, conn *RPCConn, err erro
 }
 
 func (p *Pool) cancelReconnectLocked(e *hostEntry) {
+	if e == nil {
+		return
+	}
 	e.reconnSeq++
+	e.state.AutoReconnectActive = false
 	if e.reconnCancel != nil {
 		e.reconnCancel()
 		e.reconnCancel = nil
@@ -2394,6 +2434,16 @@ func (p *Pool) scheduleReconnectLocked(e *hostEntry, hostID string, immediateFir
 	p.cancelReconnectLocked(e)
 	reconnCtx, cancelReconn := context.WithCancel(p.bgCtx)
 	e.reconnCancel = cancelReconn
+	e.state.AutoReconnectActive = true
+	if e.reconnWakeCh == nil {
+		e.reconnWakeCh = make(chan struct{}, 1)
+	} else {
+		select {
+		case <-e.reconnWakeCh:
+		default:
+		}
+	}
+	wake := e.reconnWakeCh
 	seq := e.reconnSeq
 	base := p.effectiveReconnectSchedule()
 	var schedule []time.Duration
@@ -2405,13 +2455,28 @@ func (p *Pool) scheduleReconnectLocked(e *hostEntry, hostID string, immediateFir
 		schedule = base
 	}
 	p.reconnWG.Add(1)
-	go p.runAutoReconnect(reconnCtx, hostID, seq, schedule)
+	go p.runAutoReconnect(reconnCtx, hostID, seq, schedule, wake)
 }
 
-// ResumeConnections wakes up sleeping auto-reconnect backoff timers for disconnected hosts
-// and probes live connections with daemon.ping to detect silent half-open TCP drops after
-// OS sleep/wake or network transitions (e.g., Wi-Fi <-> 5G).
+// ResumeConnections wakes a sleeping auto-reconnect wait for one immediate attempt.
+// It does not cancel in-flight dials younger than defaultWSSDialTimeout, does not
+// clear reconnFailures, and does not tear down an already running reconnect loop.
+// ResumeConnectionsForRouteChange is the explicit route-generation path: it cancels
+// only dials whose start time is strictly before routeChangedAt.
 func (p *Pool) ResumeConnections(ctx context.Context) {
+	p.resumeConnections(ctx, time.Time{})
+}
+
+// ResumeConnectionsForRouteChange resumes hosts after a network-route generation change.
+// routeChangedAt is the instant the new route became current. Zero means now.
+func (p *Pool) ResumeConnectionsForRouteChange(ctx context.Context, routeChangedAt time.Time) {
+	if routeChangedAt.IsZero() {
+		routeChangedAt = time.Now()
+	}
+	p.resumeConnections(ctx, routeChangedAt)
+}
+
+func (p *Pool) resumeConnections(ctx context.Context, routeChangedAt time.Time) {
 	if p.closed.Load() {
 		return
 	}
@@ -2440,19 +2505,29 @@ func (p *Pool) ResumeConnections(ctx context.Context) {
 		}
 		switch e.state.Phase {
 		case PhaseDisconnected:
-			if e.conn == nil && !(e.state.LastError != nil && isNonFallbackSecurityError(e.state.LastError)) {
-				e.reconnFailures = 0
-				e.state.ReconnectFailures = 0
-				p.scheduleReconnectLocked(e, hostID, true)
+			if e.conn == nil && !(e.state.LastError != nil && isNonFallbackSecurityError(e.state.LastError)) && !p.opts.DisableAutoReconnect {
+				if e.reconnCancel != nil {
+					p.wakeReconnectLocked(e)
+				} else {
+					p.scheduleReconnectLocked(e, hostID, true)
+				}
 			}
 		case PhaseConnectingLocal, PhaseConnectingWSS, PhaseConnectingSSH, PhaseFallbackRelay:
-			// When VPN or Wi-Fi/5G comes up while a pre-VPN dial is still hanging on a
-			// dead socket (up to 45s timeout), cancel the stale in-flight dial immediately
-			// and re-dial fresh on the newly active route.
-			if !p.opts.DisableAutoReconnect &&
-				e.conn == nil &&
-				e.activeDialCancel != nil &&
-				now.Sub(e.activeDialStartedAt) >= staleDialCancelGrace {
+			// Ordinary resume never kills a handshake that has been dialing for less
+			// than defaultWSSDialTimeout. Route changes cancel only dials that started
+			// before the new route existed.
+			cancelDial := false
+			if !p.opts.DisableAutoReconnect && e.conn == nil && e.activeDialCancel != nil && !e.activeDialStartedAt.IsZero() {
+				if !routeChangedAt.IsZero() {
+					cancelDial = e.activeDialStartedAt.Before(routeChangedAt)
+				} else {
+					cancelDial = now.Sub(e.activeDialStartedAt) >= defaultWSSDialTimeout
+				}
+			}
+			connectStale := !p.opts.DisableAutoReconnect && e.conn != nil && !e.activeConnectStartedAt.IsZero() &&
+				(now.Sub(e.activeConnectStartedAt) >= staleConnectCancelGrace ||
+					(!routeChangedAt.IsZero() && e.activeConnectStartedAt.Before(routeChangedAt)))
+			if cancelDial {
 				if e.activeDialAborted != nil {
 					e.activeDialAborted.Store(true)
 				}
@@ -2461,13 +2536,7 @@ func (p *Pool) ResumeConnections(ctx context.Context) {
 				e.activeDialAborted = nil
 				e.activeDialStartedAt = time.Time{}
 				p.scheduleReconnectLocked(e, hostID, true)
-			} else if !p.opts.DisableAutoReconnect &&
-				e.conn != nil &&
-				!e.activeConnectStartedAt.IsZero() &&
-				now.Sub(e.activeConnectStartedAt) >= staleConnectCancelGrace {
-				// Post-dial handshake (auth.pair / auth.handshake / events.subscribe)
-				// stalled across OS sleep or network switch: abort the half-open socket
-				// immediately and re-dial cleanly on the active route.
+			} else if connectStale {
 				staleConnectConns = append(staleConnectConns, e.conn)
 				e.conn = nil
 				e.probeInFlight = false
@@ -2475,7 +2544,7 @@ func (p *Pool) ResumeConnections(ctx context.Context) {
 				e.activeConnectStartedAt = time.Time{}
 				e.catchingUp = false
 				e.backfilling = false
-				e.catchupQueue = nil
+				clearCatchupQueueLocked(e)
 				p.cancelReorderTimerLocked(e)
 				p.cancelResumeLagTimerLocked(e)
 				p.scheduleReconnectLocked(e, hostID, true)
@@ -2504,6 +2573,9 @@ func (p *Pool) ResumeConnections(ctx context.Context) {
 	pingTimeout := p.opts.ResumePingTimeout
 	if pingTimeout <= 0 {
 		pingTimeout = defaultResumePingTimeout
+	}
+	if routeChangedAt.IsZero() && pingTimeout == defaultResumePingTimeout {
+		pingTimeout = relaxedResumePingTimeout
 	}
 	for _, target := range liveTargets {
 		go func(hostID string, conn *RPCConn) {
@@ -2621,7 +2693,7 @@ func (p *Pool) ResumeConnections(ctx context.Context) {
 				e.activeConnectStartedAt = time.Time{}
 				e.catchingUp = false
 				e.backfilling = false
-				e.catchupQueue = nil
+				clearCatchupQueueLocked(e)
 				p.cancelReorderTimerLocked(e)
 				p.cancelResumeLagTimerLocked(e)
 				p.scheduleReconnectLocked(e, hostID, true)
@@ -2647,20 +2719,44 @@ func (p *Pool) effectiveReconnectSchedule() []time.Duration {
 	return defaultReconnectSchedule
 }
 
-func (p *Pool) runAutoReconnect(ctx context.Context, hostID string, seq uint64, schedule []time.Duration) {
+func (p *Pool) runAutoReconnect(ctx context.Context, hostID string, seq uint64, schedule []time.Duration, wake <-chan struct{}) {
 	defer p.reconnWG.Done()
+	defer p.detachReconnectLoop(hostID, seq)
 	if len(schedule) == 0 {
 		schedule = defaultReconnectSchedule
 	}
 	for attempt := 0; ; attempt++ {
 		wait := schedule[min(attempt, len(schedule)-1)]
+		if wait > maxAutoReconnectWait {
+			wait = maxAutoReconnectWait
+		}
+		if p.reconnectDormant.Load() {
+			wait = p.dormantReconnectWait()
+		} else {
+			wait = p.jitterReconnectWait(wait)
+		}
 		if wait > 0 {
 			timer := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
+			woke := false
+			for !woke {
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+					woke = true
+				case <-wake:
+					if p.reconnectDormant.Load() {
+						continue
+					}
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					woke = true
+				}
 			}
 		}
 		if ctx.Err() != nil || p.closed.Load() {
@@ -2674,10 +2770,14 @@ func (p *Pool) runAutoReconnect(ctx context.Context, hostID string, seq uint64, 
 		if !stillValid {
 			return
 		}
+		if !p.acquireReconnectDial(ctx) {
+			return
+		}
 
 		dialCtx, dialCancel := context.WithTimeout(ctx, 45*time.Second)
 		err := p.connectHost(dialCtx, hostID, true)
 		dialCancel()
+		p.releaseReconnectDial()
 		if err == nil {
 			return
 		}
@@ -2706,6 +2806,163 @@ func (p *Pool) runAutoReconnect(ctx context.Context, hostID string, seq uint64, 
 			p.emitPhaseAndSubscribers(alertState)
 		}
 	}
+}
+
+// SetReconnectDormant stretches background reconnect waits to 30-60s. Leaving
+// dormant wakes current waits; entering dormant does not reset the failure count
+// or the in-progress timer, and ResumeConnections will not shorten a dormant wait.
+func (p *Pool) SetReconnectDormant(dormant bool) {
+	if p == nil {
+		return
+	}
+	prev := p.reconnectDormant.Swap(dormant)
+	if dormant || prev == dormant {
+		return
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	for _, e := range p.hosts {
+		p.wakeReconnectLocked(e)
+	}
+}
+
+func (p *Pool) wakeReconnectLocked(e *hostEntry) {
+	if e == nil || e.reconnWakeCh == nil {
+		return
+	}
+	select {
+	case e.reconnWakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (p *Pool) jitterReconnectWait(wait time.Duration) time.Duration {
+	if wait <= 0 {
+		return 0
+	}
+	jittered := time.Duration(float64(wait) * (0.5 + mathrand.Float64()))
+	if jittered > maxAutoReconnectWait {
+		return maxAutoReconnectWait
+	}
+	if jittered < 0 {
+		return 0
+	}
+	return jittered
+}
+
+func (p *Pool) dormantReconnectWait() time.Duration {
+	return reconnectDormantMin + time.Duration(mathrand.Float64()*float64(reconnectDormantSpan))
+}
+
+func (p *Pool) acquireReconnectDial(ctx context.Context) bool {
+	if p.dialSem == nil {
+		return true
+	}
+	select {
+	case p.dialSem <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (p *Pool) releaseReconnectDial() {
+	if p.dialSem == nil {
+		return
+	}
+	select {
+	case <-p.dialSem:
+	default:
+	}
+}
+
+func (p *Pool) finishReconnectSuccessLocked(e *hostEntry) {
+	if e == nil {
+		return
+	}
+	e.reconnFailures = 0
+	e.state.ReconnectFailures = 0
+	e.state.AutoReconnectActive = false
+	e.catchupOverflow = false
+}
+
+// detachReconnectLoop drops this goroutine's cancel after connectHost has returned.
+// Cancelling earlier would abort the dial context still running inside connectHost.
+// A newer loop (bumped reconnSeq) is left untouched.
+func (p *Pool) detachReconnectLoop(hostID string, seq uint64) {
+	p.mu.Lock()
+	e, ok := p.hosts[hostID]
+	var cancel context.CancelFunc
+	if ok && e.reconnSeq == seq {
+		cancel = e.reconnCancel
+		e.reconnCancel = nil
+		e.state.AutoReconnectActive = false
+	}
+	p.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func isMobileClientPlatform(platform string) bool {
+	p := strings.ToLower(strings.TrimSpace(platform))
+	switch p {
+	case "mobile", "android", "ios":
+		return true
+	default:
+		return strings.HasPrefix(p, "android/") || strings.HasPrefix(p, "ios/") || strings.Contains(p, "mobile")
+	}
+}
+
+func clearCatchupQueueLocked(e *hostEntry) {
+	if e == nil {
+		return
+	}
+	e.catchupQueue = nil
+	e.catchupQueueBytes = 0
+	e.catchupOverflow = false
+}
+
+func noteCatchupQueueLocked(e *hostEntry, q []protocol.EventEnvelope) {
+	if e == nil {
+		return
+	}
+	e.catchupQueue = q
+	n := 0
+	for i := range q {
+		n += len(q[i].Payload) + 64
+	}
+	e.catchupQueueBytes = n
+}
+
+// appendCatchupEventsLocked bounds the side queue used while a replay is in
+// progress. Overflow drops the queue without moving localLastSeq; the owning
+// replay loop must fetch again from that cursor. SyncTargetSeq still tracks
+// the newest seq seen so progress UI does not go backwards.
+func (p *Pool) appendCatchupEventsLocked(e *hostEntry, events []protocol.EventEnvelope) (overflowed bool) {
+	if e == nil {
+		return false
+	}
+	for _, ev := range events {
+		if ev.Seq > e.state.SyncTargetSeq {
+			e.state.SyncTargetSeq = ev.Seq
+		}
+		if e.catchupOverflow {
+			overflowed = true
+			continue
+		}
+		add := len(ev.Payload) + 64
+		if len(e.catchupQueue) >= maxCatchupQueueEvents || e.catchupQueueBytes+add > maxCatchupQueueBytes {
+			e.catchupQueue = nil
+			e.catchupQueueBytes = 0
+			e.catchupOverflow = true
+			overflowed = true
+			continue
+		}
+		e.catchupQueue = append(e.catchupQueue, ev)
+		e.catchupQueueBytes += add
+	}
+	return overflowed
 }
 
 func (p *Pool) liveReorderGrace() time.Duration {
@@ -2914,12 +3171,7 @@ func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, p
 			return
 		}
 		if e.catchingUp {
-			e.catchupQueue = append(e.catchupQueue, events...)
-			for _, ev := range events {
-				if ev.Seq > e.state.SyncTargetSeq {
-					e.state.SyncTargetSeq = ev.Seq
-				}
-			}
+			_ = p.appendCatchupEventsLocked(e, events)
 			p.mu.Unlock()
 			deliverMu.Unlock()
 			return
@@ -2939,7 +3191,7 @@ func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, p
 		prevLocalSeq := e.localLastSeq
 		delivered, remainder, gapDetected = p.applyContiguousLocked(hostID, e, merged)
 		if !gapDetected {
-			e.catchupQueue = nil
+			clearCatchupQueueLocked(e)
 			p.cancelReorderTimerLocked(e)
 			if e.resumeLagTimer != nil && e.localLastSeq >= e.resumeLagTargetSeq {
 				p.cancelResumeLagTimerLocked(e)
@@ -2949,7 +3201,7 @@ func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, p
 			gapSize := remainder[0].Seq - e.localLastSeq
 			grace := p.liveReorderGrace()
 			if grace > 0 && gapSize <= maxLiveReorderGap && len(remainder) <= maxLiveReorderQueueLen {
-				e.catchupQueue = remainder
+				noteCatchupQueueLocked(e, remainder)
 				e.state.SyncTargetSeq = e.localLastSeq
 				if e.reorderTimer == nil || e.localLastSeq > prevLocalSeq {
 					p.armReorderTimerLocked(hostID, e, conn)
@@ -2960,7 +3212,12 @@ func (p *Pool) handleNotification(hostID string, conn *RPCConn, method string, p
 			} else {
 				p.cancelReorderTimerLocked(e)
 				p.cancelResumeLagTimerLocked(e)
-				e.catchupQueue = remainder
+				noteCatchupQueueLocked(e, remainder)
+				if e.catchupQueueBytes > maxCatchupQueueBytes || len(e.catchupQueue) > maxCatchupQueueEvents {
+					e.catchupQueue = nil
+					e.catchupQueueBytes = 0
+					e.catchupOverflow = true
+				}
 				syncTargetFromQueueLocked(e)
 				e.catchingUp = true
 				e.state.Phase = PhaseSyncingSeq
@@ -3349,13 +3606,17 @@ func (p *Pool) backfillGap(hostID string, conn *RPCConn) {
 		}
 
 		preDelivered, e.catchupQueue, preGap = p.applyContiguousLocked(hostID, e, e.catchupQueue)
+		noteCatchupQueueLocked(e, e.catchupQueue)
+		if e.catchupOverflow {
+			e.catchupOverflow = false
+			needReplay = true
+		}
 		if !needReplay && !preGap && len(e.catchupQueue) == 0 {
 			e.catchingUp = false
 			e.backfilling = false
 			e.state.Phase = PhaseLive
 			e.state.Host.Connected = true
-			e.reconnFailures = 0
-			e.state.ReconnectFailures = 0
+			p.finishReconnectSuccessLocked(e)
 			e.state.LastError = nil
 			e.state.SyncLocalSeq = e.localLastSeq
 			e.state.SyncTargetSeq = e.localLastSeq
@@ -3449,22 +3710,26 @@ func (p *Pool) backfillGap(hostID string, conn *RPCConn) {
 		}
 		pageAdvanced = len(pageDelivered) > 0 || e.localLastSeq > prevLocalSeq
 		queueDelivered, e.catchupQueue, queueGap = p.applyContiguousLocked(hostID, e, e.catchupQueue)
+		noteCatchupQueueLocked(e, e.catchupQueue)
+		replayOverflow := e.catchupOverflow
+		if replayOverflow {
+			e.catchupOverflow = false
+		}
 
-		canHandoffTailToReorder := !page.HasMore && !pageGap && queueGap &&
+		canHandoffTailToReorder := !page.HasMore && !pageGap && queueGap && !replayOverflow &&
 			len(e.catchupQueue) > 0 &&
 			len(e.catchupQueue) <= maxLiveReorderQueueLen &&
 			(page.CurrentSeq > 0 || e.localLastSeq == 0) &&
 			e.catchupQueue[0].Seq > page.CurrentSeq &&
 			e.catchupQueue[0].Seq-e.localLastSeq <= maxLiveReorderGap &&
 			p.liveReorderGrace() > 0
-		caughtUp = (!page.HasMore && !pageGap && !queueGap && len(e.catchupQueue) == 0) || canHandoffTailToReorder
+		caughtUp = (!page.HasMore && !pageGap && !queueGap && len(e.catchupQueue) == 0 && !replayOverflow) || canHandoffTailToReorder
 		if caughtUp {
 			e.catchingUp = false
 			e.backfilling = false
 			e.state.Phase = PhaseLive
 			e.state.Host.Connected = true
-			e.reconnFailures = 0
-			e.state.ReconnectFailures = 0
+			p.finishReconnectSuccessLocked(e)
 			e.state.LastError = nil
 			e.state.SyncLocalSeq = e.localLastSeq
 			e.state.SyncTargetSeq = e.localLastSeq
@@ -3501,7 +3766,7 @@ func (p *Pool) backfillGap(hostID string, conn *RPCConn) {
 			return
 		}
 
-		if len(pageDelivered) > 0 || len(queueDelivered) > 0 || pageAdvanced {
+		if len(pageDelivered) > 0 || len(queueDelivered) > 0 || pageAdvanced || replayOverflow {
 			now := time.Now()
 			if lastSyncEmitAt.IsZero() || now.Sub(lastSyncEmitAt) >= syncProgressEmitInterval {
 				lastSyncEmitAt = now
@@ -3575,7 +3840,7 @@ func (p *Pool) DisconnectHost(hostID string) error {
 	e.catchingUp = false
 	e.backfilling = false
 	e.lastEventAt = time.Time{}
-	e.catchupQueue = nil
+	clearCatchupQueueLocked(e)
 	e.state.Phase = PhaseDisconnected
 	e.state.Host.Connected = false
 	e.reconnFailures = 0
@@ -6150,6 +6415,9 @@ func (p *Pool) OpenPTY(ctx context.Context, hostID string, params protocol.PTYOp
 		(activeMode == protocol.TransportLocal || activeMode == protocol.TransportWSS) {
 		dialed, cleanup, err := dialPTYWebSocket(ctx, host, activeMode, token, openRes.WSPath)
 		if err != nil {
+			closeCtx, closeCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = conn.Call(closeCtx, protocol.MethodPTYClose, map[string]any{"pty_id": openRes.PTYID}, nil)
+			closeCancel()
 			return nil, err
 		}
 		wsConn = dialed
@@ -6165,10 +6433,19 @@ func (p *Pool) OpenPTY(ctx context.Context, hostID string, params protocol.PTYOp
 	})
 
 	p.mu.Lock()
+	registered := false
 	if entry, exists := p.hosts[hostID]; exists && entry.conn == conn {
+		if entry.ptys == nil {
+			entry.ptys = make(map[string]*PTYConn)
+		}
 		entry.ptys[openRes.PTYID] = pty
+		registered = true
 	}
 	p.mu.Unlock()
+	if !registered {
+		_ = pty.Close()
+		return nil, errors.New("client: pty opened but host ownership was lost before registration")
+	}
 
 	return pty, nil
 }
@@ -6212,7 +6489,7 @@ func isMethodNotFound(err error) bool {
 
 func generateClientMsgID() string {
 	var b [12]byte
-	if _, err := rand.Read(b[:]); err != nil {
+	if _, err := cryptorand.Read(b[:]); err != nil {
 		return fmt.Sprintf("cmsg-%d", time.Now().UnixNano())
 	}
 	return "cmsg-" + hex.EncodeToString(b[:])

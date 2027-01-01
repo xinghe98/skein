@@ -167,6 +167,70 @@ data class PeerSelvedgeSpec(
     val headerBottomY: Dp = 32.dp,
 )
 
+private const val SELVEDGE_DASH_BUCKETS: Int = 32
+
+private class SelvedgeDashCache {
+    private var dashOn = Float.NaN
+    private var dashOff = Float.NaN
+    private val effects = arrayOfNulls<PathEffect>(SELVEDGE_DASH_BUCKETS)
+
+    fun effect(on: Float, off: Float, phaseFraction: Float): PathEffect {
+        if (dashOn != on || dashOff != off) {
+            dashOn = on
+            dashOff = off
+            effects.fill(null)
+        }
+        val wrapped = ((phaseFraction % 1f) + 1f) % 1f
+        val bucket = (wrapped * SELVEDGE_DASH_BUCKETS).toInt().coerceIn(0, SELVEDGE_DASH_BUCKETS - 1)
+        effects[bucket]?.let { return it }
+        val cycle = on + off
+        val created = PathEffect.dashPathEffect(
+            intervals = floatArrayOf(on, off),
+            phase = -(bucket.toFloat() / SELVEDGE_DASH_BUCKETS) * cycle,
+        )
+        effects[bucket] = created
+        return created
+    }
+}
+
+private val relayDashCache = SelvedgeDashCache()
+private val warpDashCache = SelvedgeDashCache()
+
+private class SelvedgeBrushSlot(
+    var key: Int = 0,
+    var brush: Brush? = null,
+)
+
+private val selvedgeBrushSlots = Array(8) { SelvedgeBrushSlot() }
+private var selvedgeBrushCursor: Int = 0
+private var cachedSelvedgeStrokeWidth = Float.NaN
+private var cachedSelvedgeStroke: Stroke? = null
+
+private fun cachedSelvedgeBrush(startColor: Color, endColor: Color, startY: Float, endY: Float): Brush {
+    val key = startColor.hashCode() * 31 + endColor.hashCode() * 17 + startY.toBits() + endY.toBits() * 3
+    for (slot in selvedgeBrushSlots) {
+        val brush = slot.brush
+        if (slot.key == key && brush != null) return brush
+    }
+    val created = Brush.verticalGradient(
+        colors = listOf(startColor, endColor),
+        startY = startY,
+        endY = endY,
+    )
+    val slot = selvedgeBrushSlots[selvedgeBrushCursor]
+    selvedgeBrushCursor = (selvedgeBrushCursor + 1) % selvedgeBrushSlots.size
+    slot.key = key
+    slot.brush = created
+    return created
+}
+
+private fun cachedSelvedgeStroke(width: Float): Stroke {
+    val existing = cachedSelvedgeStroke
+    if (existing != null && cachedSelvedgeStrokeWidth == width) return existing
+    cachedSelvedgeStrokeWidth = width
+    return Stroke(width = width, cap = StrokeCap.Round).also { cachedSelvedgeStroke = it }
+}
+
 /**
  * Paints the 28.dp Shuttle Column gutter behind a [PeerCard] outer column.
  * Reads [relayPhase], [haloAlpha], and [settleSweep] strictly during draw so live relay
@@ -216,17 +280,13 @@ internal fun DrawScope.drawPeerSelvedge(
             if (bottom > belowTop) {
                 val dashOn = 3.dp.toPx()
                 val dashOff = 3.5.dp.toPx()
-                val cycle = dashOn + dashOff
                 drawLine(
                     color = spec.live,
                     start = Offset(cx, belowTop),
                     end = Offset(cx, bottom),
                     strokeWidth = sw,
                     cap = StrokeCap.Round,
-                    pathEffect = PathEffect.dashPathEffect(
-                        intervals = floatArrayOf(dashOn, dashOff),
-                        phase = -relayPhase * cycle,
-                    ),
+                    pathEffect = relayDashCache.effect(dashOn, dashOff, relayPhase),
                 )
             }
         }
@@ -293,10 +353,9 @@ internal fun DrawScope.drawPeerSelvedge(
         headerBottom > 0.5.dp.toPx()
     ) {
         val gap = markHalf + 1.5.dp.toPx()
-        val warpEffect = PathEffect.dashPathEffect(
-            intervals = floatArrayOf(2.5.dp.toPx(), 3.dp.toPx()),
-            phase = 0f,
-        )
+        val warpOn = 2.5.dp.toPx()
+        val warpOff = 3.dp.toPx()
+        val warpEffect = warpDashCache.effect(warpOn, warpOff, 0f)
         val topEnd = cy - gap
         if (topEnd > 0.5.dp.toPx()) {
             drawLine(
@@ -333,12 +392,13 @@ internal fun DrawScope.drawPeerSelvedge(
             }
             drawPath(
                 path = arrivePath,
-                brush = Brush.verticalGradient(
-                    colors = listOf(spec.thread.copy(alpha = 0f), spec.thread),
+                brush = cachedSelvedgeBrush(
+                    startColor = spec.thread.copy(alpha = 0f),
+                    endColor = spec.thread,
                     startY = 0f,
                     endY = cy.coerceAtLeast(1f),
                 ),
-                style = Stroke(width = sw, cap = StrokeCap.Round),
+                style = cachedSelvedgeStroke(sw),
             )
             // Relay hop beads along the arriving curve (u = 0.38f, 0.66f; d = 2.6.dp; knot @0.75).
             val hopCount = spec.hopKnots.coerceIn(0, 2)
@@ -374,12 +434,13 @@ internal fun DrawScope.drawPeerSelvedge(
             }
             drawPath(
                 path = departPath,
-                brush = Brush.verticalGradient(
-                    colors = listOf(spec.thread, spec.thread.copy(alpha = 0f)),
+                brush = cachedSelvedgeBrush(
+                    startColor = spec.thread,
+                    endColor = spec.thread.copy(alpha = 0f),
                     startY = cy,
                     endY = departEndY,
                 ),
-                style = Stroke(width = sw, cap = StrokeCap.Round),
+                style = cachedSelvedgeStroke(sw),
             )
             drawCircle(
                 color = spec.ring,

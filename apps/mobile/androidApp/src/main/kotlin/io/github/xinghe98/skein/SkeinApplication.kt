@@ -3,7 +3,6 @@ package io.github.xinghe98.skein
 import android.app.Application
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
-import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -29,6 +28,9 @@ import io.github.xinghe98.skein.bridge.AndroidNotificationBridge
 import io.github.xinghe98.skein.bridge.AndroidPushTokenStore
 import io.github.xinghe98.skein.bridge.MutablePushTokenSource
 import io.github.xinghe98.skein.bridge.SkeinPushReceiver
+import io.github.xinghe98.skein.bridge.shouldApplyModerateMemoryTrim
+import io.github.xinghe98.skein.bridge.shouldSeverelyTrimOnLevel
+import io.github.xinghe98.skein.bridge.shouldWakeNetworkForPush
 import io.github.xinghe98.skein.platform.ProjectIconBitmapCache
 import io.github.xinghe98.skein.platform.WorkspaceImageBitmapCache
 import io.github.xinghe98.skein.security.KeystoreTokenStore
@@ -115,9 +117,8 @@ class SkeinApplication : Application() {
             notificationBridge = notificationBridge,
             pushTokenSource = pushTokenSource,
             onWakeNetwork = {
-                ContextCompat.getMainExecutor(this@SkeinApplication).execute {
-                    appViewModel.onNetworkAvailable()
-                }
+                // Route push wake through the same debounced network-resume gate as OS callbacks.
+                wakeForPushIfNeeded()
             },
         )
         registerNetworkMonitor()
@@ -180,18 +181,37 @@ class SkeinApplication : Application() {
         }
     }
 
+    /**
+     * Push data messages share the 600ms debounced network-resume gate used by OS callbacks.
+     * When every configured host is already live and none is reconnecting, skip the resume so a
+     * background push does not churn sockets or cancel Go's in-flight auto-reconnect. Any host
+     * that is not live still wakes the gate.
+     */
+    private fun wakeForPushIfNeeded() {
+        ContextCompat.getMainExecutor(this@SkeinApplication).execute {
+            if (!::appViewModel.isInitialized) return@execute
+            val hosts = appViewModel.uiState.value.hosts
+            val shouldWake = shouldWakeNetworkForPush(
+                hasHosts = hosts.isNotEmpty(),
+                allHostsLive = hosts.isNotEmpty() && hosts.all { it.isLive },
+                anyReconnecting = hosts.any { it.isConnectingOrSyncing },
+            )
+            if (!shouldWake) return@execute
+            triggerNetworkResumeDebounced()
+        }
+    }
+
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         when {
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-                level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+            shouldSeverelyTrimOnLevel(level) -> {
                 runCatching { clearAllMobileUiCaches() }
                 if (::appViewModel.isInitialized) {
                     appViewModel.onMemoryPressure(severe = true)
                 }
             }
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> {
+            shouldApplyModerateMemoryTrim(level) -> {
                 WorkspaceImageBitmapCache.trimToMaxBytes(16L * 1024L * 1024L)
                 ProjectIconBitmapCache.trimToMaxBytes(4L * 1024L * 1024L)
                 if (::appViewModel.isInitialized) {
@@ -266,6 +286,18 @@ class SkeinApplication : Application() {
         } catch (_: Throwable) {
             // Best-effort monitor; Activity lifecycle and ConnectivityManager still recover.
         }
+    }
+
+    private fun vpnLinkSignature(linkProperties: LinkProperties): String {
+        val iface = linkProperties.interfaceName.orEmpty()
+        val addresses = linkProperties.linkAddresses
+            .map { linkAddress ->
+                val host = linkAddress.address?.hostAddress.orEmpty()
+                "$host/${linkAddress.prefixLength}"
+            }
+            .sorted()
+            .joinToString(",")
+        return "$iface|$addresses"
     }
 
     private fun registerNetworkMonitor() {
@@ -377,6 +409,7 @@ class SkeinApplication : Application() {
         val registeredAtMs = SystemClock.elapsedRealtime()
         val vpnCb = object : ConnectivityManager.NetworkCallback() {
             private val activeVpnHandles = ConcurrentHashMap.newKeySet<Long>()
+            private val lastVpnSignature = ConcurrentHashMap<Long, String>()
 
             override fun onAvailable(network: Network) {
                 val handle = network.networkHandle
@@ -393,16 +426,24 @@ class SkeinApplication : Application() {
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
                 val handle = network.networkHandle
+                val newSig = vpnLinkSignature(linkProperties)
+                val prevSig = lastVpnSignature.put(handle, newSig)
                 val isColdStartInitial = SystemClock.elapsedRealtime() - registeredAtMs < VPN_INITIAL_GRACE_MS
                 activeVpnHandles.add(handle)
                 if (isColdStartInitial) {
                     return
                 }
-                triggerNetworkResumeDebounced()
+                // DNS, MTU, and route churn keep the same address signature and must not resume.
+                // The first observation only records the set; resume when interface addresses change.
+                if (prevSig != null && prevSig != newSig) {
+                    triggerNetworkResumeDebounced()
+                }
             }
 
             override fun onLost(network: Network) {
-                if (activeVpnHandles.remove(network.networkHandle)) {
+                val handle = network.networkHandle
+                lastVpnSignature.remove(handle)
+                if (activeVpnHandles.remove(handle)) {
                     triggerNetworkResumeDebounced()
                 }
             }

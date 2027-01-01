@@ -434,6 +434,7 @@ type subagentWatcher struct {
 	child        protocol.Session
 	childTurnID  string
 	prompt       string
+	startedAt    time.Time
 
 	// Protected by coord.mu for race-free deduplication with peer.watch.
 	notifyParent   bool

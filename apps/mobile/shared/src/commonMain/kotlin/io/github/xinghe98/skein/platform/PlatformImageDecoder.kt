@@ -3,6 +3,8 @@ package io.github.xinghe98.skein.platform
 import androidx.compose.ui.graphics.ImageBitmap
 import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.ProtocolConstants
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 /**
  * Decodes raw encoded image bytes into a platform [ImageBitmap], returning `null`
@@ -15,6 +17,12 @@ expect fun decodePngToImageBitmap(bytes: ByteArray): ImageBitmap?
  * returning `null` if the bytes are empty or corrupt.
  */
 expect fun decodeImageBitmapDownsampled(bytes: ByteArray, maxDimensionPx: Int): ImageBitmap?
+
+
+private val imageDecodePermits = Semaphore(2)
+
+internal suspend fun <T> withImageDecodePermit(block: suspend () -> T): T =
+    imageDecodePermits.withPermit { block() }
 
 /**
  * Pure Kotlin RFC 4648 standard Base64 (`+`/`/`) decoder with zero experimental APIs.
@@ -239,6 +247,7 @@ object WorkspaceImageBitmapCache {
     )
 
     private val lock = PlatformLock()
+    private val inFlightLocks = HashMap<String, PlatformLock>()
     private val entries = LinkedHashMap<String, CachedBitmap>()
     private val bitmapRefs = ArrayList<BitmapByteRef>()
     private var totalBytes: Long = 0L
@@ -281,20 +290,40 @@ object WorkspaceImageBitmapCache {
     ): ImageBitmap? {
         if (key.isBlank()) return null
         val cached = lock.withLock {
-            val v = entries.remove(key)
-            if (v != null) {
-                entries[key] = v
+            val existing = entries.remove(key)
+            if (existing != null) {
+                entries[key] = existing
             }
-            v
+            existing
         }
         if (cached != null) return cached.bitmap
 
-        val effectiveMaxDim = maxDimensionPx.coerceIn(64, 2048)
-        val decoded = if (bytes.isEmpty()) null else decodeImageBitmapDownsampled(bytes, effectiveMaxDim)
-        if (decoded == null) {
-            return null
+        val keyLock = lock.withLock { inFlightLocks.getOrPut(key) { PlatformLock() } }
+        try {
+            return keyLock.withLock {
+                val again = lock.withLock {
+                    val existing = entries.remove(key)
+                    if (existing != null) {
+                        entries[key] = existing
+                    }
+                    existing
+                }
+                if (again != null) return@withLock again.bitmap
+                val effectiveMaxDim = maxDimensionPx.coerceIn(64, 2048)
+                val decoded = if (bytes.isEmpty()) null else decodeImageBitmapDownsampled(bytes, effectiveMaxDim)
+                if (decoded == null) {
+                    null
+                } else {
+                    putDecoded(key = key, bitmap = decoded)
+                }
+            }
+        } finally {
+            lock.withLock {
+                if (inFlightLocks[key] === keyLock) {
+                    inFlightLocks.remove(key)
+                }
+            }
         }
-        return putDecoded(key = key, bitmap = decoded)
     }
 
     private fun findBitmapRefLocked(bitmap: ImageBitmap): BitmapByteRef? {
@@ -471,21 +500,69 @@ internal fun partitionUserBubbleAttachments(
  * Pure Kotlin Multiplatform implementation with zero `java.*` / `android.*` dependencies.
  */
 internal fun decodeInlineAttachmentImageBytes(content: String): ByteArray? {
-    val trimmed = content.trim()
-    if (trimmed.isEmpty()) return null
+    if (content.isEmpty()) return null
+    var start = 0
+    var end = content.length
+    while (start < end && isInlineAsciiWhitespace(content[start])) start++
+    while (end > start && isInlineAsciiWhitespace(content[end - 1])) end--
+    if (start >= end) return null
 
-    if (trimmed.startsWith("data:", ignoreCase = true)) {
-        if (!trimmed.startsWith("data:image/", ignoreCase = true)) return null
-        val commaIdx = trimmed.indexOf(',')
-        if (commaIdx <= 0 || commaIdx >= trimmed.lastIndex) return null
-        val header = trimmed.substring(0, commaIdx)
-        if (!header.contains(";base64", ignoreCase = true)) return null
-        val payload = trimmed.substring(commaIdx + 1)
-        return decodeBase64Strict(payload)
+    if (regionStartsWithIgnoreCase(content, start, end, "data:")) {
+        if (!regionStartsWithIgnoreCase(content, start, end, "data:image/")) return null
+        val commaIdx = content.indexOf(',', start)
+        if (commaIdx < 0 || commaIdx >= end - 1) return null
+        if (!regionContainsIgnoreCase(content, start, commaIdx, ";base64")) return null
+        var payloadStart = commaIdx + 1
+        var payloadEnd = end
+        while (payloadStart < payloadEnd && isInlineAsciiWhitespace(content[payloadStart])) payloadStart++
+        while (payloadEnd > payloadStart && isInlineAsciiWhitespace(content[payloadEnd - 1])) payloadEnd--
+        if (payloadStart >= payloadEnd) return null
+        if (nonWhitespaceCount(content, payloadStart, payloadEnd) > MAX_INLINE_BASE64_CHARS) return null
+        return decodeBase64Strict(content.substring(payloadStart, payloadEnd))
     }
 
-    val decoded = decodeBase64Strict(trimmed) ?: return null
+    if (nonWhitespaceCount(content, start, end) > MAX_INLINE_BASE64_CHARS) return null
+    val decoded = decodeBase64Strict(content.substring(start, end)) ?: return null
     return if (hasKnownImageMagicBytes(decoded)) decoded else null
+}
+
+private const val MAX_INLINE_BASE64_CHARS: Int = 14_000_000
+
+private fun isInlineAsciiWhitespace(ch: Char): Boolean =
+    ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r'
+
+private fun nonWhitespaceCount(value: String, start: Int, end: Int): Int {
+    var count = 0
+    for (i in start until end) {
+        if (!isInlineAsciiWhitespace(value[i])) count++
+    }
+    return count
+}
+
+private fun regionStartsWithIgnoreCase(value: String, start: Int, end: Int, prefix: String): Boolean {
+    if (end - start < prefix.length) return false
+    for (i in prefix.indices) {
+        if (!value[start + i].equals(prefix[i], ignoreCase = true)) return false
+    }
+    return true
+}
+
+private fun regionContainsIgnoreCase(value: String, start: Int, end: Int, needle: String): Boolean {
+    if (needle.isEmpty() || end - start < needle.length) return false
+    val last = end - needle.length
+    var i = start
+    while (i <= last) {
+        var matched = true
+        for (j in needle.indices) {
+            if (!value[i + j].equals(needle[j], ignoreCase = true)) {
+                matched = false
+                break
+            }
+        }
+        if (matched) return true
+        i++
+    }
+    return false
 }
 
 private fun hasKnownImageMagicBytes(bytes: ByteArray): Boolean {

@@ -757,10 +757,10 @@ class AppUpdateParityTest {
                 ClientBridgeState(snapshot = StateSnapshot(hosts = listOf(host))),
             )
             val vm = SkeinAppViewModel(
-                initialClient = client,
+                liveClientFactory = { client },
                 tokenStore = InMemoryTokenStore(),
-                prefs = InMemoryAppPreferences(),
-                mainDispatcher = UnconfinedTestDispatcher(testScheduler),
+                preferences = InMemoryAppPreferences(),
+                scope = this,
             )
             runCurrent()
             assertEquals("http://192.168.31.9:8091", vm.uiState.value.appUpdate.updatesUrl)

@@ -28,7 +28,7 @@ const (
 	settingsPageUsage      = "usage"
 	settingsPageAbout      = "about"
 
-	desktopAppVersion = "0.1.48"
+	desktopAppVersion = "0.1.49"
 )
 
 type segmentedOption struct {

@@ -163,9 +163,15 @@ func (b *Bridge) readPTYLoop(ptyID string, ptyConn *client.PTYConn) {
 			}
 		}
 		if err != nil {
-			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrClosedPipe) {
+			if ptyConn.ConsumeOverflow() {
+				errMsg = "pty output overflow, stream reset"
+			} else if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrClosedPipe) {
 				errMsg = err.Error()
 			}
+			break
+		}
+		if ptyConn.ConsumeOverflow() {
+			errMsg = "pty output overflow, stream reset"
 			break
 		}
 	}

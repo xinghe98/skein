@@ -36,6 +36,7 @@ type trackedToolCall struct {
 	emittedOutputBytes int
 	additions          int
 	deletions          int
+	startedAtMs        int64
 }
 
 type turnState struct {
@@ -140,8 +141,10 @@ type sessionHandle struct {
 	activeBgTools           map[string]*trackedToolCall
 	seenToolTerminal        map[string]acp.ToolCallStatus
 	pendingSubagentWakeups  int
+	pendingBgSubagents      []protocol.BackgroundActivity
 	lastEmittedBgSubagents  int
 	lastEmittedBgTools      int
+	lastEmittedBgItems      []protocol.BackgroundActivity
 	processedBgControlTools map[string]struct{}
 	reconciledTools         map[string]struct{}
 	reconciledMsgs          []string
@@ -750,6 +753,7 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 			if wasCancelled {
 				clear(s.activeBgTools)
 				s.pendingSubagentWakeups = 0
+				s.pendingBgSubagents = nil
 			} else if promptErr == nil && resp.StopReason == acp.StopReasonEndTurn && s.canWatchAntigravityBackgroundLocked() {
 				openBgTools = s.mergeAndCollectActiveBgToolsLocked()
 				pendingSubagentWakeups = s.pendingSubagentWakeups
@@ -1203,7 +1207,7 @@ func (s *sessionHandle) SetModel(ctx context.Context, modelID string) error {
 		},
 	})
 	if err != nil {
-		return convertACPError("failed to switch ACP session model", err, s.transport.StderrTail(stderrDiagnosticBytes))
+		return convertACPErrorForHarness(s.profile.kind, "failed to switch ACP session model", err, s.transport.StderrTail(stderrDiagnosticBytes))
 	}
 
 	s.mu.Lock()
@@ -1270,7 +1274,7 @@ func (s *sessionHandle) SetReasoningEffort(ctx context.Context, effort string) e
 			},
 		})
 		if err != nil {
-			return convertACPError("failed to set ACP reasoning effort", err, s.transport.StderrTail(stderrDiagnosticBytes))
+			return convertACPErrorForHarness(s.profile.kind, "failed to set ACP reasoning effort", err, s.transport.StderrTail(stderrDiagnosticBytes))
 		}
 		s.mu.Lock()
 		modelsChanged, updatedModels = s.applyConfigStateLocked(resp.ConfigOptions, nil)
@@ -1294,7 +1298,7 @@ func (s *sessionHandle) SetReasoningEffort(ctx context.Context, effort string) e
 			},
 		})
 		if err != nil {
-			return convertACPError("failed to set ACP reasoning effort variant", err, s.transport.StderrTail(stderrDiagnosticBytes))
+			return convertACPErrorForHarness(s.profile.kind, "failed to set ACP reasoning effort variant", err, s.transport.StderrTail(stderrDiagnosticBytes))
 		}
 		s.mu.Lock()
 		modelsChanged, updatedModels = s.applyConfigStateLocked(resp.ConfigOptions, nil)
@@ -1382,7 +1386,7 @@ func (s *sessionHandle) syncUpstreamMode(ctx context.Context, mode protocol.Acce
 				},
 			})
 			if err != nil {
-				return convertACPError("failed to set ACP mode config option", err, s.transport.StderrTail(stderrDiagnosticBytes))
+				return convertACPErrorForHarness(s.profile.kind, "failed to set ACP mode config option", err, s.transport.StderrTail(stderrDiagnosticBytes))
 			}
 			s.mu.Lock()
 			var modelsChanged bool
@@ -1410,7 +1414,7 @@ func (s *sessionHandle) syncUpstreamMode(ctx context.Context, mode protocol.Acce
 				SessionId: sid,
 				ModeId:    acp.SessionModeId(target),
 			}); err != nil {
-				return convertACPError("failed to set ACP legacy session mode", err, s.transport.StderrTail(stderrDiagnosticBytes))
+				return convertACPErrorForHarness(s.profile.kind, "failed to set ACP legacy session mode", err, s.transport.StderrTail(stderrDiagnosticBytes))
 			}
 			s.mu.Lock()
 			s.currentUpstreamMode = target
@@ -1701,7 +1705,7 @@ func (s *sessionHandle) emitPromptError(turnID string, err error) {
 	}
 	s.mu.Unlock()
 
-	rpcErr := convertACPError("ACP prompt failed", err, s.transport.StderrTail(stderrDiagnosticBytes))
+	rpcErr := convertACPErrorForHarness(s.profile.kind, "ACP prompt failed", err, s.transport.StderrTail(stderrDiagnosticBytes))
 	s.emit(context.Background(), protocol.EventSessionError, turnID, protocol.SessionErrorPayload{
 		Recoverable: !disconnected,
 		Error:       *rpcErr,
@@ -1785,10 +1789,14 @@ func (s *sessionHandle) emit(ctx context.Context, typ protocol.EventType, turnID
 }
 
 func (s *sessionHandle) wrapHandshakeError(prefix string, err error) error {
-	return convertACPError(prefix, err, s.transport.StderrTail(stderrDiagnosticBytes))
+	return convertACPErrorForHarness(s.profile.kind, prefix, err, s.transport.StderrTail(stderrDiagnosticBytes))
 }
 
 func convertACPError(prefix string, err error, stderrTail string) *protocol.RPCError {
+	return convertACPErrorForHarness("", prefix, err, stderrTail)
+}
+
+func convertACPErrorForHarness(harness protocol.HarnessKind, prefix string, err error, stderrTail string) *protocol.RPCError {
 	var existing *protocol.RPCError
 	if errors.As(err, &existing) {
 		return existing
@@ -1802,13 +1810,28 @@ func convertACPError(prefix string, err error, stderrTail string) *protocol.RPCE
 	var reqErr *acp.RequestError
 	if errors.As(err, &reqErr) {
 		args["acp_code"] = reqErr.Code
+		var decoded any
 		if len(reqErr.Data) > 0 && string(reqErr.Data) != "null" {
-			var decoded any
 			if json.Unmarshal(reqErr.Data, &decoded) == nil {
 				args["acp_data"] = decoded
 			} else {
 				args["acp_data"] = string(reqErr.Data)
 			}
+		}
+		detail := extractACPRequestErrorDetail(decoded)
+		if reqErr.Code == protocol.CodeInternalError && isACPTransportLifecycleDetail(detail) {
+			if harness != "" {
+				args["harness"] = string(harness)
+			}
+			if reason := compactACPReason(prefix, errors.New(detail), stderrTail); reason != "" {
+				args["reason"] = reason
+			}
+			return protocol.NewRPCError(
+				protocol.CodeHarnessUnavailable,
+				protocol.ErrHarnessUnavailable,
+				prefix+": "+detail,
+				args,
+			)
 		}
 		code := protocol.CodeInternalError
 		errCode := protocol.ErrInternal
@@ -1818,14 +1841,18 @@ func convertACPError(prefix string, err error, stderrTail string) *protocol.RPCE
 		} else if reqErr.Code == protocol.CodeMethodNotFound {
 			code = protocol.CodeCapabilityUnsupported
 			errCode = protocol.ErrCapabilityUnsupported
-		} else if protocol.IsQuotaExhaustedMessage(reqErr.Message) {
+		} else if protocol.IsQuotaExhaustedMessage(reqErr.Message) || protocol.IsQuotaExhaustedMessage(detail) {
 			code = protocol.CodeRateLimited
 			errCode = protocol.ErrQuotaExhausted
+		}
+		msg := prefix + ": " + reqErr.Message
+		if detail != "" && !strings.Contains(strings.ToLower(reqErr.Message), strings.ToLower(detail)) {
+			msg += ": " + detail
 		}
 		if len(args) == 0 {
 			args = nil
 		}
-		return protocol.NewRPCError(code, errCode, prefix+": "+reqErr.Message, args)
+		return protocol.NewRPCError(code, errCode, msg, args)
 	}
 
 	if protocol.IsQuotaExhaustedMessage(err.Error()) {
@@ -1834,10 +1861,92 @@ func convertACPError(prefix string, err error, stderrTail string) *protocol.RPCE
 		}
 		return protocol.NewRPCError(protocol.CodeRateLimited, protocol.ErrQuotaExhausted, prefix+": "+err.Error(), args)
 	}
+	if harness != "" {
+		args["harness"] = string(harness)
+	}
+	if reason := compactACPReason(prefix, err, stderrTail); reason != "" {
+		args["reason"] = reason
+	}
 	if len(args) == 0 {
 		args = nil
 	}
 	return protocol.NewRPCError(protocol.CodeHarnessUnavailable, protocol.ErrHarnessUnavailable, prefix+": "+err.Error(), args)
+}
+
+func extractACPRequestErrorDetail(decoded any) string {
+	switch v := decoded.(type) {
+	case string:
+		return strings.Join(strings.Fields(v), " ")
+	case map[string]any:
+		for _, key := range []string{"error", "details", "message"} {
+			if raw, ok := v[key].(string); ok {
+				if collapsed := strings.Join(strings.Fields(raw), " "); collapsed != "" {
+					return collapsed
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func isACPTransportLifecycleDetail(detail string) bool {
+	low := strings.ToLower(strings.TrimSpace(detail))
+	if low == "" {
+		return false
+	}
+	return strings.Contains(low, "context deadline exceeded") ||
+		strings.Contains(low, "peer disconnected") ||
+		strings.Contains(low, "request context ended") ||
+		strings.Contains(low, "broken pipe") ||
+		low == "eof" ||
+		strings.HasSuffix(low, ": eof")
+}
+
+func compactACPReason(prefix string, err error, stderrTail string) string {
+	const maxReasonRunes = 220
+
+	var base string
+	errText := ""
+	if err != nil {
+		errText = strings.Join(strings.Fields(err.Error()), " ")
+	}
+	cleanPrefix := strings.Join(strings.Fields(prefix), " ")
+	switch {
+	case cleanPrefix != "" && errText != "":
+		base = cleanPrefix + ": " + errText
+	case errText != "":
+		base = errText
+	default:
+		base = cleanPrefix
+	}
+
+	if tailLine := lastNonEmptyStderrLine(stderrTail); tailLine != "" {
+		if base == "" {
+			base = tailLine
+		} else if !strings.Contains(strings.ToLower(base), strings.ToLower(tailLine)) {
+			base += " (" + tailLine + ")"
+		}
+	}
+
+	runes := []rune(base)
+	if len(runes) > maxReasonRunes {
+		return strings.TrimSpace(string(runes[:maxReasonRunes-3])) + "..."
+	}
+	return base
+}
+
+func lastNonEmptyStderrLine(stderrTail string) string {
+	if strings.TrimSpace(stderrTail) == "" {
+		return ""
+	}
+	lines := strings.Split(strings.ReplaceAll(stderrTail, "\r\n", "\n"), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		collapsed := strings.Join(strings.Fields(lines[i]), " ")
+		if collapsed != "" {
+			return collapsed
+		}
+	}
+	return ""
 }
 
 func mapStopReason(sr acp.StopReason, promptErr error, cancelRequested bool) string {

@@ -6010,6 +6010,18 @@ func (msgs Messages) ErrHarnessUnavailable(harness string) string {
 	return Catalog.Format(msgs.locale, "errHarnessUnavailable", map[string]any{"harness": harness})
 }
 
+// ErrHarnessUnavailableDetail says "Harness {harness} is unavailable on this host: {reason}"
+// in the language the app shows.
+func ErrHarnessUnavailableDetail(harness, reason string) string {
+	return In(i18n.Locale()).ErrHarnessUnavailableDetail(harness, reason)
+}
+
+// ErrHarnessUnavailableDetail says "Harness {harness} is unavailable on this host: {reason}"
+// in the language of msgs.
+func (msgs Messages) ErrHarnessUnavailableDetail(harness, reason string) string {
+	return Catalog.Format(msgs.locale, "errHarnessUnavailableDetail", map[string]any{"harness": harness, "reason": reason})
+}
+
 // ErrCapabilityUnsupported says "Operation unsupported by current harness ({capability})."
 // in the language the app shows.
 func ErrCapabilityUnsupported(capability string) string {
@@ -17176,4 +17188,154 @@ func SettingsMobilePushLastError(err string) string {
 // in the language of msgs.
 func (msgs Messages) SettingsMobilePushLastError(err string) string {
 	return Catalog.Format(msgs.locale, "settingsMobilePushLastError", map[string]any{"err": err})
+}
+
+// TimelineLiveStatusWaitingBackground says "Waiting in background"
+// in the language the app shows.
+func TimelineLiveStatusWaitingBackground() string {
+	return In(i18n.Locale()).TimelineLiveStatusWaitingBackground()
+}
+
+// TimelineLiveStatusWaitingBackground says "Waiting in background"
+// in the language of msgs.
+func (msgs Messages) TimelineLiveStatusWaitingBackground() string {
+	return Catalog.Format(msgs.locale, "timelineLiveStatusWaitingBackground", nil)
+}
+
+// TimelineLiveStatusWaitingBackgroundCommand says "Waiting for background command"
+// in the language the app shows.
+func TimelineLiveStatusWaitingBackgroundCommand() string {
+	return In(i18n.Locale()).TimelineLiveStatusWaitingBackgroundCommand()
+}
+
+// TimelineLiveStatusWaitingBackgroundCommand says "Waiting for background command"
+// in the language of msgs.
+func (msgs Messages) TimelineLiveStatusWaitingBackgroundCommand() string {
+	return Catalog.Format(msgs.locale, "timelineLiveStatusWaitingBackgroundCommand", nil)
+}
+
+// TimelineLiveStatusWaitingBackgroundSubagent says "Waiting for colleague"
+// in the language the app shows.
+func TimelineLiveStatusWaitingBackgroundSubagent() string {
+	return In(i18n.Locale()).TimelineLiveStatusWaitingBackgroundSubagent()
+}
+
+// TimelineLiveStatusWaitingBackgroundSubagent says "Waiting for colleague"
+// in the language of msgs.
+func (msgs Messages) TimelineLiveStatusWaitingBackgroundSubagent() string {
+	return Catalog.Format(msgs.locale, "timelineLiveStatusWaitingBackgroundSubagent", nil)
+}
+
+// TimelineLiveStatusWaitingBackgroundTimer says "Waiting for scheduled timer"
+// in the language the app shows.
+func TimelineLiveStatusWaitingBackgroundTimer() string {
+	return In(i18n.Locale()).TimelineLiveStatusWaitingBackgroundTimer()
+}
+
+// TimelineLiveStatusWaitingBackgroundTimer says "Waiting for scheduled timer"
+// in the language of msgs.
+func (msgs Messages) TimelineLiveStatusWaitingBackgroundTimer() string {
+	return Catalog.Format(msgs.locale, "timelineLiveStatusWaitingBackgroundTimer", nil)
+}
+
+// TimelineLiveStatusWaitingBackgroundPeer says "Waiting for peer session"
+// in the language the app shows.
+func TimelineLiveStatusWaitingBackgroundPeer() string {
+	return In(i18n.Locale()).TimelineLiveStatusWaitingBackgroundPeer()
+}
+
+// TimelineLiveStatusWaitingBackgroundPeer says "Waiting for peer session"
+// in the language of msgs.
+func (msgs Messages) TimelineLiveStatusWaitingBackgroundPeer() string {
+	return Catalog.Format(msgs.locale, "timelineLiveStatusWaitingBackgroundPeer", nil)
+}
+
+// BgActivityKindCommand says "Command"
+// in the language the app shows.
+func BgActivityKindCommand() string { return In(i18n.Locale()).BgActivityKindCommand() }
+
+// BgActivityKindCommand says "Command"
+// in the language of msgs.
+func (msgs Messages) BgActivityKindCommand() string {
+	return Catalog.Format(msgs.locale, "bgActivityKindCommand", nil)
+}
+
+// BgActivityKindSubagent says "Colleague"
+// in the language the app shows.
+func BgActivityKindSubagent() string { return In(i18n.Locale()).BgActivityKindSubagent() }
+
+// BgActivityKindSubagent says "Colleague"
+// in the language of msgs.
+func (msgs Messages) BgActivityKindSubagent() string {
+	return Catalog.Format(msgs.locale, "bgActivityKindSubagent", nil)
+}
+
+// BgActivityKindTimer says "Timer"
+// in the language the app shows.
+func BgActivityKindTimer() string { return In(i18n.Locale()).BgActivityKindTimer() }
+
+// BgActivityKindTimer says "Timer"
+// in the language of msgs.
+func (msgs Messages) BgActivityKindTimer() string {
+	return Catalog.Format(msgs.locale, "bgActivityKindTimer", nil)
+}
+
+// BgActivityKindPeerWatch says "Watch"
+// in the language the app shows.
+func BgActivityKindPeerWatch() string { return In(i18n.Locale()).BgActivityKindPeerWatch() }
+
+// BgActivityKindPeerWatch says "Watch"
+// in the language of msgs.
+func (msgs Messages) BgActivityKindPeerWatch() string {
+	return Catalog.Format(msgs.locale, "bgActivityKindPeerWatch", nil)
+}
+
+// BgActivityKindSwarm says "Swarm"
+// in the language the app shows.
+func BgActivityKindSwarm() string { return In(i18n.Locale()).BgActivityKindSwarm() }
+
+// BgActivityKindSwarm says "Swarm"
+// in the language of msgs.
+func (msgs Messages) BgActivityKindSwarm() string {
+	return Catalog.Format(msgs.locale, "bgActivityKindSwarm", nil)
+}
+
+// BgActivityRunningBadge says "In background"
+// in the language the app shows.
+func BgActivityRunningBadge() string { return In(i18n.Locale()).BgActivityRunningBadge() }
+
+// BgActivityRunningBadge says "In background"
+// in the language of msgs.
+func (msgs Messages) BgActivityRunningBadge() string {
+	return Catalog.Format(msgs.locale, "bgActivityRunningBadge", nil)
+}
+
+// BgActivityElapsed says "Waiting {elapsed}"
+// in the language the app shows.
+func BgActivityElapsed(elapsed string) string { return In(i18n.Locale()).BgActivityElapsed(elapsed) }
+
+// BgActivityElapsed says "Waiting {elapsed}"
+// in the language of msgs.
+func (msgs Messages) BgActivityElapsed(elapsed string) string {
+	return Catalog.Format(msgs.locale, "bgActivityElapsed", map[string]any{"elapsed": elapsed})
+}
+
+// ComposerBackgroundHint says "Waiting in background… Add a note anytime"
+// in the language the app shows.
+func ComposerBackgroundHint() string { return In(i18n.Locale()).ComposerBackgroundHint() }
+
+// ComposerBackgroundHint says "Waiting in background… Add a note anytime"
+// in the language of msgs.
+func (msgs Messages) ComposerBackgroundHint() string {
+	return Catalog.Format(msgs.locale, "composerBackgroundHint", nil)
+}
+
+// HeaderBackgroundBadge says "In background"
+// in the language the app shows.
+func HeaderBackgroundBadge() string { return In(i18n.Locale()).HeaderBackgroundBadge() }
+
+// HeaderBackgroundBadge says "In background"
+// in the language of msgs.
+func (msgs Messages) HeaderBackgroundBadge() string {
+	return Catalog.Format(msgs.locale, "headerBackgroundBadge", nil)
 }

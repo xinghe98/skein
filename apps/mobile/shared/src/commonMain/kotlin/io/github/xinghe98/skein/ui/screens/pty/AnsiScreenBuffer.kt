@@ -1,7 +1,7 @@
 package io.github.xinghe98.skein.ui.screens.pty
 
 /**
- * Pure-JVM VT100/ANSI screen grid & scrollback buffer with zero Android/UI dependencies.
+ * Pure-Kotlin VT100/ANSI screen grid & scrollback buffer with zero Android/UI dependencies.
  * Consumes incremental UTF-8 / ByteArray terminal chunks across chunk boundaries without
  * leaking raw CSI/OSC escape sequences onto the rendered screen.
  */
@@ -28,6 +28,16 @@ data class AnsiLine(
         }
 }
 
+/**
+ * Stable identity for one screen or scrollback row. [lineId] survives a row moving from the
+ * grid into scrollback so a LazyColumn can key rows without rebinding on index shifts.
+ * [AnsiLine] equality stays span-only so existing snapshot assertions are unchanged.
+ */
+data class AnsiLineEntry(
+    val lineId: Long,
+    val line: AnsiLine,
+)
+
 class AnsiScreenBuffer(
     initialCols: Int = 80,
     initialRows: Int = 24,
@@ -44,47 +54,48 @@ class AnsiScreenBuffer(
         ST_STRING_ESC,
     }
 
-    private class GridRow(cols: Int) {
-        var chars: CharArray = CharArray(cols) { ' ' }
+    private class GridRow(cols: Int, val lineId: Long) {
+        var codePoints: IntArray = IntArray(cols) { CODE_SPACE }
         var styles: Array<AnsiStyle> = Array(cols) { AnsiStyle.DEFAULT }
 
         fun clearRange(startInclusive: Int, endExclusive: Int) {
-            val from = startInclusive.coerceIn(0, chars.size)
-            val to = endExclusive.coerceIn(from, chars.size)
+            val from = startInclusive.coerceIn(0, codePoints.size)
+            val to = endExclusive.coerceIn(from, codePoints.size)
             for (i in from until to) {
-                chars[i] = ' '
+                codePoints[i] = CODE_SPACE
                 styles[i] = AnsiStyle.DEFAULT
             }
         }
 
         fun clearAll() {
-            clearRange(0, chars.size)
+            clearRange(0, codePoints.size)
         }
 
         fun resizeCols(newCols: Int) {
-            if (newCols == chars.size) return
-            val nextChars = CharArray(newCols) { ' ' }
+            if (newCols == codePoints.size) return
+            val nextChars = IntArray(newCols) { CODE_SPACE }
             val nextStyles = Array(newCols) { AnsiStyle.DEFAULT }
-            val copyCount = minOf(chars.size, newCols)
+            val copyCount = minOf(codePoints.size, newCols)
             for (i in 0 until copyCount) {
-                nextChars[i] = chars[i]
+                nextChars[i] = codePoints[i]
                 nextStyles[i] = styles[i]
             }
-            chars = nextChars
+            codePoints = nextChars
             styles = nextStyles
         }
 
         fun isBlank(): Boolean {
-            for (i in chars.indices) {
-                if (chars[i] != ' ') return false
+            for (cp in codePoints) {
+                if (cp != CODE_SPACE && cp != CONTINUATION) return false
             }
             return true
         }
 
         fun toAnsiLine(): AnsiLine {
             var lastNonSpace = -1
-            for (i in chars.lastIndex downTo 0) {
-                if (chars[i] != ' ') {
+            for (i in codePoints.lastIndex downTo 0) {
+                val cp = codePoints[i]
+                if (cp != CODE_SPACE && cp != CONTINUATION) {
                     lastNonSpace = i
                     break
                 }
@@ -92,23 +103,27 @@ class AnsiScreenBuffer(
             if (lastNonSpace < 0) return AnsiLine(emptyList())
 
             val spans = mutableListOf<AnsiSpan>()
-            var runStyle = styles[0]
+            var runStyle: AnsiStyle? = null
             val sb = StringBuilder()
             for (i in 0..lastNonSpace) {
+                val cp = codePoints[i]
+                if (cp == CONTINUATION) continue
                 val st = styles[i]
-                if (st != runStyle && sb.isNotEmpty()) {
-                    spans += AnsiSpan(sb.toString(), runStyle)
+                if (runStyle != null && st != runStyle && sb.isNotEmpty()) {
+                    spans += AnsiSpan(sb.toString(), runStyle!!)
                     sb.setLength(0)
-                    runStyle = st
                 }
-                sb.append(chars[i])
+                runStyle = st
+                appendCodePoint(sb, cp)
             }
             if (sb.isNotEmpty()) {
-                spans += AnsiSpan(sb.toString(), runStyle)
+                spans += AnsiSpan(sb.toString(), runStyle ?: AnsiStyle.DEFAULT)
             }
             return AnsiLine(spans)
         }
     }
+
+    private class StoredScrollLine(val lineId: Long, val line: AnsiLine)
 
     var cols: Int = initialCols.coerceAtLeast(1)
         private set
@@ -122,25 +137,108 @@ class AnsiScreenBuffer(
         private set
 
     private val effectiveMaxScrollback: Int = maxScrollback.coerceAtLeast(0)
-    private val grid: MutableList<GridRow> = MutableList(rows) { GridRow(cols) }
-    private val scrollback: ArrayDeque<AnsiLine> = ArrayDeque()
+    private var nextLineId: Long = 1L
+    private val grid: MutableList<GridRow> = MutableList(rows) { GridRow(cols, allocLineId()) }
+    private val scrollback: ArrayDeque<StoredScrollLine> = ArrayDeque()
 
     private var pendingWrap: Boolean = false
     private var parserState: ParserState = ParserState.NORMAL
     private val csiBuffer = StringBuilder()
+    private val pendingUtf8 = ByteArray(4)
+    private var pendingUtf8Count: Int = 0
+    private var pendingHighSurrogate: Int = -1
 
     val scrollbackSize: Int
         get() = scrollback.size
 
     fun feed(bytes: ByteArray) {
+        if (pendingHighSurrogate >= 0) {
+            pendingHighSurrogate = -1
+            processCodePoint(UNICODE_REPLACEMENT)
+        }
         if (bytes.isEmpty()) return
-        feed(bytes.decodeToString())
+        var data = bytes
+        var off = 0
+        var limit = bytes.size
+        if (pendingUtf8Count > 0) {
+            val merged = ByteArray(pendingUtf8Count + bytes.size)
+            pendingUtf8.copyInto(merged, destinationOffset = 0, startIndex = 0, endIndex = pendingUtf8Count)
+            bytes.copyInto(merged, destinationOffset = pendingUtf8Count)
+            pendingUtf8Count = 0
+            data = merged
+            limit = merged.size
+        }
+        while (off < limit) {
+            val lead = data[off].toInt() and 0xFF
+            val need = utf8SequenceLength(lead)
+            if (need <= 0) {
+                processCodePoint(UNICODE_REPLACEMENT)
+                off++
+                continue
+            }
+            val available = limit - off
+            if (available < need) {
+                if (!utf8PrefixValid(data, off, available)) {
+                    processCodePoint(UNICODE_REPLACEMENT)
+                    off++
+                    continue
+                }
+                var kept = 0
+                while (off < limit && kept < pendingUtf8.size) {
+                    pendingUtf8[kept++] = data[off++]
+                }
+                pendingUtf8Count = kept
+                return
+            }
+            if (!utf8SequenceValid(data, off, need)) {
+                processCodePoint(UNICODE_REPLACEMENT)
+                off++
+                continue
+            }
+            processCodePoint(decodeUtf8(data, off, need))
+            off += need
+        }
     }
 
     fun feed(text: String) {
-        if (text.isEmpty()) return
-        for (i in 0 until text.length) {
-            processChar(text[i])
+        if (pendingUtf8Count > 0) {
+            pendingUtf8Count = 0
+            processCodePoint(UNICODE_REPLACEMENT)
+        }
+        if (text.isEmpty()) {
+            return
+        }
+        var i = 0
+        if (pendingHighSurrogate >= 0) {
+            val high = pendingHighSurrogate
+            pendingHighSurrogate = -1
+            if (isLowSurrogate(text[0])) {
+                processCodePoint(composeSurrogate(high, text[0].code))
+                i = 1
+            } else {
+                processCodePoint(UNICODE_REPLACEMENT)
+            }
+        }
+        while (i < text.length) {
+            val ch = text[i]
+            if (isHighSurrogate(ch)) {
+                if (i + 1 < text.length && isLowSurrogate(text[i + 1])) {
+                    processCodePoint(composeSurrogate(ch.code, text[i + 1].code))
+                    i += 2
+                } else if (i + 1 >= text.length) {
+                    pendingHighSurrogate = ch.code
+                    i++
+                } else {
+                    processCodePoint(UNICODE_REPLACEMENT)
+                    i++
+                }
+            } else if (isLowSurrogate(ch)) {
+                processCodePoint(UNICODE_REPLACEMENT)
+                i++
+            } else {
+                processCodePoint(ch.code)
+                i++
+            }
         }
     }
 
@@ -153,6 +251,8 @@ class AnsiScreenBuffer(
         currentStyle = AnsiStyle.DEFAULT
         parserState = ParserState.NORMAL
         csiBuffer.setLength(0)
+        pendingUtf8Count = 0
+        pendingHighSurrogate = -1
     }
 
     fun resize(newCols: Int, newRows: Int) {
@@ -167,7 +267,7 @@ class AnsiScreenBuffer(
 
         if (targetRows > rows) {
             repeat(targetRows - rows) {
-                grid.add(GridRow(cols))
+                grid.add(GridRow(cols, allocLineId()))
             }
         } else if (targetRows < rows) {
             while (grid.size > targetRows) {
@@ -175,7 +275,7 @@ class AnsiScreenBuffer(
                     grid.removeAt(grid.lastIndex)
                 } else {
                     val popped = grid.removeAt(0)
-                    pushScrollback(popped.toAnsiLine())
+                    pushScrollback(popped.lineId, popped.toAnsiLine())
                     cursorRow = (cursorRow - 1).coerceAtLeast(0)
                 }
             }
@@ -188,6 +288,14 @@ class AnsiScreenBuffer(
     }
 
     fun snapshotLines(): List<AnsiLine> {
+        val entries = snapshotEntries()
+        if (entries.isEmpty()) return emptyList()
+        return entries.map { it.line }
+    }
+
+    fun snapshotLineIds(): List<Long> = snapshotEntries().map { it.lineId }
+
+    fun snapshotEntries(): List<AnsiLineEntry> {
         var lastNonBlankGridRow = -1
         for (r in grid.lastIndex downTo 0) {
             if (!grid[r].isBlank()) {
@@ -199,15 +307,37 @@ class AnsiScreenBuffer(
         val totalCapacity = scrollback.size + (lastNonBlankGridRow + 1).coerceAtLeast(0)
         if (totalCapacity == 0) return emptyList()
 
-        val result = ArrayList<AnsiLine>(totalCapacity)
-        scrollback.forEach { result.add(it) }
+        val result = ArrayList<AnsiLineEntry>(totalCapacity)
+        scrollback.forEach { result.add(AnsiLineEntry(it.lineId, it.line)) }
         for (r in 0..lastNonBlankGridRow) {
-            result.add(grid[r].toAnsiLine())
+            val row = grid[r]
+            result.add(AnsiLineEntry(row.lineId, row.toAnsiLine()))
         }
         return result
     }
 
-    private fun processChar(ch: Char) {
+    private fun allocLineId(): Long = nextLineId++
+
+    private fun processCodePoint(cp: Int) {
+        if (cp > 0x7F) {
+            when (parserState) {
+                ParserState.NORMAL -> putPrintableCodePoint(cp)
+                ParserState.ESC, ParserState.ESC_CHARSET -> {
+                    parserState = ParserState.NORMAL
+                    putPrintableCodePoint(cp)
+                }
+                ParserState.CSI -> {
+                    csiBuffer.setLength(0)
+                    parserState = ParserState.NORMAL
+                    putPrintableCodePoint(cp)
+                }
+                ParserState.OSC_ESC -> parserState = ParserState.OSC
+                ParserState.ST_STRING_ESC -> parserState = ParserState.ST_STRING
+                ParserState.OSC, ParserState.ST_STRING -> Unit
+            }
+            return
+        }
+        val ch = cp.toChar()
         when (parserState) {
             ParserState.NORMAL -> processNormalChar(ch)
             ParserState.ESC -> processEscChar(ch)
@@ -255,7 +385,7 @@ class AnsiScreenBuffer(
             }
             else -> {
                 if (ch.code >= 0x20 && ch.code != 0x7F) {
-                    putPrintableChar(ch)
+                    putPrintableCodePoint(ch.code)
                 }
             }
         }
@@ -329,21 +459,56 @@ class AnsiScreenBuffer(
         }
     }
 
-    private fun putPrintableChar(ch: Char) {
+    private fun putPrintableCodePoint(cp: Int) {
+        val width = codePointWidth(cp)
+        if (width <= 0) return
         if (pendingWrap) {
             pendingWrap = false
+            cursorCol = 0
+            lineFeed()
+        }
+        if (width == 2 && cols >= 2 && cursorCol >= cols - 1) {
             cursorCol = 0
             lineFeed()
         }
         cursorRow = cursorRow.coerceIn(0, rows - 1)
         cursorCol = cursorCol.coerceIn(0, cols - 1)
         val row = grid[cursorRow]
-        row.chars[cursorCol] = ch
+        clearWideOccupancy(row, cursorCol)
+        if (width == 2 && cursorCol + 1 < cols) {
+            clearWideOccupancy(row, cursorCol + 1)
+        }
+        row.codePoints[cursorCol] = cp
         row.styles[cursorCol] = currentStyle
-        if (cursorCol >= cols - 1) {
+        if (width == 2 && cursorCol + 1 < cols) {
+            row.codePoints[cursorCol + 1] = CONTINUATION
+            row.styles[cursorCol + 1] = currentStyle
+        }
+        val advance = if (width == 2 && cursorCol + 1 >= cols) 1 else width
+        if (cursorCol + advance >= cols) {
             pendingWrap = true
+            cursorCol = cols - 1
         } else {
-            cursorCol++
+            cursorCol += advance
+        }
+    }
+
+    private fun clearWideOccupancy(row: GridRow, col: Int) {
+        if (col !in row.codePoints.indices) return
+        val cp = row.codePoints[col]
+        if (cp == CONTINUATION) {
+            if (col > 0) {
+                val prev = row.codePoints[col - 1]
+                if (prev != CONTINUATION && prev != CODE_SPACE && codePointWidth(prev) == 2) {
+                    row.codePoints[col - 1] = CODE_SPACE
+                    row.styles[col - 1] = AnsiStyle.DEFAULT
+                }
+            }
+        } else if (cp != CODE_SPACE && codePointWidth(cp) == 2 &&
+            col + 1 < row.codePoints.size && row.codePoints[col + 1] == CONTINUATION
+        ) {
+            row.codePoints[col + 1] = CODE_SPACE
+            row.styles[col + 1] = AnsiStyle.DEFAULT
         }
     }
 
@@ -353,17 +518,17 @@ class AnsiScreenBuffer(
             cursorRow++
         } else {
             val top = grid.removeAt(0)
-            pushScrollback(top.toAnsiLine())
-            grid.add(GridRow(cols))
+            pushScrollback(top.lineId, top.toAnsiLine())
+            grid.add(GridRow(cols, allocLineId()))
         }
     }
 
-    private fun pushScrollback(line: AnsiLine) {
+    private fun pushScrollback(lineId: Long, line: AnsiLine) {
         if (effectiveMaxScrollback <= 0) return
         while (scrollback.size >= effectiveMaxScrollback) {
             scrollback.removeFirst()
         }
-        scrollback.addLast(line)
+        scrollback.addLast(StoredScrollLine(lineId, line))
     }
 
     private fun handleCsi(rawParams: String, finalChar: Char) {
@@ -517,10 +682,106 @@ class AnsiScreenBuffer(
         return out
     }
 
+    private fun codePointWidth(cp: Int): Int {
+        if (cp == 0 || cp == CONTINUATION) return 0
+        if (cp in 0x0300..0x036F) return 0
+        if (cp in 0x1100..0x115F) return 2
+        if (cp in 0x2E80..0xA4CF) return 2
+        if (cp in 0xAC00..0xD7A3) return 2
+        if (cp in 0xF900..0xFAFF) return 2
+        if (cp in 0xFE30..0xFE4F) return 2
+        if (cp in 0xFF00..0xFF60) return 2
+        if (cp in 0xFFE0..0xFFE6) return 2
+        if (cp in 0x1F300..0x1FAFF) return 2
+        if (cp in 0x20000..0x3FFFD) return 2
+        return 1
+    }
+
     companion object {
         const val DEFAULT_MAX_SCROLLBACK: Int = 500
         private const val TAB_WIDTH: Int = 8
         private const val MAX_CSI_PARAM_LEN: Int = 128
         private const val MAX_CSI_PARAM_VALUE: Int = 10_000
+        private const val CODE_SPACE: Int = 0x20
+        private const val CONTINUATION: Int = 0
+        private const val UNICODE_REPLACEMENT: Int = 0xFFFD
+
+        private fun appendCodePoint(sb: StringBuilder, cp: Int) {
+            if (cp <= 0) return
+            if (cp <= 0xFFFF) {
+                sb.append(cp.toChar())
+            } else {
+                val adjusted = cp - 0x10000
+                val high = ((adjusted shr 10) + 0xD800)
+                val low = ((adjusted and 0x3FF) + 0xDC00)
+                sb.append(high.toChar())
+                sb.append(low.toChar())
+            }
+        }
+
+        private fun isHighSurrogate(ch: Char): Boolean = ch.code in 0xD800..0xDBFF
+
+        private fun isLowSurrogate(ch: Char): Boolean = ch.code in 0xDC00..0xDFFF
+
+        private fun composeSurrogate(high: Int, low: Int): Int =
+            ((high - 0xD800) shl 10) + (low - 0xDC00) + 0x10000
+
+        private fun utf8SequenceLength(lead: Int): Int = when (lead) {
+            in 0x00..0x7F -> 1
+            in 0xC2..0xDF -> 2
+            in 0xE0..0xEF -> 3
+            in 0xF0..0xF4 -> 4
+            else -> 0
+        }
+
+        private fun isContinuationByte(b: Int): Boolean = b in 0x80..0xBF
+
+        private fun utf8PrefixValid(data: ByteArray, off: Int, len: Int): Boolean {
+            if (len <= 0) return false
+            val b0 = data[off].toInt() and 0xFF
+            val need = utf8SequenceLength(b0)
+            if (need <= 1 || len >= need) return false
+            if (len >= 2 && !secondByteValid(b0, data[off + 1].toInt() and 0xFF)) return false
+            if (len >= 3 && !isContinuationByte(data[off + 2].toInt() and 0xFF)) return false
+            return true
+        }
+
+        private fun secondByteValid(lead: Int, second: Int): Boolean = when (lead) {
+            0xE0 -> second in 0xA0..0xBF
+            0xED -> second in 0x80..0x9F
+            in 0xE1..0xEF -> isContinuationByte(second)
+            0xF0 -> second in 0x90..0xBF
+            0xF4 -> second in 0x80..0x8F
+            in 0xF1..0xF3 -> isContinuationByte(second)
+            in 0xC2..0xDF -> isContinuationByte(second)
+            else -> false
+        }
+
+        private fun utf8SequenceValid(data: ByteArray, off: Int, len: Int): Boolean {
+            val b0 = data[off].toInt() and 0xFF
+            if (utf8SequenceLength(b0) != len) return false
+            if (len == 1) return b0 <= 0x7F
+            if (!secondByteValid(b0, data[off + 1].toInt() and 0xFF)) return false
+            for (i in 2 until len) {
+                if (!isContinuationByte(data[off + i].toInt() and 0xFF)) return false
+            }
+            return true
+        }
+
+        private fun decodeUtf8(data: ByteArray, off: Int, len: Int): Int {
+            val b0 = data[off].toInt() and 0xFF
+            return when (len) {
+                1 -> b0
+                2 -> ((b0 and 0x1F) shl 6) or (data[off + 1].toInt() and 0x3F)
+                3 -> ((b0 and 0x0F) shl 12) or
+                    ((data[off + 1].toInt() and 0x3F) shl 6) or
+                    (data[off + 2].toInt() and 0x3F)
+                4 -> ((b0 and 0x07) shl 18) or
+                    ((data[off + 1].toInt() and 0x3F) shl 12) or
+                    ((data[off + 2].toInt() and 0x3F) shl 6) or
+                    (data[off + 3].toInt() and 0x3F)
+                else -> UNICODE_REPLACEMENT
+            }
+        }
     }
 }

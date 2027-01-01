@@ -398,6 +398,14 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
     #if canImport(Mobile) || canImport(SkeinCore)
     private var bridge: MobileBridge?
     private var nativeBridgeAvailable: Bool = false
+    /// Gates RPC and `MobileNewBridge`. Stays false across init's link probe and after
+    /// detach so a late `invoke` cannot resurrect a closed bridge. `nativeBridgeAvailable`
+    /// remains the SDK-linkability flag consumed by `isLinked`.
+    private var acceptingInvokes: Bool = false
+    private let closeQueue = DispatchQueue(
+        label: "io.github.xinghe98.skein.bridge.close",
+        qos: .utility
+    )
     #endif
 
     public override init() {
@@ -415,8 +423,17 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
         #if canImport(Mobile) || canImport(SkeinCore)
         lock.lock()
-        let created = ensureBridgeLocked()
-        nativeBridgeAvailable = (created != nil)
+        // Probe SDK linkability without enabling invokes. The instance is reused when a
+        // sink is registered; `acceptingInvokes` stays false so `invoke` cannot treat this
+        // probe as a live client, and a later detach cannot be undone by `MobileNewBridge`.
+        if let created = MobileNewBridge(eventAdapter) {
+            created.setEventStreamEnabled(false)
+            attachListeners(to: created)
+            bridge = created
+            nativeBridgeAvailable = true
+        } else {
+            nativeBridgeAvailable = false
+        }
         lock.unlock()
         #endif
     }
@@ -441,28 +458,19 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         eventSink = sink
         #if canImport(Mobile) || canImport(SkeinCore)
         if sink != nil {
+            acceptingInvokes = true
             if let activeBridge = ensureBridgeLocked() {
                 attachListeners(to: activeBridge)
             }
         } else {
-            closingBridge = bridge
-            bridge = nil
+            closingBridge = detachBridgeLocked()
         }
         #endif
         lock.unlock()
 
         #if canImport(Mobile) || canImport(SkeinCore)
         if let closingBridge {
-            let box = UncheckedBridgeBox(bridge: closingBridge)
-            DispatchQueue.global(qos: .utility).async {
-                box.bridge.setEventListener(nil)
-                box.bridge.setSnapshotListener(nil)
-                box.bridge.setPhaseListener(nil)
-                box.bridge.setPTYListener(nil)
-                box.bridge.setSyncProgressListener(nil)
-                box.bridge.setTokenListener(nil)
-                _ = try? box.bridge.close()
-            }
+            closeDetachedBridgeAsync(closingBridge)
         }
         #endif
     }
@@ -471,12 +479,12 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
         #if canImport(Mobile) || canImport(SkeinCore)
         switch method {
         case "Close":
-            if let closingBridge = detachBridgeIfIdle() {
-                do {
-                    try closingBridge.close()
-                } catch {
-                    return encodeError(error.localizedDescription)
-                }
+            lock.lock()
+            eventSink = nil
+            let closing = detachBridgeLocked()
+            lock.unlock()
+            if let closing {
+                closeDetachedBridgeAsync(closing)
             }
             return encodeVoid()
         default:
@@ -1692,6 +1700,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
 
     #if canImport(Mobile) || canImport(SkeinCore)
     private func ensureBridgeLocked() -> MobileBridge? {
+        guard acceptingInvokes else { return nil }
         if let existing = bridge {
             return existing
         }
@@ -1717,18 +1726,33 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
     private func currentOrEnsureBridge() -> MobileBridge? {
         lock.lock()
         defer { lock.unlock() }
+        guard acceptingInvokes, eventSink != nil else { return nil }
         return ensureBridgeLocked()
     }
 
-    private func detachBridgeIfIdle() -> MobileBridge? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard eventSink == nil else {
-            return nil
-        }
+    /// Caller must hold `lock`. Drops the live instance so later invokes cannot resurrect it.
+    private func detachBridgeLocked() -> MobileBridge? {
         let current = bridge
         bridge = nil
+        acceptingInvokes = false
         return current
+    }
+
+    /// Cuts event/token callbacks immediately, then closes the detached instance on `closeQueue`
+    /// so `Bridge.close()` (WaitGroup) never blocks the caller and closes stay strictly serial.
+    private func closeDetachedBridgeAsync(_ target: MobileBridge) {
+        let box = UncheckedBridgeBox(bridge: target)
+        box.bridge.setEventListener(nil)
+        box.bridge.setTokenListener(nil)
+        closeQueue.async {
+            box.bridge.setEventListener(nil)
+            box.bridge.setSnapshotListener(nil)
+            box.bridge.setPhaseListener(nil)
+            box.bridge.setPTYListener(nil)
+            box.bridge.setSyncProgressListener(nil)
+            box.bridge.setTokenListener(nil)
+            _ = try? box.bridge.close()
+        }
     }
 
     private func callGoString(_ body: (NSErrorPointer) throws -> String) throws -> String {
