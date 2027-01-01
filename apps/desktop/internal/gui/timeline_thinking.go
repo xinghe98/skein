@@ -166,7 +166,8 @@ func (app *App) ensureThoughtMdOpts() *markdown.Options {
 		app.thoughtMdOpts.OnLink == nil ||
 		app.thoughtMdOpts.CodeLink == nil ||
 		app.thoughtMdOpts.LinkMenu == nil ||
-		app.thoughtMdOpts.Preview == nil {
+		app.thoughtMdOpts.Preview == nil ||
+		app.thoughtMdOpts.Block == nil {
 		app.configureMarkdownOptions()
 	}
 	return &app.thoughtMdOpts
@@ -356,256 +357,256 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, threadID string, m
 	})
 
 	metaRow.Children(func() {
-			// 1. Shared 14px slot: live loader while thinking/running tools/streaming, colored harness brand logo otherwise.
-			type metaSlotKey struct {
-				mode         int // 0=brand, 1=thinking, 2=activity, 3=streaming
-				loaderKind   activityLoaderKind
-				harness      protocol.HarnessKind
-				themeRev     uint64
-				animate      bool
-				reduceMotion bool
-			}
-			ui.Box().Key(fmt.Sprintf("asst-meta-slot-%d", msgID)).
-				Style(s.Width(assistantMetaSlot), s.Height(assistantMetaSlot), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).
-				Children(func() {
-					ui.DynamicOn(func() metaSlotKey {
-						app.timelineRev.Get()
-						tRev := app.themeRev.Get()
-						_, curMsg := resolve()
-						hk, _ := resolveHarness()
-						anim := app.shouldAnimateThinkingIn(c)
-						rm := c.Preferences().ReduceMotion
-						st := assistantMetaStateFor(curMsg)
-						if st == metaStreaming {
-							return metaSlotKey{mode: 1, harness: hk, themeRev: tRev, animate: anim, reduceMotion: rm}
-						}
-						if sum := resolveMessageActivity(curMsg); sum.ActiveCount > 0 {
-							if domItem, ok := dominantActiveActivityItem(sum); ok {
-								return metaSlotKey{
-									mode:         2,
-									loaderKind:   activityLoaderKindFor(domItem.Category, domItem.Kind, domItem.Name),
-									harness:      hk,
-									themeRev:     tRev,
-									animate:      anim,
-									reduceMotion: rm,
-								}
+		// 1. Shared 14px slot: live loader while thinking/running tools/streaming, colored harness brand logo otherwise.
+		type metaSlotKey struct {
+			mode         int // 0=brand, 1=thinking, 2=activity, 3=streaming
+			loaderKind   activityLoaderKind
+			harness      protocol.HarnessKind
+			themeRev     uint64
+			animate      bool
+			reduceMotion bool
+		}
+		ui.Box().Key(fmt.Sprintf("asst-meta-slot-%d", msgID)).
+			Style(s.Width(assistantMetaSlot), s.Height(assistantMetaSlot), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).
+			Children(func() {
+				ui.DynamicOn(func() metaSlotKey {
+					app.timelineRev.Get()
+					tRev := app.themeRev.Get()
+					_, curMsg := resolve()
+					hk, _ := resolveHarness()
+					anim := app.shouldAnimateThinkingIn(c)
+					rm := c.Preferences().ReduceMotion
+					st := assistantMetaStateFor(curMsg)
+					if st == metaStreaming {
+						return metaSlotKey{mode: 1, harness: hk, themeRev: tRev, animate: anim, reduceMotion: rm}
+					}
+					if sum := resolveMessageActivity(curMsg); sum.ActiveCount > 0 {
+						if domItem, ok := dominantActiveActivityItem(sum); ok {
+							return metaSlotKey{
+								mode:         2,
+								loaderKind:   activityLoaderKindFor(domItem.Category, domItem.Kind, domItem.Name),
+								harness:      hk,
+								themeRev:     tRev,
+								animate:      anim,
+								reduceMotion: rm,
 							}
 						}
-						if curMsg != nil && !curMsg.Done {
-							if strings.TrimSpace(curMsg.Content) != "" {
-								return metaSlotKey{mode: 3, harness: hk, themeRev: tRev, animate: anim, reduceMotion: rm}
-							}
-							return metaSlotKey{mode: 1, harness: hk, themeRev: tRev, animate: anim, reduceMotion: rm}
+					}
+					if curMsg != nil && !curMsg.Done {
+						if strings.TrimSpace(curMsg.Content) != "" {
+							return metaSlotKey{mode: 3, harness: hk, themeRev: tRev, animate: anim, reduceMotion: rm}
 						}
-						return metaSlotKey{mode: 0, harness: hk, themeRev: tRev, animate: anim, reduceMotion: rm}
-					}, func(k metaSlotKey) {
-						spec := app.currentTheme()
-						_, displayName := harnessMarkAndShortName(k.harness)
-						switch k.mode {
-						case 1:
-							accent := spec.UI.Accent
-							muted := spec.UI.TextMuted
-							strokeW := GlyphStrokeWeight(spec.Dark)
-							ui.Box().Key(fmt.Sprintf("asst-meta-thinking-loader-%d", msgID)).
-								Style(s.Width(assistantMetaSlot), s.Height(assistantMetaSlot)).
-								Draw(func(p *ui.Painter, r ui.Rect) {
-									_, curMsg := resolve()
-									slow := curMsg != nil && curMsg.ThoughtStreaming && !curMsg.ThoughtStartedAt.IsZero() && !p.Now().IsZero() && p.Now().Sub(curMsg.ThoughtStartedAt) > thinkingLoaderSlowAfter
-									drawThinkingWeaveLoader(p, r, accent, muted, strokeW, k.animate, k.reduceMotion, slow)
-								})
-						case 2:
-							loaderAccent := activityLoaderAccentColor(spec, k.loaderKind)
-							muted := spec.UI.TextMuted
-							strokeW := GlyphStrokeWeight(spec.Dark)
-							ui.Box().Style(s.Width(assistantMetaSlot), s.Height(assistantMetaSlot)).
-								Draw(func(p *ui.Painter, r ui.Rect) {
-									var startedAt time.Time
-									if _, curMsg := resolve(); curMsg != nil {
-										if sum := resolveMessageActivity(curMsg); sum.ActiveCount > 0 {
-											if domItem, ok := dominantActiveActivityItem(sum); ok {
-												startedAt = domItem.StartedAt
-											}
+						return metaSlotKey{mode: 1, harness: hk, themeRev: tRev, animate: anim, reduceMotion: rm}
+					}
+					return metaSlotKey{mode: 0, harness: hk, themeRev: tRev, animate: anim, reduceMotion: rm}
+				}, func(k metaSlotKey) {
+					spec := app.currentTheme()
+					_, displayName := harnessMarkAndShortName(k.harness)
+					switch k.mode {
+					case 1:
+						accent := spec.UI.Accent
+						muted := spec.UI.TextMuted
+						strokeW := GlyphStrokeWeight(spec.Dark)
+						ui.Box().Key(fmt.Sprintf("asst-meta-thinking-loader-%d", msgID)).
+							Style(s.Width(assistantMetaSlot), s.Height(assistantMetaSlot)).
+							Draw(func(p *ui.Painter, r ui.Rect) {
+								_, curMsg := resolve()
+								slow := curMsg != nil && curMsg.ThoughtStreaming && !curMsg.ThoughtStartedAt.IsZero() && !p.Now().IsZero() && p.Now().Sub(curMsg.ThoughtStartedAt) > thinkingLoaderSlowAfter
+								drawThinkingWeaveLoader(p, r, accent, muted, strokeW, k.animate, k.reduceMotion, slow)
+							})
+					case 2:
+						loaderAccent := activityLoaderAccentColor(spec, k.loaderKind)
+						muted := spec.UI.TextMuted
+						strokeW := GlyphStrokeWeight(spec.Dark)
+						ui.Box().Style(s.Width(assistantMetaSlot), s.Height(assistantMetaSlot)).
+							Draw(func(p *ui.Painter, r ui.Rect) {
+								var startedAt time.Time
+								if _, curMsg := resolve(); curMsg != nil {
+									if sum := resolveMessageActivity(curMsg); sum.ActiveCount > 0 {
+										if domItem, ok := dominantActiveActivityItem(sum); ok {
+											startedAt = domItem.StartedAt
 										}
 									}
-									slow := !startedAt.IsZero() && !p.Now().IsZero() && p.Now().Sub(startedAt) > thinkingLoaderSlowAfter
-									drawActivityLoader(p, r, k.loaderKind, loaderAccent, muted, strokeW, k.animate, k.reduceMotion, slow)
-								})
-						case 3:
-							accent := spec.UI.Accent
-							muted := spec.UI.TextMuted
-							ui.Box().Style(s.Width(assistantMetaSlot), s.Height(assistantMetaSlot)).
-								Draw(func(p *ui.Painter, r ui.Rect) {
-									drawStreamingCursorLoader(p, r, accent, muted, k.animate, k.reduceMotion, false)
-								})
-						default:
-							renderBrandLogo(protocol.ResolveHarnessBrand(k.harness), assistantMetaSlot).
-								Label(displayName)
-						}
-					})
-				})
-
-			// 2. Harness name (quiet provenance; never Accent).
-			ui.Text(func() string {
-				app.timelineRev.Get()
-				_, name := resolveHarness()
-				return name
-			}).Key(fmt.Sprintf("asst-harness-%d", msgID)).
-				Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
-
-			// 3. Thinking fragment.
-			type metaFragKey struct {
-				state     assistantMetaState
-				canToggle bool
-			}
-			ui.DynamicOn(func() metaFragKey {
-				app.timelineRev.Get()
-				_, curMsg := resolve()
-				st := assistantMetaStateFor(curMsg)
-				return metaFragKey{
-					state:     st,
-					canToggle: st == metaStreaming || st == metaThoughtDone,
-				}
-			}, func(k metaFragKey) {
-				if k.state == metaNoThought {
-					ui.Show(func() bool { return fadeLabelSig.Get() != "" }, func() {
-						ui.Row().Key(fmt.Sprintf("asst-meta-fade-%d", msgID)).
-							Style(s.Gap(Space1), s.Align(s.Center), ui.LiveOpacity(fadeOpacity)).
-							Children(func() {
-								ui.Text("·").Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.SingleLine(true), s.TextColor(s.Palette.TextMuted))
-								ui.Text(func() string { return fadeLabelSig.Get() + " ›" }).
-									Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.FontFeatures("tnum"), s.SingleLine(true), s.TextColor(s.Palette.TextMuted))
+								}
+								slow := !startedAt.IsZero() && !p.Now().IsZero() && p.Now().Sub(startedAt) > thinkingLoaderSlowAfter
+								drawActivityLoader(p, r, k.loaderKind, loaderAccent, muted, strokeW, k.animate, k.reduceMotion, slow)
 							})
-					})
-					return
-				}
-
-				ui.Text("·").Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
-				labelCol := s.Palette.TextMuted
-				if k.state == metaStreaming {
-					labelCol = s.Palette.Text
-				}
-				if !k.canToggle {
-					ui.Text(labelTextFn).
-						Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.FontFeatures("tnum"), s.SingleLine(true), s.MinWidth(0), s.TextColor(labelCol)).
-						TruncateMiddle()
-					return
-				}
-
-				// Click target is the label + SpaceTight padding only (never the full row);
-				// the negative margin keeps the text optically glued to the separator.
-				btn := ui.Row().Key(fmt.Sprintf("thought-row-%d", msgID)).
-					Role(ui.RoleButton).
-					Expanded(func() bool {
-						app.timelineRev.Get()
-						_, curMsg := resolve()
-						return curMsg != nil && curMsg.ThoughtOpen
-					}).
-					Label(labelTextFn).
-					Focusable().
-					KeepFocus().
-					TabStop(false).
-					Style(
-						s.Height(assistantMetaRowH),
-						s.Padding(0, SpaceTight),
-						s.Margin(0, 0, 0, -SpaceTight),
-						s.Gap(Space1),
-						s.Radius(RadiusSM),
-						s.Align(s.Center),
-						s.Cursor(s.CursorPointer),
-						transitionInteractiveColors().attr(),
-						s.Dynamic(func() s.Attr {
-							app.themeRev.Get()
-							spec := app.currentTheme()
-							return s.Of(
-								s.Hover(s.Background(s.Palette.SurfaceHover)),
-								s.Pressed(s.Background(spec.Tokens.MenuSelectedBg)),
-							)
-						}),
-					)
-
-				btn.OnClick(func() {
-					_, curMsg := resolve()
-					if curMsg == nil {
-						return
+					case 3:
+						accent := spec.UI.Accent
+						muted := spec.UI.TextMuted
+						ui.Box().Style(s.Width(assistantMetaSlot), s.Height(assistantMetaSlot)).
+							Draw(func(p *ui.Painter, r ui.Rect) {
+								drawStreamingCursorLoader(p, r, accent, muted, k.animate, k.reduceMotion, false)
+							})
+					default:
+						renderBrandLogo(protocol.ResolveHarnessBrand(k.harness), assistantMetaSlot).
+							Label(displayName)
 					}
-					curMsg.ThoughtOpen = !curMsg.ThoughtOpen
-					if curMsg.MsgKey != "" {
-						if app.thoughtExpanded == nil {
-							app.thoughtExpanded = make(map[string]bool)
-						}
-						app.thoughtExpanded[curMsg.MsgKey] = curMsg.ThoughtOpen
-					}
-					app.notifyTimeline()
-				})
-				btn.Children(func() {
-					ui.Text(labelTextFn).
-						Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.FontFeatures("tnum"), s.SingleLine(true), s.MinWidth(0), s.TextColor(labelCol)).
-						TruncateMiddle()
-					app.renderDisclosureChevron(func() bool {
-						app.timelineRev.Get()
-						_, curMsg := resolve()
-						return curMsg != nil && curMsg.ThoughtOpen
-					})
 				})
 			})
 
-			// 4. Peer-triggered reply provenance pill (when turn was initiated by a peer message).
-			type peerTriggerPillKey struct {
-				show      bool
-				harness   protocol.HarnessKind
-				branch    string
-				title     string
-				sessionID string
-				themeRev  uint64
+		// 2. Harness name (quiet provenance; never Accent).
+		ui.Text(func() string {
+			app.timelineRev.Get()
+			_, name := resolveHarness()
+			return name
+		}).Key(fmt.Sprintf("asst-harness-%d", msgID)).
+			Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+
+		// 3. Thinking fragment.
+		type metaFragKey struct {
+			state     assistantMetaState
+			canToggle bool
+		}
+		ui.DynamicOn(func() metaFragKey {
+			app.timelineRev.Get()
+			_, curMsg := resolve()
+			st := assistantMetaStateFor(curMsg)
+			return metaFragKey{
+				state:     st,
+				canToggle: st == metaStreaming || st == metaThoughtDone,
 			}
-			ui.DynamicOn(func() peerTriggerPillKey {
-				app.timelineRev.Get()
-				tRev := app.themeRev.Get()
+		}, func(k metaFragKey) {
+			if k.state == metaNoThought {
+				ui.Show(func() bool { return fadeLabelSig.Get() != "" }, func() {
+					ui.Row().Key(fmt.Sprintf("asst-meta-fade-%d", msgID)).
+						Style(s.Gap(Space1), s.Align(s.Center), ui.LiveOpacity(fadeOpacity)).
+						Children(func() {
+							ui.Text("·").Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.SingleLine(true), s.TextColor(s.Palette.TextMuted))
+							ui.Text(func() string { return fadeLabelSig.Get() + " ›" }).
+								Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.FontFeatures("tnum"), s.SingleLine(true), s.TextColor(s.Palette.TextMuted))
+						})
+				})
+				return
+			}
+
+			ui.Text("·").Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.SingleLine(true), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+			labelCol := s.Palette.TextMuted
+			if k.state == metaStreaming {
+				labelCol = s.Palette.Text
+			}
+			if !k.canToggle {
+				ui.Text(labelTextFn).
+					Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.FontFeatures("tnum"), s.SingleLine(true), s.MinWidth(0), s.TextColor(labelCol)).
+					TruncateMiddle()
+				return
+			}
+
+			// Click target is the label + SpaceTight padding only (never the full row);
+			// the negative margin keeps the text optically glued to the separator.
+			btn := ui.Row().Key(fmt.Sprintf("thought-row-%d", msgID)).
+				Role(ui.RoleButton).
+				Expanded(func() bool {
+					app.timelineRev.Get()
+					_, curMsg := resolve()
+					return curMsg != nil && curMsg.ThoughtOpen
+				}).
+				Label(labelTextFn).
+				Focusable().
+				KeepFocus().
+				TabStop(false).
+				Style(
+					s.Height(assistantMetaRowH),
+					s.Padding(0, SpaceTight),
+					s.Margin(0, 0, 0, -SpaceTight),
+					s.Gap(Space1),
+					s.Radius(RadiusSM),
+					s.Align(s.Center),
+					s.Cursor(s.CursorPointer),
+					transitionInteractiveColors().attr(),
+					s.Dynamic(func() s.Attr {
+						app.themeRev.Get()
+						spec := app.currentTheme()
+						return s.Of(
+							s.Hover(s.Background(s.Palette.SurfaceHover)),
+							s.Pressed(s.Background(spec.Tokens.MenuSelectedBg)),
+						)
+					}),
+				)
+
+			btn.OnClick(func() {
 				_, curMsg := resolve()
-				if curMsg == nil || curMsg.PeerTrigger == nil || curMsg.PeerTrigger.OverlapNotice {
-					return peerTriggerPillKey{themeRev: tRev}
-				}
-				trig := curMsg.PeerTrigger
-				return peerTriggerPillKey{
-					show:      true,
-					harness:   trig.FromHarness,
-					branch:    strings.TrimSpace(trig.FromBranch),
-					title:     strings.TrimSpace(trig.FromTitle),
-					sessionID: strings.TrimSpace(trig.FromSessionID),
-					themeRev:  tRev,
-				}
-			}, func(k peerTriggerPillKey) {
-				if !k.show {
+				if curMsg == nil {
 					return
 				}
-				spec := app.currentTheme()
-				m := app.msgs()
-				sourceTag := formatPeerParticipantTag(k.harness, k.branch, k.title, k.sessionID, m.PeerSenderFallback())
-				pillText := "↩ " + m.PeerTurnRespondingTo(sourceTag)
-				tip := k.title
-				if tip == "" {
-					tip = sourceTag
+				curMsg.ThoughtOpen = !curMsg.ThoughtOpen
+				if curMsg.MsgKey != "" {
+					if app.thoughtExpanded == nil {
+						app.thoughtExpanded = make(map[string]bool)
+					}
+					app.thoughtExpanded[curMsg.MsgKey] = curMsg.ThoughtOpen
 				}
-				col := spec.Tokens.StatusPlan
-				ui.Text(pillText).
-					Key(fmt.Sprintf("asst-peer-trigger-%d", msgID)).
-					Style(
-						s.FontSize(chatBadgeFontSize),
-						s.FontWeight(s.Bold),
-						s.SingleLine(true),
-						s.NoShrink(true),
-						s.MaxWidth(260),
-						s.Padding(1, SpaceTight),
-						s.Radius(RadiusSM),
-						s.TextColor(col),
-						s.Background(col.Alpha(0.14)),
-						s.BorderWidth(1),
-						s.BorderColor(col.Alpha(0.35)),
-					).
-					TruncateMiddle().
-					Tooltip(tip)
+				app.notifyTimeline()
+			})
+			btn.Children(func() {
+				ui.Text(labelTextFn).
+					Style(s.Font(platformChatFont()), s.FontSize(chatRowFontSize), s.FontFeatures("tnum"), s.SingleLine(true), s.MinWidth(0), s.TextColor(labelCol)).
+					TruncateMiddle()
+				app.renderDisclosureChevron(func() bool {
+					app.timelineRev.Get()
+					_, curMsg := resolve()
+					return curMsg != nil && curMsg.ThoughtOpen
+				})
 			})
 		})
+
+		// 4. Peer-triggered reply provenance pill (when turn was initiated by a peer message).
+		type peerTriggerPillKey struct {
+			show      bool
+			harness   protocol.HarnessKind
+			branch    string
+			title     string
+			sessionID string
+			themeRev  uint64
+		}
+		ui.DynamicOn(func() peerTriggerPillKey {
+			app.timelineRev.Get()
+			tRev := app.themeRev.Get()
+			_, curMsg := resolve()
+			if curMsg == nil || curMsg.PeerTrigger == nil || curMsg.PeerTrigger.OverlapNotice {
+				return peerTriggerPillKey{themeRev: tRev}
+			}
+			trig := curMsg.PeerTrigger
+			return peerTriggerPillKey{
+				show:      true,
+				harness:   trig.FromHarness,
+				branch:    strings.TrimSpace(trig.FromBranch),
+				title:     strings.TrimSpace(trig.FromTitle),
+				sessionID: strings.TrimSpace(trig.FromSessionID),
+				themeRev:  tRev,
+			}
+		}, func(k peerTriggerPillKey) {
+			if !k.show {
+				return
+			}
+			spec := app.currentTheme()
+			m := app.msgs()
+			sourceTag := formatPeerParticipantTag(k.harness, k.branch, k.title, k.sessionID, m.PeerSenderFallback())
+			pillText := "↩ " + m.PeerTurnRespondingTo(sourceTag)
+			tip := k.title
+			if tip == "" {
+				tip = sourceTag
+			}
+			col := spec.Tokens.StatusPlan
+			ui.Text(pillText).
+				Key(fmt.Sprintf("asst-peer-trigger-%d", msgID)).
+				Style(
+					s.FontSize(chatBadgeFontSize),
+					s.FontWeight(s.Bold),
+					s.SingleLine(true),
+					s.NoShrink(true),
+					s.MaxWidth(260),
+					s.Padding(1, SpaceTight),
+					s.Radius(RadiusSM),
+					s.TextColor(col),
+					s.Background(col.Alpha(0.14)),
+					s.BorderWidth(1),
+					s.BorderColor(col.Alpha(0.35)),
+				).
+				TruncateMiddle().
+				Tooltip(tip)
+		})
+	})
 
 	type thoughtBodyKey struct {
 		open     bool

@@ -650,15 +650,35 @@ func ExtractMarkdownGalleryImageRefs(md string) []MarkdownImageRef {
 }
 
 func mightContainMarkdownImageRef(md string) bool {
-	if len(md) < 5 {
+	n := len(md)
+	if n < 5 {
 		return false
 	}
-	if strings.Contains(md, "![") {
-		return true
-	}
-	lower := strings.ToLower(md)
-	for _, ext := range []string{".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg"} {
-		if strings.Contains(lower, ext) {
+	for i := 0; i < n-1; i++ {
+		ch := md[i]
+		if ch == '!' && md[i+1] == '[' {
+			return true
+		}
+		if ch != '.' || i+4 > n {
+			continue
+		}
+		c1 := md[i+1] | 0x20
+		c2 := md[i+2] | 0x20
+		c3 := md[i+3] | 0x20
+		switch {
+		case c1 == 'p' && c2 == 'n' && c3 == 'g':
+			return true
+		case c1 == 'j' && c2 == 'p' && c3 == 'g':
+			return true
+		case c1 == 'g' && c2 == 'i' && c3 == 'f':
+			return true
+		case c1 == 'b' && c2 == 'm' && c3 == 'p':
+			return true
+		case c1 == 's' && c2 == 'v' && c3 == 'g':
+			return true
+		case i+5 <= n && c1 == 'j' && c2 == 'p' && c3 == 'e' && (md[i+4]|0x20) == 'g':
+			return true
+		case i+5 <= n && c1 == 'w' && c2 == 'e' && c3 == 'b' && (md[i+4]|0x20) == 'p':
 			return true
 		}
 	}

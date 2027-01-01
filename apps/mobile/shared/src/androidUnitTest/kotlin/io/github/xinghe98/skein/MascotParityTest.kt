@@ -1,10 +1,12 @@
 package io.github.xinghe98.skein
 
 import androidx.compose.ui.unit.dp
+import io.github.xinghe98.skein.protocol.SessionCardMascotMotion
 import io.github.xinghe98.skein.protocol.SessionCardStatusDot
 import io.github.xinghe98.skein.resources.Res
 import io.github.xinghe98.skein.resources.mascot_empty
 import io.github.xinghe98.skein.resources.mascot_sidebar_needs_input
+import io.github.xinghe98.skein.resources.mascot_sidebar_typing
 import io.github.xinghe98.skein.resources.mascot_sidebar_working
 import io.github.xinghe98.skein.resources.mascot_welcome
 import io.github.xinghe98.skein.ui.components.MASCOT_COMPACT_WINDOW_HEIGHT_DP
@@ -339,6 +341,7 @@ class MascotParityTest {
     fun `sidebar animated mascot sprite sheets exist match canonical assets byte-for-byte and have 4x1 512x128 geometry`() {
         val pairs = listOf(
             "design/mascot/sidebar_working.png" to "apps/mobile/shared/src/commonMain/composeResources/drawable/mascot_sidebar_working.png",
+            "design/mascot/sidebar_typing.png" to "apps/mobile/shared/src/commonMain/composeResources/drawable/mascot_sidebar_typing.png",
             "design/mascot/sidebar_needs_input.png" to "apps/mobile/shared/src/commonMain/composeResources/drawable/mascot_sidebar_needs_input.png",
         )
         val pngMagic = byteArrayOf(
@@ -383,12 +386,66 @@ class MascotParityTest {
         }
 
         val workingRes = Res.drawable.mascot_sidebar_working
+        val typingRes = Res.drawable.mascot_sidebar_typing
         val needsInputRes = Res.drawable.mascot_sidebar_needs_input
         assertNotNull(workingRes)
+        assertNotNull(typingRes)
         assertNotNull(needsInputRes)
         assertNotEquals(workingRes, needsInputRes)
+        assertNotEquals(typingRes, workingRes)
+        assertNotEquals(typingRes, needsInputRes)
         assertNotEquals(workingRes, Res.drawable.mascot_welcome)
         assertNotEquals(needsInputRes, Res.drawable.mascot_empty)
+    }
+
+    @Test
+    fun `typing motion keeps the body still while bounce motion keeps the tool-run bob`() {
+        val sid = "s-work"
+        val phase = sidebarMascotPhaseOffset(sid)
+        for (ms in listOf(0L, 70L, 120L, 140L, 210L, 280L, 420L, 560L, 12345L)) {
+            // Typing still cycles the hands at the WORKING cadence...
+            assertEquals(
+                "TYPING frame @ ${ms}ms follows the WORKING cadence",
+                ((ms / SIDEBAR_WORKING_FRAME_MS) % SIDEBAR_MASCOT_FRAME_COUNT + phase).toInt() % SIDEBAR_MASCOT_FRAME_COUNT,
+                sidebarMascotFrameIndex(SessionCardStatusDot.WORKING, sid, ms, reducedMotion = false),
+            )
+            // ...but never applies the vertical bob.
+            assertEquals(
+                "TYPING bob @ ${ms}ms must be 0f",
+                0f,
+                sidebarMascotVerticalBobDp(SessionCardStatusDot.WORKING, sid, ms, false, SessionCardMascotMotion.TYPING),
+                1e-6f,
+            )
+            // Bounce (tools running) matches the default working bob exactly.
+            assertEquals(
+                sidebarMascotVerticalBobDp(SessionCardStatusDot.WORKING, sid, ms, false),
+                sidebarMascotVerticalBobDp(SessionCardStatusDot.WORKING, sid, ms, false, SessionCardMascotMotion.BOUNCE),
+                1e-6f,
+            )
+            // Needs-input keeps its waving bob regardless of motion.
+            assertEquals(
+                sidebarMascotVerticalBobDp(SessionCardStatusDot.NEEDS_INPUT, sid, ms, false),
+                sidebarMascotVerticalBobDp(SessionCardStatusDot.NEEDS_INPUT, sid, ms, false, SessionCardMascotMotion.TYPING),
+                1e-6f,
+            )
+        }
+        assertEquals(0.55f, sidebarMascotVerticalBobDp(SessionCardStatusDot.WORKING, "", 70L, false, SessionCardMascotMotion.BOUNCE), 1e-5f)
+
+        // Desktop parity: the typing variant must zero the bob in sidebar_mascot_anim.go too.
+        val desktopAnim = generateSequence(File(".").absoluteFile) { it.parentFile }
+            .map { File(it, "apps/desktop/internal/gui/sidebar_mascot_anim.go") }
+            .firstOrNull { it.exists() }
+        if (desktopAnim != null) {
+            val goSrc = desktopAnim.readText(Charsets.UTF_8)
+            assertTrue(
+                "Desktop must embed the typing sprite sheet",
+                goSrc.contains("mascot/sidebar_typing.png"),
+            )
+            assertTrue(
+                "Desktop must skip the vertical bob for the typing motion",
+                goSrc.contains("motion != client.SessionCardMascotMotionTyping"),
+            )
+        }
     }
 
     @Test

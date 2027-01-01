@@ -110,8 +110,10 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -3181,11 +3183,47 @@ data class AutocompleteTrigger(
     val tokenEnd: Int,
 )
 
-fun detectAutocompleteTrigger(text: String, cursor: Int = text.length): AutocompleteTrigger {
+private fun isAtMentionTriggerChar(ch: Char): Boolean = ch == '@' || ch == '＠'
+
+/**
+ * Reports whether [ch] at [index] is a transparent IME syllable separator that should not
+ * terminate an in-progress `@` autocomplete query (for example iOS Simplified Chinese Pinyin's
+ * U+2006 six-per-em space inside marked text such as `@de\u2006si\u2006gn`, zero-width join/space
+ * markers, or third-party Pinyin apostrophes inside an active IME [composition] range).
+ */
+private fun isImeSyllableSeparator(ch: Char, index: Int, composition: TextRange?): Boolean =
+    when (ch) {
+        '\u2006', '\u200B', '\uFEFF' -> true
+        '\'', '\u2009', '\u202F' ->
+            composition != null &&
+                !composition.collapsed &&
+                index in composition.min until composition.max
+        else -> false
+    }
+
+/**
+ * Resolves the effective autocomplete caret offset from a [TextFieldValue]: uses the caret
+ * position for collapsed selections, and also honors IME marked-text selections where
+ * [TextFieldValue.selection] spans the active [TextFieldValue.composition] range.
+ */
+internal fun resolveAutocompleteCursor(value: TextFieldValue): Int = when {
+    value.selection.collapsed -> value.selection.end
+    value.composition != null &&
+        !value.composition!!.collapsed &&
+        value.selection.min == value.composition!!.min &&
+        value.selection.max == value.composition!!.max -> value.selection.max
+    else -> 0
+}
+
+fun detectAutocompleteTrigger(
+    text: String,
+    cursor: Int = text.length,
+    composition: TextRange? = null,
+): AutocompleteTrigger {
     if (text.isEmpty()) return AutocompleteTrigger(AutocompleteKind.NONE, "", 0, 0)
     val safeCursor = cursor.coerceIn(0, text.length)
     if (safeCursor == 0) return AutocompleteTrigger(AutocompleteKind.NONE, "", 0, 0)
-    if (safeCursor < text.length && !text[safeCursor].isWhitespace()) {
+    if (safeCursor < text.length && !isRoleMentionSuffixBoundary(text[safeCursor])) {
         return AutocompleteTrigger(AutocompleteKind.NONE, "", 0, 0)
     }
     val beforeCursor = text.substring(0, safeCursor)
@@ -3204,7 +3242,7 @@ fun detectAutocompleteTrigger(text: String, cursor: Int = text.length): Autocomp
 
     // Quoted `@"file with spaces` mention trigger (unclosed quote on current line before caret)
     val linePrefix = beforeCursor.substring(lineStart)
-    val quotedRel = linePrefix.lastIndexOf("@\"")
+    val quotedRel = maxOf(linePrefix.lastIndexOf("@\""), linePrefix.lastIndexOf("＠\""))
     if (quotedRel >= 0) {
         val quotedStart = lineStart + quotedRel
         val boundaryOk = quotedStart == 0 || isBracketMentionPrefixBoundary(beforeCursor[quotedStart - 1])
@@ -3219,19 +3257,30 @@ fun detectAutocompleteTrigger(text: String, cursor: Int = text.length): Autocomp
         }
     }
 
-    // Trailing unquoted `@query` before caret: CJK characters after `@` belong to the
-    // query, while whitespace/stop punctuation closes the token. Mirrors desktop
-    // `detectComposerAutocompleteToken` and `protocol.IsMentionPrefixBoundary`.
+    // Trailing unquoted `@query` (or fullwidth `＠query`) before caret: CJK characters and
+    // iOS/CJK IME syllable separators (e.g. U+2006 in Apple Pinyin) belong to the active query
+    // and are stripped from `query` while preserving raw `[tokenStart, tokenEnd)` bounds.
     var idx = safeCursor - 1
     while (idx >= lineStart) {
         val ch = beforeCursor[idx]
+        if (isImeSyllableSeparator(ch, idx, composition)) {
+            idx--
+            continue
+        }
         if (isFileMentionStopChar(ch)) break
-        if (ch == '@') {
+        if (isAtMentionTriggerChar(ch)) {
             val boundaryOk = idx == 0 || isMentionPrefixBoundary(beforeCursor[idx - 1])
             if (boundaryOk) {
+                val queryBuilder = StringBuilder(safeCursor - idx - 1)
+                for (pos in (idx + 1) until safeCursor) {
+                    val qCh = beforeCursor[pos]
+                    if (!isImeSyllableSeparator(qCh, pos, composition)) {
+                        queryBuilder.append(qCh)
+                    }
+                }
                 return AutocompleteTrigger(
                     kind = AutocompleteKind.FILES,
-                    query = beforeCursor.substring(idx + 1),
+                    query = queryBuilder.toString(),
                     tokenStart = idx,
                     tokenEnd = safeCursor,
                 )

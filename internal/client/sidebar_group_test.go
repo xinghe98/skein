@@ -251,6 +251,104 @@ func TestResolveSessionCardStatusDot(t *testing.T) {
 	}
 }
 
+func TestResolveSessionCardMascotMotion(t *testing.T) {
+	tests := []struct {
+		dot        SessionCardStatusDot
+		toolActive bool
+		want       SessionCardMascotMotion
+	}{
+		{SessionCardDotWorking, false, SessionCardMascotMotionTyping},
+		{SessionCardDotWorking, true, SessionCardMascotMotionBounce},
+		{SessionCardDotNeedsInput, false, SessionCardMascotMotionBounce},
+		{SessionCardDotNeedsInput, true, SessionCardMascotMotionBounce},
+		{SessionCardDotCompletedUnread, true, SessionCardMascotMotionNone},
+		{SessionCardDotNone, false, SessionCardMascotMotionNone},
+	}
+	for _, tc := range tests {
+		if got := ResolveSessionCardMascotMotion(tc.dot, tc.toolActive); got != tc.want {
+			t.Fatalf("ResolveSessionCardMascotMotion(%q, %v) = %q, want %q", tc.dot, tc.toolActive, got, tc.want)
+		}
+	}
+}
+
+func TestSessionCardToolActive(t *testing.T) {
+	tests := []struct {
+		name          string
+		timeline      bool
+		presenceTool  string
+		selfRunning   bool
+		subagentCount int
+		want          bool
+	}{
+		{"replying", false, "", true, 0, false},
+		{"timeline tool", true, "", true, 0, true},
+		{"presence tool", false, " bash ", true, 0, true},
+		{"blank presence", false, "   ", true, 0, false},
+		{"delegated to subagents only", false, "", false, 2, true},
+		{"self running with subagents", false, "", true, 2, false},
+		{"idle", false, "", false, 0, false},
+	}
+	for _, tc := range tests {
+		if got := SessionCardToolActive(tc.timeline, tc.presenceTool, tc.selfRunning, tc.subagentCount); got != tc.want {
+			t.Fatalf("%s: SessionCardToolActive = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestSessionTimelineHasOpenToolStep(t *testing.T) {
+	if SessionTimelineHasOpenToolStep(nil) {
+		t.Fatal("nil timeline must not report an open tool step")
+	}
+	doneTurn := map[string]TurnSummary{"t1": {TurnID: "t1", Completed: true}}
+	openTurns := map[string]TurnSummary{
+		"t1": {TurnID: "t1", Completed: true},
+		"t2": {TurnID: "t2"},
+	}
+	tests := []struct {
+		name string
+		tl   *SessionTimeline
+		want bool
+	}{
+		{"no tools (plain reply)", &SessionTimeline{Turns: openTurns}, false},
+		{"running tool on open turn", &SessionTimeline{
+			Turns:     openTurns,
+			ToolCalls: []ToolCallState{{TurnID: "t1", Status: "done"}, {TurnID: "t2", Status: "running"}},
+		}, true},
+		{"finished tools on open turn (reply streaming after tools)", &SessionTimeline{
+			Turns:     openTurns,
+			ToolCalls: []ToolCallState{{TurnID: "t2", Status: "done"}, {TurnID: "t2", Status: "failed"}},
+		}, false},
+		{"stale unterminated tool on completed turn", &SessionTimeline{
+			Turns:     doneTurn,
+			ToolCalls: []ToolCallState{{TurnID: "t1", Status: "running"}},
+		}, false},
+		{"empty status on known open turn", &SessionTimeline{
+			Turns:     openTurns,
+			ToolCalls: []ToolCallState{{TurnID: "t2"}},
+		}, true},
+		{"empty status without turn metadata", &SessionTimeline{
+			ToolCalls: []ToolCallState{{Name: "legacy"}},
+		}, false},
+		{"running work-log step", &SessionTimeline{
+			Turns:   openTurns,
+			WorkLog: []protocol.WorkLogPayload{{TurnID: "t2", Kind: "command", Status: "running"}},
+		}, true},
+		{"older completed turn stops scan", &SessionTimeline{
+			Turns: openTurns,
+			ToolCalls: []ToolCallState{
+				{TurnID: "", Status: "running"},
+				{TurnID: "t1", Status: "done"},
+				{TurnID: "t2", Status: "done"},
+			},
+		}, false},
+	}
+	for _, tc := range tests {
+		if got := SessionTimelineHasOpenToolStep(tc.tl); got != tc.want {
+			t.Fatalf("%s: SessionTimelineHasOpenToolStep = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestGroupSessionsGuardsDuplicateProjectsAndSessionIDs(t *testing.T) {
 	t0 := time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC)
 	snap := StateSnapshot{

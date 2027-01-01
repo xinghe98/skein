@@ -29,7 +29,7 @@ func TestSidebarMascotSpriteSheetsDecodeMemoizeAndFrames(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			bmp1 := sidebarMascotBitmap(tc.dot)
+			bmp1 := sidebarMascotBitmap(tc.dot, client.SessionCardMascotMotionBounce)
 			if bmp1 == nil {
 				t.Fatalf("sidebarMascotBitmap(%q) returned nil", tc.dot)
 			}
@@ -38,7 +38,7 @@ func TestSidebarMascotSpriteSheetsDecodeMemoizeAndFrames(t *testing.T) {
 				t.Fatalf("sidebarMascotBitmap(%q).Size() = %dx%d, want 512x128", tc.dot, w, h)
 			}
 			// sync.Once memoization returns identical bitmap pointer.
-			bmp2 := sidebarMascotBitmap(tc.dot)
+			bmp2 := sidebarMascotBitmap(tc.dot, client.SessionCardMascotMotionBounce)
 			if bmp2 != bmp1 {
 				t.Fatalf("sidebarMascotBitmap(%q) not memoized: %p != %p", tc.dot, bmp2, bmp1)
 			}
@@ -89,10 +89,10 @@ func TestSidebarMascotSpriteSheetsDecodeMemoizeAndFrames(t *testing.T) {
 		})
 	}
 
-	if got := sidebarMascotBitmap(client.SessionCardDotNone); got != nil {
+	if got := sidebarMascotBitmap(client.SessionCardDotNone, client.SessionCardMascotMotionBounce); got != nil {
 		t.Fatalf("sidebarMascotBitmap(None) = %v, want nil", got)
 	}
-	if got := sidebarMascotBitmap(client.SessionCardDotCompletedUnread); got != nil {
+	if got := sidebarMascotBitmap(client.SessionCardDotCompletedUnread, client.SessionCardMascotMotionBounce); got != nil {
 		t.Fatalf("sidebarMascotBitmap(CompletedUnread) = %v, want nil", got)
 	}
 }
@@ -125,16 +125,16 @@ func TestSidebarMascotPhaseOffsetAndFrameTiming(t *testing.T) {
 	baseNow := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
 
 	// Deterministic Frame 0 with dy=0 when !animate, reduceMotion, zero time, or non-mascot dot.
-	if f, dy := sidebarMascotFrameAndBob(client.SessionCardDotWorking, "sess-a", baseNow.Add(210*time.Millisecond), false, false); f != 0 || dy != 0 {
+	if f, dy := sidebarMascotFrameAndBob(client.SessionCardDotWorking, client.SessionCardMascotMotionBounce, "sess-a", baseNow.Add(210*time.Millisecond), false, false); f != 0 || dy != 0 {
 		t.Fatalf("animate=false got (%d, %v), want (0, 0)", f, dy)
 	}
-	if f, dy := sidebarMascotFrameAndBob(client.SessionCardDotWorking, "sess-a", baseNow.Add(210*time.Millisecond), true, true); f != 0 || dy != 0 {
+	if f, dy := sidebarMascotFrameAndBob(client.SessionCardDotWorking, client.SessionCardMascotMotionBounce, "sess-a", baseNow.Add(210*time.Millisecond), true, true); f != 0 || dy != 0 {
 		t.Fatalf("reduceMotion=true got (%d, %v), want (0, 0)", f, dy)
 	}
-	if f, dy := sidebarMascotFrameAndBob(client.SessionCardDotNeedsInput, "sess-a", time.Time{}, true, false); f != 0 || dy != 0 {
+	if f, dy := sidebarMascotFrameAndBob(client.SessionCardDotNeedsInput, client.SessionCardMascotMotionBounce, "sess-a", time.Time{}, true, false); f != 0 || dy != 0 {
 		t.Fatalf("zero now got (%d, %v), want (0, 0)", f, dy)
 	}
-	if f, dy := sidebarMascotFrameAndBob(client.SessionCardDotCompletedUnread, "sess-a", baseNow.Add(210*time.Millisecond), true, false); f != 0 || dy != 0 {
+	if f, dy := sidebarMascotFrameAndBob(client.SessionCardDotCompletedUnread, client.SessionCardMascotMotionBounce, "sess-a", baseNow.Add(210*time.Millisecond), true, false); f != 0 || dy != 0 {
 		t.Fatalf("non-mascot dot got (%d, %v), want (0, 0)", f, dy)
 	}
 
@@ -142,7 +142,7 @@ func TestSidebarMascotPhaseOffsetAndFrameTiming(t *testing.T) {
 	phaseW := sidebarMascotPhaseOffset("sess-working-1")
 	for step := 0; step < 8; step++ {
 		now := baseNow.Add(time.Duration(step) * sidebarWorkingFrameDuration)
-		f, dy := sidebarMascotFrameAndBob(client.SessionCardDotWorking, "sess-working-1", now, true, false)
+		f, dy := sidebarMascotFrameAndBob(client.SessionCardDotWorking, client.SessionCardMascotMotionBounce, "sess-working-1", now, true, false)
 		wantF := (step + phaseW) % sidebarMascotFrameCount
 		if f != wantF {
 			t.Fatalf("working step %d: frame = %d, want %d", step, f, wantF)
@@ -156,7 +156,7 @@ func TestSidebarMascotPhaseOffsetAndFrameTiming(t *testing.T) {
 	phaseN := sidebarMascotPhaseOffset("sess-needs-1")
 	for step := 0; step < 8; step++ {
 		now := baseNow.Add(time.Duration(step) * sidebarNeedsInputFrameDuration)
-		f, dy := sidebarMascotFrameAndBob(client.SessionCardDotNeedsInput, "sess-needs-1", now, true, false)
+		f, dy := sidebarMascotFrameAndBob(client.SessionCardDotNeedsInput, client.SessionCardMascotMotionBounce, "sess-needs-1", now, true, false)
 		wantF := (step + phaseN) % sidebarMascotFrameCount
 		if f != wantF {
 			t.Fatalf("needs_input step %d: frame = %d, want %d", step, f, wantF)
@@ -164,6 +164,103 @@ func TestSidebarMascotPhaseOffsetAndFrameTiming(t *testing.T) {
 		if math.Abs(float64(dy)) > 0.751 {
 			t.Fatalf("needs_input step %d: |dy| = %.4f > 0.75", step, math.Abs(float64(dy)))
 		}
+	}
+}
+
+// TestSidebarMascotTypingMotionHoldsBodyStill verifies the reply-streaming
+// variant: WORKING + typing selects the dedicated typing sheet, cycles frames at
+// the working cadence, and never applies the vertical bob; tool runs (bounce)
+// keep the original bouncing working sheet.
+func TestSidebarMascotTypingMotionHoldsBodyStill(t *testing.T) {
+	typing := sidebarMascotBitmap(client.SessionCardDotWorking, client.SessionCardMascotMotionTyping)
+	bounce := sidebarMascotBitmap(client.SessionCardDotWorking, client.SessionCardMascotMotionBounce)
+	if typing == nil || bounce == nil {
+		t.Fatalf("expected both working sheets, got typing=%v bounce=%v", typing, bounce)
+	}
+	if typing == bounce {
+		t.Fatal("typing motion must use the dedicated sidebar_typing sheet, not the bouncing working sheet")
+	}
+	if w, h := typing.Size(); w != 512 || h != 128 {
+		t.Fatalf("typing sheet size = %dx%d, want 512x128", w, h)
+	}
+	if got := sidebarMascotBitmap(client.SessionCardDotNeedsInput, client.SessionCardMascotMotionTyping); got != sidebarMascotBitmap(client.SessionCardDotNeedsInput, client.SessionCardMascotMotionBounce) {
+		t.Fatal("needs-input cards must keep the needs-input sheet regardless of motion")
+	}
+
+	baseNow := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	phase := sidebarMascotPhaseOffset("sess-typing-1")
+	sawBob := false
+	for step := 0; step < 16; step++ {
+		now := baseNow.Add(time.Duration(step) * sidebarWorkingFrameDuration).Add(37 * time.Millisecond)
+		f, dy := sidebarMascotFrameAndBob(client.SessionCardDotWorking, client.SessionCardMascotMotionTyping, "sess-typing-1", now, true, false)
+		if want := (step + phase) % sidebarMascotFrameCount; f != want {
+			t.Fatalf("typing step %d: frame = %d, want %d", step, f, want)
+		}
+		if dy != 0 {
+			t.Fatalf("typing step %d: dy = %v, want 0 (body must stay still while replying)", step, dy)
+		}
+		if _, bdy := sidebarMascotFrameAndBob(client.SessionCardDotWorking, client.SessionCardMascotMotionBounce, "sess-typing-1", now, true, false); bdy != 0 {
+			sawBob = true
+		}
+	}
+	if !sawBob {
+		t.Fatal("bounce motion should still apply the vertical micro-bob while tools run")
+	}
+}
+
+// TestSidebarTypingSheetLocksUpperBody verifies the typing sprite keeps the
+// head/torso pixel-identical across frames (only the lower hands band moves),
+// and that frame 0 matches the working sheet's resting frame.
+func TestSidebarTypingSheetLocksUpperBody(t *testing.T) {
+	typing, err := png.Decode(bytes.NewReader(sidebarMascotTypingPNG))
+	if err != nil {
+		t.Fatalf("decode typing sheet: %v", err)
+	}
+	working, err := png.Decode(bytes.NewReader(sidebarMascotWorkingPNG))
+	if err != nil {
+		t.Fatalf("decode working sheet: %v", err)
+	}
+	b := typing.Bounds()
+	if b.Dx() != 512 || b.Dy() != 128 {
+		t.Fatalf("typing sheet bounds = %dx%d, want 512x128", b.Dx(), b.Dy())
+	}
+	frameW := b.Dx() / sidebarMascotFrameCount
+	const upperBodyRows = 88
+	for f := 1; f < sidebarMascotFrameCount; f++ {
+		for y := 0; y < upperBodyRows; y++ {
+			for x := 0; x < frameW; x++ {
+				if typing.At(x, y) != typing.At(f*frameW+x, y) {
+					t.Fatalf("typing frame %d differs from frame 0 at upper-body pixel (%d,%d)", f, x, y)
+				}
+			}
+		}
+		lowerDiff := 0
+		for y := upperBodyRows; y < b.Dy(); y++ {
+			for x := 0; x < frameW; x++ {
+				if typing.At(x, y) != typing.At(f*frameW+x, y) {
+					lowerDiff++
+				}
+			}
+		}
+		if lowerDiff < 50 {
+			t.Fatalf("typing frame %d: hands band should animate, only %d differing pixels", f, lowerDiff)
+		}
+	}
+	diffFrame0 := 0
+	for y := 0; y < b.Dy(); y++ {
+		for x := 0; x < frameW; x++ {
+			r1, g1, b1, a1 := typing.At(x, y).RGBA()
+			r2, g2, b2, a2 := working.At(x, y).RGBA()
+			if a1 == 0 && a2 == 0 {
+				continue
+			}
+			if r1>>8 != r2>>8 || g1>>8 != g2>>8 || b1>>8 != b2>>8 || a1>>8 != a2>>8 {
+				diffFrame0++
+			}
+		}
+	}
+	if diffFrame0 != 0 {
+		t.Fatalf("typing frame 0 should equal the working resting frame, %d pixels differ", diffFrame0)
 	}
 }
 

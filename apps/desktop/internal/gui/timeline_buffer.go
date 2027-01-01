@@ -451,80 +451,180 @@ type timelineCodeBlockRef struct {
 }
 
 func stripBlockquotePrefixes(line string) (rest string, quoteDepth int) {
-	s := line
-	for {
-		trimmed := strings.TrimLeft(s, " \t")
-		if !strings.HasPrefix(trimmed, ">") {
-			break
-		}
-		quoteDepth++
-		s = trimmed[1:]
-		if strings.HasPrefix(s, " ") {
-			s = s[1:]
-		}
-	}
-	return s, quoteDepth
+	depth, unquoted := stripMarkdownQuotePrefixes(line)
+	return unquoted, depth
 }
 
 func stripNBlockquotePrefixes(line string, depth int) string {
 	s := line
-	for i := 0; i < depth; i++ {
-		trimmed := strings.TrimLeft(s, " \t")
-		if !strings.HasPrefix(trimmed, ">") {
+	for n := 0; n < depth; n++ {
+		i := 0
+		for i < len(s) && i < 3 && s[i] == ' ' {
+			i++
+		}
+		if i >= len(s) || s[i] != '>' {
 			break
 		}
-		s = trimmed[1:]
-		if strings.HasPrefix(s, " ") {
+		s = s[i+1:]
+		if len(s) > 0 && s[0] == ' ' {
 			s = s[1:]
+		} else if len(s) > 0 && s[0] == '\t' {
+			s = "   " + s[1:]
 		}
 	}
 	return s
+}
+
+func stripLeadingIndentCols(s string, maxCols int) string {
+	if maxCols <= 0 || s == "" {
+		return s
+	}
+	cols := 0
+	i := 0
+	for i < len(s) && cols < maxCols {
+		switch s[i] {
+		case ' ':
+			cols++
+			i++
+		case '\t':
+			tabW := 4 - (cols % 4)
+			if cols+tabW > maxCols {
+				rem := (cols + tabW) - maxCols
+				return strings.Repeat(" ", rem) + s[i+1:]
+			}
+			cols += tabW
+			i++
+		default:
+			return s[i:]
+		}
+	}
+	return s[i:]
+}
+
+func markdownListContentIndentCols(unquoted string) (int, bool) {
+	i := 0
+	cols := 0
+	for i < len(unquoted) && cols < 4 {
+		if unquoted[i] == ' ' {
+			cols++
+			i++
+		} else {
+			break
+		}
+	}
+	if i >= len(unquoted) || cols >= 4 {
+		return 0, false
+	}
+	ch := unquoted[i]
+	if ch == '-' || ch == '*' || ch == '+' {
+		if isTableCellHorizontalRule(strings.TrimSpace(unquoted)) {
+			return 0, false
+		}
+		if i+1 < len(unquoted) && (unquoted[i+1] == ' ' || unquoted[i+1] == '\t') {
+			return cols + 2, true
+		}
+		return 0, false
+	}
+	digits := 0
+	for i < len(unquoted) && digits < 9 && unquoted[i] >= '0' && unquoted[i] <= '9' {
+		digits++
+		i++
+	}
+	if digits > 0 && i < len(unquoted) && (unquoted[i] == '.' || unquoted[i] == ')') {
+		if i+1 < len(unquoted) && (unquoted[i+1] == ' ' || unquoted[i+1] == '\t') {
+			return cols + digits + 2, true
+		}
+	}
+	return 0, false
 }
 
 func extractFencedCodeBlocks(md string) []string {
 	if md == "" {
 		return nil
 	}
-	normalized := strings.ReplaceAll(md, "\r\n", "\n")
-	lines := strings.Split(normalized, "\n")
 	var blocks []string
 	inFence := false
 	fenceChar := byte(0)
 	fenceLen := 0
 	fenceQuoteDepth := 0
-	fenceIndent := 0
+	fenceIndentCols := 0
+	listIndentCols := 0
 	var buf []string
 
-	for _, line := range lines {
-		if !inFence {
-			unquoted, qDepth := stripBlockquotePrefixes(line)
-			trimmedLeft := strings.TrimLeft(unquoted, " \t")
-			indent := len(unquoted) - len(trimmedLeft)
-			if len(trimmedLeft) >= 3 && (trimmedLeft[0] == '`' || trimmedLeft[0] == '~') {
-				ch := trimmedLeft[0]
-				n := 0
-				for n < len(trimmedLeft) && trimmedLeft[n] == ch {
-					n++
+	for pos := 0; pos < len(md); {
+		nl := strings.IndexByte(md[pos:], '\n')
+		var line string
+		if nl < 0 {
+			line = md[pos:]
+			pos = len(md)
+		} else {
+			line = md[pos : pos+nl]
+			pos += nl + 1
+		}
+		line = strings.TrimSuffix(line, "\r")
+
+		for {
+			if !inFence {
+				unquoted, qDepth := stripBlockquotePrefixes(line)
+				if strings.TrimSpace(unquoted) == "" {
+					break
 				}
-				info := trimmedLeft[n:]
-				if ch == '`' && strings.ContainsRune(info, '`') {
+				if li, isList := markdownListContentIndentCols(unquoted); isList {
+					listIndentCols = li
+					break
+				}
+				indentCols := markdownLeadingIndentCols(unquoted)
+				if listIndentCols > 0 && indentCols < listIndentCols {
+					listIndentCols = 0
+				}
+				maxAllowedFenceIndent := 3 + listIndentCols
+				if indentCols <= maxAllowedFenceIndent {
+					trimmedLeft := strings.TrimLeft(unquoted, " \t")
+					if len(trimmedLeft) >= 3 && (trimmedLeft[0] == '`' || trimmedLeft[0] == '~') {
+						ch := trimmedLeft[0]
+						n := 0
+						for n < len(trimmedLeft) && trimmedLeft[n] == ch {
+							n++
+						}
+						info := trimmedLeft[n:]
+						if ch != '`' || !strings.ContainsRune(info, '`') {
+							inFence = true
+							fenceChar = ch
+							fenceLen = n
+							fenceQuoteDepth = qDepth
+							fenceIndentCols = indentCols
+							buf = buf[:0]
+							break
+						}
+					}
+				}
+				break
+			}
+
+			// Inside fenced code block: verify enclosing blockquote prefixes still match.
+			if fenceQuoteDepth > 0 {
+				_, actualDepth := stripBlockquotePrefixes(line)
+				if actualDepth < fenceQuoteDepth {
+					blocks = append(blocks, strings.Join(buf, "\n"))
+					inFence = false
+					fenceChar = 0
+					fenceLen = 0
+					fenceQuoteDepth = 0
+					fenceIndentCols = 0
+					buf = buf[:0]
+					// Re-evaluate this non-quoted line outside the closed fence.
 					continue
 				}
-				inFence = true
-				fenceChar = ch
-				fenceLen = n
-				fenceQuoteDepth = qDepth
-				fenceIndent = indent
-				buf = buf[:0]
-				continue
 			}
-		} else {
+
 			unquoted := line
 			if fenceQuoteDepth > 0 {
 				unquoted = stripNBlockquotePrefixes(line, fenceQuoteDepth)
 			}
+			closeIndentCols := markdownLeadingIndentCols(unquoted)
 			trimmedLeft := strings.TrimLeft(unquoted, " \t")
-			if len(trimmedLeft) >= fenceLen && trimmedLeft[0] == fenceChar {
+			maxCloseIndent := max(3, fenceIndentCols)
+			if closeIndentCols <= maxCloseIndent && len(trimmedLeft) >= fenceLen && trimmedLeft[0] == fenceChar {
 				n := 0
 				for n < len(trimmedLeft) && trimmedLeft[n] == fenceChar {
 					n++
@@ -535,21 +635,15 @@ func extractFencedCodeBlocks(md string) []string {
 					fenceChar = 0
 					fenceLen = 0
 					fenceQuoteDepth = 0
-					fenceIndent = 0
+					fenceIndentCols = 0
 					buf = buf[:0]
-					continue
+					break
 				}
 			}
-			// Strip matching blockquote prefix and list indentation when present.
-			codeLine := unquoted
-			if fenceIndent > 0 && len(codeLine) > 0 {
-				strip := 0
-				for strip < fenceIndent && strip < len(codeLine) && (codeLine[strip] == ' ' || codeLine[strip] == '\t') {
-					strip++
-				}
-				codeLine = codeLine[strip:]
-			}
+
+			codeLine := stripLeadingIndentCols(unquoted, fenceIndentCols)
 			buf = append(buf, codeLine)
+			break
 		}
 	}
 	if inFence && len(buf) > 0 {

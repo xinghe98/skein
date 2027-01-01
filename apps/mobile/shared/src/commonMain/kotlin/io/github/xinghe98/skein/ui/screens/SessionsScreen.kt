@@ -187,7 +187,10 @@ import io.github.xinghe98.skein.protocol.formatComposerDraftSnippet
 import io.github.xinghe98.skein.protocol.formatElapsedCompact
 import io.github.xinghe98.skein.protocol.hasComposerDraftContent
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
+import io.github.xinghe98.skein.protocol.resolveSessionCardMascotMotion
 import io.github.xinghe98.skein.protocol.resolveSessionCardStatusDot
+import io.github.xinghe98.skein.protocol.sessionCardToolActive
+import io.github.xinghe98.skein.protocol.sessionTimelineHasOpenToolStep
 import io.github.xinghe98.skein.protocol.resolveSessionTrailingKind
 import io.github.xinghe98.skein.protocol.rollupParentActiveSubagents
 import io.github.xinghe98.skein.protocol.sessionDisplayHarnesses
@@ -2717,6 +2720,8 @@ private fun LazyListScope.skeinSessionBucketItems(
                     isLastInlineNestedBranch = treeMeta.isLastBranch,
                     hasInlineNestedChildren = !treeConnected && treeMeta.hasNestedChildren,
                     isEffectivelyRunning = isSessionEffectivelyRunning(session, uiState.timelines[session.id]),
+                    timelineToolActive = sessionTimelineHasOpenToolStep(uiState.timelines[session.id]),
+                    presenceActiveTool = uiState.peerPresences[session.id]?.activeTool.orEmpty(),
                     containerColor = if (treeConnected) Color.Transparent else SkeinTheme.cardBg,
                     selectedContainerColor = if (treeConnected) {
                         if (compactPane) SkeinTheme.tokens.sidebarSelectedBg else SkeinTheme.tokens.insetSidebarSelectedBg
@@ -3980,6 +3985,8 @@ internal fun SkeinSessionRow(
     isLastInlineNestedBranch: Boolean = true,
     hasInlineNestedChildren: Boolean = false,
     isEffectivelyRunning: Boolean = isSessionEffectivelyRunning(session, null),
+    timelineToolActive: Boolean = false,
+    presenceActiveTool: String = "",
     waitingSinceEpochMs: Long? = null,
     workingSinceEpochMs: Long? = null,
     waitingEscalationEnabled: Boolean = true,
@@ -4030,6 +4037,15 @@ internal fun SkeinSessionRow(
         hasPendingApproval = effectiveNeedsApproval,
         unread = session.unread,
         archived = session.archived,
+    )
+    val mascotMotion = resolveSessionCardMascotMotion(
+        statusDot = statusDot,
+        toolActive = sessionCardToolActive(
+            timelineToolActive = timelineToolActive,
+            presenceActiveTool = presenceActiveTool,
+            selfRunning = isRunning,
+            activeSubagentCount = activeSubagentCount,
+        ),
     )
     val trailingKind = resolveSessionTrailingKind(
         status = session.status,
@@ -4173,6 +4189,7 @@ internal fun SkeinSessionRow(
                                 selected = selected,
                                 cutoutRingColor = badgeRingColor,
                                 compact = isNestedChild,
+                                motion = mascotMotion,
                             )
                         } else if (displayHarnesses.isNotEmpty()) {
                             SessionHarnessIconStack(

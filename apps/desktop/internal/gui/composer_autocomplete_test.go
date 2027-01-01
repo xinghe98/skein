@@ -31,6 +31,7 @@ type acMockServer struct {
 	commandsByID map[string][]protocol.SlashCommand
 	filesCalls   []protocol.ListWorktreeFilesParams
 	cmdCalls     []protocol.ListSessionCommandsParams
+	rolesCalls   int
 	turnCalls    []protocol.StartTurnParams
 	createCalls  []protocol.CreateSessionParams
 	diffPatch    string
@@ -316,6 +317,7 @@ func (m *acMockServer) serve(s *pipeJSONStream) {
 			})
 		case protocol.MethodRolesList:
 			m.mu.Lock()
+			m.rolesCalls++
 			roles := append([]protocol.ResolvedModelRole(nil), m.roles...)
 			m.mu.Unlock()
 			sendOK(reqID, protocol.RolesListResult{
@@ -1890,5 +1892,72 @@ func TestComposerAtDirectoryAutocompleteHighlightAndSubmit(t *testing.T) {
 		if gotAtts[i].Kind != protocol.ContextAttachmentFile || gotAtts[i].Path != wp {
 			t.Fatalf("attachment[%d] = %+v, want file path %q", i, gotAtts[i], wp)
 		}
+	}
+}
+
+func TestComposerAtRoleLazyLoadWhenHydrationMissedRoles(t *testing.T) {
+	srv := newACMockServer()
+	// Start with empty roles during initial HydrateHostWorkspace so HostState.Roles is initially empty.
+	srv, app, tt, cleanup := setupACTestAppWithServer(t, srv, "en-US", 1360, 860, "sess-ac-1")
+	defer cleanup()
+
+	// Daemon roles become available after initial hydration (e.g. hydration transient failure/timeout).
+	srv.mu.Lock()
+	initialCalls := srv.rolesCalls
+	srv.roles = []protocol.ResolvedModelRole{
+		{
+			Name:       protocol.BuiltinRoleDefault,
+			Builtin:    true,
+			Configured: true,
+			Available:  true,
+			EffectiveTarget: protocol.ModelRoleTarget{
+				Harness: protocol.HarnessAntigravity,
+				Model:   "gemini-3-pro",
+			},
+		},
+		{
+			Name:       "design",
+			Builtin:    false,
+			Configured: true,
+			Available:  true,
+			EffectiveTarget: protocol.ModelRoleTarget{
+				Harness: protocol.HarnessOMP,
+				Model:   "kimi-k3",
+			},
+			When:      "UI/UX design review",
+			Ephemeral: true,
+		},
+	}
+	srv.mu.Unlock()
+
+	tt.Type("i")
+	tt.Type("请联合 ＠de\u2006s")
+	waitForACItems(t, tt, app, "file", 1)
+
+	deadline := time.Now().Add(2 * time.Second)
+	foundDesign := false
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if _, ok := tt.AccessByRole(ui.RoleListItem, "@design"); ok {
+			foundDesign = true
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !foundDesign {
+		t.Fatalf("expected lazy roles.list to populate @design candidate on @ trigger; texts=%v", tt.Texts())
+	}
+
+	srv.mu.Lock()
+	gotCalls := srv.rolesCalls
+	srv.mu.Unlock()
+	if gotCalls <= initialCalls {
+		t.Fatalf("expected ensureHostRolesLoaded to call roles.list (before=%d after=%d)", initialCalls, gotCalls)
+	}
+
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if got := app.ComposerDraft(); got != "请联合 @design " {
+		t.Fatalf("expected fullwidth ＠ + U+2006 role query to replace with ASCII @design, got %q", got)
 	}
 }

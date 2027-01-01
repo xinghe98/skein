@@ -652,6 +652,7 @@ fun WorkspaceArtifactPreviewModal(
                 when (target) {
                     is MarkdownLinkTarget.WebUrl -> runCatching { uriHandler.openUri(target.url) }
                     is MarkdownLinkTarget.DeepLink -> actions.onHandleDeepLink(target.url)
+                    is MarkdownLinkTarget.AnchorLink -> Unit
                     is MarkdownLinkTarget.FileLink -> clipboard.copyText("path", target.file.copyTarget)
                 }
             }

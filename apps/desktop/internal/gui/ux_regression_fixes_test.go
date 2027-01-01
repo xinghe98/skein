@@ -116,6 +116,30 @@ func TestDetectComposerAutocompleteTokenBoundaries(t *testing.T) {
 			cursor: len("please /review"),
 			want:   wantTok{start: len("please "), end: len("please /review"), kind: composerACCommands, query: "review"},
 		},
+		{
+			name:   "iOS/macOS Pinyin U+2006 syllable separators stripped from query",
+			text:   "请联合 @de\u2006si\u2006gn",
+			cursor: len("请联合 @de\u2006si\u2006gn"),
+			want:   wantTok{start: len("请联合 "), end: len("请联合 @de\u2006si\u2006gn"), kind: composerACFiles, query: "design"},
+		},
+		{
+			name:   "fullwidth commercial at triggers role mention after CJK",
+			text:   "请联合＠de\u2006s",
+			cursor: len("请联合＠de\u2006s"),
+			want:   wantTok{start: len("请联合"), end: len("请联合＠de\u2006s"), kind: composerACFiles, query: "des"},
+		},
+		{
+			name:   "fullwidth commercial at after ASCII letter rejected",
+			text:   "a＠b.com",
+			cursor: len("a＠b.com"),
+			want:   wantTok{kind: composerACNone},
+		},
+		{
+			name:   "fullwidth quoted path with spaces",
+			text:   "请看＠\"file with spaces",
+			cursor: len("请看＠\"file with spaces"),
+			want:   wantTok{start: len("请看"), end: len("请看＠\"file with spaces"), kind: composerACFiles, query: "file with spaces"},
+		},
 	}
 
 	for _, tc := range cases {

@@ -13,8 +13,167 @@ data class MarkdownLinkContext(
     val diffFiles: List<DiffFileStat> = emptyList(),
     val worktreeFiles: List<String> = emptyList(),
 ) {
+    internal var isLookupIndexInitialized: Boolean = false
+        private set
+
+    internal val lookupIndex: MarkdownFileLookupIndex by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        MarkdownFileLookupIndex.build(this).also {
+            isLookupIndexInitialized = true
+        }
+    }
+
     companion object {
         val Empty = MarkdownLinkContext()
+    }
+}
+
+internal data class IndexedDiffFileEntry(
+    val stat: DiffFileStat,
+    val normPath: String,
+    val baseName: String,
+)
+
+internal data class IndexedWorktreeFileEntry(
+    val rawPath: String,
+    val normPath: String,
+    val baseName: String,
+)
+
+internal class MarkdownFileLookupIndex(
+    val contextKeyHash: Long,
+    val normalizedRoots: List<String>,
+    val exactDiffByNorm: Map<String, DiffFileStat>,
+    val lowerDiffByNorm: Map<String, DiffFileStat>,
+    val diffByExactBase: Map<String, DiffFileStat>,
+    val diffByLowerBase: Map<String, DiffFileStat>,
+    val diffEntriesByLowerBase: Map<String, List<IndexedDiffFileEntry>>,
+    val normalizedDiffList: List<IndexedDiffFileEntry>,
+    val exactWtByNorm: Map<String, String>,
+    val lowerWtByNorm: Map<String, String>,
+    val wtByExactBase: Map<String, String>,
+    val wtByLowerBase: Map<String, String>,
+    val wtEntriesByLowerBase: Map<String, List<IndexedWorktreeFileEntry>>,
+    val normalizedWtList: List<IndexedWorktreeFileEntry>,
+) {
+    companion object {
+        fun build(context: MarkdownLinkContext): MarkdownFileLookupIndex {
+            var h = -3750763034362895579L
+            fun mixInt(v: Int) {
+                h = (h xor v.toLong()) * 1099511628211L
+            }
+            fun mixStr(s: String) {
+                mixInt(s.length)
+                mixInt(s.hashCode())
+            }
+            mixStr(context.worktreeRootPath)
+            mixStr(context.projectRootPath)
+            mixInt(context.diffFiles.size)
+            for (stat in context.diffFiles) {
+                mixStr(stat.path)
+                mixStr(stat.oldPath)
+                mixStr(stat.status)
+                mixInt(stat.additions)
+                mixInt(stat.deletions)
+                mixInt(if (stat.binary) 1 else 0)
+            }
+            mixInt(context.worktreeFiles.size)
+            for (path in context.worktreeFiles) {
+                mixStr(path)
+            }
+
+            val roots = ArrayList<String>(2)
+            val normWtRoot = normalizeFilePath(context.worktreeRootPath).trimEnd('/')
+            if (normWtRoot.isNotEmpty()) roots.add(normWtRoot)
+            val normProjRoot = normalizeFilePath(context.projectRootPath).trimEnd('/')
+            if (normProjRoot.isNotEmpty() && normProjRoot != normWtRoot) roots.add(normProjRoot)
+
+            val diffCap = context.diffFiles.size
+            val normalizedDiffList = ArrayList<IndexedDiffFileEntry>(diffCap)
+            val exactDiffByNorm = HashMap<String, DiffFileStat>(diffCap)
+            val lowerDiffByNorm = HashMap<String, DiffFileStat>(diffCap)
+            val diffByExactBase = HashMap<String, DiffFileStat>(diffCap)
+            val diffByLowerBase = HashMap<String, DiffFileStat>(diffCap)
+            val seenDiffExactBase = HashSet<String>(diffCap)
+            val seenDiffLowerBase = HashSet<String>(diffCap)
+            val diffEntriesByLowerBase = HashMap<String, MutableList<IndexedDiffFileEntry>>(diffCap)
+
+            for (stat in context.diffFiles) {
+                val norm = normalizeFilePath(stat.path)
+                if (norm.isEmpty()) continue
+                val base = norm.substringAfterLast('/')
+                val lowerNorm = norm.lowercase()
+                val lowerBase = base.lowercase()
+                val entry = IndexedDiffFileEntry(stat = stat, normPath = norm, baseName = base)
+                normalizedDiffList.add(entry)
+                if (!exactDiffByNorm.containsKey(norm)) exactDiffByNorm[norm] = stat
+                if (!lowerDiffByNorm.containsKey(lowerNorm)) lowerDiffByNorm[lowerNorm] = stat
+                if (base.isNotEmpty()) {
+                    if (seenDiffExactBase.add(base)) {
+                        diffByExactBase[base] = stat
+                    } else {
+                        diffByExactBase.remove(base)
+                    }
+                    if (seenDiffLowerBase.add(lowerBase)) {
+                        diffByLowerBase[lowerBase] = stat
+                    } else {
+                        diffByLowerBase.remove(lowerBase)
+                    }
+                    diffEntriesByLowerBase.getOrPut(lowerBase) { ArrayList(1) }.add(entry)
+                }
+            }
+
+            val wtCap = context.worktreeFiles.size
+            val normalizedWtList = ArrayList<IndexedWorktreeFileEntry>(wtCap)
+            val exactWtByNorm = HashMap<String, String>(wtCap)
+            val lowerWtByNorm = HashMap<String, String>(wtCap)
+            val wtByExactBase = HashMap<String, String>(wtCap)
+            val wtByLowerBase = HashMap<String, String>(wtCap)
+            val seenWtExactBase = HashSet<String>(wtCap)
+            val seenWtLowerBase = HashSet<String>(wtCap)
+            val wtEntriesByLowerBase = HashMap<String, MutableList<IndexedWorktreeFileEntry>>(wtCap)
+
+            for (raw in context.worktreeFiles) {
+                val norm = normalizeFilePath(raw)
+                if (norm.isEmpty()) continue
+                val base = norm.substringAfterLast('/')
+                val lowerNorm = norm.lowercase()
+                val lowerBase = base.lowercase()
+                val entry = IndexedWorktreeFileEntry(rawPath = raw, normPath = norm, baseName = base)
+                normalizedWtList.add(entry)
+                if (!exactWtByNorm.containsKey(norm)) exactWtByNorm[norm] = raw
+                if (!lowerWtByNorm.containsKey(lowerNorm)) lowerWtByNorm[lowerNorm] = raw
+                if (base.isNotEmpty()) {
+                    if (seenWtExactBase.add(base)) {
+                        wtByExactBase[base] = raw
+                    } else {
+                        wtByExactBase.remove(base)
+                    }
+                    if (seenWtLowerBase.add(lowerBase)) {
+                        wtByLowerBase[lowerBase] = raw
+                    } else {
+                        wtByLowerBase.remove(lowerBase)
+                    }
+                    wtEntriesByLowerBase.getOrPut(lowerBase) { ArrayList(1) }.add(entry)
+                }
+            }
+
+            return MarkdownFileLookupIndex(
+                contextKeyHash = h,
+                normalizedRoots = roots,
+                exactDiffByNorm = exactDiffByNorm,
+                lowerDiffByNorm = lowerDiffByNorm,
+                diffByExactBase = diffByExactBase,
+                diffByLowerBase = diffByLowerBase,
+                diffEntriesByLowerBase = diffEntriesByLowerBase,
+                normalizedDiffList = normalizedDiffList,
+                exactWtByNorm = exactWtByNorm,
+                lowerWtByNorm = lowerWtByNorm,
+                wtByExactBase = wtByExactBase,
+                wtByLowerBase = wtByLowerBase,
+                wtEntriesByLowerBase = wtEntriesByLowerBase,
+                normalizedWtList = normalizedWtList,
+            )
+        }
     }
 }
 
@@ -50,6 +209,7 @@ sealed class MarkdownLinkTarget {
     data class WebUrl(val url: String) : MarkdownLinkTarget()
     data class DeepLink(val url: String) : MarkdownLinkTarget()
     data class FileLink(val file: ParsedFileLink) : MarkdownLinkTarget()
+    data class AnchorLink(val slug: String) : MarkdownLinkTarget()
 }
 
 /**
@@ -106,13 +266,24 @@ fun parseMarkdownLinkTarget(
     if (dest.startsWith("<") && dest.endsWith(">") && dest.length >= 2) {
         dest = dest.substring(1, dest.length - 1).trim()
     }
-    if (dest.isEmpty() || dest.startsWith("#")) return null
+    if (dest.isEmpty()) return null
+    if (dest.startsWith("#")) {
+        val rawSlug = dest.substring(1).trim()
+        if (rawSlug.isEmpty()) return null
+        val decodedSlug = percentDecodeUtf8(rawSlug).trim().lowercase()
+        return if (decodedSlug.isNotEmpty()) MarkdownLinkTarget.AnchorLink(decodedSlug) else null
+    }
 
     if (dest.startsWith("http://", ignoreCase = true) ||
         dest.startsWith("https://", ignoreCase = true) ||
         dest.startsWith("mailto:", ignoreCase = true)
     ) {
         return MarkdownLinkTarget.WebUrl(dest)
+    }
+    if (dest.startsWith("www.", ignoreCase = true) &&
+        dest.substring(4).substringBefore('/').substringBefore('?').substringBefore('#').contains('.')
+    ) {
+        return MarkdownLinkTarget.WebUrl("https://$dest")
     }
     if (dest.startsWith("skein://", ignoreCase = true)) {
         return MarkdownLinkTarget.DeepLink(dest)
@@ -138,21 +309,28 @@ fun resolveInlineCodeFileLink(
     val trimmed = code.trim()
     if (trimmed.isEmpty()) return null
     if (trimmed.any { it.isWhitespace() }) return null
-    if (trimmed.startsWith("@") || trimmed.startsWith("-")) return null
-    if (trimmed.startsWith("http://", ignoreCase = true) ||
-        trimmed.startsWith("https://", ignoreCase = true) ||
-        trimmed.startsWith("mailto:", ignoreCase = true) ||
-        trimmed.startsWith("skein://", ignoreCase = true) ||
-        trimmed.startsWith("file://", ignoreCase = true)
+    val candidate = if (trimmed[0] == '@') trimmed.substring(1) else trimmed
+    if (candidate.isEmpty() || candidate[0] == '@' || candidate[0] == '-') return null
+    if (candidate.startsWith("http://", ignoreCase = true) ||
+        candidate.startsWith("https://", ignoreCase = true) ||
+        candidate.startsWith("mailto:", ignoreCase = true) ||
+        candidate.startsWith("skein://", ignoreCase = true) ||
+        candidate.startsWith("file://", ignoreCase = true)
     ) {
         return null
     }
     // Reject single-segment slash commands like /plan or /compact
-    if (trimmed.startsWith("/") && trimmed.indexOf('/', startIndex = 1) < 0) return null
-    if (trimmed.any { it in INLINE_CODE_FORBIDDEN_CHARS }) return null
-    if (isUnsupportedUriScheme(trimmed)) return null
+    if (candidate.startsWith("/") && candidate.indexOf('/', startIndex = 1) < 0) return null
+    if (candidate.any { it in INLINE_CODE_FORBIDDEN_CHARS }) return null
 
-    val parsed = parseFileLinkInternal(rawUrl = trimmed, isFileUri = false, context = context) ?: return null
+    // Fast O(1) gate before URI regexes or lookupIndex: reject ordinary identifiers (`true`, `id`, `LazyColumn`, `v1.2.3`)
+    val hasPathSeparator = candidate.contains('/') || candidate.contains('\\')
+    val hasFastExt = hasFastRecognizedFileExtension(candidate)
+    if (!hasPathSeparator && !hasFastExt) return null
+
+    if (isUnsupportedUriScheme(candidate)) return null
+
+    val parsed = parseFileLinkInternal(rawUrl = candidate, isFileUri = false, context = context) ?: return null
     val pathOnly = parsed.decodedPath
     if (pathOnly.isBlank() || pathOnly == "." || pathOnly == ".." || pathOnly.endsWith("/")) return null
 
@@ -160,13 +338,32 @@ fun resolveInlineCodeFileLink(
         return parsed
     }
 
-    val hasPathSeparator = trimmed.contains('/') || trimmed.contains('\\')
     val hasExplicitLine = parsed.lineStart != null
     if (!hasPathSeparator && !hasExplicitLine) return null
-    if (looksLikeBareDomainPath(trimmed)) return null
+    if (looksLikeBareDomainPath(candidate)) return null
 
     if (!hasRecognizedFileExtension(parsed.fileName)) return null
     return parsed
+}
+
+private fun hasFastRecognizedFileExtension(candidate: String): Boolean {
+    if (!candidate.contains('.')) return false
+    val lastSlash = maxOf(candidate.lastIndexOf('/'), candidate.lastIndexOf('\\'))
+    var tail = if (lastSlash >= 0) candidate.substring(lastSlash + 1) else candidate
+    if (tail.isEmpty()) return false
+    val hashIdx = tail.indexOf('#')
+    if (hashIdx > 0) {
+        val beforeHash = tail.substring(0, hashIdx)
+        if (hasRecognizedFileExtension(beforeHash)) return true
+    }
+    val colonIdx = tail.indexOf(':')
+    if (colonIdx > 0) {
+        tail = tail.substring(0, colonIdx)
+    }
+    if (tail.contains('%')) {
+        tail = percentDecodeUtf8(tail)
+    }
+    return hasRecognizedFileExtension(tail)
 }
 
 private fun looksLikeBareDomainPath(raw: String): Boolean {
@@ -281,11 +478,17 @@ private fun parseFileLinkInternal(
     val normalizedPath = normalizeFilePath(pathWithoutLine)
     if (normalizedPath.isBlank()) return null
 
-    val strippedRelative = stripWorkspaceRoot(
-        normalizedPath = normalizedPath,
-        worktreeRootPath = context.worktreeRootPath,
-        projectRootPath = context.projectRootPath,
-    )
+    val hasContextData = context.worktreeRootPath.isNotEmpty() ||
+        context.projectRootPath.isNotEmpty() ||
+        context.diffFiles.isNotEmpty() ||
+        context.worktreeFiles.isNotEmpty()
+    val index = if (hasContextData) context.lookupIndex else null
+
+    val strippedRelative = if (index != null) {
+        stripWorkspaceRootIndexed(normalizedPath, index.normalizedRoots)
+    } else {
+        ""
+    }
     val initialRelative = when {
         strippedRelative.isNotEmpty() -> strippedRelative
         !isAbsolutePath(normalizedPath) -> normalizedPath.removePrefix("./")
@@ -294,18 +497,26 @@ private fun parseFileLinkInternal(
 
     val fileName = normalizedPath.substringAfterLast('/').ifBlank { normalizedPath }
 
-    val matchedDiff = matchDiffFile(
-        relativePath = initialRelative,
-        decodedPath = normalizedPath,
-        fileName = fileName,
-        diffFiles = context.diffFiles,
-    )
-    val matchedWorktree = matchWorktreePath(
-        relativePath = initialRelative,
-        decodedPath = normalizedPath,
-        fileName = fileName,
-        worktreeFiles = context.worktreeFiles,
-    )
+    val matchedDiff = if (index != null && index.normalizedDiffList.isNotEmpty()) {
+        matchDiffFileIndexed(
+            normRel = initialRelative,
+            normDecoded = normalizedPath,
+            fileName = fileName,
+            index = index,
+        )
+    } else {
+        null
+    }
+    val matchedWorktree = if (index != null && index.normalizedWtList.isNotEmpty()) {
+        matchWorktreePathIndexed(
+            normRel = initialRelative,
+            normDecoded = normalizedPath,
+            fileName = fileName,
+            index = index,
+        )
+    } else {
+        null
+    }
 
     val resolvedRelative = when {
         initialRelative.contains('/') -> initialRelative
@@ -395,16 +606,35 @@ private fun stripPathLineSuffix(rawPath: String): Pair<String, LineRangeParse> {
 
 private fun normalizeFilePath(raw: String): String {
     if (raw.isBlank()) return ""
-    var p = raw.trim().replace('\\', '/')
+    var p = raw.trim()
+    if (p.contains('\\')) {
+        p = p.replace('\\', '/')
+    }
     // Strip leading '/' before Windows drive letters: /C:/Users/... -> C:/Users/...
     if (p.length >= 3 && p[0] == '/' && p[1].isLetter() && p[2] == ':') {
         p = p.substring(1)
     }
-    // Collapse duplicate internal slashes while preserving a single leading '/'
-    val leadingSlash = p.startsWith("/")
-    val body = if (leadingSlash) p.substring(1) else p
-    val collapsed = MULTI_SLASH_REGEX.replace(body, "/")
-    p = if (leadingSlash) "/$collapsed" else collapsed
+    // Collapse duplicate internal slashes without regex allocations
+    if (p.contains("//")) {
+        val leadingSlash = p[0] == '/'
+        val startIdx = if (leadingSlash) 1 else 0
+        val sb = StringBuilder(p.length)
+        if (leadingSlash) sb.append('/')
+        var prevSlash = false
+        for (idx in startIdx until p.length) {
+            val c = p[idx]
+            if (c == '/') {
+                if (!prevSlash) {
+                    sb.append('/')
+                    prevSlash = true
+                }
+            } else {
+                sb.append(c)
+                prevSlash = false
+            }
+        }
+        p = sb.toString()
+    }
     while (p.startsWith("./") && p.length > 2) {
         p = p.substring(2)
     }
@@ -420,16 +650,11 @@ private fun isAbsolutePath(normalized: String): Boolean =
 private fun isWindowsDrivePath(normalized: String): Boolean =
     normalized.length >= 2 && normalized[0].isLetter() && normalized[1] == ':'
 
-private fun stripWorkspaceRoot(
+private fun stripWorkspaceRootIndexed(
     normalizedPath: String,
-    worktreeRootPath: String,
-    projectRootPath: String,
+    normalizedRoots: List<String>,
 ): String {
-    val candidates = listOf(worktreeRootPath, projectRootPath)
-        .map(::normalizeFilePath)
-        .filter { it.isNotBlank() }
-    for (root in candidates) {
-        val cleanRoot = root.trimEnd('/')
+    for (cleanRoot in normalizedRoots) {
         if (cleanRoot.isEmpty()) continue
         val ignoreCase = isWindowsDrivePath(cleanRoot) || isWindowsDrivePath(normalizedPath)
         if (normalizedPath.length > cleanRoot.length &&
@@ -442,111 +667,136 @@ private fun stripWorkspaceRoot(
     return ""
 }
 
-private fun matchDiffFile(
-    relativePath: String,
-    decodedPath: String,
+private fun hasPathSuffixIgnoreCase(fullPath: String, suffixPath: String): Boolean {
+    if (suffixPath.isEmpty() || fullPath.length <= suffixPath.length) return false
+    val slashIdx = fullPath.length - suffixPath.length - 1
+    if (fullPath[slashIdx] != '/') return false
+    return fullPath.regionMatches(
+        thisOffset = slashIdx + 1,
+        other = suffixPath,
+        otherOffset = 0,
+        length = suffixPath.length,
+        ignoreCase = true,
+    )
+}
+
+private fun matchDiffFileIndexed(
+    normRel: String,
+    normDecoded: String,
     fileName: String,
-    diffFiles: List<DiffFileStat>,
+    index: MarkdownFileLookupIndex,
 ): DiffFileStat? {
-    if (diffFiles.isEmpty()) return null
-    val normalizedEntries = diffFiles.map { stat -> stat to normalizeFilePath(stat.path) }
-        .filter { it.second.isNotBlank() }
-    if (normalizedEntries.isEmpty()) return null
-
-    val normRel = normalizeFilePath(relativePath)
-    val normDecoded = normalizeFilePath(decodedPath)
-
-    // 1. Exact normalized match
+    // 1. O(1) Exact normalized match
     if (normRel.isNotEmpty()) {
-        normalizedEntries.firstOrNull { it.second == normRel }?.let { return it.first }
-        normalizedEntries.firstOrNull { it.second.equals(normRel, ignoreCase = true) }?.let { return it.first }
+        index.exactDiffByNorm[normRel]?.let { return it }
+        index.lowerDiffByNorm[normRel.lowercase()]?.let { return it }
     }
-    normalizedEntries.firstOrNull { it.second == normDecoded }?.let { return it.first }
-    normalizedEntries.firstOrNull { it.second.equals(normDecoded, ignoreCase = true) }?.let { return it.first }
+    index.exactDiffByNorm[normDecoded]?.let { return it }
+    index.lowerDiffByNorm[normDecoded.lowercase()]?.let { return it }
 
-    // 2. Suffix match
+    if (fileName.isEmpty()) return null
+    val lowerFileName = fileName.lowercase()
+    val candidates = index.diffEntriesByLowerBase[lowerFileName] ?: return null
+
+    // 2. Zero-allocation suffix match scoped to matching-basename bucket
     if (normRel.isNotEmpty()) {
-        val suffixMatches = normalizedEntries.filter { (_, entryPath) ->
-            entryPath.endsWith("/$normRel", ignoreCase = true) ||
-                normRel.endsWith("/$entryPath", ignoreCase = true)
+        var matched: DiffFileStat? = null
+        var matchCount = 0
+        for (entry in candidates) {
+            if (hasPathSuffixIgnoreCase(entry.normPath, normRel) ||
+                hasPathSuffixIgnoreCase(normRel, entry.normPath)
+            ) {
+                matched = entry.stat
+                matchCount++
+                if (matchCount > 1) break
+            }
         }
-        if (suffixMatches.size == 1) return suffixMatches[0].first
+        if (matchCount == 1) return matched
     }
-    val decodedSuffixMatches = normalizedEntries
-        .filter { (_, entryPath) -> normDecoded.endsWith("/$entryPath", ignoreCase = true) }
-        .sortedByDescending { it.second.length }
-    if (decodedSuffixMatches.isNotEmpty()) {
-        val topLen = decodedSuffixMatches[0].second.length
-        if (decodedSuffixMatches.count { it.second.length == topLen } == 1) {
-            return decodedSuffixMatches[0].first
+    run {
+        var bestStat: DiffFileStat? = null
+        var bestLen = -1
+        var bestTieCount = 0
+        for (entry in candidates) {
+            if (hasPathSuffixIgnoreCase(normDecoded, entry.normPath)) {
+                val len = entry.normPath.length
+                if (len > bestLen) {
+                    bestLen = len
+                    bestStat = entry.stat
+                    bestTieCount = 1
+                } else if (len == bestLen) {
+                    bestTieCount++
+                }
+            }
+        }
+        if (bestLen >= 0 && bestTieCount == 1) {
+            return bestStat
         }
     }
 
-    // 3. Unique basename match
-    if (fileName.isNotEmpty()) {
-        val exactBase = normalizedEntries.filter { (_, entryPath) ->
-            entryPath.substringAfterLast('/') == fileName
-        }
-        if (exactBase.size == 1) return exactBase[0].first
-        val ciBase = normalizedEntries.filter { (_, entryPath) ->
-            entryPath.substringAfterLast('/').equals(fileName, ignoreCase = true)
-        }
-        if (ciBase.size == 1) return ciBase[0].first
-    }
+    // 3. O(1) Unique basename match
+    index.diffByExactBase[fileName]?.let { return it }
+    index.diffByLowerBase[lowerFileName]?.let { return it }
     return null
 }
 
-private fun matchWorktreePath(
-    relativePath: String,
-    decodedPath: String,
+private fun matchWorktreePathIndexed(
+    normRel: String,
+    normDecoded: String,
     fileName: String,
-    worktreeFiles: List<String>,
+    index: MarkdownFileLookupIndex,
 ): String? {
-    if (worktreeFiles.isEmpty()) return null
-    val normalizedEntries = worktreeFiles.map { raw -> raw to normalizeFilePath(raw) }
-        .filter { it.second.isNotBlank() }
-    if (normalizedEntries.isEmpty()) return null
-
-    val normRel = normalizeFilePath(relativePath)
-    val normDecoded = normalizeFilePath(decodedPath)
-
-    // 1. Exact normalized match
+    // 1. O(1) Exact normalized match
     if (normRel.isNotEmpty()) {
-        normalizedEntries.firstOrNull { it.second == normRel }?.let { return it.first }
-        normalizedEntries.firstOrNull { it.second.equals(normRel, ignoreCase = true) }?.let { return it.first }
+        index.exactWtByNorm[normRel]?.let { return it }
+        index.lowerWtByNorm[normRel.lowercase()]?.let { return it }
     }
-    normalizedEntries.firstOrNull { it.second == normDecoded }?.let { return it.first }
-    normalizedEntries.firstOrNull { it.second.equals(normDecoded, ignoreCase = true) }?.let { return it.first }
+    index.exactWtByNorm[normDecoded]?.let { return it }
+    index.lowerWtByNorm[normDecoded.lowercase()]?.let { return it }
 
-    // 2. Suffix match
+    if (fileName.isEmpty()) return null
+    val lowerFileName = fileName.lowercase()
+    val candidates = index.wtEntriesByLowerBase[lowerFileName] ?: return null
+
+    // 2. Zero-allocation suffix match scoped to matching-basename bucket
     if (normRel.isNotEmpty()) {
-        val suffixMatches = normalizedEntries.filter { (_, entryPath) ->
-            entryPath.endsWith("/$normRel", ignoreCase = true) ||
-                normRel.endsWith("/$entryPath", ignoreCase = true)
+        var matched: String? = null
+        var matchCount = 0
+        for (entry in candidates) {
+            if (hasPathSuffixIgnoreCase(entry.normPath, normRel) ||
+                hasPathSuffixIgnoreCase(normRel, entry.normPath)
+            ) {
+                matched = entry.rawPath
+                matchCount++
+                if (matchCount > 1) break
+            }
         }
-        if (suffixMatches.size == 1) return suffixMatches[0].first
+        if (matchCount == 1) return matched
     }
-    val decodedSuffixMatches = normalizedEntries
-        .filter { (_, entryPath) -> normDecoded.endsWith("/$entryPath", ignoreCase = true) }
-        .sortedByDescending { it.second.length }
-    if (decodedSuffixMatches.isNotEmpty()) {
-        val topLen = decodedSuffixMatches[0].second.length
-        if (decodedSuffixMatches.count { it.second.length == topLen } == 1) {
-            return decodedSuffixMatches[0].first
+    run {
+        var bestPath: String? = null
+        var bestLen = -1
+        var bestTieCount = 0
+        for (entry in candidates) {
+            if (hasPathSuffixIgnoreCase(normDecoded, entry.normPath)) {
+                val len = entry.normPath.length
+                if (len > bestLen) {
+                    bestLen = len
+                    bestPath = entry.rawPath
+                    bestTieCount = 1
+                } else if (len == bestLen) {
+                    bestTieCount++
+                }
+            }
+        }
+        if (bestLen >= 0 && bestTieCount == 1) {
+            return bestPath
         }
     }
 
-    // 3. Unique basename match
-    if (fileName.isNotEmpty()) {
-        val exactBase = normalizedEntries.filter { (_, entryPath) ->
-            entryPath.substringAfterLast('/') == fileName
-        }
-        if (exactBase.size == 1) return exactBase[0].first
-        val ciBase = normalizedEntries.filter { (_, entryPath) ->
-            entryPath.substringAfterLast('/').equals(fileName, ignoreCase = true)
-        }
-        if (ciBase.size == 1) return ciBase[0].first
-    }
+    // 3. O(1) Unique basename match
+    index.wtByExactBase[fileName]?.let { return it }
+    index.wtByLowerBase[lowerFileName]?.let { return it }
     return null
 }
 
@@ -1048,7 +1298,10 @@ fun resolveWorkspaceImageFetchPath(
             }
             return null
         }
-        is MarkdownLinkTarget.WebUrl, is MarkdownLinkTarget.DeepLink -> return null
+        is MarkdownLinkTarget.WebUrl,
+        is MarkdownLinkTarget.DeepLink,
+        is MarkdownLinkTarget.AnchorLink,
+        -> return null
         null -> Unit
     }
 
@@ -1164,6 +1417,7 @@ private class ClassifiedMdImageLine(
     val quoteDepth: Int = 0,
     val unquoted: String = "",
     val standaloneRefs: List<MarkdownImageRef> = emptyList(),
+    val insideDetails: Boolean = false,
     var carouselBody: String = "",
 )
 
@@ -1257,9 +1511,262 @@ private fun isHorizontalRuleForImageScan(trimmed: String): Boolean {
     return count >= 3
 }
 
-fun extractMarkdownImageRefs(markdown: String): List<MarkdownImageRef> {
+private val IMAGE_SCAN_REF_DEF_REGEX = Regex(
+    """^\s{0,3}\[([^\]^][^\]]*)]:\s*(?:<([^>\n]+)>|(\S+))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*$""",
+)
+private val IMAGE_SCAN_REF_LABEL_ONLY_REGEX = Regex("""^\s{0,3}\[([^\]^][^\]]*)]:\s*$""")
+private val IMAGE_SCAN_REF_CONT_REGEX = Regex(
+    """^\s*(?:<([^>\n]+)>|(\S+))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*$""",
+)
+private val IMAGE_SCAN_WHITESPACE_REGEX = Regex("\\s+")
+
+private fun normalizeImageRefLabel(raw: String): String =
+    raw.trim().replace(IMAGE_SCAN_WHITESPACE_REGEX, " ").lowercase()
+
+private fun countDetailsTagDeltaOutsideCode(line: String): Pair<Int, Int> {
+    if (!line.contains('<')) return 0 to 0
+    var opens = 0
+    var closes = 0
+    var i = 0
+    while (i < line.length) {
+        val ch = line[i]
+        if (ch == '\\' && i + 1 < line.length) {
+            i += 2
+            continue
+        }
+        if (ch == '`') {
+            var ticks = 0
+            while (i + ticks < line.length && line[i + ticks] == '`') ticks++
+            val closeIdx = findClosingBackticksImageScan(line, i + ticks, ticks)
+            i = if (closeIdx >= 0) closeIdx + ticks else i + ticks
+            continue
+        }
+        if (ch == '<') {
+            if (line.startsWith("</details", startIndex = i, ignoreCase = true)) {
+                var p = i + 9
+                while (p < line.length && (line[p] == ' ' || line[p] == '\t')) p++
+                if (p < line.length && line[p] == '>') {
+                    closes++
+                    i = p + 1
+                    continue
+                }
+            } else if (line.startsWith("<details", startIndex = i, ignoreCase = true)) {
+                val after = i + 8
+                if (after < line.length && (line[after] == '>' || line[after] == ' ' || line[after] == '\t')) {
+                    val closeGt = line.indexOf('>', startIndex = after)
+                    if (closeGt >= after) {
+                        opens++
+                        i = closeGt + 1
+                        continue
+                    }
+                }
+            }
+        }
+        i++
+    }
+    return opens to closes
+}
+
+private fun expandImageReferenceLinks(line: String, linkRefs: Map<String, String>): String {
+    if (linkRefs.isEmpty() || !line.contains('[')) return line
+    val out = StringBuilder(line.length + 16)
+    var i = 0
+    while (i < line.length) {
+        val ch = line[i]
+        if (ch == '\\' && i + 1 < line.length) {
+            out.append(ch).append(line[i + 1])
+            i += 2
+            continue
+        }
+        if (ch == '`') {
+            var ticks = 0
+            while (i + ticks < line.length && line[i + ticks] == '`') ticks++
+            val close = findClosingBackticksImageScan(line, i + ticks, ticks)
+            val endSpan = if (close >= 0) close + ticks else i + ticks
+            out.append(line, i, endSpan)
+            i = endSpan
+            continue
+        }
+        val isImage = ch == '!' && i + 1 < line.length && line[i + 1] == '['
+        val bracketStart = if (isImage) i + 1 else i
+        if (bracketStart < line.length && line[bracketStart] == '[') {
+            if (!isImage && bracketStart + 1 < line.length && line[bracketStart + 1] == '^') {
+                out.append(ch)
+                i++
+                continue
+            }
+            val inlineParsed = parseMarkdownImageOrLinkAt(line, bracketStart)
+            if (inlineParsed != null) {
+                out.append(line, i, inlineParsed.nextIndex)
+                i = inlineParsed.nextIndex
+                continue
+            }
+            var pos = bracketStart + 1
+            var depth = 1
+            var closeFirst = -1
+            while (pos < line.length) {
+                val c = line[pos]
+                if (c == '\\' && pos + 1 < line.length) {
+                    pos += 2
+                    continue
+                }
+                if (c == '`') {
+                    var ticks = 0
+                    while (pos + ticks < line.length && line[pos + ticks] == '`') ticks++
+                    val closeTick = findClosingBackticksImageScan(line, pos + ticks, ticks)
+                    pos = if (closeTick >= 0) closeTick + ticks else pos + ticks
+                    continue
+                }
+                if (c == '[') depth++
+                else if (c == ']') {
+                    depth--
+                    if (depth == 0) {
+                        closeFirst = pos
+                        break
+                    }
+                }
+                pos++
+            }
+            if (closeFirst > bracketStart + 1) {
+                val label = line.substring(bracketStart + 1, closeFirst)
+                if (closeFirst + 1 < line.length && line[closeFirst + 1] == '[') {
+                    val closeSecond = line.indexOf(']', startIndex = closeFirst + 2)
+                    if (closeSecond >= closeFirst + 2) {
+                        val refRaw = line.substring(closeFirst + 2, closeSecond)
+                        val dest = linkRefs[normalizeImageRefLabel(refRaw.ifBlank { label })]
+                        if (dest != null) {
+                            val wrappedDest = if (dest.any { it.isWhitespace() || it == '(' || it == ')' }) "<$dest>" else dest
+                            if (isImage) out.append('!')
+                            out.append('[').append(label).append("](").append(wrappedDest).append(')')
+                            i = closeSecond + 1
+                            continue
+                        }
+                    }
+                }
+                val nextCh = line.getOrNull(closeFirst + 1)
+                if (nextCh != '(' && nextCh != '[') {
+                    val dest = linkRefs[normalizeImageRefLabel(label)]
+                    if (dest != null) {
+                        val wrappedDest = if (dest.any { it.isWhitespace() || it == '(' || it == ')' }) "<$dest>" else dest
+                        if (isImage) out.append('!')
+                        out.append('[').append(label).append("](").append(wrappedDest).append(')')
+                        i = closeFirst + 1
+                        continue
+                    }
+                }
+            }
+        }
+        out.append(ch)
+        i++
+    }
+    return out.toString()
+}
+
+private val galleryImageRefsCache = BoundedLruCache<String, List<MarkdownImageRef>>(
+    maxEntries = 128,
+    maxTotalWeight = 2_097_152L,
+    weightOf = { key, _ -> key.length },
+)
+
+internal fun clearMarkdownImageRefsCache() {
+    galleryImageRefsCache.clear()
+}
+
+fun extractMarkdownImageRefs(markdown: String): List<MarkdownImageRef> =
+    extractMarkdownImageRefsInternal(markdown, excludeDetails = false)
+
+private fun extractMarkdownImageRefsInternal(
+    markdown: String,
+    excludeDetails: Boolean,
+): List<MarkdownImageRef> {
     if (!mightContainMarkdownImageRef(markdown)) return emptyList()
     val lines = markdown.replace("\r\n", "\n").replace("\r", "\n").split('\n')
+
+    // Fast pre-pass: collect [id]: url reference definitions outside code fences
+    val linkRefs = LinkedHashMap<String, String>()
+    val refDefLineFlags = BooleanArray(lines.size)
+    run {
+        var inFence = false
+        var fenceChar = '\u0000'
+        var fenceLen = 0
+        var fenceQuoteDepth = 0
+        var prevBlank = true
+        var li = 0
+        while (li < lines.size) {
+            val rawLine = lines[li]
+            val (qd, afterQuotes) = stripBlockquotePrefixForImageScan(rawLine)
+            if (inFence && fenceQuoteDepth > 0 && qd < fenceQuoteDepth) {
+                inFence = false
+                fenceChar = '\u0000'
+                fenceLen = 0
+                fenceQuoteDepth = 0
+            }
+            val indentCols = leadingIndentColumnsForImageScan(afterQuotes)
+            val fence = parseFlexibleFenceLineForImageScan(rawLine)
+            if (!inFence && fence != null && indentCols < 4) {
+                inFence = true
+                fenceChar = fence.char
+                fenceLen = fence.len
+                fenceQuoteDepth = fence.quoteDepth
+                prevBlank = false
+                li++
+                continue
+            }
+            if (inFence) {
+                if (fence != null && fence.quoteDepth == fenceQuoteDepth &&
+                    fence.char == fenceChar && fence.len >= fenceLen && fence.info.isEmpty() && indentCols <= 3
+                ) {
+                    inFence = false
+                    fenceChar = '\u0000'
+                    fenceLen = 0
+                    fenceQuoteDepth = 0
+                }
+                prevBlank = false
+                li++
+                continue
+            }
+            val trimmed = afterQuotes.trim()
+            if (trimmed.isEmpty()) {
+                prevBlank = true
+                li++
+                continue
+            }
+            if (prevBlank && indentCols < 4 && afterQuotes.contains("]:")) {
+                val m1 = IMAGE_SCAN_REF_DEF_REGEX.matchEntire(afterQuotes)
+                if (m1 != null) {
+                    val key = normalizeImageRefLabel(m1.groupValues[1])
+                    val dest = (m1.groupValues[2].ifEmpty { m1.groupValues[3] }).trim()
+                    if (key.isNotEmpty() && dest.isNotEmpty() && key !in linkRefs) {
+                        linkRefs[key] = dest
+                    }
+                    refDefLineFlags[li] = true
+                    prevBlank = true
+                    li++
+                    continue
+                }
+                val mLabel = IMAGE_SCAN_REF_LABEL_ONLY_REGEX.matchEntire(afterQuotes)
+                if (mLabel != null && li + 1 < lines.size) {
+                    val (_, nextAfterQuotes) = stripBlockquotePrefixForImageScan(lines[li + 1])
+                    val mCont = IMAGE_SCAN_REF_CONT_REGEX.matchEntire(nextAfterQuotes)
+                    if (mCont != null && nextAfterQuotes.isNotBlank() && !nextAfterQuotes.trimStart().startsWith("[")) {
+                        val key = normalizeImageRefLabel(mLabel.groupValues[1])
+                        val dest = (mCont.groupValues[1].ifEmpty { mCont.groupValues[2] }).trim()
+                        if (key.isNotEmpty() && dest.isNotEmpty() && key !in linkRefs) {
+                            linkRefs[key] = dest
+                        }
+                        refDefLineFlags[li] = true
+                        refDefLineFlags[li + 1] = true
+                        prevBlank = true
+                        li += 2
+                        continue
+                    }
+                }
+            }
+            prevBlank = false
+            li++
+        }
+    }
+
     val classified = Array(lines.size) { ClassifiedMdImageLine(MdImageLineKind.BLANK) }
 
     var inFence = false
@@ -1269,21 +1776,30 @@ fun extractMarkdownImageRefs(markdown: String): List<MarkdownImageRef> {
     var fenceQuoteDepth = 0
     var fenceIndent = 0
     var carouselStartIdx = -1
+    var carouselInsideDetails = false
     val carouselBuf = ArrayList<String>()
 
     var canStartIndentedCode = true
     var inIndentedCode = false
     var inListContext = false
+    var detailsDepth = 0
 
     fun flushCarousel() {
-        if (carouselStartIdx >= 0 && carouselBuf.isNotEmpty()) {
+        if (carouselStartIdx >= 0 && carouselBuf.isNotEmpty() && !(excludeDetails && carouselInsideDetails)) {
             classified[carouselStartIdx].carouselBody = carouselBuf.joinToString("\n")
         }
         carouselStartIdx = -1
+        carouselInsideDetails = false
         carouselBuf.clear()
     }
 
     for (i in lines.indices) {
+        if (refDefLineFlags[i]) {
+            classified[i] = ClassifiedMdImageLine(MdImageLineKind.BLANK)
+            canStartIndentedCode = true
+            inIndentedCode = false
+            continue
+        }
         val line = lines[i]
         val (qDepth, afterQuotes) = stripBlockquotePrefixForImageScan(line)
 
@@ -1309,9 +1825,11 @@ fun extractMarkdownImageRefs(markdown: String): List<MarkdownImageRef> {
         }
 
         if (inFence) {
+            val indentCols = leadingIndentColumnsForImageScan(afterQuotes)
             val fence = parseFlexibleFenceLineForImageScan(line)
             if (fence != null && fence.quoteDepth == fenceQuoteDepth &&
-                fence.char == fenceChar && fence.len >= fenceLen && fence.info.isEmpty()
+                fence.char == fenceChar && fence.len >= fenceLen && fence.info.isEmpty() &&
+                indentCols <= fenceIndent + 3
             ) {
                 if (inCarousel) flushCarousel()
                 inFence = false
@@ -1326,17 +1844,17 @@ fun extractMarkdownImageRefs(markdown: String): List<MarkdownImageRef> {
                 continue
             }
             if (inCarousel) {
-                carouselBuf.add(afterQuotes)
-                classified[i] = ClassifiedMdImageLine(MdImageLineKind.CAROUSEL, qDepth)
+                carouselBuf.add(if (linkRefs.isEmpty()) afterQuotes else expandImageReferenceLinks(afterQuotes, linkRefs))
+                classified[i] = ClassifiedMdImageLine(MdImageLineKind.CAROUSEL, qDepth, insideDetails = detailsDepth > 0)
             } else {
-                classified[i] = ClassifiedMdImageLine(MdImageLineKind.FENCE, qDepth)
+                classified[i] = ClassifiedMdImageLine(MdImageLineKind.FENCE, qDepth, insideDetails = detailsDepth > 0)
             }
             continue
         }
 
-        val trimmed = afterQuotes.trim()
-        if (trimmed.isEmpty()) {
-            classified[i] = ClassifiedMdImageLine(MdImageLineKind.BLANK, qDepth)
+        val trimmedRaw = afterQuotes.trim()
+        if (trimmedRaw.isEmpty()) {
+            classified[i] = ClassifiedMdImageLine(MdImageLineKind.BLANK, qDepth, insideDetails = detailsDepth > 0)
             canStartIndentedCode = true
             inIndentedCode = false
             continue
@@ -1345,7 +1863,7 @@ fun extractMarkdownImageRefs(markdown: String): List<MarkdownImageRef> {
         val indentCols = leadingIndentColumnsForImageScan(afterQuotes)
 
         if ((canStartIndentedCode || inIndentedCode) && !inListContext && indentCols >= 4) {
-            classified[i] = ClassifiedMdImageLine(MdImageLineKind.INDENTED_CODE, qDepth)
+            classified[i] = ClassifiedMdImageLine(MdImageLineKind.INDENTED_CODE, qDepth, insideDetails = detailsDepth > 0)
             inIndentedCode = true
             canStartIndentedCode = false
             continue
@@ -1362,12 +1880,19 @@ fun extractMarkdownImageRefs(markdown: String): List<MarkdownImageRef> {
             inCarousel = isCarouselFenceInfo(fence.info)
             if (inCarousel) {
                 carouselStartIdx = i
+                carouselInsideDetails = detailsDepth > 0
                 carouselBuf.clear()
             }
             canStartIndentedCode = false
-            classified[i] = ClassifiedMdImageLine(MdImageLineKind.FENCE, qDepth)
+            classified[i] = ClassifiedMdImageLine(MdImageLineKind.FENCE, qDepth, insideDetails = detailsDepth > 0)
             continue
         }
+
+        val (detailsOpens, detailsCloses) = countDetailsTagDeltaOutsideCode(trimmedRaw)
+        val lineInsideDetails = detailsDepth > 0 || detailsOpens > 0
+        detailsDepth = (detailsDepth + detailsOpens - detailsCloses).coerceAtLeast(0)
+
+        val trimmed = if (linkRefs.isEmpty()) trimmedRaw else expandImageReferenceLinks(trimmedRaw, linkRefs)
 
         if (indentCols < 2) {
             inListContext = false
@@ -1376,31 +1901,31 @@ fun extractMarkdownImageRefs(markdown: String): List<MarkdownImageRef> {
         if (isListItemLineForImageScan(afterQuotes)) {
             inListContext = true
             canStartIndentedCode = false
-            classified[i] = ClassifiedMdImageLine(MdImageLineKind.BLOCK_BOUNDARY, qDepth, trimmed)
+            classified[i] = ClassifiedMdImageLine(MdImageLineKind.BLOCK_BOUNDARY, qDepth, trimmed, insideDetails = lineInsideDetails)
             continue
         }
 
         if (isAtxHeadingForImageScan(afterQuotes)) {
             canStartIndentedCode = true
-            classified[i] = ClassifiedMdImageLine(MdImageLineKind.BLOCK_BOUNDARY, qDepth, trimmed)
+            classified[i] = ClassifiedMdImageLine(MdImageLineKind.BLOCK_BOUNDARY, qDepth, trimmed, insideDetails = lineInsideDetails)
             continue
         }
 
-        if (indentCols < 4 && isHorizontalRuleForImageScan(trimmed)) {
+        if (indentCols < 4 && isHorizontalRuleForImageScan(trimmedRaw)) {
             canStartIndentedCode = true
-            classified[i] = ClassifiedMdImageLine(MdImageLineKind.BLOCK_BOUNDARY, qDepth, trimmed)
+            classified[i] = ClassifiedMdImageLine(MdImageLineKind.BLOCK_BOUNDARY, qDepth, trimmed, insideDetails = lineInsideDetails)
             continue
         }
 
-        if (trimmed.startsWith("<!--")) {
+        if (trimmedRaw.startsWith("<!--")) {
             canStartIndentedCode = true
-            classified[i] = ClassifiedMdImageLine(MdImageLineKind.BLOCK_BOUNDARY, qDepth, trimmed)
+            classified[i] = ClassifiedMdImageLine(MdImageLineKind.BLOCK_BOUNDARY, qDepth, trimmed, insideDetails = lineInsideDetails)
             continue
         }
 
-        if (trimmed.startsWith("|")) {
+        if (trimmedRaw.startsWith("|")) {
             canStartIndentedCode = false
-            classified[i] = ClassifiedMdImageLine(MdImageLineKind.BLOCK_BOUNDARY, qDepth, trimmed)
+            classified[i] = ClassifiedMdImageLine(MdImageLineKind.BLOCK_BOUNDARY, qDepth, trimmed, insideDetails = lineInsideDetails)
             continue
         }
 
@@ -1412,12 +1937,13 @@ fun extractMarkdownImageRefs(markdown: String): List<MarkdownImageRef> {
                 quoteDepth = qDepth,
                 unquoted = trimmed,
                 standaloneRefs = standaloneImgs,
+                insideDetails = lineInsideDetails,
             )
             continue
         }
 
         canStartIndentedCode = false
-        classified[i] = ClassifiedMdImageLine(MdImageLineKind.PROSE, qDepth, trimmed)
+        classified[i] = ClassifiedMdImageLine(MdImageLineKind.PROSE, qDepth, trimmed, insideDetails = lineInsideDetails)
     }
     if (inCarousel) flushCarousel()
 
@@ -1468,6 +1994,7 @@ fun extractMarkdownImageRefs(markdown: String): List<MarkdownImageRef> {
 
     for (i in classified.indices) {
         val cl = classified[i]
+        if (excludeDetails && cl.insideDetails) continue
         if (cl.carouselBody.isNotEmpty()) {
             extractCarouselImages(cl.carouselBody).forEach(::addRef)
         }
@@ -1489,9 +2016,17 @@ fun extractMarkdownImageRefs(markdown: String): List<MarkdownImageRef> {
 }
 
 fun extractMarkdownGalleryImageRefs(markdown: String): List<MarkdownImageRef> {
-    val all = extractMarkdownImageRefs(markdown)
-    if (all.isEmpty()) return emptyList()
-    return all.filterNot { it.standalone }
+    if (markdown.isBlank()) return emptyList()
+    val cacheable = markdown.length <= MarkdownParser.PARSE_CACHE_MAX_INPUT_CHARS
+    if (cacheable) {
+        galleryImageRefsCache.get(markdown)?.let { return it }
+    }
+    val all = extractMarkdownImageRefsInternal(markdown, excludeDetails = true)
+    val result = if (all.isEmpty()) emptyList() else all.filterNot { it.standalone }
+    if (cacheable) {
+        galleryImageRefsCache.put(markdown, result)
+    }
+    return result
 }
 
 private fun mightContainMarkdownImageRef(md: String): Boolean {

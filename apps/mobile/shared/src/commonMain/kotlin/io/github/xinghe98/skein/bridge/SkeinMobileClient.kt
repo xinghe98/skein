@@ -1773,7 +1773,10 @@ object LocalProtocolRules {
         return sb.toString()
     }
 
-    fun formatMarkdownTableCSV(table: MarkdownTableDto, withBom: Boolean = true): String {
+    fun formatMarkdownTableCSV(table: MarkdownTableDto): String =
+        formatMarkdownTableCSV(table, withBom = false)
+
+    fun formatMarkdownTableCSV(table: MarkdownTableDto, withBom: Boolean): String {
         val sb = StringBuilder()
         if (withBom) sb.append('\uFEFF')
         fun writeRow(cells: List<String>) {
@@ -2058,39 +2061,99 @@ object LocalProtocolRules {
         return false
     }
 
-    private fun splitGFMTableRow(line: String): List<String>? {
-        var s = line.trim()
-        if (s.isEmpty()) return null
-        if (s.startsWith("|")) s = s.substring(1)
-        if (s.endsWith("|")) {
-            var bs = 0
-            var k = s.length - 2
-            while (k >= 0 && s[k] == '\\') {
-                bs++
-                k--
+    internal fun splitGFMTableRow(line: String): List<String>? {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) return null
+
+        fun hasMatchingBackticks(str: String, fromIndex: Int, tickCount: Int): Boolean {
+            var pos = fromIndex
+            while (pos < str.length) {
+                if (str[pos] == '`') {
+                    var c = 0
+                    while (pos + c < str.length && str[pos + c] == '`') c++
+                    if (c == tickCount) return true
+                    pos += c
+                } else {
+                    pos++
+                }
             }
-            if (bs % 2 == 0) s = s.substring(0, s.length - 1)
+            return false
         }
-        val cells = mutableListOf<String>()
+
+        val rawCells = mutableListOf<String>()
         val cur = StringBuilder()
         var i = 0
-        while (i < s.length) {
-            if (s[i] == '\\' && i + 1 < s.length && s[i + 1] == '|') {
-                cur.append('|')
-                i += 2
+        var inBacktickCount = 0
+        var sawUnescapedPipe = false
+        var lastCharWasUnescapedPipe = false
+
+        while (i < trimmed.length) {
+            val ch = trimmed[i]
+            if (ch == '\\' && inBacktickCount == 0) {
+                var bs = 0
+                while (i + bs < trimmed.length && trimmed[i + bs] == '\\') bs++
+                if (i + bs < trimmed.length && trimmed[i + bs] == '|') {
+                    if (bs % 2 == 1) {
+                        repeat(bs - 1) { cur.append('\\') }
+                        cur.append('|')
+                        i += bs + 1
+                        lastCharWasUnescapedPipe = false
+                        continue
+                    } else {
+                        repeat(bs) { cur.append('\\') }
+                        i += bs
+                        lastCharWasUnescapedPipe = false
+                        continue
+                    }
+                }
+                repeat(bs) { cur.append('\\') }
+                i += bs
+                lastCharWasUnescapedPipe = false
                 continue
             }
-            if (s[i] == '|') {
-                cells.add(cur.toString().trim())
+            if (ch == '`') {
+                var count = 0
+                while (i + count < trimmed.length && trimmed[i + count] == '`') count++
+                if (inBacktickCount == 0) {
+                    if (hasMatchingBackticks(trimmed, i + count, count)) {
+                        inBacktickCount = count
+                    }
+                } else if (inBacktickCount == count) {
+                    inBacktickCount = 0
+                }
+                repeat(count) { cur.append('`') }
+                i += count
+                lastCharWasUnescapedPipe = false
+                continue
+            }
+            if (ch == '|' && inBacktickCount == 0) {
+                sawUnescapedPipe = true
+                lastCharWasUnescapedPipe = (i == trimmed.lastIndex)
+                rawCells.add(cur.toString())
                 cur.setLength(0)
                 i++
                 continue
             }
-            cur.append(s[i])
+            cur.append(ch)
+            lastCharWasUnescapedPipe = false
             i++
         }
-        cells.add(cur.toString().trim())
-        return if (cells.isNotEmpty()) cells else null
+        if (!sawUnescapedPipe) return null
+        rawCells.add(cur.toString())
+
+        var start = 0
+        var end = rawCells.size
+        if (trimmed.startsWith("|") && start < end && rawCells[start].isBlank()) {
+            val isOuterPipedRow = line.startsWith("|") || lastCharWasUnescapedPipe
+            if (isOuterPipedRow) {
+                start++
+            }
+        }
+        if (lastCharWasUnescapedPipe && end > start && rawCells[end - 1].isBlank()) {
+            end--
+        }
+        val result = rawCells.subList(start, end).map { it.trim() }
+        return if (result.isNotEmpty()) result else null
     }
 
     private fun parseGFMDelimiterRow(line: String): List<String>? {

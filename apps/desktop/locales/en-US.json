@@ -3551,5 +3551,43 @@
   "markdownCodeCopy": "Copy",
   "markdownCodeCopied": "Copied",
   "markdownCodeCopyLabel": "Copy code",
-  "commonCollapse": "Collapse"
+  "commonCollapse": "Collapse",
+  "markdownAlertNote": "Note",
+  "markdownAlertTip": "Tip",
+  "markdownAlertImportant": "Important",
+  "markdownAlertWarning": "Warning",
+  "markdownAlertCaution": "Caution",
+  "markdownDetailsDefault": "Details",
+  "markdownCodeToggleWrap": "Toggle line wrap",
+  "markdownCodeWrapShort": "Wrap",
+  "markdownCodeShowMore": "Show {more} more lines ({shown}/{total})",
+  "@markdownCodeShowMore": {
+    "placeholders": {
+      "more": { "type": "int" },
+      "shown": { "type": "int" },
+      "total": { "type": "int" }
+    }
+  },
+  "markdownCodeExpandAll": "Expand all {total} lines",
+  "@markdownCodeExpandAll": {
+    "placeholders": {
+      "total": { "type": "int" }
+    }
+  },
+  "markdownCodeCollapse": "Collapse code",
+  "markdownTableShowMore": "Show {more} more rows ({shown}/{total})",
+  "@markdownTableShowMore": {
+    "placeholders": {
+      "more": { "type": "int" },
+      "shown": { "type": "int" },
+      "total": { "type": "int" }
+    }
+  },
+  "markdownTableShowAll": "Show all {total} rows",
+  "@markdownTableShowAll": {
+    "placeholders": {
+      "total": { "type": "int" }
+    }
+  },
+  "markdownTableCollapse": "Collapse table"
 }

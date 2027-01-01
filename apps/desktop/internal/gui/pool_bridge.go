@@ -2401,6 +2401,7 @@ func (app *App) syncFromPool() {
 			OverlapCount:        len(overlaps),
 			PeerOverlaps:        overlaps,
 			PeerPresence:        presence,
+			TimelineToolActive:  client.SessionTimelineHasOpenToolStep(tl),
 			ContextUsage:        contextUsage,
 			Messages:            msgs,
 		}
@@ -3263,6 +3264,7 @@ func (app *App) syncEphemeralThreadsFromSnapshot(
 			OverlapCount:        len(overlaps),
 			PeerOverlaps:        overlaps,
 			PeerPresence:        presence,
+			TimelineToolActive:  client.SessionTimelineHasOpenToolStep(tl),
 			ContextUsage:        contextUsage,
 			Messages:            msgs,
 		}

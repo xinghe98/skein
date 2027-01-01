@@ -846,6 +846,30 @@ func parseMarkdownFileLinkCore(
 	}, true
 }
 
+func stripLeadingAtFileCandidate(s string) (stripped string, hadAt bool, ok bool) {
+	if s == "" {
+		return "", false, false
+	}
+	if s[0] != '@' {
+		return s, false, true
+	}
+	if len(s) <= 1 || s[1] == '@' || s[1] == '/' || s[1] == '\\' {
+		return "", true, false
+	}
+	return s[1:], true, true
+}
+
+func hasRecognizedExtOrKnownFilename(pathOrName string) bool {
+	if pathOrName == "" {
+		return false
+	}
+	base := path.Base(strings.ReplaceAll(pathOrName, "\\", "/"))
+	if base == "" || base == "." || base == "/" {
+		return false
+	}
+	return hasRecognizedFileExtension(base) || knownBareMarkdownFilenames[strings.ToLower(base)]
+}
+
 // looksLikeInlineCodeFileCandidate runs an allocation-free syntactic pre-filter
 // to reject obvious non-path inline code tokens (`nil`, `true`, `ctx`, `x = 1`,
 // `colors.accent`, flags, URLs, etc.) before touching the link index or pool locks.
@@ -854,8 +878,12 @@ func looksLikeInlineCodeFileCandidate(raw string, maxBytes int) (string, bool) {
 	if s == "" || (maxBytes > 0 && len(s) > maxBytes) {
 		return "", false
 	}
+	s, hadAt, ok := stripLeadingAtFileCandidate(s)
+	if !ok || s == "" {
+		return "", false
+	}
 	first := s[0]
-	if first == '@' || first == '-' || first == '#' || first == '$' {
+	if first == '-' || first == '#' || first == '$' {
 		return "", false
 	}
 	var hasSlash, hasDot, hasColon, hasHash bool
@@ -880,6 +908,23 @@ func looksLikeInlineCodeFileCandidate(raw string, maxBytes int) (string, bool) {
 	if hasColon && hasNonFileURIScheme(s) {
 		return "", false
 	}
+
+	namePart := s
+	if hasHash {
+		namePart, _, _ = strings.Cut(namePart, "#")
+	}
+	if hasColon {
+		if base, _, _, _, ok := stripColonLineSuffix(strings.ReplaceAll(namePart, "\\", "/")); ok {
+			namePart = base
+		}
+	}
+	if namePart == "" {
+		return "", false
+	}
+	if hadAt && !hasRecognizedExtOrKnownFilename(namePart) {
+		return "", false
+	}
+
 	if hasSlash {
 		if first == '/' && strings.Count(s, "/") == 1 && !hasRecognizedFileExtension(path.Base(s)) {
 			return "", false
@@ -888,18 +933,6 @@ func looksLikeInlineCodeFileCandidate(raw string, maxBytes int) (string, bool) {
 	}
 
 	// Bare token without path separators: require a recognized extension or known bare filename.
-	namePart := s
-	if hasHash {
-		namePart, _, _ = strings.Cut(namePart, "#")
-	}
-	if hasColon {
-		if base, _, _, _, ok := stripColonLineSuffix(namePart); ok {
-			namePart = base
-		}
-	}
-	if namePart == "" {
-		return "", false
-	}
 	if hasDot && hasRecognizedFileExtension(namePart) {
 		return s, true
 	}
@@ -911,21 +944,36 @@ func looksLikeInlineCodeFileCandidate(raw string, maxBytes int) (string, bool) {
 
 // ResolveInlineCodeFileLink strictly detects workspace or source file references
 // inside inline code spans (e.g. `DiffReviewPane.kt:717-757`, `apps/desktop/internal/gui/app.go:42`,
-// `ThreadTimelineScreen.kt#L1618`) and returns a canonical destination string.
+// `@apps/desktop/internal/gui/app.go`, `ThreadTimelineScreen.kt#L1618`) and returns a canonical destination string.
 func ResolveInlineCodeFileLink(code, worktreeRoot, projectRoot string, diffPaths, worktreePaths []string) (string, bool) {
 	s := strings.TrimSpace(code)
 	if s == "" || len(s) > 512 {
 		return "", false
 	}
-	// Reject multi-line, whitespace, @mentions, -flags, #anchors, shell/code punctuation.
+	// Reject multi-line, whitespace, -flags, #anchors, shell/code punctuation.
 	if strings.ContainsAny(s, " \t\r\n\x00'\"`()*?|;=,&!<>[]{}") {
 		return "", false
 	}
-	if strings.HasPrefix(s, "@") || strings.HasPrefix(s, "-") || strings.HasPrefix(s, "#") || strings.HasPrefix(s, "$") {
+	var hadAt bool
+	var ok bool
+	s, hadAt, ok = stripLeadingAtFileCandidate(s)
+	if !ok || s == "" {
+		return "", false
+	}
+	if strings.HasPrefix(s, "-") || strings.HasPrefix(s, "#") || strings.HasPrefix(s, "$") {
 		return "", false
 	}
 	if hasNonFileURIScheme(s) {
 		return "", false
+	}
+	if hadAt {
+		namePart, _, _ := strings.Cut(s, "#")
+		if base, _, _, _, strippedOK := stripColonLineSuffix(strings.ReplaceAll(namePart, "\\", "/")); strippedOK {
+			namePart = base
+		}
+		if !hasRecognizedExtOrKnownFilename(namePart) {
+			return "", false
+		}
 	}
 	// Reject slash commands like "/cmd", "/review", "/plan".
 	if strings.HasPrefix(s, "/") && strings.Count(s, "/") == 1 && !hasRecognizedFileExtension(path.Base(s)) {
@@ -1244,7 +1292,7 @@ func (app *App) configureMarkdownOptions() {
 
 	app.syncMarkdownThemes()
 
-	mdExt := parser.Default | parser.ExtDollarMath
+	mdExt := parser.Default | parser.ExtDollarMath | parser.ExtFrontmatter
 	onLink := func(dest string) bool {
 		app.handleMarkdownLink(dest)
 		return true
@@ -1280,6 +1328,7 @@ func (app *App) configureMarkdownOptions() {
 	}
 
 	app.mdOpts.Extensions = mdExt
+	app.mdOpts.EnableFrontmatter()
 	app.mdOpts.OnLink = onLink
 	app.mdOpts.CodeLink = codeLink
 	app.mdOpts.LinkMenu = linkMenu
@@ -1293,6 +1342,7 @@ func (app *App) configureMarkdownOptions() {
 	// mdPlainOpts mirrors mdOpts for table-free messages/chunks so MyGo skips
 	// per-block Dynamic+Show+Signal custom block hook overhead.
 	app.mdPlainOpts.Extensions = mdExt
+	app.mdPlainOpts.EnableFrontmatter()
 	app.mdPlainOpts.Reveal = app.mdOpts.Reveal
 	app.mdPlainOpts.Theme = app.mdOpts.Theme
 	app.mdPlainOpts.OnLink = onLink
@@ -1306,12 +1356,14 @@ func (app *App) configureMarkdownOptions() {
 	app.mdPlainOpts.HTML = htmlBlock
 
 	app.thoughtMdOpts.Extensions = mdExt
+	app.thoughtMdOpts.EnableFrontmatter()
 	app.thoughtMdOpts.OnLink = onLink
 	app.thoughtMdOpts.CodeLink = codeLink
 	app.thoughtMdOpts.LinkMenu = linkMenu
 	app.thoughtMdOpts.Preview = preview
 	app.thoughtMdOpts.CodeBlock = codeBlock
 	app.thoughtMdOpts.LoadImage = loadImg
+	app.thoughtMdOpts.Block = customBlock
 	app.thoughtMdOpts.AnchorBlock = anchorBlock
 	app.thoughtMdOpts.HTML = htmlBlock
 
@@ -1327,6 +1379,7 @@ func (app *App) configureMarkdownOptions() {
 	app.mdTableInnerOpts.ShareSelection = true
 
 	app.mdPreviewOpts.Extensions = mdExt
+	app.mdPreviewOpts.EnableFrontmatter()
 	app.mdPreviewOpts.Theme = app.mdOpts.Theme
 	app.mdPreviewOpts.OnLink = onLink
 	app.mdPreviewOpts.CodeLink = codeLink

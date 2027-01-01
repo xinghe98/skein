@@ -679,7 +679,8 @@ func TestSplitMarkdownIntoSafeBlocksAndChunkVirtualization(t *testing.T) {
 		t.Fatalf("giant GFM table must never split: got %d chunks", len(got))
 	}
 
-	// 5. Verify timelineRowItem virtualization: 2KB stays 1 row, 30KB streaming stays 1 row, 30KB completed splits!
+	// 5. Verify timelineRowItem virtualization: 2KB stays 1 row, 30KB completed AND
+	// 30KB streaming (> 12 KiB) split into chunk rows; visual mode collapses.
 	app := New(Options{Headless: true, InitialLocale: "en-US"})
 	defer app.Close()
 
@@ -704,17 +705,33 @@ func TestSplitMarkdownIntoSafeBlocksAndChunkVirtualization(t *testing.T) {
 	if got := logicalTimelineRowCount(rows); got != 5 {
 		t.Fatalf("logicalTimelineRowCount = %d, want 5", got)
 	}
-	// Msg 0 (user), Msg 1 (2KB done), Msg 2 (user), Msg 3 (30KB streaming) must each be 1 row.
-	for msgIdx := 0; msgIdx <= 3; msgIdx++ {
+	// Msg 0 (user), Msg 1 (2KB done), Msg 2 (user) must each be 1 row.
+	for msgIdx := 0; msgIdx <= 2; msgIdx++ {
 		rIdx := timelineMsgToFirstRowIdx(rows, msgIdx)
 		if rIdx != msgIdx || rows[rIdx].chunkCount != 1 || rows[rIdx].chunkIdx != 0 {
 			t.Fatalf("msg %d expected single row at idx %d, got rowIdx=%d item=%+v", msgIdx, msgIdx, rIdx, rows[rIdx])
 		}
 	}
+	// Msg 3 (30KB streaming > 12 KiB) must split into > 1 chunk rows.
+	streamFirst := timelineMsgToFirstRowIdx(rows, 3)
+	streamLast := timelineMsgToLastRowIdx(rows, 3)
+	if streamFirst != 3 || streamLast <= streamFirst {
+		t.Fatalf("expected msg 3 streaming 30KB split across multiple rows, got first=%d last=%d", streamFirst, streamLast)
+	}
+	streamChunks := rows[streamFirst].chunkCount
+	if streamLast-streamFirst+1 != streamChunks {
+		t.Fatalf("streaming chunk span mismatch: first=%d last=%d chunkCount=%d", streamFirst, streamLast, streamChunks)
+	}
+	for ci := 0; ci < streamChunks; ci++ {
+		it := rows[streamFirst+ci]
+		if it.msgID != 4 || it.chunkIdx != ci || it.chunkCount != streamChunks {
+			t.Fatalf("streaming chunk row %d mismatch: %+v", ci, it)
+		}
+	}
 	// Msg 4 (30KB completed) must split into > 1 chunked rows.
 	firstChunkRow := timelineMsgToFirstRowIdx(rows, 4)
 	lastChunkRow := timelineMsgToLastRowIdx(rows, 4)
-	if firstChunkRow != 4 || lastChunkRow <= firstChunkRow {
+	if firstChunkRow != streamLast+1 || lastChunkRow <= firstChunkRow {
 		t.Fatalf("expected msg 4 split across multiple rows, got first=%d last=%d", firstChunkRow, lastChunkRow)
 	}
 	wantChunks := rows[firstChunkRow].chunkCount
@@ -935,17 +952,103 @@ func TestTimelineListItemsStructuralStabilityAndFocusSignal(t *testing.T) {
 }
 
 func TestSplitMarkdownIntoSafeBlocksHardenedAndSearchStreamingStability(t *testing.T) {
-	// 1. P2-2: Reference link definitions & footnotes stay intact (no broken cross-chunk refs).
-	refDoc := strings.Repeat("Refer to [design spec][spec-link] for architecture notes.\n\n", 140) +
-		"[spec-link]: https://example.com/spec\n"
-	if got := splitMarkdownIntoSafeBlocks(refDoc, largeMarkdownChunkTargetBytes); len(got) != 1 {
-		t.Fatalf("document with reference link defs <=64KB must not split: got %d chunks", len(got))
+	// 1. Reference link definitions & footnotes never block chunking: definitions are
+	// extracted once and appended to chunks containing references so links stay intact.
+	linkRefLine := "[spec-link]: https://example.com/spec"
+	refDoc := strings.Repeat("Refer to [design spec][spec-link] for architecture notes.\n\n", 140) + linkRefLine + "\n"
+	refSplit := splitMarkdownIntoChunks(refDoc, largeMarkdownChunkTargetBytes)
+	if len(refSplit.chunks) < 2 {
+		t.Fatalf("document with reference link defs must split into chunks: got %d", len(refSplit.chunks))
+	}
+	if refSplit.linkDefsSuffix != linkRefLine {
+		t.Fatalf("linkDefsSuffix = %q, want %q", refSplit.linkDefsSuffix, linkRefLine)
+	}
+	refEntry := &markdownChunksEntry{chunks: refSplit.chunks, linkDefsSuffix: refSplit.linkDefsSuffix}
+	for ci := range refSplit.chunks {
+		if !strings.Contains(refSplit.chunks[ci], "[spec-link]") {
+			t.Fatalf("chunk %d unexpectedly lost its [spec-link] reference", ci)
+		}
+		disp := refEntry.chunkForDisplay(ci)
+		if !strings.Contains(disp, linkRefLine) {
+			t.Fatalf("chunk %d display text missing extracted link ref def:\n%s", ci, disp)
+		}
+	}
+	if _, _, ok := parseMarkdownDefLine("[INFO]: Starting server"); ok {
+		t.Fatal("[INFO]: Starting server is prose, not a Markdown link reference definition")
+	}
+	if _, _, ok := parseMarkdownDefLine("[Step 1]: Analyze"); ok {
+		t.Fatal("[Step 1]: Analyze is prose, not a Markdown link reference definition")
+	}
+	if _, _, ok := parseMarkdownDefLine("[0]: 42"); ok {
+		t.Fatal("[0]: 42 is prose, not a Markdown link reference definition")
 	}
 
-	fnDoc := strings.Repeat("This claim has a footnote[^1] explaining latency.\n\n", 140) +
-		"[^1]: Measured over 1000 frames.\n"
-	if got := splitMarkdownIntoSafeBlocks(fnDoc, largeMarkdownChunkTargetBytes); len(got) != 1 {
-		t.Fatalf("document with footnote defs <=64KB must not split: got %d chunks", len(got))
+	fnDefLine := "[^1]: Measured over 1000 frames."
+	fnDoc := strings.Repeat("This claim has a footnote[^1] explaining latency.\n\n", 140) + fnDefLine + "\n"
+	fnSplit := splitMarkdownIntoChunks(fnDoc, largeMarkdownChunkTargetBytes)
+	if len(fnSplit.chunks) < 2 {
+		t.Fatalf("document with footnote defs must split into chunks: got %d", len(fnSplit.chunks))
+	}
+	if fnSplit.footnoteDefs["1"] == "" {
+		t.Fatalf("footnoteDefs missing label 1: %+v", fnSplit.footnoteDefs)
+	}
+	fnEntry := &markdownChunksEntry{chunks: fnSplit.chunks, footnoteDefs: fnSplit.footnoteDefs}
+	crossChunkFootnoteResolved := false
+	for ci := range fnSplit.chunks {
+		if !strings.Contains(fnSplit.chunks[ci], "[^1]") {
+			t.Fatalf("chunk %d unexpectedly lost its [^1] footnote ref", ci)
+		}
+		disp := fnEntry.chunkForDisplay(ci)
+		if !strings.Contains(disp, fnDefLine) {
+			t.Fatalf("chunk %d display text missing footnote definition:\n%s", ci, disp)
+		}
+		if !strings.Contains(fnSplit.chunks[ci], fnDefLine) {
+			crossChunkFootnoteResolved = true
+		}
+	}
+	if !crossChunkFootnoteResolved {
+		t.Fatal("expected at least one chunk to receive the cross-chunk footnote definition")
+	}
+
+	// 1b. Tight ordered lists split before top-level items (preserving numbering).
+	orderedDoc := strings.Builder{}
+	for i := 1; i <= 220; i++ {
+		fmt.Fprintf(&orderedDoc, "%d. Item number %d with explanatory report prose.\n", i, i)
+	}
+	orderedChunks := splitMarkdownIntoSafeBlocks(orderedDoc.String(), largeMarkdownChunkTargetBytes)
+	if len(orderedChunks) < 3 {
+		t.Fatalf("tight ordered list must split into >= 3 chunks, got %d", len(orderedChunks))
+	}
+	if !slices.Equal(nonBlankLines(strings.Join(orderedChunks, "\n")), nonBlankLines(orderedDoc.String())) {
+		t.Fatal("ordered list chunking altered non-blank lines")
+	}
+	for ci := 1; ci < len(orderedChunks); ci++ {
+		firstLine := ""
+		for _, ln := range strings.Split(orderedChunks[ci], "\n") {
+			if !isBlankMarkdownLine(ln) {
+				firstLine = ln
+				break
+			}
+		}
+		if !isTopLevelOrderedListItemLine(firstLine) {
+			t.Fatalf("ordered chunk %d did not start with an ordered list item: %q", ci, firstLine)
+		}
+	}
+
+	// 1c. CommonMark 0..3 leading space fence rule: 4-space indented ``` never opens a
+	// top-level fence cut to EOF, so later sections still split cleanly.
+	indentedFenceDoc := strings.Repeat("Paragraph block with enough prose for target splitting.\n\n", 70) +
+		"    ```go\n    x := 1\n    ```\n\n" +
+		strings.Repeat("Later paragraph block that must stay reachable after indented code.\n\n", 70)
+	indentedChunks := splitMarkdownIntoSafeBlocks(indentedFenceDoc, largeMarkdownChunkTargetBytes)
+	if len(indentedChunks) < 3 {
+		t.Fatalf("4-space indented fence swallowed splitting: got %d chunks", len(indentedChunks))
+	}
+	if !slices.Equal(nonBlankLines(strings.Join(indentedChunks, "\n\n")), nonBlankLines(indentedFenceDoc)) {
+		t.Fatal("indented fence document chunking altered non-blank lines")
+	}
+	if !strings.Contains(indentedChunks[len(indentedChunks)-1], "Later paragraph block that must stay reachable") {
+		t.Fatal("later paragraphs were swallowed after 4-space indented ``` fence")
 	}
 
 	// 2. Display math ($$ and \[...\]), <details>, and blockquoted code fences never split internally.
@@ -975,6 +1078,9 @@ func TestSplitMarkdownIntoSafeBlocksHardenedAndSearchStreamingStability(t *testi
 	}
 	if !computeMarkdownMetaBase("<details><summary>More</summary>body</details>").hasRichBlocks {
 		t.Fatal("<details> HTML block must set hasRichBlocks=true")
+	}
+	if !computeMarkdownMetaBase("```go\n" + strings.Repeat("x := 1\n", 200) + "```").hasRichBlocks {
+		t.Fatal("oversized code block must set hasRichBlocks=true so mdOpts windowed code renderer runs")
 	}
 
 	// 4. P3: extractFencedCodeBlocks detects indented & blockquoted fences.
@@ -1045,5 +1151,239 @@ func TestSplitMarkdownIntoSafeBlocksHardenedAndSearchStreamingStability(t *testi
 		if deltaMade := tt.Stats().Made - madeBefore; deltaMade > 12 {
 			t.Fatalf("streaming delta %d with search open rebuilt too many nodes (deltaMade=%d)", i, deltaMade)
 		}
+	}
+}
+
+func TestChunkCacheLRUAndInstantColdRowBuild(t *testing.T) {
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+
+	// 1. Cold row build uses the lightweight chunk-only cache and never computes heavy meta.
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active thread")
+	}
+	largeDoc := buildLargePerfMarkdownDoc()
+	app.mdMetaCache = newMarkdownMetaCache(markdownMetaCacheMaxEntries)
+	th.Messages = make([]*timelineMessage, 0, 6)
+	for i := 0; i < 6; i++ {
+		th.Messages = append(th.Messages, &timelineMessage{
+			ID:      7000 + i,
+			MsgKey:  fmt.Sprintf("cold-%d", i),
+			Role:    protocol.RoleAssistant,
+			Harness: protocol.HarnessOMP,
+			Content: fmt.Sprintf("Intro %d\n\n%s", i, largeDoc),
+			Done:    true,
+		})
+	}
+	rows := app.buildTimelineRowItems()
+	if len(rows) <= 6 {
+		t.Fatalf("expected chunked rows for 6 large messages, got %d", len(rows))
+	}
+	if app.mdMetaCache.misses != 0 || app.mdMetaCache.hits != 0 {
+		t.Fatalf("buildTimelineRowItems must not compute heavy Markdown meta: hits=%d misses=%d",
+			app.mdMetaCache.hits, app.mdMetaCache.misses)
+	}
+	if app.mdMetaCache.chunkMisses == 0 {
+		t.Fatal("expected chunk-only cache misses while building row items")
+	}
+
+	// Chunk cache pointer hit returns the exact cached entry.
+	e1 := app.cachedMarkdownChunks(largeDoc, false)
+	e2 := app.cachedMarkdownChunks(largeDoc, false)
+	if e1 != e2 {
+		t.Fatal("expected cachedMarkdownChunks pointer reuse hit")
+	}
+
+	// Row memoization returns the same backing slice across helper calls.
+	memo1 := app.currentTimelineRowItems()
+	memo2 := app.currentTimelineRowItems()
+	if len(memo1) == 0 || len(memo2) == 0 || &memo1[0] != &memo2[0] {
+		t.Fatal("expected currentTimelineRowItems to reuse the memoized row slice")
+	}
+	if first := app.timelineFirstRowForMsgIdx(2); first != timelineMsgToFirstRowIdx(memo1, 2) {
+		t.Fatalf("timelineFirstRowForMsgIdx(2) = %d mismatch", first)
+	}
+
+	// 2. LRU (not FIFO) meta cache: accessing an older entry refreshes it before eviction.
+	cache := newMarkdownMetaCache(8)
+	cache.maxBytes = 1 << 30
+	first := "alpha cache entry with unique content 0"
+	second := "beta cache entry with unique content 1"
+	cache.GetOrCompute(first, false)
+	cache.GetOrCompute(second, false)
+	for i := 2; i < 8; i++ {
+		cache.GetOrCompute(fmt.Sprintf("gamma cache entry with unique content %d", i), false)
+	}
+	// Touch first (currently LRU tail after 8 inserts would evict first next).
+	cache.GetOrCompute(first, false)
+	cache.GetOrCompute("delta cache entry triggers eviction", false)
+	if len(cache.entries) != 8 {
+		t.Fatalf("expected cache bounded at 8 entries, got %d", len(cache.entries))
+	}
+	hitsBefore := cache.hits
+	if got := cache.GetOrCompute(first, false); got == nil || cache.hits != hitsBefore+1 {
+		t.Fatal("expected recently touched entry to survive LRU eviction and hit")
+	}
+	missesBefore := cache.misses
+	cache.GetOrCompute(second, false)
+	if cache.misses != missesBefore+1 {
+		t.Fatal("expected least-recently-used entry to be evicted")
+	}
+
+	// 3. 1024-entry retention (replaces 256-entry FIFO thrashing): 600 distinct entries all stay cached.
+	bigCache := newMarkdownMetaCache(markdownMetaCacheMaxEntries)
+	if markdownMetaCacheMaxEntries != 1024 {
+		t.Fatalf("markdownMetaCacheMaxEntries = %d, want 1024", markdownMetaCacheMaxEntries)
+	}
+	for i := 0; i < 600; i++ {
+		bigCache.GetOrCompute(fmt.Sprintf("retention entry %d", i), false)
+	}
+	if len(bigCache.entries) != 600 {
+		t.Fatalf("expected 600 entries retained in 1024-entry cache, got %d", len(bigCache.entries))
+	}
+	if bigCache.totalBytes > bigCache.maxBytes && len(bigCache.entries) > 1 {
+		t.Fatalf("cache exceeded 32 MiB byte budget: %d > %d", bigCache.totalBytes, bigCache.maxBytes)
+	}
+
+	// 4. 32 MiB byte budget eviction.
+	budget := newMarkdownMetaCache(1024)
+	budget.maxBytes = 1024
+	for i := 0; i < 10; i++ {
+		budget.GetOrCompute(fmt.Sprintf("budgeted content %d %s", i, strings.Repeat("y", 200)), false)
+	}
+	if len(budget.entries) > 1 && budget.totalBytes > budget.maxBytes {
+		t.Fatalf("byte budget not enforced: totalBytes=%d maxBytes=%d entries=%d",
+			budget.totalBytes, budget.maxBytes, len(budget.entries))
+	}
+
+	// 5. Chunk cache LRU eviction/retention.
+	chunkCache := newMarkdownMetaCache(3)
+	chunkCache.maxBytes = 1 << 30
+	ca := strings.Repeat("chunk alpha paragraph.\n\n", 80)
+	cb := strings.Repeat("chunk beta paragraph.\n\n", 80)
+	cc := strings.Repeat("chunk gamma paragraph.\n\n", 80)
+	chunkCache.GetOrComputeChunks(ca)
+	chunkCache.GetOrComputeChunks(cb)
+	chunkCache.GetOrComputeChunks(cc)
+	chunkCache.GetOrComputeChunks(ca) // touch ca
+	chunkCache.GetOrComputeChunks(strings.Repeat("chunk delta paragraph.\n\n", 80))
+	if len(chunkCache.chunkEntries) != 3 {
+		t.Fatalf("expected chunk cache bounded at 3 entries, got %d", len(chunkCache.chunkEntries))
+	}
+	chunkHitsBefore := chunkCache.chunkHits
+	chunkCache.GetOrComputeChunks(ca)
+	if chunkCache.chunkHits != chunkHitsBefore+1 {
+		t.Fatal("expected touched chunk cache entry to survive LRU eviction")
+	}
+	chunkMissesBefore := chunkCache.chunkMisses
+	chunkCache.GetOrComputeChunks(cb)
+	if chunkCache.chunkMisses != chunkMissesBefore+1 {
+		t.Fatal("expected LRU chunk entry cb to be evicted")
+	}
+}
+
+func TestTimelineRowSpacingZeroSeam(t *testing.T) {
+	if Space4 != 16 || Space3 != 12 {
+		t.Fatalf("spacing constants changed: Space4=%v Space3=%v", Space4, Space3)
+	}
+	if got := timelineRowTopGap(0, timelineRowItem{chunkIdx: 0}); got != 0 {
+		t.Fatalf("row 0 top gap = %v, want 0", got)
+	}
+	if got := timelineRowTopGap(3, timelineRowItem{chunkIdx: 0}); got != Space4 {
+		t.Fatalf("new message top gap = %v, want Space4(16)", got)
+	}
+	if got := timelineRowTopGap(3, timelineRowItem{chunkIdx: 2}); got != Space3 {
+		t.Fatalf("continuation chunk top gap = %v, want Space3(12)", got)
+	}
+	if got := timelineRowTopGap(3, timelineRowItem{isLiveStatus: true}); got != Space4 {
+		t.Fatalf("live status top gap = %v, want Space4(16)", got)
+	}
+}
+
+func TestExtractFencedCodeBlocksQuoteStripAndIndentRules(t *testing.T) {
+	md := strings.Join([]string{
+		"    ```go",
+		"    indented := 1",
+		"    ```",
+		"",
+		"- item",
+		"  ```python",
+		"  print(1)",
+		"  ```",
+		"",
+		"> ```bash",
+		"> echo hi",
+		"> ```",
+	}, "\n")
+	blocks := extractFencedCodeBlocks(md)
+	if len(blocks) != 2 {
+		t.Fatalf("expected exactly 2 fenced blocks (4-space top-level ignored; list and quote included), got %d: %+v", len(blocks), blocks)
+	}
+	if blocks[0] != "print(1)" {
+		t.Errorf("list-indented block = %q, want %q", blocks[0], "print(1)")
+	}
+	if blocks[1] != "echo hi" {
+		t.Errorf("blockquoted block = %q, want %q", blocks[1], "echo hi")
+	}
+}
+
+func TestStreamingLargeMessageSettledChunkStability(t *testing.T) {
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+	th := app.activeThread()
+	if th == nil {
+		t.Fatal("expected active thread")
+	}
+	largeDoc := buildLargePerfMarkdownDoc()
+	msg := &timelineMessage{
+		ID:      9101,
+		MsgKey:  "stream-chunks",
+		Role:    protocol.RoleAssistant,
+		Harness: protocol.HarnessOMP,
+		Content: largeDoc,
+		Done:    false,
+	}
+	th.Messages = []*timelineMessage{msg}
+	th.Status = protocol.SessionRunning
+	app.notifyTimelineList()
+	app.notifyTimeline()
+
+	tt := ui.NewTester(app.View, 1380, 900)
+	tt.Frame()
+	app.timelineList.ScrollIntoView(app.timelineFirstRowForMsgIdx(0))
+	tt.Frame()
+
+	rowsBefore := app.buildTimelineRowItems()
+	if rowsBefore[0].chunkCount <= 1 {
+		t.Fatalf("expected 30KB streaming message to be chunked, got chunkCount=%d", rowsBefore[0].chunkCount)
+	}
+	mv0 := app.activeMarkdownViews[9101]
+	if mv0 == nil {
+		t.Fatal("expected settled chunk 0 View registered in activeMarkdownViews")
+	}
+
+	for i := 0; i < 3; i++ {
+		msg.Content += fmt.Sprintf("\n\nStreaming delta %d %s", i, strings.Repeat("with more words to grow the tail. ", 40))
+		app.notifyTimeline()
+		tt.Frame()
+		if app.activeMarkdownViews[9101] != mv0 {
+			t.Fatalf("streaming delta %d remounted settled chunk 0 View (chunkCount grew)", i)
+		}
+	}
+	rowsGrowing := app.buildTimelineRowItems()
+	if rowsGrowing[0].chunkCount < rowsBefore[0].chunkCount {
+		t.Fatalf("expected chunkCount to grow monotonically, before=%d after=%d", rowsBefore[0].chunkCount, rowsGrowing[0].chunkCount)
+	}
+
+	msg.Done = true
+	app.notifyTimelineList()
+	app.notifyTimeline()
+	tt.Frame()
+	if app.activeMarkdownViews[9101] != mv0 {
+		t.Fatal("Done=true remounted settled chunk 0 View")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
 	}
 }

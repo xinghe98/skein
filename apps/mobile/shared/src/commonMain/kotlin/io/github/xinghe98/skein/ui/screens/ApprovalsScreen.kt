@@ -323,6 +323,7 @@ fun ApprovalsScreen(
                                     when (target) {
                                         is MarkdownLinkTarget.WebUrl -> runCatching { uriHandler.openUri(target.url) }
                                         is MarkdownLinkTarget.DeepLink -> actions.onHandleDeepLink(target.url)
+                                        is MarkdownLinkTarget.AnchorLink -> Unit
                                         is MarkdownLinkTarget.FileLink -> {
                                             if (reqHostId.isNotBlank() && isPreviewableArtifactExtension(target.file.fileName)) {
                                                 activePreview = ApprovalArtifactPreviewTarget(
@@ -430,6 +431,7 @@ fun ApprovalsScreen(
                 when (target) {
                     is MarkdownLinkTarget.WebUrl -> runCatching { uriHandler.openUri(target.url) }
                     is MarkdownLinkTarget.DeepLink -> actions.onHandleDeepLink(target.url)
+                    is MarkdownLinkTarget.AnchorLink -> Unit
                     is MarkdownLinkTarget.FileLink -> {
                         if (isPreviewableArtifactExtension(target.file.fileName)) {
                             activePreview = previewTarget.copy(

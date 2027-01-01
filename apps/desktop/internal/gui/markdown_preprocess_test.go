@@ -3,6 +3,7 @@ package gui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui/markdown/parser"
 	"github.com/egoist/mygo/ui/syntax"
@@ -260,11 +261,11 @@ func TestDollarMathExtensionAndAnchorSlugMatcher(t *testing.T) {
 		}{
 			{"overview", headingBlocks[0]},
 			{"#overview", headingBlocks[0]},
-			{"build-test", headingBlocks[1]},   // Skein collapsed slug
-			{"build--test", headingBlocks[1]},  // MyGo raw GitHub slug
-			{"summary", headingBlocks[2]},      // 1st duplicate
-			{"summary-1", headingBlocks[3]},    // 2nd duplicate
-			{"系统架构", headingBlocks[4]},         // raw CJK
+			{"build-test", headingBlocks[1]},                           // Skein collapsed slug
+			{"build--test", headingBlocks[1]},                          // MyGo raw GitHub slug
+			{"summary", headingBlocks[2]},                              // 1st duplicate
+			{"summary-1", headingBlocks[3]},                            // 2nd duplicate
+			{"系统架构", headingBlocks[4]},                                 // raw CJK
 			{"%E7%B3%BB%E7%BB%9F%E6%9E%B6%E6%9E%84", headingBlocks[4]}, // percent-encoded CJK
 			{"does-not-exist", -1},
 		}
@@ -272,6 +273,266 @@ func TestDollarMathExtensionAndAnchorSlugMatcher(t *testing.T) {
 			if got := matchMarkdownAnchorBlock(d, tc.anchor); got != tc.want {
 				t.Errorf("matchMarkdownAnchorBlock(%q) = %d, want %d", tc.anchor, got, tc.want)
 			}
+		}
+	})
+}
+
+func TestPreprocessMarkdownSliceCRegressions(t *testing.T) {
+	t.Run("FlushesParaOnBlockBoundaries", func(t *testing.T) {
+		in := strings.Join([]string{
+			"- item one <B>",
+			"- item two </B>",
+			"",
+			"| a <B> |",
+			"| b </B> |",
+			"",
+			"> quote <B>",
+			"",
+			"<S> standalone",
+		}, "\n")
+		got := preprocessMarkdownForDisplay(in)
+		if gotCount := strings.Count(got, `\<B>`); gotCount != 3 {
+			t.Fatalf("expected 3 independently flushed unmatched <B> escapes (list item, table row, quote), got %d:\n%s", gotCount, got)
+		}
+		if !strings.Contains(got, `\<S> standalone`) {
+			t.Fatalf("expected <S> escaped after block boundary flush:\n%s", got)
+		}
+	})
+
+	t.Run("LinearScanBudgetUnmatchedTokens", func(t *testing.T) {
+		in := strings.Repeat("unmatched ` backtick ~~ open <B and a ~50 span ", 1200)
+		start := time.Now()
+		got := preprocessMarkdownForDisplay(in)
+		if elapsed := time.Since(start); elapsed > 3*time.Second {
+			t.Fatalf("preprocess of unmatched tokens took %v; expected linear O(N) scan budget", elapsed)
+		}
+		if got == "" {
+			t.Fatal("expected non-empty preprocessed output")
+		}
+	})
+
+	t.Run("BlockquoteNestedIndentedCodeAndRefDefs", func(t *testing.T) {
+		in := strings.Join([]string{
+			">     ```go",
+			">     Vec<S> := ~~cost ~50~~",
+			">     ```",
+			"",
+			"> [cfg]: apps\\desktop\\a.toml",
+		}, "\n")
+		got := preprocessMarkdownForDisplay(in)
+		if !strings.Contains(got, ">     ```go") || !strings.Contains(got, ">     Vec<S> := ~~cost ~50~~") {
+			t.Fatalf("blockquote-nested 4-space indented code must stay verbatim:\n%s", got)
+		}
+		if !strings.Contains(got, "> [cfg]: apps/desktop/a.toml") {
+			t.Fatalf("blockquote-nested relative backslash link ref def not normalized:\n%s", got)
+		}
+	})
+
+	t.Run("WindowsDriveFencesAndAliases", func(t *testing.T) {
+		in := strings.Join([]string{
+			"```C:\\Users\\alice\\config.json",
+			"{}",
+			"```",
+			"",
+			"```D:/notes/out.txt",
+			"hello",
+			"```",
+			"",
+			"```zsh",
+			"echo hi",
+			"```",
+			"",
+			"```cjs",
+			"module.exports = 1",
+			"```",
+			"",
+			"```jsonc",
+			`{"a": 1}`,
+			"```",
+			"",
+			"```bat",
+			"dir",
+			"```",
+			"",
+			"```conf",
+			"k=v",
+			"```",
+		}, "\n")
+		got := preprocessMarkdownForDisplay(in)
+		doc := parser.Parse(got)
+		type codeExpect struct {
+			lang  string
+			title string
+		}
+		want := []codeExpect{
+			{lang: "json", title: `C:\Users\alice\config.json`},
+			{lang: "text", title: "D:/notes/out.txt"},
+			{lang: "bash", title: "zsh"},
+			{lang: "js", title: "cjs"},
+			{lang: "json", title: "jsonc"},
+			{lang: "bash", title: "bat"},
+			{lang: "toml", title: "conf"},
+		}
+		var gotCodes []codeExpect
+		for i := 1; i < doc.Len(); i++ {
+			b := doc.Block(i)
+			if b.Kind == parser.CodeBlock {
+				gotCodes = append(gotCodes, codeExpect{
+					lang:  b.Language(),
+					title: parseCodeBlockFenceTitle(b.Language(), b.Info()),
+				})
+			}
+		}
+		if len(gotCodes) != len(want) {
+			t.Fatalf("code blocks = %+v, want %+v", gotCodes, want)
+		}
+		for i := range want {
+			if gotCodes[i] != want[i] {
+				t.Errorf("code block[%d] = %+v, want %+v", i, gotCodes[i], want[i])
+			}
+			if want[i].lang != "text" && syntax.LanguageNamed(gotCodes[i].lang) == nil {
+				t.Errorf("code block[%d] lang %q has no MyGo syntax tokenizer", i, gotCodes[i].lang)
+			}
+		}
+	})
+
+	t.Run("BracketMathAndDollarFalsePositives", func(t *testing.T) {
+		in := strings.Join([]string{
+			`\[INFO] Server started`,
+			"",
+			"Follow-up line stays visible.",
+			"",
+			"Shell vars $HOME/$USER, $PATH, ${VAR}, and costs $50 + $100.",
+			"",
+			"Inline math $x_i + x_2$ and $\\alpha + \\beta$ works.",
+		}, "\n")
+		got := preprocessMarkdownForDisplay(in)
+		doc := parser.New(parser.Default | parser.ExtDollarMath)
+		doc.Set(got)
+		var paraTexts []string
+		mathCount := 0
+		for i := 1; i < doc.Len(); i++ {
+			b := doc.Block(i)
+			if b.Kind == parser.Paragraph {
+				paraTexts = append(paraTexts, parser.PlainText(doc.Inlines(i)))
+			}
+			for _, inl := range doc.Inlines(i) {
+				if inl.Kind == parser.Math {
+					mathCount++
+				}
+			}
+		}
+		joined := strings.Join(paraTexts, "\n")
+		for _, want := range []string{
+			"[INFO] Server started",
+			"Follow-up line stays visible.",
+			"$HOME/$USER",
+			"$PATH",
+			"${VAR}",
+			"$50 + $100",
+		} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("preprocessed/parsed prose missing literal %q; joined=%q\ngot:\n%s", want, joined, got)
+			}
+		}
+		if mathCount < 2 {
+			t.Fatalf("expected genuine $x_i + x_2$ and $\\alpha + \\beta$ math spans preserved, got %d math nodes", mathCount)
+		}
+	})
+
+	t.Run("LowercaseGenericsAndHTMLTags", func(t *testing.T) {
+		in := "Types Vec<u>, Option<s>, Node<sub>, Diff<del>, comparison a<b and c>d, x<a && y>z.\n\nKeep H<sub>2</sub>O, <b>bold</b>, <code>x</code>, and <br>."
+		got := preprocessMarkdownForDisplay(in)
+		for _, want := range []string{`Vec\<u>`, `Option\<s>`, `Node\<sub>`, `Diff\<del>`, `a\<b and c>d`, `x\<a && y>z`} {
+			if !strings.Contains(got, want) {
+				t.Errorf("preprocessed output missing %q;\ngot:\n%s", want, got)
+			}
+		}
+		for _, keep := range []string{"H<sub>2</sub>O", "<b>bold</b>", "<code>x</code>", "<br>"} {
+			if !strings.Contains(got, keep) {
+				t.Errorf("real formatting HTML %q was altered;\ngot:\n%s", keep, got)
+			}
+		}
+		doc := parser.Parse(got)
+		firstPara := parser.PlainText(doc.Inlines(1))
+		for _, want := range []string{"Vec<u>", "Option<s>", "Node<sub>", "Diff<del>", "a<b and c>d", "x<a && y>z"} {
+			if !strings.Contains(firstPara, want) {
+				t.Errorf("parsed first paragraph missing %q; got %q", want, firstPara)
+			}
+		}
+	})
+
+	t.Run("MultiBlockDetailsWithBlankLines", func(t *testing.T) {
+		in := "<details>\n<summary>More</summary>\n\nLine one **bold**.\n\nLine two.\n</details>\n\nAfter."
+		got := preprocessMarkdownForDisplay(in)
+		if !strings.Contains(got, preprocessDetailsBlankSentinel) {
+			t.Fatalf("expected blank-line sentinel inside multi-block <details>:\n%s", got)
+		}
+		doc := parser.Parse(got)
+		sawClosedDetailsHTML := false
+		for i := 1; i < doc.Len(); i++ {
+			b := doc.Block(i)
+			if b.Kind == parser.HTMLBlock && b.Start >= 0 && b.End > b.Start {
+				src := doc.Source()[b.Start:b.End]
+				if strings.Contains(src, "<details") && strings.Contains(src, "</details>") {
+					sawClosedDetailsHTML = true
+				}
+			}
+		}
+		if !sawClosedDetailsHTML {
+			t.Fatalf("expected MyGo to parse a single complete <details> HTML block after sentinel rewriting:\n%s", got)
+		}
+		parsed, ok := parseHTMLDetailsBlock(strings.TrimSpace(got))
+		if !ok || !parsed.complete || parsed.summary != "More" {
+			t.Fatalf("parseHTMLDetailsBlock = (%+v, %v)", parsed, ok)
+		}
+		if strings.Contains(parsed.body, preprocessDetailsBlankSentinel) {
+			t.Fatalf("sentinel leaked into details body: %q", parsed.body)
+		}
+		if !strings.Contains(parsed.body, "Line one **bold**.") || !strings.Contains(parsed.body, "Line two.") {
+			t.Fatalf("multi-block details body truncated: %q", parsed.body)
+		}
+	})
+
+	t.Run("GFMAlertsSameLineAndInsideLists", func(t *testing.T) {
+		in := strings.Join([]string{
+			"> [!NOTE] Same-line note text",
+			"",
+			"- > [!TIP] Same-line tip text",
+		}, "\n")
+		got := preprocessMarkdownForDisplay(in)
+		if !strings.Contains(got, "> [!NOTE]\n> Same-line note text") {
+			t.Fatalf("same-line GFM alert not normalized:\n%s", got)
+		}
+		if !strings.Contains(got, "- > [!TIP]\n  > Same-line tip text") {
+			t.Fatalf("list-nested same-line GFM alert not normalized:\n%s", got)
+		}
+		doc := parser.Parse(got)
+		sawAlert := false
+		for i := 1; i < doc.Len(); i++ {
+			if b := doc.Block(i); b.Kind == parser.Quote && b.Alert == parser.AlertNote {
+				sawAlert = true
+			}
+		}
+		if !sawAlert {
+			t.Fatalf("expected MyGo to recognize normalized NOTE alert:\n%s", got)
+		}
+	})
+
+	t.Run("RelativeBackslashLinkPathsAndCJKGlobGuard", func(t *testing.T) {
+		in := "See [cfg](apps\\desktop\\foo_bar.go) and [cfg2](.\\config\\_default.toml) plus src/**，**核心** and `**/*.go` and **/*.go."
+		got := preprocessMarkdownForDisplay(in)
+		if !strings.Contains(got, "[cfg](apps/desktop/foo_bar.go)") || !strings.Contains(got, "[cfg2](./config/_default.toml)") {
+			t.Fatalf("relative backslash link destinations not normalized:\n%s", got)
+		}
+		if !strings.Contains(got, `src/\*\*，**核心**`) {
+			t.Fatalf("CJK glob ** before punctuation not escaped while keeping **核心** bold:\n%s", got)
+		}
+		if !strings.Contains(got, `\*\*/\*.go`) {
+			t.Fatalf("**/*.go glob not escaped:\n%s", got)
+		}
+		if !strings.Contains(got, "`**/*.go`") {
+			t.Fatalf("inline code glob must stay raw:\n%s", got)
 		}
 	})
 }

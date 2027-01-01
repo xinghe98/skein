@@ -1845,17 +1845,32 @@ func (app *App) renderSidebarShortcutBadgeReactive(threadID string, slot int) {
 }
 
 func (app *App) threadStatusDot(th *threadItem) client.SessionCardStatusDot {
+	dot, _ := app.threadMascotState(th)
+	return dot
+}
+
+// threadMascotState resolves the sidebar status dot together with the mascot
+// motion (typing while replying vs. full-body bounce while running tools) from
+// one parent-subagent rollup so per-frame mascot draws stay cheap.
+func (app *App) threadMascotState(th *threadItem) (client.SessionCardStatusDot, client.SessionCardMascotMotion) {
 	if th == nil {
-		return client.SessionCardDotNone
+		return client.SessionCardDotNone, client.SessionCardMascotMotionNone
 	}
 	rollup := app.parentSubagentRollup(th)
-	return client.ResolveSessionCardStatusDot(
+	selfRunning := app.isThreadRunning(th)
+	dot := client.ResolveSessionCardStatusDot(
 		th.Status,
-		app.isThreadRunning(th) || rollup.Count > 0,
+		selfRunning || rollup.Count > 0,
 		th.PendingApproval != nil || rollup.WaitingApproval,
 		th.Unread,
 		false,
 	)
+	presenceTool := ""
+	if th.PeerPresence != nil {
+		presenceTool = th.PeerPresence.ActiveTool
+	}
+	toolActive := client.SessionCardToolActive(th.TimelineToolActive, presenceTool, selfRunning, rollup.Count)
+	return dot, client.ResolveSessionCardMascotMotion(dot, toolActive)
 }
 
 func (app *App) effectiveSidebarRestingBg(spec ThemeSpec) s.Color {

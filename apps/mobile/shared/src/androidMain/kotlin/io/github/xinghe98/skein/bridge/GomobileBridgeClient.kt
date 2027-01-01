@@ -432,7 +432,7 @@ class GomobileBridgeClient(
             runCatching {
                 if (closed.get()) return@runCatching
                 lockedJni { bridge.hydrateSessionTimeline(hostId, sessionId) }
-                refreshSnapshotInternal()
+                refreshSnapshotInternal(forceFull = false)
             }
         }
 

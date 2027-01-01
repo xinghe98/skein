@@ -266,6 +266,7 @@ func (app *App) syncComposerAutocompleteState() {
 	if app.pool != nil {
 		if kind == composerACFiles {
 			app.ensureWorktreeFilesLoaded(th)
+			app.ensureHostRolesLoaded(th)
 		} else if kind == composerACCommands && th != nil {
 			app.ensureSessionCommandsLoaded(th)
 		}
@@ -281,7 +282,37 @@ func (app *App) syncComposerAutocompleteState() {
 	}
 }
 
+func isComposerACTransparentRune(r rune) bool {
+	switch r {
+	case '\u2006', '\u200B', '\uFEFF':
+		return true
+	}
+	return false
+}
+
+func stripComposerACTransparentRunes(s string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	changed := false
+	for _, r := range s {
+		if isComposerACTransparentRune(r) {
+			changed = true
+			continue
+		}
+		b.WriteRune(r)
+	}
+	if !changed {
+		return s
+	}
+	return b.String()
+}
+
 func isComposerACTokenStopRune(r rune) bool {
+	if isComposerACTransparentRune(r) {
+		return false
+	}
 	if unicode.IsSpace(r) {
 		return true
 	}
@@ -310,9 +341,15 @@ func detectComposerAutocompleteToken(text string, cursor int) (start, end int, k
 	lineStart := strings.LastIndexAny(text[:cur], "\n\r") + 1
 	linePrefix := text[lineStart:cur]
 
-	// 1. Unclosed quoted @" path on the current line (spaces allowed inside).
-	if qRel := strings.LastIndex(linePrefix, "@\""); qRel >= 0 {
-		afterOpen := linePrefix[qRel+2:]
+	// 1. Unclosed quoted @" (or fullwidth ＠") path on the current line (spaces allowed inside).
+	qRel := strings.LastIndex(linePrefix, "@\"")
+	qPrefixLen := len("@\"")
+	if fwRel := strings.LastIndex(linePrefix, "＠\""); fwRel > qRel {
+		qRel = fwRel
+		qPrefixLen = len("＠\"")
+	}
+	if qRel >= 0 {
+		afterOpen := linePrefix[qRel+qPrefixLen:]
 		if !strings.ContainsAny(afterOpen, "\"\r\n") {
 			absQ := lineStart + qRel
 			boundaryOK := absQ == 0
@@ -339,15 +376,16 @@ func detectComposerAutocompleteToken(text string, cursor int) (start, end int, k
 		return lineStart + wsStart, cur, composerACCommands, linePrefix[wsStart+1:]
 	}
 
-	// 2b. Unquoted @query: scan back to the nearest @ without crossing whitespace
-	// or stop punctuation. CJK characters after @ remain part of the query.
+	// 2b. Unquoted @query (or fullwidth ＠query): scan back to the nearest @ without crossing
+	// whitespace or stop punctuation. CJK characters and IME syllable separators (e.g. U+2006)
+	// remain part of the active query and transparent separators are stripped from query.
 	for i := cur; i > lineStart; {
 		r, sz := utf8.DecodeLastRuneInString(text[:i])
 		if isComposerACTokenStopRune(r) {
 			break
 		}
 		i -= sz
-		if r != '@' {
+		if r != '@' && r != '＠' {
 			continue
 		}
 		boundaryOK := i == 0
@@ -356,12 +394,34 @@ func detectComposerAutocompleteToken(text string, cursor int) (start, end int, k
 			boundaryOK = protocol.IsMentionPrefixBoundary(prevR)
 		}
 		if boundaryOK {
-			return i, cur, composerACFiles, text[i+1 : cur]
+			return i, cur, composerACFiles, stripComposerACTransparentRunes(text[i+sz : cur])
 		}
 		return 0, 0, composerACNone, ""
 	}
 
 	return 0, 0, composerACNone, ""
+}
+
+func (app *App) ensureHostRolesLoaded(th *threadItem) {
+	if app == nil || app.pool == nil {
+		return
+	}
+	rawHostID := app.composerRoleHostID(th)
+	if !app.hasLivePoolHost(rawHostID) {
+		return
+	}
+	hostID := app.resolvePoolHostID(rawHostID)
+	if hs, ok := app.hostStateForID(hostID); ok && len(hs.Roles) > 0 {
+		return
+	}
+	if app.rolesLoading || app.composerACRolesAttempted[hostID] {
+		return
+	}
+	if app.composerACRolesAttempted == nil {
+		app.composerACRolesAttempted = make(map[string]bool)
+	}
+	app.composerACRolesAttempted[hostID] = true
+	app.refreshHostRolesAsync(hostID, false)
 }
 
 func (app *App) ensureWorktreeFilesLoaded(th *threadItem) {

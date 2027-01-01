@@ -1,5 +1,8 @@
 package io.github.xinghe98.skein
 
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import io.github.xinghe98.skein.bridge.ClientBridgeState
 import io.github.xinghe98.skein.bridge.IssuedTokenEvent
 import io.github.xinghe98.skein.bridge.MobileNotificationEvent
@@ -15,12 +18,14 @@ import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.protocol.HostInfo
 import io.github.xinghe98.skein.protocol.HostState
 import io.github.xinghe98.skein.protocol.LiveActivitySnapshotDto
+import io.github.xinghe98.skein.protocol.ModelRoleTarget
 import io.github.xinghe98.skein.protocol.PairingBundle
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.protocol.PushDeviceRecordDto
 import io.github.xinghe98.skein.protocol.PushPreferencesDto
 import io.github.xinghe98.skein.protocol.PushStatusResultDto
 import io.github.xinghe98.skein.protocol.RegisterPushDeviceParamsDto
+import io.github.xinghe98.skein.protocol.ResolvedModelRole
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionDigest
 import io.github.xinghe98.skein.protocol.SessionGroupMode
@@ -32,9 +37,13 @@ import io.github.xinghe98.skein.security.StoredHostRecord
 import io.github.xinghe98.skein.state.InMemoryAppPreferences
 import io.github.xinghe98.skein.state.SettingsCategory
 import io.github.xinghe98.skein.state.SkeinAppViewModel
+import io.github.xinghe98.skein.ui.components.AutocompleteKind
+import io.github.xinghe98.skein.ui.components.detectAutocompleteTrigger
 import io.github.xinghe98.skein.ui.components.formatQueuedTurnPreview
 import io.github.xinghe98.skein.ui.components.isLikelyPeerTurnPrompt
 import io.github.xinghe98.skein.ui.components.parsePeerTurnPrompt
+import io.github.xinghe98.skein.ui.components.rankRoleAutocompleteCandidates
+import io.github.xinghe98.skein.ui.screens.applyAutocompleteSelectionToTextFieldState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -596,5 +605,61 @@ class IosParityContractTest {
             formatQueuedTurnPreview("[skein peer overlap] File touched by sibling."),
         )
         assertNull(parsePeerTurnPrompt("Why did <skein_subagent_completed> queue?"))
+    }
+
+    @Test
+    fun iosRoleAutocompleteHandlesPinyinSixPerEmSpaceFullwidthAtAndSynchronousTextFieldStateReplacement() {
+        val roles = listOf(
+            ResolvedModelRole(
+                name = ProtocolConstants.ROLE_BUILTIN_DEFAULT,
+                builtin = true,
+                configured = true,
+                available = true,
+                effectiveTarget = ModelRoleTarget(harness = ProtocolConstants.HARNESS_OMP, model = "grok-4.7"),
+            ),
+            ResolvedModelRole(
+                name = "design",
+                builtin = false,
+                configured = true,
+                available = true,
+                effectiveTarget = ModelRoleTarget(harness = ProtocolConstants.HARNESS_OMP, model = "kimi-k3"),
+                whenHint = "UI/UX design",
+                ephemeral = true,
+            ),
+            ResolvedModelRole(
+                name = ProtocolConstants.ROLE_BUILTIN_REVIEW,
+                builtin = true,
+                configured = true,
+                available = true,
+                effectiveTarget = ModelRoleTarget(harness = ProtocolConstants.HARNESS_CODEX, model = "gpt-5.3-codex"),
+                ephemeral = true,
+            ),
+        )
+
+        val rawInput = "请联合 @de\u2006si\u2006gn角色"
+        val caret = "请联合 @de\u2006si\u2006gn".length
+        val trigger = detectAutocompleteTrigger(rawInput, caret, TextRange(5, caret))
+        assertEquals(AutocompleteKind.FILES, trigger.kind)
+        assertEquals("design", trigger.query)
+        assertEquals(listOf("design"), rankRoleAutocompleteCandidates(roles, trigger.query).map { it.name })
+
+        val state = TextFieldState(initialText = rawInput, initialSelection = TextRange(caret))
+        val updated = applyAutocompleteSelectionToTextFieldState(
+            textFieldState = state,
+            fallbackValue = TextFieldValue(rawInput, TextRange(caret), TextRange(5, caret)),
+            fallbackTrigger = trigger,
+            replacement = "@design ",
+        )
+        assertTrue(updated != null)
+        assertEquals("请联合 @design 角色", updated.text)
+        assertEquals("请联合 @design 角色", state.text.toString())
+        assertEquals(TextRange("请联合 @design ".length), state.selection)
+        assertNull(state.composition)
+
+        val fwRaw = "请联合＠re\u2006v"
+        val fwTrigger = detectAutocompleteTrigger(fwRaw, fwRaw.length, TextRange(4, fwRaw.length))
+        assertEquals(AutocompleteKind.FILES, fwTrigger.kind)
+        assertEquals("rev", fwTrigger.query)
+        assertEquals(listOf("review"), rankRoleAutocompleteCandidates(roles, fwTrigger.query).map { it.name })
     }
 }

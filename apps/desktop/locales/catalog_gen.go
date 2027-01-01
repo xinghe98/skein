@@ -16747,3 +16747,151 @@ func SettingsUpdatesCopyUrl() string { return In(i18n.Locale()).SettingsUpdatesC
 func (msgs Messages) SettingsUpdatesCopyUrl() string {
 	return Catalog.Format(msgs.locale, "settingsUpdatesCopyUrl", nil)
 }
+
+// MarkdownAlertNote says "Note"
+// in the language the app shows.
+func MarkdownAlertNote() string { return In(i18n.Locale()).MarkdownAlertNote() }
+
+// MarkdownAlertNote says "Note"
+// in the language of msgs.
+func (msgs Messages) MarkdownAlertNote() string {
+	return Catalog.Format(msgs.locale, "markdownAlertNote", nil)
+}
+
+// MarkdownAlertTip says "Tip"
+// in the language the app shows.
+func MarkdownAlertTip() string { return In(i18n.Locale()).MarkdownAlertTip() }
+
+// MarkdownAlertTip says "Tip"
+// in the language of msgs.
+func (msgs Messages) MarkdownAlertTip() string {
+	return Catalog.Format(msgs.locale, "markdownAlertTip", nil)
+}
+
+// MarkdownAlertImportant says "Important"
+// in the language the app shows.
+func MarkdownAlertImportant() string { return In(i18n.Locale()).MarkdownAlertImportant() }
+
+// MarkdownAlertImportant says "Important"
+// in the language of msgs.
+func (msgs Messages) MarkdownAlertImportant() string {
+	return Catalog.Format(msgs.locale, "markdownAlertImportant", nil)
+}
+
+// MarkdownAlertWarning says "Warning"
+// in the language the app shows.
+func MarkdownAlertWarning() string { return In(i18n.Locale()).MarkdownAlertWarning() }
+
+// MarkdownAlertWarning says "Warning"
+// in the language of msgs.
+func (msgs Messages) MarkdownAlertWarning() string {
+	return Catalog.Format(msgs.locale, "markdownAlertWarning", nil)
+}
+
+// MarkdownAlertCaution says "Caution"
+// in the language the app shows.
+func MarkdownAlertCaution() string { return In(i18n.Locale()).MarkdownAlertCaution() }
+
+// MarkdownAlertCaution says "Caution"
+// in the language of msgs.
+func (msgs Messages) MarkdownAlertCaution() string {
+	return Catalog.Format(msgs.locale, "markdownAlertCaution", nil)
+}
+
+// MarkdownDetailsDefault says "Details"
+// in the language the app shows.
+func MarkdownDetailsDefault() string { return In(i18n.Locale()).MarkdownDetailsDefault() }
+
+// MarkdownDetailsDefault says "Details"
+// in the language of msgs.
+func (msgs Messages) MarkdownDetailsDefault() string {
+	return Catalog.Format(msgs.locale, "markdownDetailsDefault", nil)
+}
+
+// MarkdownCodeToggleWrap says "Toggle line wrap"
+// in the language the app shows.
+func MarkdownCodeToggleWrap() string { return In(i18n.Locale()).MarkdownCodeToggleWrap() }
+
+// MarkdownCodeToggleWrap says "Toggle line wrap"
+// in the language of msgs.
+func (msgs Messages) MarkdownCodeToggleWrap() string {
+	return Catalog.Format(msgs.locale, "markdownCodeToggleWrap", nil)
+}
+
+// MarkdownCodeWrapShort says "Wrap"
+// in the language the app shows.
+func MarkdownCodeWrapShort() string { return In(i18n.Locale()).MarkdownCodeWrapShort() }
+
+// MarkdownCodeWrapShort says "Wrap"
+// in the language of msgs.
+func (msgs Messages) MarkdownCodeWrapShort() string {
+	return Catalog.Format(msgs.locale, "markdownCodeWrapShort", nil)
+}
+
+// MarkdownCodeShowMore says "Show {more} more lines ({shown}/{total})"
+// in the language the app shows.
+func MarkdownCodeShowMore(more int, shown int, total int) string {
+	return In(i18n.Locale()).MarkdownCodeShowMore(more, shown, total)
+}
+
+// MarkdownCodeShowMore says "Show {more} more lines ({shown}/{total})"
+// in the language of msgs.
+func (msgs Messages) MarkdownCodeShowMore(more int, shown int, total int) string {
+	return Catalog.Format(msgs.locale, "markdownCodeShowMore", map[string]any{"more": more, "shown": shown, "total": total})
+}
+
+// MarkdownCodeExpandAll says "Expand all {total} lines"
+// in the language the app shows.
+func MarkdownCodeExpandAll(total int) string {
+	return In(i18n.Locale()).MarkdownCodeExpandAll(total)
+}
+
+// MarkdownCodeExpandAll says "Expand all {total} lines"
+// in the language of msgs.
+func (msgs Messages) MarkdownCodeExpandAll(total int) string {
+	return Catalog.Format(msgs.locale, "markdownCodeExpandAll", map[string]any{"total": total})
+}
+
+// MarkdownCodeCollapse says "Collapse code"
+// in the language the app shows.
+func MarkdownCodeCollapse() string { return In(i18n.Locale()).MarkdownCodeCollapse() }
+
+// MarkdownCodeCollapse says "Collapse code"
+// in the language of msgs.
+func (msgs Messages) MarkdownCodeCollapse() string {
+	return Catalog.Format(msgs.locale, "markdownCodeCollapse", nil)
+}
+
+// MarkdownTableShowMore says "Show {more} more rows ({shown}/{total})"
+// in the language the app shows.
+func MarkdownTableShowMore(more int, shown int, total int) string {
+	return In(i18n.Locale()).MarkdownTableShowMore(more, shown, total)
+}
+
+// MarkdownTableShowMore says "Show {more} more rows ({shown}/{total})"
+// in the language of msgs.
+func (msgs Messages) MarkdownTableShowMore(more int, shown int, total int) string {
+	return Catalog.Format(msgs.locale, "markdownTableShowMore", map[string]any{"more": more, "shown": shown, "total": total})
+}
+
+// MarkdownTableShowAll says "Show all {total} rows"
+// in the language the app shows.
+func MarkdownTableShowAll(total int) string {
+	return In(i18n.Locale()).MarkdownTableShowAll(total)
+}
+
+// MarkdownTableShowAll says "Show all {total} rows"
+// in the language of msgs.
+func (msgs Messages) MarkdownTableShowAll(total int) string {
+	return Catalog.Format(msgs.locale, "markdownTableShowAll", map[string]any{"total": total})
+}
+
+// MarkdownTableCollapse says "Collapse table"
+// in the language the app shows.
+func MarkdownTableCollapse() string { return In(i18n.Locale()).MarkdownTableCollapse() }
+
+// MarkdownTableCollapse says "Collapse table"
+// in the language of msgs.
+func (msgs Messages) MarkdownTableCollapse() string {
+	return Catalog.Format(msgs.locale, "markdownTableCollapse", nil)
+}

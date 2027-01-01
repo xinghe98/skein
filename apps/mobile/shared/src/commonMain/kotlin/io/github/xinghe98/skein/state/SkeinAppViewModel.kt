@@ -8521,7 +8521,11 @@ class SkeinAppViewModel(
                 if (hs.host.id != hostId) {
                     hs
                 } else if (snapHost != null) {
-                    snapHost
+                    if (snapHost.roles.isEmpty() && hs.roles.isNotEmpty()) {
+                        snapHost.copy(roles = hs.roles)
+                    } else {
+                        snapHost
+                    }
                 } else if (isConnectingPhase(hs.phase)) {
                     hs.copy(phase = ProtocolConstants.PHASE_DISCONNECTED)
                 } else {
@@ -8561,7 +8565,11 @@ class SkeinAppViewModel(
                 if (hs.host.id != hostId) {
                     hs
                 } else if (snapHost != null) {
-                    snapHost
+                    if (snapHost.roles.isEmpty() && hs.roles.isNotEmpty()) {
+                        snapHost.copy(roles = hs.roles)
+                    } else {
+                        snapHost
+                    }
                 } else if (isConnectingPhase(hs.phase)) {
                     hs.copy(phase = ProtocolConstants.PHASE_DISCONNECTED)
                 } else {
@@ -8622,7 +8630,15 @@ class SkeinAppViewModel(
                 if (hs.host.id != hostId) {
                     hs
                 } else {
-                    val base = snapHost ?: hs
+                    val base = if (snapHost != null) {
+                        if (snapHost.roles.isEmpty() && hs.roles.isNotEmpty()) {
+                            snapHost.copy(roles = hs.roles)
+                        } else {
+                            snapHost
+                        }
+                    } else {
+                        hs
+                    }
                     base.copy(
                         host = base.host.copy(connected = false),
                         phase = ProtocolConstants.PHASE_DISCONNECTED,

@@ -784,6 +784,8 @@ object SkeinChatTypography {
 data class SkeinMarkdownPalette(
     val inlineCodeFg: Color,
     val inlineCodeBg: Color,
+    val linkFg: Color,
+    val linkPressedFg: Color,
     val codeBlockBg: Color,
     val codeBlockBorder: Color,
     val codeBlockHeaderDivider: Color,
@@ -814,6 +816,32 @@ fun markdownPaletteFor(colors: SkeinColors): SkeinMarkdownPalette {
     val inlineCodeFg = ensureContrastOnSurfaces(
         fg = mixOklab(colors.text, colors.accent, if (colors.isDark) 0.38f else 0.42f),
         surfaces = inlineCodeSurfaces,
+        dark = colors.isDark,
+        minRatio = WcagAaMinContrast,
+        checkPill = false,
+    )
+
+    val codeLinkRestBg = colors.accent.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
+    val linkFg = ensureContrastOnSurfaces(
+        fg = colors.accent,
+        surfaces = listOf(
+            colors.background,
+            colors.surface,
+            blendOver(codeLinkRestBg, colors.background),
+        ),
+        dark = colors.isDark,
+        minRatio = WcagAaMinContrast,
+        checkPill = false,
+    )
+    val linkPressedBg = colors.accent.copy(alpha = if (colors.isDark) 0.22f else 0.14f)
+    val codeLinkPressedBg = colors.accent.copy(alpha = if (colors.isDark) 0.24f else 0.16f)
+    val linkPressedFg = ensureContrastOnSurfaces(
+        fg = colors.accent,
+        surfaces = listOf(
+            colors.background,
+            blendOver(linkPressedBg, colors.background),
+            blendOver(codeLinkPressedBg, colors.background),
+        ),
         dark = colors.isDark,
         minRatio = WcagAaMinContrast,
         checkPill = false,
@@ -850,6 +878,8 @@ fun markdownPaletteFor(colors: SkeinColors): SkeinMarkdownPalette {
     return SkeinMarkdownPalette(
         inlineCodeFg = inlineCodeFg,
         inlineCodeBg = inlineCodeBg,
+        linkFg = linkFg,
+        linkPressedFg = linkPressedFg,
         codeBlockBg = codeBlockBg,
         codeBlockBorder = codeBlockBorder,
         codeBlockHeaderDivider = codeBlockHeaderDivider,

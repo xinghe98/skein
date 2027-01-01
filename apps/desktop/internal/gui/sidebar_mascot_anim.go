@@ -17,6 +17,9 @@ import (
 //go:embed mascot/sidebar_working.png
 var sidebarMascotWorkingPNG []byte
 
+//go:embed mascot/sidebar_typing.png
+var sidebarMascotTypingPNG []byte
+
 //go:embed mascot/sidebar_needs_input.png
 var sidebarMascotNeedsInputPNG []byte
 
@@ -58,14 +61,23 @@ func sidebarMascotCompositeWidth(harnessCount int, compact bool) float32 {
 
 var (
 	sidebarWorkingMascotCache    cachedMascot
+	sidebarTypingMascotCache     cachedMascot
 	sidebarNeedsInputMascotCache cachedMascot
 )
 
 // sidebarMascotBitmap lazily decodes and memoizes the 4-frame horizontal sprite
-// sheet for working or needs-input sidebar session cards.
-func sidebarMascotBitmap(dot client.SessionCardStatusDot) *ui.Bitmap {
+// sheet for working or needs-input sidebar session cards. WORKING cards use the
+// full-body working sheet while tools run (motion bounce) and the typing sheet
+// (head/body locked, only the hands cycle) while the agent is replying.
+func sidebarMascotBitmap(dot client.SessionCardStatusDot, motion client.SessionCardMascotMotion) *ui.Bitmap {
 	switch dot {
 	case client.SessionCardDotWorking:
+		if motion == client.SessionCardMascotMotionTyping {
+			sidebarTypingMascotCache.once.Do(func() {
+				sidebarTypingMascotCache.bmp = decodeMascotBytes("sidebar_typing.png", sidebarMascotTypingPNG)
+			})
+			return sidebarTypingMascotCache.bmp
+		}
 		sidebarWorkingMascotCache.once.Do(func() {
 			sidebarWorkingMascotCache.bmp = decodeMascotBytes("sidebar_working.png", sidebarMascotWorkingPNG)
 		})
@@ -93,9 +105,11 @@ func sidebarMascotPhaseOffset(sessionID string) int {
 }
 
 // sidebarMascotFrameAndBob resolves the current sprite frame index [0..3] and
-// subtle vertical micro-bob offset (in DIPs). Headless renders and ReduceMotion
-// deterministically hold Frame 0 with zero vertical offset.
-func sidebarMascotFrameAndBob(dot client.SessionCardStatusDot, sessionID string, now time.Time, animate, reduceMotion bool) (frameIdx int, dy float32) {
+// subtle vertical micro-bob offset (in DIPs). The typing motion (agent replying)
+// cycles frames with zero bob so the character stays still and only types.
+// Headless renders and ReduceMotion deterministically hold Frame 0 with zero
+// vertical offset.
+func sidebarMascotFrameAndBob(dot client.SessionCardStatusDot, motion client.SessionCardMascotMotion, sessionID string, now time.Time, animate, reduceMotion bool) (frameIdx int, dy float32) {
 	if !animate || reduceMotion || now.IsZero() {
 		return 0, 0
 	}
@@ -104,8 +118,10 @@ func sidebarMascotFrameAndBob(dot client.SessionCardStatusDot, sessionID string,
 	switch dot {
 	case client.SessionCardDotWorking:
 		durMs = sidebarWorkingFrameDuration.Milliseconds()
-		bobAmp = 0.55
-		bobPeriod = 0.28
+		if motion != client.SessionCardMascotMotionTyping {
+			bobAmp = 0.55
+			bobPeriod = 0.28
+		}
 	case client.SessionCardDotNeedsInput:
 		durMs = sidebarNeedsInputFrameDuration.Milliseconds()
 		bobAmp = 0.75
@@ -120,6 +136,9 @@ func sidebarMascotFrameAndBob(dot client.SessionCardStatusDot, sessionID string,
 	elapsedMs := ns / int64(time.Millisecond)
 	phase := sidebarMascotPhaseOffset(sessionID)
 	frameIdx = (int((elapsedMs/durMs)%sidebarMascotFrameCount) + phase) % sidebarMascotFrameCount
+	if bobAmp == 0 {
+		return frameIdx, 0
+	}
 	sec := thinkingAnimSeconds(now)
 	dy = float32(bobAmp * math.Sin((sec/bobPeriod)*2*math.Pi+float64(phase)*math.Pi/2))
 	return frameIdx, dy
@@ -169,7 +188,14 @@ func (app *App) renderSidebarMascotIndicator(
 			if r.W <= 0 || r.H <= 0 {
 				return
 			}
-			bmp := sidebarMascotBitmap(dot)
+			cur := app.threadByID(thID)
+			curDot, motion := app.threadMascotState(cur)
+			if curDot != dot {
+				// Stale row between a status flip and the next sidebar rebuild:
+				// hold the build-time sheet's resting frame.
+				motion = client.ResolveSessionCardMascotMotion(dot, true)
+			}
+			bmp := sidebarMascotBitmap(dot, motion)
 			if bmp == nil {
 				drawSidebarMascotFallbackDot(p, r, fallbackCol)
 				return
@@ -179,14 +205,12 @@ func (app *App) renderSidebarMascotIndicator(
 				drawSidebarMascotFallbackDot(p, r, fallbackCol)
 				return
 			}
-			cur := app.threadByID(thID)
-			curDot := app.threadStatusDot(cur)
 			rm := reduceMotion || p.ReduceMotion()
 			liveAnim := animate && !rm && curDot == dot
 			if liveAnim {
 				p.AnimationFrameRate(sidebarMascotAnimFPS)
 			}
-			frameIdx, dy := sidebarMascotFrameAndBob(dot, thID, p.Now(), liveAnim, rm)
+			frameIdx, dy := sidebarMascotFrameAndBob(dot, motion, thID, p.Now(), liveAnim, rm)
 			fw := float32(bw) / float32(sidebarMascotFrameCount)
 			fh := float32(bh)
 			src := ui.Rect{

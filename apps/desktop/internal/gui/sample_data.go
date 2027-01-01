@@ -87,8 +87,11 @@ type threadItem struct {
 	OverlapCount        int
 	PeerOverlaps        []protocol.FileOverlap
 	PeerPresence        *protocol.PeerPresence
-	ContextUsage        *client.ContextWindowUsage
-	Messages            []*timelineMessage
+	// TimelineToolActive caches client.SessionTimelineHasOpenToolStep for the
+	// last projected timeline; incremental syncs that omit the timeline keep it.
+	TimelineToolActive bool
+	ContextUsage       *client.ContextWindowUsage
+	Messages           []*timelineMessage
 }
 
 func (th *threadItem) effectiveLastTurnHarness() protocol.HarnessKind {

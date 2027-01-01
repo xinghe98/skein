@@ -46,6 +46,78 @@ fun resolveSessionCardStatusDot(
 }
 
 /**
+ * How the animated sidebar mascot moves on an active session card. Mirrors Go
+ * `internal/client/sidebar_group.go` (`SessionCardMascotMotion`):
+ *  - [TYPING]: agent is replying / reasoning — head and body stay still, only the hands type;
+ *  - [BOUNCE]: agent is executing commands / tools (or the card needs input) — full-body bounce.
+ */
+enum class SessionCardMascotMotion {
+    NONE,
+    TYPING,
+    BOUNCE,
+}
+
+/** Mirrors Go `client.ResolveSessionCardMascotMotion`. */
+fun resolveSessionCardMascotMotion(
+    statusDot: SessionCardStatusDot,
+    toolActive: Boolean,
+): SessionCardMascotMotion = when (statusDot) {
+    SessionCardStatusDot.NEEDS_INPUT -> SessionCardMascotMotion.BOUNCE
+    SessionCardStatusDot.WORKING -> if (toolActive) SessionCardMascotMotion.BOUNCE else SessionCardMascotMotion.TYPING
+    else -> SessionCardMascotMotion.NONE
+}
+
+/**
+ * Mirrors Go `client.SessionCardToolActive`: a card reads as running tools when the local timeline
+ * has an in-flight tool / work-log step, the daemon's live peer presence reports an active tool, or
+ * the card is only working because of delegated child subagents.
+ */
+fun sessionCardToolActive(
+    timelineToolActive: Boolean,
+    presenceActiveTool: String,
+    selfRunning: Boolean,
+    activeSubagentCount: Int,
+): Boolean {
+    if (timelineToolActive || presenceActiveTool.isNotBlank()) return true
+    return !selfRunning && activeSubagentCount > 0
+}
+
+/**
+ * Mirrors Go `client.SessionTimelineHasOpenToolStep`: scans tool calls and work-log entries
+ * newest-first, stopping at the first entry of a completed turn, and reports whether any step is
+ * still in flight. An empty status only counts when anchored to a known open turn.
+ */
+fun sessionTimelineHasOpenToolStep(timeline: SessionTimeline?): Boolean {
+    if (timeline == null) return false
+    fun turnOpenCompleted(turnId: String): Pair<Boolean, Boolean> {
+        val tid = turnId.trim()
+        if (tid.isEmpty()) return false to false
+        val summary = timeline.turns[tid] ?: return false to false
+        return !summary.completed to summary.completed
+    }
+    for (i in timeline.toolCalls.indices.reversed()) {
+        val tc = timeline.toolCalls[i]
+        val (open, completed) = turnOpenCompleted(tc.turnId)
+        if (completed) break
+        if (toolStepInFlight(tc.status, open)) return true
+    }
+    for (i in timeline.workLog.indices.reversed()) {
+        val wl = timeline.workLog[i]
+        val (open, completed) = turnOpenCompleted(wl.turnId)
+        if (completed) break
+        if (toolStepInFlight(wl.status, open)) return true
+    }
+    return false
+}
+
+private fun toolStepInFlight(status: String, openTurn: Boolean): Boolean =
+    when (status.trim().lowercase()) {
+        "running", "pending", "in_progress" -> true
+        "" -> openTurn
+        else -> false
+    }
+
+/**
  * Semantic right-edge status indicator rendered on a session row across desktop and mobile
  * clients. Mirrors Go `internal/client/sidebar_group.go` (`SidebarTrailingKind`).
  */

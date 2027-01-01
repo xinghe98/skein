@@ -1525,5 +1525,19 @@
   "markdownCodeCopy": "复制",
   "markdownCodeCopied": "已复制",
   "markdownCodeCopyLabel": "复制代码",
-  "commonCollapse": "收起"
+  "commonCollapse": "收起",
+  "markdownAlertNote": "注意",
+  "markdownAlertTip": "提示",
+  "markdownAlertImportant": "重要",
+  "markdownAlertWarning": "警告",
+  "markdownAlertCaution": "警示",
+  "markdownDetailsDefault": "详细信息",
+  "markdownCodeToggleWrap": "切换自动换行",
+  "markdownCodeWrapShort": "换行",
+  "markdownCodeShowMore": "再显示 {more} 行（已显示 {shown}/{total} 行）",
+  "markdownCodeExpandAll": "展开全部 {total} 行",
+  "markdownCodeCollapse": "收起代码",
+  "markdownTableShowMore": "再显示 {more} 行（已显示 {shown}/{total} 行）",
+  "markdownTableShowAll": "显示全部 {total} 行",
+  "markdownTableCollapse": "收起表格"
 }

@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"fmt"
 	"image/color"
 	"os"
 	"path/filepath"
@@ -429,4 +430,349 @@ func TestPreviewDrawerMDXRelativeImagesAndMultiChunkOutlineAnchor(t *testing.T) 
 		t.Fatal("expected handleMarkdownLink-style scrollActiveMarkdownAnchor(0, '#build-test') to succeed")
 	}
 	assertZeroReactiveHygiene(t, tt, "preview-drawer-mdx-and-relative-images")
+}
+
+func TestMarkdownSliceCLocalizedAlertsDetailsFrontmatterAndThoughtBlocks(t *testing.T) {
+	for _, locale := range []string{"en-US", "zh-CN"} {
+		t.Run("LocalizedAlertTitles/"+locale, func(t *testing.T) {
+			app := New(Options{Headless: true, InitialLocale: locale})
+			defer app.Close()
+			opts := app.cloneMarkdownOptsForContainer(app.mdOpts.Theme, true, 680)
+			md := strings.Join([]string{
+				"> [!NOTE]",
+				"> Note body text.",
+				"",
+				"> [!WARNING]",
+				"> Warning body text.",
+				"",
+				"- > [!TIP]",
+				"  > Nested tip body text.",
+			}, "\n")
+			tt := ui.NewTester(func() {
+				app.uiCtxMu.Lock()
+				app.uiCtx = ui.Current()
+				app.uiCtxMu.Unlock()
+				markdown.View(preprocessMarkdownForDisplay(md), opts)
+			}, 900, 700)
+			tt.Advance(100 * time.Millisecond)
+			m := app.msgs()
+			joined := strings.Join(tt.Texts(), "\n")
+			for _, want := range []string{
+				m.MarkdownAlertNote(), "Note body text.",
+				m.MarkdownAlertWarning(), "Warning body text.",
+				m.MarkdownAlertTip(), "Nested tip body text.",
+			} {
+				if !strings.Contains(joined, want) {
+					t.Fatalf("%s: localized alert render missing %q; texts:\n%s", locale, want, joined)
+				}
+			}
+			assertZeroReactiveHygiene(t, tt, "localized-alerts-"+locale)
+		})
+	}
+
+	t.Run("MultiBlockDetailsWithBlankLinesAndOmittedSummary", func(t *testing.T) {
+		app := New(Options{Headless: true, InitialLocale: "en-US"})
+		defer app.Close()
+		opts := app.cloneMarkdownOptsForContainer(app.mdOpts.Theme, true, 680)
+		md := strings.Join([]string{
+			"<details>",
+			"",
+			"First detail paragraph.",
+			"",
+			"Second detail paragraph.",
+			"</details>",
+			"",
+			"<details>",
+			"<summary>Multi Block</summary>",
+			"",
+			"Block alpha.",
+			"",
+			"Block beta.",
+			"</details>",
+		}, "\n")
+		tt := ui.NewTester(func() {
+			app.uiCtxMu.Lock()
+			app.uiCtx = ui.Current()
+			app.uiCtxMu.Unlock()
+			markdown.View(preprocessMarkdownForDisplay(md), opts)
+		}, 900, 700)
+		tt.Frame()
+		m := app.msgs()
+		if !tt.HasText(m.MarkdownDetailsDefault()) {
+			t.Fatalf("omitted <summary> should use localized MarkdownDetailsDefault(); texts=%v", tt.Texts())
+		}
+		if !tt.HasText("Multi Block") {
+			t.Fatalf("explicit <summary> missing; texts=%v", tt.Texts())
+		}
+		if tt.HasText("First detail paragraph.") || tt.HasText("Block alpha.") {
+			t.Fatalf("collapsed multi-block <details> leaked body; texts=%v", tt.Texts())
+		}
+		if err := tt.Click(m.MarkdownDetailsDefault()); err != nil {
+			t.Fatalf("click default details summary: %v", err)
+		}
+		if err := tt.Click("Multi Block"); err != nil {
+			t.Fatalf("click multi-block summary: %v", err)
+		}
+		tt.Frame()
+		for _, want := range []string{"First detail paragraph.", "Second detail paragraph.", "Block alpha.", "Block beta."} {
+			if !tt.HasText(want) {
+				t.Fatalf("expanded multi-block details missing %q; texts=%v", want, tt.Texts())
+			}
+		}
+		assertZeroReactiveHygiene(t, tt, "multi-block-details")
+	})
+
+	t.Run("FrontmatterNotRenderedAsSetextAndThoughtSystemUseRichBlocks", func(t *testing.T) {
+		app := New(Options{Headless: true, InitialLocale: "en-US"})
+		defer app.Close()
+		opts := app.cloneMarkdownOptsForContainer(app.mdOpts.Theme, true, 680)
+		md := "---\ntitle: Hidden Metadata\n---\n\n# Visible Heading\n\nBody text."
+		tt := ui.NewTester(func() {
+			app.uiCtxMu.Lock()
+			app.uiCtx = ui.Current()
+			app.uiCtxMu.Unlock()
+			markdown.View(preprocessMarkdownForDisplay(md), opts)
+		}, 900, 600)
+		tt.Frame()
+		if !tt.HasText("Visible Heading") || !tt.HasText("Body text.") {
+			t.Fatalf("frontmatter document body missing; texts=%v", tt.Texts())
+		}
+		if tt.HasText("Hidden Metadata") {
+			t.Fatalf("YAML frontmatter leaked as Setext heading; texts=%v", tt.Texts())
+		}
+		if app.markdownOptsFor(true).Block == nil {
+			t.Fatal("markdownOptsFor(true) (RoleSystem) must wire the rich custom Block hook")
+		}
+		if app.ensureThoughtMdOpts().Block == nil {
+			t.Fatal("expanded ThoughtText markdown opts must wire the rich custom Block hook")
+		}
+		assertZeroReactiveHygiene(t, tt, "frontmatter-rendering")
+	})
+}
+
+func TestMarkdownSliceCCodeWrapAndWindowedOversizedCode(t *testing.T) {
+	// Clamp helpers: unwrapped >4096-byte lines clamp with ellipsis; wrapped lines split <=16384.
+	longLine := strings.Repeat("a", 5000)
+	clamped := markdownClampCodeDisplayLine(longLine, false)
+	if len(clamped) != 1 || len(clamped[0]) > 4096 || !strings.HasSuffix(clamped[0], " …") {
+		t.Fatalf("unwrapped clamp = len=%d suffix=%q", len(clamped[0]), clamped[0][len(clamped[0])-4:])
+	}
+	wrappedLong := strings.Repeat("b", 20000)
+	splitWrapped := markdownClampCodeDisplayLine(wrappedLong, true)
+	if len(splitWrapped) < 2 {
+		t.Fatalf("wrapped >16384-byte line should split into multiple sub-lines, got %d", len(splitWrapped))
+	}
+	for i, part := range splitWrapped {
+		if len(part) > 16384 {
+			t.Fatalf("wrapped part %d too long: %d", i, len(part))
+		}
+	}
+
+	// Oversize detection thresholds.
+	if hasOversizedMarkdownCodeBlock("```go\n" + strings.Repeat("x := 1\n", 10) + "```") {
+		t.Fatal("small block should not be oversized")
+	}
+	if !hasOversizedMarkdownCodeBlock("```go\n" + strings.Repeat("x := 1\n", 200) + "```") {
+		t.Fatal(">160-line block must be oversized")
+	}
+	if !hasOversizedMarkdownCodeBlock("```text\n" + strings.Repeat("a", 5000) + "\n```") {
+		t.Fatal(">4096-byte line block must be oversized")
+	}
+
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+	opts := app.cloneMarkdownOptsForContainer(app.mdOpts.Theme, true, 680)
+	m := app.msgs()
+
+	// Small block exposes Soft-Wrap toggle; toggling keeps body visible.
+	t.Run("SoftWrapToggle", func(t *testing.T) {
+		md := "```go\nfmt.Println(\"hi\")\n```"
+		tt := ui.NewTester(func() {
+			app.uiCtxMu.Lock()
+			app.uiCtx = ui.Current()
+			app.uiCtxMu.Unlock()
+			markdown.View(preprocessMarkdownForDisplay(md), opts)
+		}, 900, 500)
+		tt.Frame()
+		if !tt.HasText(m.MarkdownCodeWrapShort()) {
+			t.Fatalf("expected wrap toggle text %q; texts=%v", m.MarkdownCodeWrapShort(), tt.Texts())
+		}
+		info, ok := tt.AccessByRole(ui.RoleButton, m.MarkdownCodeToggleWrap())
+		if !ok {
+			t.Fatalf("expected wrap toggle button %q; texts=%v", m.MarkdownCodeToggleWrap(), tt.Texts())
+		}
+		tt.ClickAt(ui.Point{X: info.Bounds.X + info.Bounds.W/2, Y: info.Bounds.Y + info.Bounds.H/2})
+		tt.Frame()
+		if !tt.HasText(`fmt.Println("hi")`) {
+			t.Fatalf("wrapped code body missing after toggle; texts=%v", tt.Texts())
+		}
+		assertZeroReactiveHygiene(t, tt, "soft-wrap-toggle")
+	})
+
+	t.Run("WindowedOversizedCodeShowMoreExpandCollapseAndFullCopy", func(t *testing.T) {
+		var sb strings.Builder
+		sb.WriteString("```go\n")
+		for i := 0; i < 300; i++ {
+			fmt.Fprintf(&sb, "line %03d := compute%d()\n", i, i)
+		}
+		sb.WriteString("```")
+		md := sb.String()
+		tt := ui.NewTester(func() {
+			app.uiCtxMu.Lock()
+			app.uiCtx = ui.Current()
+			app.uiCtxMu.Unlock()
+			markdown.View(preprocessMarkdownForDisplay(md), opts)
+		}, 1200, 7000)
+		tt.Frame()
+		if !tt.HasText("line 000 := compute0()") {
+			t.Fatalf("expected first visible code line; texts=%v", tt.Texts())
+		}
+		if tt.HasText("line 299 := compute299()") {
+			t.Fatalf("expected initial window to hide line 299; texts=%v", tt.Texts())
+		}
+		// Show +200 more lines.
+		moreLabel := m.MarkdownCodeShowMore(200, 64, 300)
+		moreBtn, ok := tt.AccessByRole(ui.RoleButton, moreLabel)
+		if !ok {
+			t.Fatalf("expected ShowMore button %q; buttons=%v", moreLabel, tt.Texts())
+		}
+		tt.ClickAt(ui.Point{X: moreBtn.Bounds.X + moreBtn.Bounds.W/2, Y: moreBtn.Bounds.Y + moreBtn.Bounds.H/2})
+		tt.Frame()
+		if !tt.HasText("line 263 := compute263()") {
+			t.Fatalf("expected +200 lines visible after ShowMore; texts=%v", tt.Texts())
+		}
+		if tt.HasText("line 299 := compute299()") {
+			t.Fatalf("expected line 299 still hidden before ExpandAll; texts=%v", tt.Texts())
+		}
+		// Expand all 300 lines.
+		expandLabel := m.MarkdownCodeExpandAll(300)
+		expandBtn, ok := tt.AccessByRole(ui.RoleButton, expandLabel)
+		if !ok {
+			t.Fatalf("expected ExpandAll button %q; buttons=%v", expandLabel, tt.Texts())
+		}
+		tt.ClickAt(ui.Point{X: expandBtn.Bounds.X + expandBtn.Bounds.W/2, Y: expandBtn.Bounds.Y + expandBtn.Bounds.H/2})
+		tt.Frame()
+		if !tt.HasText("line 299 := compute299()") {
+			t.Fatalf("expected all 300 lines visible after ExpandAll; texts=%v", tt.Texts())
+		}
+		// Copy button copies complete unmodified code even while windowed.
+		copyBtn, ok := tt.AccessByRole(ui.RoleButton, m.MarkdownCodeCopyLabel())
+		if !ok {
+			t.Fatalf("expected code copy button %q", m.MarkdownCodeCopyLabel())
+		}
+		tt.ClickAt(ui.Point{X: copyBtn.Bounds.X + copyBtn.Bounds.W/2, Y: copyBtn.Bounds.Y + copyBtn.Bounds.H/2})
+		tt.Frame()
+		copied := app.readClipboardText()
+		if !strings.Contains(copied, "line 000 := compute0()") || !strings.Contains(copied, "line 299 := compute299()") {
+			t.Fatalf("windowed code Copy did not copy full block: len=%d", len(copied))
+		}
+		// Collapse back to initial 64 lines.
+		collapseBtn, ok := tt.AccessByRole(ui.RoleButton, m.MarkdownCodeCollapse())
+		if !ok {
+			t.Fatalf("expected Collapse button %q; buttons=%v", m.MarkdownCodeCollapse(), tt.Texts())
+		}
+		tt.ClickAt(ui.Point{X: collapseBtn.Bounds.X + collapseBtn.Bounds.W/2, Y: collapseBtn.Bounds.Y + collapseBtn.Bounds.H/2})
+		tt.Frame()
+		if tt.HasText("line 299 := compute299()") {
+			t.Fatalf("expected line 299 hidden after Collapse; texts=%v", tt.Texts())
+		}
+		assertZeroReactiveHygiene(t, tt, "windowed-oversized-code")
+	})
+}
+
+func TestMarkdownSliceCWindowedGiantTableAndCellDetection(t *testing.T) {
+	// Strict inline markdown detection: no false positives for snake_case, currency, index, comparison.
+	for _, plain := range []string{
+		"snake_case_value",
+		"$100",
+		"$50 + $100",
+		"arr[0]",
+		"a < b",
+		"plain 123ms",
+	} {
+		if tableCellHasInlineMarkdown(plain) {
+			t.Errorf("tableCellHasInlineMarkdown(%q) = true, want false", plain)
+		}
+	}
+	for _, mdCell := range []string{
+		"`code`",
+		"**bold**",
+		"*italic*",
+		"~~strike~~",
+		"__strong__",
+		"[label](https://example.com)",
+		"[label][ref]",
+		"![img](design/a.png)",
+		"<br>",
+		"<b>bold</b>",
+		"a &amp; b",
+		`a \(x\) b`,
+		"$x_1 + x_2$",
+		"www.example.com",
+		"dev@example.com",
+	} {
+		if !tableCellHasInlineMarkdown(mdCell) {
+			t.Errorf("tableCellHasInlineMarkdown(%q) = false, want true", mdCell)
+		}
+	}
+	// Backslash parity for escaped table pipes.
+	if got := unescapeTableCellPipes(`a \| b`); got != `a | b` {
+		t.Errorf(`unescapeTableCellPipes("a \| b") = %q, want "a | b"`, got)
+	}
+	if got := unescapeTableCellPipes(`a \\| b`); got != `a \\| b` {
+		t.Errorf(`unescapeTableCellPipes("a \\| b") = %q, want "a \\| b"`, got)
+	}
+	if got := unescapeTableCellPipes(`a \\\| b`); got != `a \\| b` {
+		t.Errorf(`unescapeTableCellPipes("a \\\| b") = %q, want "a \\| b"`, got)
+	}
+
+	app := New(Options{Headless: true, InitialLocale: "en-US"})
+	defer app.Close()
+	opts := app.cloneMarkdownOptsForContainer(app.mdOpts.Theme, true, 680)
+	m := app.msgs()
+
+	var sb strings.Builder
+	sb.WriteString("| Index | Name | Detail |\n| --- | --- | --- |\n")
+	for i := 0; i < 60; i++ {
+		fmt.Fprintf(&sb, "| %d | **row-%02d** | value-%02d |\n", i, i, i)
+	}
+	tt := ui.NewTester(func() {
+		app.uiCtxMu.Lock()
+		app.uiCtx = ui.Current()
+		app.uiCtxMu.Unlock()
+		markdown.View(preprocessMarkdownForDisplay(sb.String()), opts)
+	}, 1200, 5000)
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(joined, "row-00") || !strings.Contains(joined, "row-11") {
+		t.Fatalf("expected initial 12 rows visible; texts:\n%s", joined)
+	}
+	if strings.Contains(joined, "row-30") {
+		t.Fatalf("expected rows beyond initial 12 hidden; texts:\n%s", joined)
+	}
+	moreLabel := m.MarkdownTableShowMore(40, 12, 60)
+	moreBtn, ok := tt.AccessByRole(ui.RoleButton, moreLabel)
+	if !ok {
+		t.Fatalf("expected table ShowMore button %q; texts=%v", moreLabel, tt.Texts())
+	}
+	tt.ClickAt(ui.Point{X: moreBtn.Bounds.X + moreBtn.Bounds.W/2, Y: moreBtn.Bounds.Y + moreBtn.Bounds.H/2})
+	tt.Frame()
+	joined = strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(joined, "row-30") || !strings.Contains(joined, "row-51") {
+		t.Fatalf("expected +40 rows visible after ShowMore; texts:\n%s", joined)
+	}
+	if strings.Contains(joined, "row-55") {
+		t.Fatalf("expected remaining 8 rows still hidden until show-all/collapse; texts:\n%s", joined)
+	}
+	collapseBtn, ok := tt.AccessByRole(ui.RoleButton, m.MarkdownTableCollapse())
+	if !ok {
+		t.Fatalf("expected table Collapse button %q; texts=%v", m.MarkdownTableCollapse(), tt.Texts())
+	}
+	tt.ClickAt(ui.Point{X: collapseBtn.Bounds.X + collapseBtn.Bounds.W/2, Y: collapseBtn.Bounds.Y + collapseBtn.Bounds.H/2})
+	tt.Frame()
+	joined = strings.Join(tt.Texts(), "\n")
+	if strings.Contains(joined, "row-30") || !strings.Contains(joined, "row-11") {
+		t.Fatalf("expected collapse back to initial 12 rows; texts:\n%s", joined)
+	}
+	assertZeroReactiveHygiene(t, tt, "windowed-giant-table")
 }

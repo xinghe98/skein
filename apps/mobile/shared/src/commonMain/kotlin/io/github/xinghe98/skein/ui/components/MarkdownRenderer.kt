@@ -10,8 +10,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -54,12 +55,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -113,6 +117,10 @@ import io.github.xinghe98.skein.ui.theme.SkeinColors
 import io.github.xinghe98.skein.ui.theme.SkeinMarkdownPalette
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
+import io.github.xinghe98.skein.ui.theme.WcagAaMinContrast
+import io.github.xinghe98.skein.ui.theme.blendOver
+import io.github.xinghe98.skein.ui.theme.contrastRatio
+import io.github.xinghe98.skein.ui.theme.ensureContrastOnSurfaces
 import io.github.xinghe98.skein.ui.theme.markdownPaletteFor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -138,7 +146,7 @@ enum class TableColumnAlign {
 
 sealed class MarkdownBlock {
     data class Heading(val level: Int, val text: String) : MarkdownBlock()
-    data class Paragraph(val text: String) : MarkdownBlock()
+    data class Paragraph(val text: String, val indentLevel: Int = 0) : MarkdownBlock()
     data class BulletItem(
         val marker: String,
         val text: String,
@@ -156,6 +164,7 @@ sealed class MarkdownBlock {
         val alertKind: MarkdownAlertKind? = null,
         val blocks: List<MarkdownBlock>,
         val indentLevel: Int = 0,
+        val alertTitle: String = "",
     ) : MarkdownBlock()
 
     data object HorizontalRule : MarkdownBlock()
@@ -229,6 +238,7 @@ fun stripMarkdownForPreview(raw: String): String {
             .replace(HEADING_TRAILING_HASH_REGEX, "")
             .replace(LIST_PREFIX_REGEX, "")
             .replace(PREVIEW_SUMMARY_TAG_REGEX, "$1")
+            .replace(INLINE_HTML_STYLE_TAG_REGEX, "")
             .replace(HTML_BR_REGEX, " ")
             .trim()
         if (text.isEmpty()) return@mapIndexedNotNull null
@@ -366,15 +376,19 @@ private fun stripMultiBacktickCodeForPreview(input: String): String {
     return out.toString()
 }
 
-private val PREVIEW_FENCE_LINE_REGEX = Regex("^(?:`{3,}|~{3,})[^`]*$")
+private val PREVIEW_FENCE_LINE_REGEX = Regex("^(?:`{3,}[^`]*|~{3,}.*)$")
 private val PREVIEW_ALERT_TAG_REGEX = Regex("^\\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)]\\s*", RegexOption.IGNORE_CASE)
-private val PREVIEW_SUMMARY_TAG_REGEX = Regex("<summary>(.*?)</summary>", RegexOption.IGNORE_CASE)
+private val PREVIEW_SUMMARY_TAG_REGEX = Regex("<summary(?:\\s[^>]*)?>(.*?)</summary>", RegexOption.IGNORE_CASE)
+private val INLINE_HTML_STYLE_TAG_REGEX = Regex(
+    "</?(?:b|strong|i|em|code|kbd|s|del|strike|u|ins|mark|sup|sub)(?:\\s[^>]*)?>",
+    RegexOption.IGNORE_CASE,
+)
 private val HTML_BR_REGEX = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
-private val HEADING_PREFIX_REGEX = Regex("^#{1,6}\\s+")
+private val HEADING_PREFIX_REGEX = Regex("^#{1,6}(?:\\s+|$)")
 private val HEADING_TRAILING_HASH_REGEX = Regex("\\s+#+\\s*$")
 private val LIST_PREFIX_REGEX = Regex("^(?:[-*+]|\\d+[.)])\\s+(?:\\[[ xX]]\\s+)?")
 private val BLOCKQUOTE_PREFIX_REGEX = Regex("^>+\\s*")
-private val STRIKE_REGEX = Regex("~~(.+?)~~")
+private val STRIKE_REGEX = Regex("(?<!~)~~(?!~)(.+?)(?<!~)~~(?!~)")
 private val BOLD_ITALIC_ASTERISK_REGEX = Regex("\\*\\*\\*(.+?)\\*\\*\\*")
 private val BOLD_ITALIC_UNDERSCORE_REGEX = Regex("___(.+?)___")
 private val BOLD_ASTERISK_REGEX = Regex("\\*\\*(.+?)\\*\\*")
@@ -383,13 +397,20 @@ private val ITALIC_ASTERISK_REGEX = Regex("(?<!\\*)\\*([^*]+)\\*(?!\\*)")
 private val ITALIC_UNDERSCORE_REGEX = Regex("(^|[^\\p{L}\\p{N}_])_([^_]+)_(?![\\p{L}\\p{N}_])")
 private val ESCAPED_PUNCT_REGEX = Regex("\\\\([!\"#\$%&'()*+,\\-./:;<=>?@\\[\\\\\\]^_`{|}~])")
 private val WHITESPACE_REGEX = Regex("\\s+")
-private val LINK_REF_DEF_REGEX = Regex("""^\s{0,3}\[([^\]^][^\]]*)]:\s*(?:<([^>\n]+)>|(\S+))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*$""")
+private val LINK_REF_DEF_REGEX = Regex("""^\s{0,3}\[([^\]^][^\]]*)]:\s*(?:(?:<([^>\n]+)>|(\S+))(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?)?\s*$""")
 private val FOOTNOTE_DEF_REGEX = Regex("""^\s{0,3}\[\^([^\s\]]+)]:\s*(.*)$""")
 private val SETEXT_H1_REGEX = Regex("^=+\\s*$")
-private val SETEXT_H2_REGEX = Regex("^-+\\s*$")
+private val SETEXT_H2_REGEX = Regex("^-{2,}\\s*$")
 private val DETAILS_OPEN_REGEX = Regex("^<details(?:\\s+[^>]*)?>\\s*(.*)$", RegexOption.IGNORE_CASE)
 private val DETAILS_CLOSE_REGEX = Regex("^(.*?)</details>\\s*$", RegexOption.IGNORE_CASE)
-private val SUMMARY_INLINE_REGEX = Regex("<summary>(.*?)</summary>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+private val DETAILS_OPEN_ATTR_REGEX = Regex(
+    "(?:^|\\s)open(?:\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+))?(?=[\\s>/]|$)",
+    RegexOption.IGNORE_CASE,
+)
+private val SUMMARY_INLINE_REGEX = Regex(
+    "<summary(?:\\s[^>]*)?>(.*?)</summary>",
+    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+)
 
 /**
  * KMP-safe, non-reentrant-lock-safe bounded LRU cache (`commonMain` Android + iOS).
@@ -397,9 +418,12 @@ private val SUMMARY_INLINE_REGEX = Regex("<summary>(.*?)</summary>", setOf(Regex
  */
 internal class BoundedLruCache<K : Any, V : Any>(
     val maxEntries: Int,
+    val maxTotalWeight: Long = Long.MAX_VALUE,
+    private val weightOf: (K, V) -> Int = { _, _ -> 1 },
 ) {
     private val lock = PlatformLock()
     private val map = LinkedHashMap<K, V>()
+    private var currentWeight: Long = 0L
 
     fun get(key: K): V? = lock.withLock {
         val existing = map.remove(key) ?: return@withLock null
@@ -409,19 +433,28 @@ internal class BoundedLruCache<K : Any, V : Any>(
 
     fun put(key: K, value: V) {
         if (maxEntries <= 0) return
+        val newWeight = weightOf(key, value).coerceAtLeast(0).toLong()
         lock.withLock {
-            map.remove(key)
+            map.remove(key)?.let { old -> currentWeight -= weightOf(key, old).coerceAtLeast(0).toLong() }
             map[key] = value
-            while (map.size > maxEntries) {
-                val oldestKey = map.keys.firstOrNull() ?: break
-                map.remove(oldestKey)
+            currentWeight += newWeight
+            while ((map.size > maxEntries || currentWeight > maxTotalWeight) && map.isNotEmpty()) {
+                val oldestKey = map.keys.first()
+                val removed = map.remove(oldestKey) ?: break
+                currentWeight -= weightOf(oldestKey, removed).coerceAtLeast(0).toLong()
             }
+            if (currentWeight < 0L) currentWeight = 0L
         }
     }
 
     fun size(): Int = lock.withLock { map.size }
 
-    fun clear() = lock.withLock { map.clear() }
+    fun totalWeight(): Long = lock.withLock { currentWeight }
+
+    fun clear() = lock.withLock {
+        map.clear()
+        currentWeight = 0L
+    }
 }
 
 private fun stripHtmlCommentsOutsideFences(markdown: String): String {
@@ -435,22 +468,23 @@ private fun stripHtmlCommentsOutsideFences(markdown: String): String {
 
     for (line in lines) {
         val trimmed = line.trimStart()
+        val fenceView = stripLeadingQuoteMarkersForFence(trimmed)
         if (!inComment) {
-            if (!inFence && trimmed.length >= 3 && (trimmed[0] == '`' || trimmed[0] == '~')) {
-                val ch = trimmed[0]
+            if (!inFence && fenceView.length >= 3 && (fenceView[0] == '`' || fenceView[0] == '~')) {
+                val ch = fenceView[0]
                 var len = 0
-                while (len < trimmed.length && trimmed[len] == ch) len++
-                if (len >= 3 && (ch != '`' || !trimmed.substring(len).contains('`'))) {
+                while (len < fenceView.length && fenceView[len] == ch) len++
+                if (len >= 3 && (ch != '`' || !fenceView.substring(len).contains('`'))) {
                     inFence = true
                     fenceChar = ch
                     fenceLen = len
                     out.add(line)
                     continue
                 }
-            } else if (inFence && trimmed.isNotEmpty() && trimmed[0] == fenceChar) {
+            } else if (inFence && fenceView.isNotEmpty() && fenceView[0] == fenceChar) {
                 var len = 0
-                while (len < trimmed.length && trimmed[len] == fenceChar) len++
-                if (len >= fenceLen && trimmed.substring(len).isBlank()) {
+                while (len < fenceView.length && fenceView[len] == fenceChar) len++
+                if (len >= fenceLen && fenceView.substring(len).isBlank()) {
                     inFence = false
                     fenceChar = '\u0000'
                     fenceLen = 0
@@ -518,6 +552,16 @@ private fun stripHtmlCommentsOutsideFences(markdown: String): String {
         out.add(cleaned)
     }
     return out.joinToString("\n")
+}
+
+private fun stripLeadingQuoteMarkersForFence(line: String): String {
+    var s = line
+    while (s.startsWith(">")) {
+        s = s.removePrefix(">")
+        if (s.startsWith(" ")) s = s.drop(1)
+        s = s.trimStart()
+    }
+    return s
 }
 
 private fun normalizeLinkRefLabel(raw: String): String =
@@ -684,6 +728,10 @@ private val NAMED_HTML_ENTITIES = mapOf(
     "quot" to "\"",
     "apos" to "'",
     "nbsp" to "\u00A0",
+    "ldquo" to "\u201C",
+    "rdquo" to "\u201D",
+    "lsquo" to "\u2018",
+    "rsquo" to "\u2019",
     "mdash" to "—",
     "ndash" to "–",
     "hellip" to "…",
@@ -693,8 +741,21 @@ private val NAMED_HTML_ENTITIES = mapOf(
     "times" to "×",
     "divide" to "÷",
     "minus" to "−",
+    "plusmn" to "±",
+    "deg" to "°",
+    "micro" to "µ",
+    "ensp" to "\u2002",
+    "emsp" to "\u2003",
+    "thinsp" to "\u2009",
     "rarr" to "→",
     "larr" to "←",
+    "harr" to "↔",
+    "rArr" to "⇒",
+    "lArr" to "⇐",
+    "hArr" to "⇔",
+    "le" to "≤",
+    "ge" to "≥",
+    "ne" to "≠",
     "bull" to "•",
 )
 
@@ -705,11 +766,21 @@ private val NAMED_HTML_ENTITIES = mapOf(
  * horizontal rules, GFM tables, reference-style links, HTML comments & `<details>`, math blocks,
  * footnotes, and paragraphs with hard line breaks.
  */
+data class ParsedMarkdownDocument(
+    val blocks: List<MarkdownBlock>,
+    val linkRefs: Map<String, String>,
+)
+
 object MarkdownParser {
     internal const val PARSE_CACHE_MAX_ENTRIES: Int = 160
-    internal const val PARSE_CACHE_MAX_INPUT_CHARS: Int = 65_536
+    internal const val PARSE_CACHE_MAX_INPUT_CHARS: Int = 524_288
+    internal const val PARSE_CACHE_MAX_TOTAL_CHARS: Long = 2_097_152L
     private const val STREAMING_SNAPSHOT_MAX_ENTRIES: Int = 8
-    private val parseCache = BoundedLruCache<String, List<MarkdownBlock>>(PARSE_CACHE_MAX_ENTRIES)
+    private val parseCache = BoundedLruCache<String, ParsedMarkdownDocument>(
+        maxEntries = PARSE_CACHE_MAX_ENTRIES,
+        maxTotalWeight = PARSE_CACHE_MAX_TOTAL_CHARS,
+        weightOf = { key, _ -> key.length },
+    )
     private val streamingSnapshotLock = PlatformLock()
     private val streamingSnapshots = ArrayList<StreamingParseSnapshot>(STREAMING_SNAPSHOT_MAX_ENTRIES)
 
@@ -732,23 +803,37 @@ object MarkdownParser {
         val containsComment: Boolean,
         val hasLinkRefsOrFootnotes: Boolean,
         val sawUnclosedBlockOpener: Boolean,
+        val linkRefs: Map<String, String> = emptyMap(),
     )
 
     internal fun parseCacheSize(): Int = parseCache.size()
     internal fun clearParseCache() {
         parseCache.clear()
         streamingSnapshotLock.withLock { streamingSnapshots.clear() }
+        clearSegmentedMarkdownCache()
+        clearMarkdownImageRefsCache()
     }
 
-    fun parse(markdown: String): List<MarkdownBlock> {
-        if (markdown.isBlank()) return emptyList()
+    fun parse(markdown: String): List<MarkdownBlock> = parseDocument(markdown).blocks
+
+    internal fun parseDocument(markdown: String): ParsedMarkdownDocument {
+        if (markdown.isBlank()) return ParsedMarkdownDocument(emptyList(), emptyMap())
         if (markdown.length > PARSE_CACHE_MAX_INPUT_CHARS) {
-            return parseUncached(markdown)
+            val parsed = parseUncachedWithMeta(markdown)
+            return ParsedMarkdownDocument(parsed.blocks, parsed.linkRefs)
         }
         parseCache.get(markdown)?.let { return it }
-        val parsed = parseUncached(markdown)
-        parseCache.put(markdown, parsed)
-        return parsed
+        val parsed = parseUncachedWithMeta(markdown)
+        val document = ParsedMarkdownDocument(parsed.blocks, parsed.linkRefs)
+        parseCache.put(markdown, document)
+        return document
+    }
+
+    internal fun parseDocument(markdown: String, isStreaming: Boolean): ParsedMarkdownDocument {
+        if (!isStreaming) return parseDocument(markdown)
+        val blocks = parseStreaming(markdown)
+        val refs = if (markdown.contains('[')) collectLinkRefDefinitions(markdown) else emptyMap()
+        return ParsedMarkdownDocument(blocks, refs)
     }
 
     /**
@@ -897,11 +982,12 @@ object MarkdownParser {
             )
         }
         val hasCarriageReturn = markdown.contains('\r')
-        val crNormalized = if (hasCarriageReturn) {
+        val crNormalizedRaw = if (hasCarriageReturn) {
             markdown.replace("\r\n", "\n").replace("\r", "\n")
         } else {
             markdown
         }
+        val crNormalized = if (depth == 0) stripLeadingYamlFrontmatter(crNormalizedRaw) else crNormalizedRaw
         val containsComment = crNormalized.contains("<!--")
         val normalized = if (containsComment) stripHtmlCommentsOutsideFences(crNormalized) else crNormalized
         val rawLines = normalized.lines()
@@ -922,13 +1008,16 @@ object MarkdownParser {
             var inFence = false
             var fenceChar = '\u0000'
             var fenceLen = 0
+            var fenceBaseIndent = 0
             var prevBlank = true
             var inIndented = false
+            var listContentIndent = -1
             var i = 0
             while (i < rawLines.size) {
                 val raw = rawLines[i]
                 val trimmed = raw.trimStart()
                 val indent = countLeadingIndentSpaces(raw)
+                val inListContext = listContentIndent >= 0
                 if (!inFence && (prevBlank || inIndented) && indent >= 4 && trimmed.isNotEmpty()) {
                     inIndented = true
                     prevBlank = false
@@ -946,11 +1035,18 @@ object MarkdownParser {
                     continue
                 }
                 inIndented = false
+                val listItem = if (!inFence) parseListItemStart(trimmed) else null
+                if (listItem != null) {
+                    listContentIndent = indent + listItem.contentOffset
+                } else if (!inFence && inListContext && indent < listContentIndent && indent < 4) {
+                    listContentIndent = if (indent > 0) indent else -1
+                }
                 val fence = parseOpeningFence(trimmed)
-                if (!inFence && fence != null && indent < 4) {
+                if (!inFence && fence != null && (indent < 4 || inListContext)) {
                     inFence = true
                     fenceChar = fence.char
                     fenceLen = fence.length
+                    fenceBaseIndent = if (inListContext && indent >= 2) indent else 0
                     prevBlank = false
                     lines.add(raw)
                     keptRawIndices.add(i)
@@ -958,10 +1054,11 @@ object MarkdownParser {
                     continue
                 }
                 if (inFence) {
-                    if (isClosingFence(trimmed, fenceChar, fenceLen)) {
+                    if (indent <= fenceBaseIndent + 3 && isClosingFence(trimmed, fenceChar, fenceLen)) {
                         inFence = false
                         fenceChar = '\u0000'
                         fenceLen = 0
+                        fenceBaseIndent = 0
                     }
                     prevBlank = false
                     lines.add(raw)
@@ -994,16 +1091,26 @@ object MarkdownParser {
                     continue
                 }
 
-                // Link reference definition: [id]: url "title"
-                val refMatch = LINK_REF_DEF_REGEX.matchEntire(raw)
+                // Link reference definition: [id]: url "title" (cannot interrupt a paragraph)
+                val refMatch = if (prevBlank) LINK_REF_DEF_REGEX.matchEntire(raw) else null
                 if (refMatch != null) {
                     val refKey = normalizeLinkRefLabel(refMatch.groupValues[1])
-                    val refDest = (refMatch.groupValues[2].ifEmpty { refMatch.groupValues[3] }).trim()
+                    var refDest = (refMatch.groupValues[2].ifEmpty { refMatch.groupValues[3] }).trim()
+                    var consumedLines = 1
+                    if (refDest.isEmpty() && i + 1 < rawLines.size) {
+                        val nextRaw = rawLines[i + 1]
+                        val nextTrim = nextRaw.trim()
+                        if (nextTrim.isNotEmpty() && countLeadingIndentSpaces(nextRaw) >= 1) {
+                            refDest = nextTrim
+                            consumedLines = 2
+                        }
+                    }
+                    refDest = decodeHtmlEntitiesInText(refDest)
                     if (refKey.isNotEmpty() && refDest.isNotEmpty() && refKey !in linkRefs) {
                         linkRefs[refKey] = refDest
                     }
                     prevBlank = true
-                    i++
+                    i += consumedLines
                     continue
                 }
 
@@ -1024,6 +1131,7 @@ object MarkdownParser {
         var lastTopLevelBlockStartLine = 0
         var paragraphStartLine = -1
         var paragraphStartAtTopLevel = false
+        var paragraphIndentLevel = 0
         var sawUnclosedBlockOpener = false
 
         fun markTopLevelBlock(startLine: Int) {
@@ -1048,11 +1156,12 @@ object MarkdownParser {
                     if (paragraphStartAtTopLevel && paragraphStartLine >= 0) {
                         markTopLevelBlock(paragraphStartLine)
                     }
-                    blocks += MarkdownBlock.Paragraph(content)
+                    blocks += MarkdownBlock.Paragraph(content, indentLevel = paragraphIndentLevel)
                 }
                 paragraphBuf.clear()
                 paragraphStartLine = -1
                 paragraphStartAtTopLevel = false
+                paragraphIndentLevel = 0
             }
         }
 
@@ -1060,7 +1169,7 @@ object MarkdownParser {
             while (listIndentStack.isNotEmpty() && indentSpaces < listIndentStack.last().first + 2) {
                 listIndentStack.removeAt(listIndentStack.lastIndex)
             }
-            return listIndentStack.size.coerceIn(0, 3)
+            return listIndentStack.size.coerceIn(0, 5)
         }
 
         while (idx < lines.size) {
@@ -1086,6 +1195,7 @@ object MarkdownParser {
                 paragraphBuf.clear()
                 paragraphStartLine = -1
                 paragraphStartAtTopLevel = false
+                paragraphIndentLevel = 0
                 listIndentStack.clear()
                 if (headingText.isNotEmpty()) {
                     if (topLevel) {
@@ -1113,8 +1223,14 @@ object MarkdownParser {
                 val stripCols = if (blockIndentLevel > 0) indentSpaces else 0
                 val codeLines = mutableListOf<String>()
                 idx++
-                while (idx < lines.size && !isClosingFence(lines[idx].trimStart(), fence.char, fence.length)) {
-                    codeLines += if (stripCols > 0) stripLeadingIndentColumns(lines[idx], stripCols) else lines[idx]
+                while (idx < lines.size) {
+                    val fenceLine = lines[idx]
+                    if (countLeadingIndentSpaces(fenceLine) <= stripCols + 3 &&
+                        isClosingFence(fenceLine.trimStart(), fence.char, fence.length)
+                    ) {
+                        break
+                    }
+                    codeLines += if (stripCols > 0) stripLeadingIndentColumns(fenceLine, stripCols) else fenceLine
                     idx++
                 }
                 if (startedAtTopLevel && blockIndentLevel == 0) {
@@ -1157,7 +1273,7 @@ object MarkdownParser {
             if (isIndentedCode) {
                 val blockStartLine = idx
                 val startedAtTopLevel = listIndentStack.isEmpty()
-                val blockIndentLevel = if (listIndentStack.isNotEmpty()) listIndentStack.size.coerceIn(0, 3) else 0
+                val blockIndentLevel = if (listIndentStack.isNotEmpty()) listIndentStack.size.coerceIn(0, 5) else 0
                 val stripCols = if (blockIndentLevel > 0) listContentIndent + 4 else 4
                 val codeLines = mutableListOf<String>()
                 while (idx < lines.size) {
@@ -1190,15 +1306,16 @@ object MarkdownParser {
                 continue
             }
 
-            // 4. Display math block $$...$$ (single-line or multi-line)
+            // 4. Display math block $$...$$ (single-line, content on open/close lines, or multi-line)
             if (indentSpaces < 4 && trimmed.startsWith("$$")) {
                 val blockStartLine = idx
                 val startedAtTopLevel = indentSpaces == 0 || listIndentStack.isEmpty()
                 val afterOpen = trimmed.substring(2)
-                if (afterOpen.trim().endsWith("$$") && afterOpen.trim().length > 2) {
+                val sameLineCloseIdx = afterOpen.indexOf("$$")
+                if (sameLineCloseIdx >= 0) {
                     flushParagraph()
                     listIndentStack.clear()
-                    val expr = afterOpen.trim().removeSuffix("$$").trim()
+                    val expr = afterOpen.substring(0, sameLineCloseIdx).trim()
                     if (expr.isNotEmpty()) {
                         if (startedAtTopLevel) {
                             markTopLevelBlock(blockStartLine)
@@ -1207,29 +1324,36 @@ object MarkdownParser {
                     }
                     idx++
                     continue
-                } else if (afterOpen.isBlank()) {
-                    val mathLines = mutableListOf<String>()
+                } else {
                     var scan = idx + 1
-                    var closed = false
+                    var closeLineIdx = -1
+                    var closePos = -1
                     while (scan < lines.size) {
-                        if (lines[scan].trim() == "$$") {
-                            closed = true
+                        val p = lines[scan].indexOf("$$")
+                        if (p >= 0) {
+                            closeLineIdx = scan
+                            closePos = p
                             break
                         }
-                        mathLines += lines[scan]
                         scan++
                     }
-                    if (closed) {
+                    if (closeLineIdx >= 0) {
+                        val parts = ArrayList<String>()
+                        val firstPart = afterOpen.trim()
+                        if (firstPart.isNotEmpty()) parts.add(firstPart)
+                        for (k in idx + 1 until closeLineIdx) parts.add(lines[k])
+                        val lastPart = lines[closeLineIdx].substring(0, closePos).trim()
+                        if (lastPart.isNotEmpty()) parts.add(lastPart)
                         flushParagraph()
                         listIndentStack.clear()
-                        val expr = mathLines.joinToString("\n").trim()
+                        val expr = parts.joinToString("\n").trim()
                         if (expr.isNotEmpty()) {
                             if (startedAtTopLevel) {
                                 markTopLevelBlock(blockStartLine)
                             }
                             blocks += MarkdownBlock.MathBlock(expr)
                         }
-                        idx = scan + 1
+                        idx = closeLineIdx + 1
                         continue
                     } else {
                         sawUnclosedBlockOpener = true
@@ -1243,7 +1367,8 @@ object MarkdownParser {
                 if (openMatch != null) {
                     val blockStartLine = idx
                     val startedAtTopLevel = indentSpaces == 0 || listIndentStack.isEmpty()
-                    val openByDefault = trimmed.substringBefore('>').contains("open", ignoreCase = true)
+                    val openTag = trimmed.substringBefore('>')
+                    val openByDefault = DETAILS_OPEN_ATTR_REGEX.containsMatchIn(openTag)
                     val innerLines = mutableListOf<String>()
                     val firstRemainder = openMatch.groupValues[1]
                     var closed = false
@@ -1254,15 +1379,48 @@ object MarkdownParser {
                         closed = true
                     } else {
                         if (firstRemainder.isNotBlank()) innerLines += firstRemainder
+                        var nestedDepth = 0
+                        var scanInFence = false
+                        var scanFenceChar = '\u0000'
+                        var scanFenceLen = 0
                         while (scan < lines.size) {
-                            val closeMatch = DETAILS_CLOSE_REGEX.matchEntire(lines[scan].trim())
+                            val rawLine = lines[scan]
+                            val lineTrim = rawLine.trim()
+                            if (scanInFence) {
+                                if (isClosingFence(lineTrim, scanFenceChar, scanFenceLen)) {
+                                    scanInFence = false
+                                    scanFenceChar = '\u0000'
+                                    scanFenceLen = 0
+                                }
+                                innerLines += rawLine
+                                scan++
+                                continue
+                            }
+                            val fenceHere = parseOpeningFence(lineTrim)
+                            if (fenceHere != null) {
+                                scanInFence = true
+                                scanFenceChar = fenceHere.char
+                                scanFenceLen = fenceHere.length
+                                innerLines += rawLine
+                                scan++
+                                continue
+                            }
+                            val closeMatch = DETAILS_CLOSE_REGEX.matchEntire(lineTrim)
                             if (closeMatch != null) {
+                                if (nestedDepth > 0) {
+                                    nestedDepth--
+                                    innerLines += rawLine
+                                    scan++
+                                    continue
+                                }
                                 if (closeMatch.groupValues[1].isNotBlank()) innerLines += closeMatch.groupValues[1]
                                 closed = true
                                 scan++
                                 break
                             }
-                            innerLines += lines[scan]
+                            val openHere = countDetailsOpenTags(lineTrim)
+                            if (openHere > 0) nestedDepth += openHere
+                            innerLines += rawLine
                             scan++
                         }
                     }
@@ -1270,13 +1428,15 @@ object MarkdownParser {
                         flushParagraph()
                         listIndentStack.clear()
                         val rawInner = innerLines.joinToString("\n")
-                        var summaryText = "Details"
                         val summaryMatch = SUMMARY_INLINE_REGEX.find(rawInner)
-                        val bodyMarkdown = if (summaryMatch != null) {
-                            summaryText = summaryMatch.groupValues[1].trim().ifEmpty { "Details" }
-                            rawInner.removeRange(summaryMatch.range).trim()
+                        val summaryText: String
+                        val bodyMarkdown: String
+                        if (summaryMatch != null) {
+                            summaryText = summaryMatch.groupValues[1].trim()
+                            bodyMarkdown = rawInner.removeRange(summaryMatch.range).trim()
                         } else {
-                            rawInner.trim()
+                            summaryText = ""
+                            bodyMarkdown = rawInner.trim()
                         }
                         val innerBlocks = if (bodyMarkdown.isEmpty()) {
                             emptyList()
@@ -1323,11 +1483,13 @@ object MarkdownParser {
                 flushParagraph()
                 listIndentStack.clear()
                 val level = headingMatch.groupValues[1].length
-                val title = resolveRefs(
-                    headingMatch.groupValues[2]
-                        .replace(HEADING_TRAILING_HASH_REGEX, "")
-                        .trim(),
-                )
+                val rawTitle = headingMatch.groupValues[2].orEmpty().trim()
+                val strippedTitle = when {
+                    rawTitle.isEmpty() -> ""
+                    rawTitle.all { it == '#' } -> ""
+                    else -> rawTitle.replace(HEADING_TRAILING_HASH_REGEX, "").trim()
+                }
+                val title = resolveRefs(strippedTitle)
                 if (startedAtTopLevel) {
                     markTopLevelBlock(blockStartLine)
                 }
@@ -1349,13 +1511,32 @@ object MarkdownParser {
                 }
                 val quoteLines = mutableListOf<String>()
                 while (idx < lines.size) {
-                    val qt = lines[idx].trimStart()
-                    if (!qt.startsWith(">")) break
-                    val afterGt = qt.removePrefix(">")
-                    quoteLines += if (afterGt.startsWith(" ")) afterGt.drop(1) else afterGt
-                    idx++
+                    val rawQuoteLine = lines[idx]
+                    val qt = rawQuoteLine.trimStart()
+                    if (qt.startsWith(">")) {
+                        val afterGt = qt.removePrefix(">")
+                        val content = when {
+                            afterGt.startsWith("\t") -> afterGt.drop(1)
+                            afterGt.startsWith(" ") -> afterGt.drop(1)
+                            else -> afterGt
+                        }
+                        quoteLines += content
+                        idx++
+                        continue
+                    }
+                    if (qt.isBlank()) break
+                    // CommonMark lazy paragraph continuation inside blockquotes
+                    if (quoteLines.isNotEmpty() && quoteLines.last().isNotBlank() &&
+                        !isStructuralBlockStart(rawQuoteLine, lines.getOrNull(idx + 1))
+                    ) {
+                        quoteLines += rawQuoteLine.trim()
+                        idx++
+                        continue
+                    }
+                    break
                 }
                 var alertKind: MarkdownAlertKind? = null
+                var alertTitle = ""
                 val innerLines = if (quoteLines.isNotEmpty()) {
                     val alertMatch = ALERT_HEADER_REGEX.matchEntire(quoteLines.first().trim())
                     if (alertMatch != null) {
@@ -1367,12 +1548,8 @@ object MarkdownParser {
                             "CAUTION" -> MarkdownAlertKind.CAUTION
                             else -> null
                         }
-                        val remainder = alertMatch.groupValues[2].trim()
-                        if (remainder.isNotEmpty()) {
-                            listOf(remainder) + quoteLines.drop(1)
-                        } else {
-                            quoteLines.drop(1)
-                        }
+                        alertTitle = alertMatch.groupValues[2].trim()
+                        quoteLines.drop(1)
                     } else {
                         quoteLines
                     }
@@ -1394,6 +1571,7 @@ object MarkdownParser {
                     alertKind = alertKind,
                     blocks = innerBlocks,
                     indentLevel = quoteIndentLevel,
+                    alertTitle = resolveRefs(alertTitle),
                 )
                 continue
             }
@@ -1414,7 +1592,7 @@ object MarkdownParser {
             }
 
             // 9. GFM Tables (supports nested under list items + rows starting with `-` / `>`)
-            if (idx + 1 < lines.size && trimmed.contains('|')) {
+            if (idx + 1 < lines.size && hasUnescapedTableSeparator(line)) {
                 val alignments = parseTableSeparatorRow(lines[idx + 1])
                 if (alignments != null) {
                     val headers = splitTableCells(line).map(::resolveRefs)
@@ -1434,7 +1612,8 @@ object MarkdownParser {
                             val rowLine = lines[idx]
                             val rowTrimmed = rowLine.trimStart()
                             if (rowTrimmed.isBlank() ||
-                                !rowTrimmed.contains('|') ||
+                                rowTrimmed.startsWith(">") ||
+                                !hasUnescapedTableSeparator(rowLine) ||
                                 parseOpeningFence(rowTrimmed) != null ||
                                 isHorizontalRuleLine(rowTrimmed) ||
                                 HEADING_LINE_REGEX.matches(rowTrimmed)
@@ -1472,25 +1651,45 @@ object MarkdownParser {
                 } else {
                     listIndentStack[listIndentStack.lastIndex] = indentSpaces to (indentSpaces + listStart.contentOffset)
                 }
-                val indentLevel = (listIndentStack.size - 1).coerceIn(0, 3)
+                val indentLevel = (listIndentStack.size - 1).coerceIn(0, 5)
                 val itemParts = mutableListOf(extractLineTextAndHardBreak(listStart.rawText))
                 idx++
                 while (idx < lines.size) {
                     val nextLine = lines[idx]
                     val nextTrimmed = nextLine.trimStart()
                     if (nextTrimmed.isBlank()) break
-                    val nextIndent = countLeadingIndentSpaces(nextLine)
-                    if (nextIndent <= indentSpaces) break
                     if (isStructuralBlockStart(nextLine, lines.getOrNull(idx + 1))) break
+                    val nextIndent = countLeadingIndentSpaces(nextLine)
+                    if (nextIndent <= indentSpaces) {
+                        // CommonMark lazy paragraph continuation inside a list item
+                        if (trimmed.startsWith(">")) break
+                    }
                     itemParts += extractLineTextAndHardBreak(nextLine)
                     idx++
                 }
                 val itemText = resolveRefs(joinLinesWithHardBreaks(itemParts))
+                var resolvedMarker = listStart.marker
+                val delim = resolvedMarker.lastOrNull()
+                val firstChar = resolvedMarker.firstOrNull()
                 if (indentSpaces == 0 && indentLevel == 0) {
                     markTopLevelBlock(blockStartLine)
                 }
+                if (delim != null && (delim == '.' || delim == ')')) {
+                    val prevBlock = blocks.lastOrNull() as? MarkdownBlock.BulletItem
+                    if (firstChar != null && firstChar.isDigit() && prevBlock != null &&
+                        prevBlock.indentLevel == indentLevel &&
+                        prevBlock.marker.lastOrNull() == delim &&
+                        prevBlock.marker.firstOrNull()?.isDigit() == true
+                    ) {
+                        val prevNum = prevBlock.marker.dropLast(1).toIntOrNull()
+                        val curNum = resolvedMarker.dropLast(1).toIntOrNull()
+                        if (prevNum != null && curNum != null) {
+                            resolvedMarker = "${prevNum + 1}$delim"
+                        }
+                    }
+                }
                 blocks += MarkdownBlock.BulletItem(
-                    marker = listStart.marker,
+                    marker = resolvedMarker,
                     text = itemText,
                     indentLevel = indentLevel,
                     checked = listStart.checked,
@@ -1505,6 +1704,11 @@ object MarkdownParser {
             if (paragraphBuf.isEmpty()) {
                 paragraphStartLine = idx
                 paragraphStartAtTopLevel = listIndentStack.isEmpty()
+                paragraphIndentLevel = if (listIndentStack.isNotEmpty() && indentSpaces >= 2) {
+                    listIndentStack.size.coerceIn(0, 5)
+                } else {
+                    0
+                }
             }
             paragraphBuf += extractLineTextAndHardBreak(line)
             idx++
@@ -1537,7 +1741,121 @@ object MarkdownParser {
             containsComment = containsComment,
             hasLinkRefsOrFootnotes = hasLinkRefsOrFootnotes,
             sawUnclosedBlockOpener = sawUnclosedBlockOpener,
+            linkRefs = linkRefs,
         )
+    }
+
+    private fun countDetailsOpenTags(line: String): Int {
+        var count = 0
+        var pos = 0
+        while (pos < line.length) {
+            val idx = line.indexOf("<details", startIndex = pos, ignoreCase = true)
+            if (idx < 0) break
+            val afterIdx = idx + "<details".length
+            if (afterIdx < line.length) {
+                val c = line[afterIdx]
+                if (c == '>' || c == ' ' || c == '\t' || c == '/') count++
+            } else {
+                count++
+            }
+            pos = afterIdx
+        }
+        return count
+    }
+
+    private fun collectLinkRefDefinitions(markdown: String): Map<String, String> {
+        if (!markdown.contains('[') || !markdown.contains("]:") && !markdown.contains("]: ")) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        val lines = markdown.replace("\r\n", "\n").replace("\r", "\n").split('\n')
+        var inFence = false
+        var fenceChar = '\u0000'
+        var fenceLen = 0
+        var prevBlank = true
+        var i = 0
+        while (i < lines.size) {
+            val raw = lines[i]
+            val trimmed = raw.trimStart()
+            if (trimmed.isEmpty()) {
+                prevBlank = true
+                i++
+                continue
+            }
+            val fence = parseOpeningFence(trimmed)
+            if (!inFence && fence != null && countLeadingIndentSpaces(raw) < 4) {
+                inFence = true
+                fenceChar = fence.char
+                fenceLen = fence.length
+                prevBlank = false
+                i++
+                continue
+            }
+            if (inFence) {
+                if (isClosingFence(trimmed, fenceChar, fenceLen)) inFence = false
+                prevBlank = false
+                i++
+                continue
+            }
+            if (prevBlank) {
+                val refMatch = LINK_REF_DEF_REGEX.matchEntire(raw)
+                if (refMatch != null) {
+                    val key = normalizeLinkRefLabel(refMatch.groupValues[1])
+                    var dest = (refMatch.groupValues[2].ifEmpty { refMatch.groupValues[3] }).trim()
+                    var consumed = 1
+                    if (dest.isEmpty() && i + 1 < lines.size) {
+                        val nextTrim = lines[i + 1].trim()
+                        if (nextTrim.isNotEmpty() && countLeadingIndentSpaces(lines[i + 1]) >= 1) {
+                            dest = nextTrim
+                            consumed = 2
+                        }
+                    }
+                    if (key.isNotEmpty() && dest.isNotEmpty() && key !in out) {
+                        out[key] = decodeHtmlEntitiesInText(dest)
+                    }
+                    prevBlank = true
+                    i += consumed
+                    continue
+                }
+            }
+            prevBlank = false
+            i++
+        }
+        return out
+    }
+
+    private fun stripLeadingYamlFrontmatter(markdown: String): String {
+        if (!markdown.startsWith("---")) return markdown
+        val firstNl = markdown.indexOf('\n')
+        if (firstNl < 0) return markdown
+        val firstLine = markdown.substring(0, firstNl).trim()
+        if (firstLine != "---") return markdown
+        var lineStart = firstNl + 1
+        var endLineStart = -1
+        var endLineEnd = -1
+        var hasKeyValue = false
+        var sawMetaLine = false
+        while (lineStart <= markdown.length) {
+            val nl = markdown.indexOf('\n', lineStart)
+            val lineEnd = if (nl < 0) markdown.length else nl
+            val line = markdown.substring(lineStart, lineEnd)
+            val t = line.trim()
+            if (t == "---" || t == "...") {
+                if (hasKeyValue) {
+                    endLineStart = lineStart
+                    endLineEnd = lineEnd
+                }
+                break
+            }
+            if (t.isEmpty()) return markdown
+            if (!t.startsWith("#")) {
+                sawMetaLine = true
+                if (t.contains(':')) hasKeyValue = true
+            }
+            if (nl < 0) break
+            lineStart = nl + 1
+        }
+        if (!hasKeyValue || !sawMetaLine || endLineEnd < 0) return markdown
+        val after = if (endLineEnd < markdown.length) markdown.substring(endLineEnd + 1) else ""
+        return after.trimStart('\n')
     }
 
     private data class FenceHeader(
@@ -1605,11 +1923,12 @@ object MarkdownParser {
     }
 
     private fun parseListItemStart(trimmed: String): ListItemStart? {
-        if (trimmed.length >= 2 &&
-            (trimmed[0] == '-' || trimmed[0] == '*' || trimmed[0] == '+') &&
-            (trimmed[1] == ' ' || trimmed[1] == '\t')
-        ) {
-            val rest = trimmed.substring(2).trimStart()
+        val isBullet = (trimmed.length == 1 && (trimmed[0] == '-' || trimmed[0] == '*' || trimmed[0] == '+')) ||
+            (trimmed.length >= 2 &&
+                (trimmed[0] == '-' || trimmed[0] == '*' || trimmed[0] == '+') &&
+                (trimmed[1] == ' ' || trimmed[1] == '\t'))
+        if (isBullet) {
+            val rest = if (trimmed.length == 1) "" else trimmed.substring(2).trimStart()
             val taskMatch = TASK_ITEM_PREFIX_REGEX.matchEntire(rest)
             return if (taskMatch != null) {
                 val checked = taskMatch.groupValues[1].equals("x", ignoreCase = true)
@@ -1622,12 +1941,24 @@ object MarkdownParser {
         if (numberedMatch != null) {
             val num = numberedMatch.groupValues[1]
             val delim = numberedMatch.groupValues[2]
-            return ListItemStart(
-                marker = "$num$delim",
-                rawText = numberedMatch.groupValues[3],
-                checked = null,
-                contentOffset = num.length + 2,
-            )
+            val rest = numberedMatch.groupValues[3].trimStart()
+            val taskMatch = TASK_ITEM_PREFIX_REGEX.matchEntire(rest)
+            return if (taskMatch != null) {
+                val checked = taskMatch.groupValues[1].equals("x", ignoreCase = true)
+                ListItemStart(
+                    marker = "$num$delim",
+                    rawText = taskMatch.groupValues[2],
+                    checked = checked,
+                    contentOffset = num.length + 2,
+                )
+            } else {
+                ListItemStart(
+                    marker = "$num$delim",
+                    rawText = numberedMatch.groupValues[3],
+                    checked = null,
+                    contentOffset = num.length + 2,
+                )
+            }
         }
         return null
     }
@@ -1729,10 +2060,10 @@ object MarkdownParser {
         return sb.toString().trim()
     }
 
-    private val HEADING_LINE_REGEX = Regex("^(#{1,6})\\s+(.*)$")
+    private val HEADING_LINE_REGEX = Regex("^(#{1,6})(?:[ \\t]+(.*)|[ \\t]*)$")
     private val ALERT_HEADER_REGEX = Regex("^\\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)]\\s*(.*)$", RegexOption.IGNORE_CASE)
-    private val NUMBERED_ITEM_REGEX = Regex("^(\\d+)([.)])\\s+(.*)$")
-    private val TASK_ITEM_PREFIX_REGEX = Regex("^\\[([ xX])](?:\\s+(.*))?$")
+    private val NUMBERED_ITEM_REGEX = Regex("^(\\d+)([.)])(?:[ \\t]+(.*))?$")
+    private val TASK_ITEM_PREFIX_REGEX = Regex("^\\[([ xX])](?:[ \\t]+(.*))?$")
     private val FENCE_TITLE_ATTR_REGEX = Regex(
         """(?:^|\s)(?:title|filename|file)\s*=\s*(?:"([^"]*)"|'([^']*)'|(\S+))""",
         RegexOption.IGNORE_CASE,
@@ -1794,7 +2125,9 @@ private fun splitTableCells(line: String): List<String> {
             var count = 0
             while (i + count < trimmed.length && trimmed[i + count] == '`') count++
             if (inBacktickCount == 0) {
-                inBacktickCount = count
+                if (hasClosingBacktickRun(trimmed, i + count, count)) {
+                    inBacktickCount = count
+                }
             } else if (inBacktickCount == count) {
                 inBacktickCount = 0
             }
@@ -1815,7 +2148,8 @@ private fun splitTableCells(line: String): List<String> {
 
     var start = 0
     var end = rawCells.size
-    if (trimmed.startsWith("|") && start < end && rawCells[start].isBlank()) {
+    // Only drop the synthetic leading empty cell when the raw line actually began with `|`.
+    if (line.startsWith("|") && start < end && rawCells[start].isBlank()) {
         start++
     }
     val trailingPipeUnescaped = if (trimmed.endsWith("|")) {
@@ -1835,10 +2169,53 @@ private fun splitTableCells(line: String): List<String> {
     return rawCells.subList(start, end).map { it.trim() }
 }
 
+private fun hasClosingBacktickRun(input: String, fromIndex: Int, count: Int): Boolean {
+    var pos = fromIndex
+    while (pos < input.length) {
+        if (input[pos] == '`') {
+            var run = 0
+            while (pos + run < input.length && input[pos + run] == '`') run++
+            if (run == count) return true
+            pos += run
+        } else {
+            pos++
+        }
+    }
+    return false
+}
+
+internal fun hasUnescapedTableSeparator(line: String): Boolean {
+    var i = 0
+    var inBacktickCount = 0
+    while (i < line.length) {
+        val ch = line[i]
+        if (ch == '\\') {
+            var bs = 0
+            while (i + bs < line.length && line[i + bs] == '\\') bs++
+            i += bs
+            continue
+        }
+        if (ch == '`') {
+            var count = 0
+            while (i + count < line.length && line[i + count] == '`') count++
+            if (inBacktickCount == 0) {
+                if (hasClosingBacktickRun(line, i + count, count)) inBacktickCount = count
+            } else if (inBacktickCount == count) {
+                inBacktickCount = 0
+            }
+            i += count
+            continue
+        }
+        if (ch == '|' && inBacktickCount == 0) return true
+        i++
+    }
+    return false
+}
+
 private fun parseTableSeparatorRow(line: String): List<TableColumnAlign>? {
     val trimmed = line.trim()
     if (trimmed.isEmpty() || !trimmed.contains('|')) return null
-    val cells = splitTableCells(trimmed)
+    val cells = splitTableCells(line)
     if (cells.isEmpty()) return null
     val alignments = ArrayList<TableColumnAlign>(cells.size)
     for (cell in cells) {
@@ -1908,7 +2285,566 @@ fun MarkdownText(
     }
 }
 
+@Immutable
+data class MarkdownVirtualSlice(
+    val sliceIndex: Int,
+    val stableKeySuffix: String,
+    val blocks: List<MarkdownBlock>,
+    val linkRefs: Map<String, String>,
+    val topGapDp: Int,
+    val headingSlugs: List<String>,
+)
+
+@Immutable
+data class MarkdownSegmentedDocument(
+    val slices: List<MarkdownVirtualSlice>,
+    val galleryRefs: List<MarkdownImageRef>,
+    val isComplete: Boolean,
+)
+
+const val LARGE_MARKDOWN_SLICE_THRESHOLD_CHARS: Int = 3_200
+private const val MARKDOWN_SLICE_TARGET_CHARS: Int = 2_600
+private const val MARKDOWN_SLICE_TARGET_BLOCKS: Int = 14
+private const val MARKDOWN_PARAGRAPH_SPLIT_TARGET_CHARS: Int = 2_400
+private const val MARKDOWN_COLD_SEGMENT_THRESHOLD_CHARS: Int = 16_384
+private const val MARKDOWN_PREVIEW_WINDOW_CHARS: Int = 6_000
+
+private data class MarkdownSegmentKey(
+    val markdown: String,
+    val isStreaming: Boolean,
+    val showInlineGallery: Boolean,
+    val hasImageLoader: Boolean,
+)
+
+private val segmentedMarkdownCache = BoundedLruCache<MarkdownSegmentKey, MarkdownSegmentedDocument>(
+    maxEntries = 128,
+    maxTotalWeight = 2_097_152L,
+    weightOf = { key, _ -> key.markdown.length },
+)
+
+internal fun clearSegmentedMarkdownCache() {
+    segmentedMarkdownCache.clear()
+}
+
+internal fun segmentedMarkdownCacheSize(): Int = segmentedMarkdownCache.size()
+
+fun computeHeadingAnchorSlug(rawHeadingText: String): String {
+    if (rawHeadingText.isEmpty()) return ""
+    val stripped = stripInlineMarkdownForAnchor(rawHeadingText)
+    val out = StringBuilder(stripped.length)
+    var pendingDash = false
+    for (ch in stripped) {
+        when {
+            ch.isLetterOrDigit() -> {
+                if (pendingDash && out.isNotEmpty()) out.append('-')
+                pendingDash = false
+                out.append(ch.lowercaseChar())
+            }
+            ch == '_' -> {
+                if (pendingDash && out.isNotEmpty()) out.append('-')
+                pendingDash = false
+                out.append('_')
+            }
+            ch.isWhitespace() || ch == '-' -> {
+                if (out.isNotEmpty()) pendingDash = true
+            }
+            else -> {
+                if (out.isNotEmpty()) pendingDash = true
+            }
+        }
+    }
+    return out.toString().trim('-')
+}
+
+private fun stripInlineMarkdownForAnchor(raw: String): String {
+    val sb = StringBuilder(raw.length)
+    var i = 0
+    val n = raw.length
+    while (i < n) {
+        val ch = raw[i]
+        if (ch == '\\' && i + 1 < n) {
+            sb.append(raw[i + 1])
+            i += 2
+            continue
+        }
+        if (ch == '!' && i + 1 < n && raw[i + 1] == '[') {
+            val parsed = parseLinkSyntax(raw, startBracket = i + 1)
+            if (parsed != null) {
+                sb.append(parsed.label)
+                i = parsed.nextIndex
+                continue
+            }
+        }
+        if (ch == '[') {
+            val parsed = parseLinkSyntax(raw, startBracket = i)
+            if (parsed != null) {
+                sb.append(parsed.label)
+                i = parsed.nextIndex
+                continue
+            }
+        }
+        if (ch == '<') {
+            val close = raw.indexOf('>', startIndex = i + 1)
+            if (close > i) {
+                val inner = raw.substring(i + 1, close)
+                if (inner.startsWith("http://", ignoreCase = true) ||
+                    inner.startsWith("https://", ignoreCase = true) ||
+                    inner.contains('@')
+                ) {
+                    sb.append(inner)
+                } else {
+                    sb.append(' ')
+                }
+                i = close + 1
+                continue
+            }
+        }
+        if (ch == '`' || ch == '*' || ch == '~') {
+            i++
+            continue
+        }
+        if (ch == '&') {
+            val entity = decodeHtmlEntityAt(raw, i)
+            if (entity != null) {
+                sb.append(entity.first)
+                i = entity.second
+                continue
+            }
+        }
+        sb.append(ch)
+        i++
+    }
+    return decodeHtmlEntitiesInText(sb.toString())
+}
+
+internal fun computeMarkdownBlockGapDp(prev: MarkdownBlock, block: MarkdownBlock): Int = when {
+    prev is MarkdownBlock.BulletItem && block is MarkdownBlock.BulletItem -> 6
+    block is MarkdownBlock.Heading -> when (block.level) {
+        1 -> 22
+        2 -> 18
+        else -> 14
+    }
+    prev is MarkdownBlock.Heading -> 6
+    prev is MarkdownBlock.CodeBlock || block is MarkdownBlock.CodeBlock ||
+        prev is MarkdownBlock.Table || block is MarkdownBlock.Table ||
+        prev is MarkdownBlock.Image || block is MarkdownBlock.Image ||
+        prev is MarkdownBlock.ImageGroup || block is MarkdownBlock.ImageGroup ||
+        prev is MarkdownBlock.Details || block is MarkdownBlock.Details ||
+        prev is MarkdownBlock.MathBlock || block is MarkdownBlock.MathBlock ||
+        prev is MarkdownBlock.Blockquote || block is MarkdownBlock.Blockquote -> 12
+    else -> 12
+}
+
+private fun markdownBlockWeight(block: MarkdownBlock): Int = when (block) {
+    is MarkdownBlock.Heading -> block.text.length + 16
+    is MarkdownBlock.Paragraph -> block.text.length + 8
+    is MarkdownBlock.BulletItem -> block.marker.length + block.text.length + 12
+    is MarkdownBlock.CodeBlock -> {
+        var total = 24 + block.language.length + block.title.length
+        for (line in block.lines) total += line.length + 1
+        total
+    }
+    is MarkdownBlock.Blockquote -> 16 + block.blocks.sumOf { markdownBlockWeight(it) }
+    is MarkdownBlock.HorizontalRule -> 8
+    is MarkdownBlock.Image -> 16 + block.alt.length + block.url.length
+    is MarkdownBlock.ImageGroup -> 16 + block.images.sumOf { it.alt.length + it.url.length + 4 }
+    is MarkdownBlock.Table -> {
+        var total = 32
+        for (h in block.headers) total += h.length + 2
+        for (row in block.rows) for (cell in row) total += cell.length + 2
+        total
+    }
+    is MarkdownBlock.Details -> 24 + block.summary.length + block.blocks.sumOf { markdownBlockWeight(it) }
+    is MarkdownBlock.MathBlock -> block.expression.length + 16
+    is MarkdownBlock.Footnotes -> 16 + block.items.sumOf { it.first.length + it.second.length + 4 }
+}
+
+private fun isHeavyStandaloneBlock(block: MarkdownBlock): Boolean = when (block) {
+    is MarkdownBlock.CodeBlock,
+    is MarkdownBlock.Table,
+    is MarkdownBlock.Details,
+    is MarkdownBlock.MathBlock,
+    is MarkdownBlock.ImageGroup,
+    is MarkdownBlock.Footnotes,
+    -> true
+    else -> false
+}
+
+fun segmentMarkdownForTimeline(
+    markdown: String,
+    isStreaming: Boolean = false,
+    showInlineGallery: Boolean = true,
+    hasImageLoader: Boolean = false,
+): MarkdownSegmentedDocument {
+    if (markdown.isBlank()) {
+        return MarkdownSegmentedDocument(emptyList(), emptyList(), isComplete = true)
+    }
+    val parsed = MarkdownParser.parseDocument(markdown, isStreaming)
+    val galleryRefs = if (showInlineGallery && !isStreaming && hasImageLoader) {
+        extractMarkdownGalleryImageRefs(markdown)
+    } else {
+        emptyList()
+    }
+    return buildSegmentedMarkdownDocument(
+        blocks = parsed.blocks,
+        linkRefs = parsed.linkRefs,
+        galleryRefs = galleryRefs,
+        markdownLength = markdown.length,
+        isComplete = true,
+    )
+}
+
+private fun buildSegmentedMarkdownDocument(
+    blocks: List<MarkdownBlock>,
+    linkRefs: Map<String, String>,
+    galleryRefs: List<MarkdownImageRef>,
+    markdownLength: Int,
+    isComplete: Boolean,
+): MarkdownSegmentedDocument {
+    val expanded = splitOversizedParagraphBlocks(blocks)
+    if (expanded.isEmpty()) {
+        return MarkdownSegmentedDocument(emptyList(), galleryRefs, isComplete)
+    }
+    val slugByIndex = HashMap<Int, String>(8)
+    val slugCounts = HashMap<String, Int>(8)
+    for (i in expanded.indices) {
+        val block = expanded[i]
+        if (block is MarkdownBlock.Heading) {
+            val base = computeHeadingAnchorSlug(block.text)
+            if (base.isNotEmpty()) {
+                val count = slugCounts[base] ?: 0
+                val slug = if (count == 0) base else "$base-$count"
+                slugCounts[base] = count + 1
+                slugByIndex[i] = slug
+            }
+        }
+    }
+    if (markdownLength <= LARGE_MARKDOWN_SLICE_THRESHOLD_CHARS && expanded.size <= 20) {
+        val slugs = ArrayList<String>(4)
+        for (i in expanded.indices) slugByIndex[i]?.let { slugs.add(it) }
+        val slice = MarkdownVirtualSlice(
+            sliceIndex = 0,
+            stableKeySuffix = "s0",
+            blocks = expanded,
+            linkRefs = linkRefs,
+            topGapDp = 0,
+            headingSlugs = slugs,
+        )
+        return MarkdownSegmentedDocument(listOf(slice), galleryRefs, isComplete)
+    }
+
+    val items = expanded.mapIndexed { idx, block -> block to slugByIndex[idx] }
+    val sliceBuckets = ArrayList<MutableList<Pair<MarkdownBlock, String?>>>()
+    var current = ArrayList<Pair<MarkdownBlock, String?>>()
+    var currentChars = 0
+
+    fun flushCurrent() {
+        if (current.isEmpty()) return
+        sliceBuckets.add(current)
+        current = ArrayList()
+        currentChars = 0
+    }
+
+    var i = 0
+    while (i < items.size) {
+        val pair = items[i]
+        val block = pair.first
+        val weight = markdownBlockWeight(block)
+        val heavy = isHeavyStandaloneBlock(block)
+        if (current.isNotEmpty() &&
+            (heavy ||
+                weight > MARKDOWN_SLICE_TARGET_CHARS / 2 ||
+                currentChars + weight > MARKDOWN_SLICE_TARGET_CHARS ||
+                current.size >= MARKDOWN_SLICE_TARGET_BLOCKS)
+        ) {
+            val carried = ArrayList<Pair<MarkdownBlock, String?>>(2)
+            while (current.isNotEmpty() && current.last().first is MarkdownBlock.Heading) {
+                carried.add(0, current.removeAt(current.lastIndex))
+            }
+            flushCurrent()
+            for (entry in carried) {
+                current.add(entry)
+                currentChars += markdownBlockWeight(entry.first)
+            }
+        }
+        current.add(pair)
+        currentChars += weight
+        if (heavy && current.size >= 1) {
+            flushCurrent()
+        }
+        i++
+    }
+    flushCurrent()
+
+    val slices = ArrayList<MarkdownVirtualSlice>(sliceBuckets.size)
+    for (sIdx in sliceBuckets.indices) {
+        val bucket = sliceBuckets[sIdx]
+        val sliceBlocks = ArrayList<MarkdownBlock>(bucket.size)
+        val sliceSlugs = ArrayList<String>(2)
+        for (entry in bucket) {
+            sliceBlocks.add(entry.first)
+            entry.second?.let { sliceSlugs.add(it) }
+        }
+        val topGap = if (sIdx == 0) {
+            0
+        } else {
+            val prevLast = sliceBuckets[sIdx - 1].last().first
+            computeMarkdownBlockGapDp(prevLast, sliceBlocks.first())
+        }
+        slices.add(
+            MarkdownVirtualSlice(
+                sliceIndex = sIdx,
+                stableKeySuffix = "s$sIdx",
+                blocks = sliceBlocks,
+                linkRefs = linkRefs,
+                topGapDp = topGap,
+                headingSlugs = sliceSlugs,
+            ),
+        )
+    }
+    return MarkdownSegmentedDocument(slices, galleryRefs, isComplete)
+}
+
+private fun splitOversizedParagraphBlocks(blocks: List<MarkdownBlock>): List<MarkdownBlock> {
+    var anyOversized = false
+    for (b in blocks) {
+        if (b is MarkdownBlock.Paragraph && b.text.length > MARKDOWN_PARAGRAPH_SPLIT_TARGET_CHARS) {
+            anyOversized = true
+            break
+        }
+    }
+    if (!anyOversized) return blocks
+    val out = ArrayList<MarkdownBlock>(blocks.size + 4)
+    for (b in blocks) {
+        if (b is MarkdownBlock.Paragraph && b.text.length > MARKDOWN_PARAGRAPH_SPLIT_TARGET_CHARS) {
+            val parts = splitParagraphTextSafely(b.text)
+            if (parts.size <= 1) {
+                out.add(b)
+            } else {
+                for (part in parts) out.add(MarkdownBlock.Paragraph(part, b.indentLevel))
+            }
+        } else {
+            out.add(b)
+        }
+    }
+    return out
+}
+
+private fun splitParagraphTextSafely(text: String): List<String> {
+    val parts = ArrayList<String>()
+    var start = 0
+    val length = text.length
+    while (start < length) {
+        if (length - start <= MARKDOWN_PARAGRAPH_SPLIT_TARGET_CHARS) {
+            val tail = text.substring(start).trim()
+            if (tail.isNotEmpty()) parts.add(tail)
+            break
+        }
+        val limit = start + MARKDOWN_PARAGRAPH_SPLIT_TARGET_CHARS
+        val floor = start + MARKDOWN_PARAGRAPH_SPLIT_TARGET_CHARS / 3
+        var split = -1
+        var scan = limit
+        while (scan > floor) {
+            val c = text[scan - 1]
+            if (c == '\n' || c == '。' || c == '！' || c == '？' || c == '；' ||
+                ((c == '.' || c == '!' || c == '?' || c == ';') && scan < length && text[scan] == ' ')
+            ) {
+                if (isSafeInlineBoundary(text, scan)) {
+                    split = scan
+                    break
+                }
+            }
+            scan--
+        }
+        if (split <= start) {
+            var back = limit
+            while (back > start + 64) {
+                if (isSafeInlineBoundary(text, back) && (text[back - 1].isWhitespace() || text[back - 1] == '。' || text[back - 1] == '.')) {
+                    split = back
+                    break
+                }
+                back--
+            }
+        }
+        if (split <= start) split = limit
+        val piece = text.substring(start, split).trim()
+        if (piece.isNotEmpty()) parts.add(piece)
+        start = split
+        while (start < length && text[start].isWhitespace()) start++
+    }
+    return parts
+}
+
+private fun isSafeInlineBoundary(text: String, boundary: Int): Boolean {
+    var i = 0
+    var bracketDepth = 0
+    while (i < boundary) {
+        val c = text[i]
+        if (c == '\\' && i + 1 < boundary) {
+            i += 2
+            continue
+        }
+        if (c == '`') {
+            var run = 0
+            while (i + run < text.length && text[i + run] == '`') run++
+            val close = findClosingBackticks(text, fromIndex = i + run, tickCount = run)
+            if (close >= 0) {
+                if (close + run <= boundary) {
+                    i = close + run
+                    continue
+                }
+                return false
+            }
+            i += run
+            continue
+        }
+        if (c == '[') bracketDepth++
+        else if (c == ']' && bracketDepth > 0) bracketDepth--
+        i++
+    }
+    return bracketDepth == 0
+}
+
+@Composable
+fun rememberSegmentedMarkdown(
+    markdown: String,
+    isStreaming: Boolean = false,
+    showInlineGallery: Boolean = true,
+    hasImageLoader: Boolean = false,
+): MarkdownSegmentedDocument {
+    val key = remember(markdown, isStreaming, showInlineGallery, hasImageLoader) {
+        MarkdownSegmentKey(markdown, isStreaming, showInlineGallery, hasImageLoader)
+    }
+    val syncDocument = remember(key) {
+        val cached = segmentedMarkdownCache.get(key)
+        when {
+            cached != null -> cached
+            isStreaming || markdown.length <= MARKDOWN_COLD_SEGMENT_THRESHOLD_CHARS -> {
+                segmentMarkdownForTimeline(
+                    markdown = markdown,
+                    isStreaming = isStreaming,
+                    showInlineGallery = showInlineGallery,
+                    hasImageLoader = hasImageLoader,
+                ).also { doc ->
+                    if (!isStreaming) segmentedMarkdownCache.put(key, doc)
+                }
+            }
+            else -> null
+        }
+    }
+    if (syncDocument != null) return syncDocument
+    val preview = remember(key) {
+        buildPreviewSegmentedDocument(markdown, showInlineGallery, hasImageLoader)
+    }
+    val computed by produceState<MarkdownSegmentedDocument?>(initialValue = null, key) {
+        val doc = withContext(Dispatchers.Default) {
+            segmentMarkdownForTimeline(
+                markdown = markdown,
+                isStreaming = false,
+                showInlineGallery = showInlineGallery,
+                hasImageLoader = hasImageLoader,
+            )
+        }
+        segmentedMarkdownCache.put(key, doc)
+        value = doc
+    }
+    return computed ?: preview
+}
+
+private fun buildPreviewSegmentedDocument(
+    markdown: String,
+    showInlineGallery: Boolean,
+    hasImageLoader: Boolean,
+): MarkdownSegmentedDocument {
+    if (markdown.length <= MARKDOWN_PREVIEW_WINDOW_CHARS * 2) {
+        return segmentMarkdownForTimeline(
+            markdown = markdown,
+            isStreaming = false,
+            showInlineGallery = showInlineGallery,
+            hasImageLoader = hasImageLoader,
+        ).copy(isComplete = false)
+    }
+    val headRaw = markdown.take(MARKDOWN_PREVIEW_WINDOW_CHARS).substringBeforeLast('\n', markdown.take(256))
+    val tailRaw = markdown.takeLast(MARKDOWN_PREVIEW_WINDOW_CHARS).substringAfter('\n', "")
+    val slices = ArrayList<MarkdownVirtualSlice>(2)
+    val headBlocks = MarkdownParser.parseStreaming(headRaw)
+    if (headBlocks.isNotEmpty()) {
+        val headSlugs = ArrayList<String>()
+        val seen = HashMap<String, Int>()
+        for (b in headBlocks) {
+            if (b is MarkdownBlock.Heading) {
+                val base = computeHeadingAnchorSlug(b.text)
+                if (base.isNotEmpty()) {
+                    val n = seen[base] ?: 0
+                    headSlugs.add(if (n == 0) base else "$base-$n")
+                    seen[base] = n + 1
+                }
+            }
+        }
+        slices.add(MarkdownVirtualSlice(0, "s0", headBlocks, emptyMap(), 0, headSlugs))
+    }
+    if (tailRaw.isNotBlank()) {
+        val tailBlocks = MarkdownParser.parseStreaming(tailRaw)
+        if (tailBlocks.isNotEmpty()) {
+            val prevLast = slices.lastOrNull()?.blocks?.lastOrNull()
+            val topGap = if (prevLast != null) computeMarkdownBlockGapDp(prevLast, tailBlocks.first()) else 0
+            slices.add(MarkdownVirtualSlice(slices.size, "s${slices.size}", tailBlocks, emptyMap(), topGap, emptyList()))
+        }
+    }
+    return MarkdownSegmentedDocument(slices, emptyList(), isComplete = false)
+}
+
+@Composable
+fun MarkdownSliceContent(
+    slice: MarkdownVirtualSlice,
+    modifier: Modifier = Modifier,
+    linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
+    onLinkClick: (MarkdownLinkTarget) -> Unit = {},
+    compactMuted: Boolean = false,
+    compactBody: Boolean = false,
+    onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
+    imageCacheScopeKey: String = "",
+    formatTableTSV: ((MarkdownTableDto) -> String)? = null,
+    galleryRefs: List<MarkdownImageRef> = emptyList(),
+    isStreaming: Boolean = false,
+) {
+    Column(modifier = modifier) {
+        MarkdownBlockList(
+            blocks = slice.blocks,
+            modifier = Modifier.fillMaxWidth(),
+            linkContext = linkContext,
+            onLinkClick = onLinkClick,
+            compactMuted = compactMuted,
+            compactBody = compactBody,
+            onLoadWorkspaceImage = onLoadWorkspaceImage,
+            imageCacheScopeKey = imageCacheScopeKey,
+            formatTableTSV = formatTableTSV,
+            isStreaming = isStreaming,
+            linkRefs = slice.linkRefs,
+        )
+        if (galleryRefs.isNotEmpty() && onLoadWorkspaceImage != null) {
+            MarkdownInlineImageGallery(
+                refs = galleryRefs,
+                linkContext = linkContext,
+                onLoadWorkspaceImage = onLoadWorkspaceImage,
+                imageCacheScopeKey = imageCacheScopeKey,
+                compactMuted = compactMuted || compactBody,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
 private const val MAX_MARKDOWN_RENDER_NESTING_DEPTH = 12
+
+private fun bulletGlyphForIndentLevel(indentLevel: Int): String = when (indentLevel.coerceIn(0, 5)) {
+    0 -> "•"
+    1 -> "◦"
+    2 -> "▪"
+    3 -> "▫"
+    4 -> "‣"
+    else -> "⁃"
+}
 
 private fun isScrollableOrStandaloneContainerBlock(block: MarkdownBlock, depth: Int = 0): Boolean =
     when (block) {
@@ -1940,6 +2876,7 @@ private fun MarkdownBlockList(
     insideSelectionContainer: Boolean = false,
     blockPathPrefix: String = "root",
     nestingDepth: Int = 0,
+    linkRefs: Map<String, String> = emptyMap(),
 ) {
     val colors = SkeinTheme.colors
     val chatFont = SkeinTheme.chatFontFamily
@@ -1969,18 +2906,12 @@ private fun MarkdownBlockList(
                 else -> 6.dp
             }
         block is MarkdownBlock.Heading ->
-            if (block.level <= 2) {
-                when {
-                    compactBody -> 8.dp
-                    compactMuted -> 12.dp
-                    else -> 18.dp
-                }
-            } else {
-                when {
-                    compactBody -> 6.dp
-                    compactMuted -> 10.dp
-                    else -> 14.dp
-                }
+            when {
+                compactBody -> if (block.level <= 2) 8.dp else 6.dp
+                compactMuted -> if (block.level <= 2) 12.dp else 10.dp
+                block.level == 1 -> 22.dp
+                block.level == 2 -> 18.dp
+                else -> 14.dp
             }
         prev is MarkdownBlock.Heading ->
             if (compactScale) 3.dp else 6.dp
@@ -2033,7 +2964,7 @@ private fun MarkdownBlockList(
                     compactMuted -> SkeinChatTypography.thoughtInlineCodeSize
                     else -> SkeinChatTypography.headingInlineCodeSize(block.level)
                 }
-                val annotated = remember(block.text, colors, linkContext, headingColor, headingInlineCodeSize, compactMuted, isStreaming, stableOnLinkClick) {
+                val annotated = remember(block.text, colors, linkContext, headingColor, headingInlineCodeSize, compactMuted, isStreaming, stableOnLinkClick, linkRefs) {
                     buildInlineMarkdownAnnotated(
                         input = block.text,
                         colors = colors,
@@ -2042,6 +2973,7 @@ private fun MarkdownBlockList(
                         baseTextColor = headingColor,
                         inlineCodeFontSize = headingInlineCodeSize,
                         isMutedThought = compactMuted,
+                        linkRefs = linkRefs,
                         bypassCache = isStreaming,
                     )
                 }
@@ -2070,7 +3002,7 @@ private fun MarkdownBlockList(
             }
 
             is MarkdownBlock.Paragraph -> {
-                val annotated = remember(block.text, colors, linkContext, baseTextColor, inlineCodeSize, compactMuted, isStreaming, stableOnLinkClick) {
+                val annotated = remember(block.text, colors, linkContext, baseTextColor, inlineCodeSize, compactMuted, isStreaming, stableOnLinkClick, linkRefs) {
                     buildInlineMarkdownAnnotated(
                         input = block.text,
                         colors = colors,
@@ -2079,20 +3011,24 @@ private fun MarkdownBlockList(
                         baseTextColor = baseTextColor,
                         inlineCodeFontSize = inlineCodeSize,
                         isMutedThought = compactMuted,
+                        linkRefs = linkRefs,
                         bypassCache = isStreaming,
                     )
                 }
+                val paragraphIndent = (block.indentLevel.coerceIn(0, 5) * 16).dp
                 Text(
                     text = annotated,
                     color = baseTextColor,
                     style = bodyStyle,
+                    modifier = if (paragraphIndent > 0.dp) Modifier.padding(start = paragraphIndent) else Modifier,
                 )
             }
 
             is MarkdownBlock.BulletItem -> {
-                val indentStart = (block.indentLevel.coerceIn(0, 3) * 16).dp
+                val indentLevel = block.indentLevel.coerceIn(0, 5)
+                val indentStart = (indentLevel * 16).dp
                 val itemTextColor = if (block.checked == true) colors.textMuted else baseTextColor
-                val annotated = remember(block.text, colors, linkContext, itemTextColor, inlineCodeSize, compactMuted, isStreaming, stableOnLinkClick) {
+                val annotated = remember(block.text, colors, linkContext, itemTextColor, inlineCodeSize, compactMuted, isStreaming, stableOnLinkClick, linkRefs) {
                     buildInlineMarkdownAnnotated(
                         input = block.text,
                         colors = colors,
@@ -2101,6 +3037,7 @@ private fun MarkdownBlockList(
                         baseTextColor = itemTextColor,
                         inlineCodeFontSize = inlineCodeSize,
                         isMutedThought = compactMuted,
+                        linkRefs = linkRefs,
                         bypassCache = isStreaming,
                     )
                 }
@@ -2111,43 +3048,43 @@ private fun MarkdownBlockList(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    if (block.checked != null) {
-                        Icon(
-                            imageVector = if (block.checked) {
-                                Icons.Outlined.CheckBox
-                            } else {
-                                Icons.Outlined.CheckBoxOutlineBlank
-                            },
-                            contentDescription = null,
-                            tint = if (block.checked) colors.accent else colors.textMuted,
-                            modifier = Modifier
-                                .padding(top = if (compactMuted) 2.dp else 3.dp)
-                                .size(if (compactMuted) 14.dp else 16.dp),
-                        )
-                    } else if (block.marker != "•") {
-                        // Fixed minimum width with tabular numerals keeps `1.`..`10.` aligned cleanly
-                        Text(
-                            text = block.marker,
-                            color = colors.textMuted,
-                            style = bodyStyle.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.Medium,
-                            textAlign = TextAlign.End,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.widthIn(min = if (compactScale) 22.dp else 26.dp),
-                        )
-                    } else {
-                        val displayMarker = when (block.indentLevel) {
-                            0 -> "•"
-                            1 -> "◦"
-                            else -> "▪"
+                    Box(
+                        modifier = Modifier.width(24.dp),
+                        contentAlignment = Alignment.TopCenter,
+                    ) {
+                        if (block.checked != null) {
+                            Icon(
+                                imageVector = if (block.checked) {
+                                    Icons.Outlined.CheckBox
+                                } else {
+                                    Icons.Outlined.CheckBoxOutlineBlank
+                                },
+                                contentDescription = null,
+                                tint = if (block.checked) colors.accent else colors.textMuted,
+                                modifier = Modifier
+                                    .padding(top = if (compactMuted) 2.dp else 3.dp)
+                                    .size(if (compactMuted) 14.dp else 16.dp),
+                            )
+                        } else if (block.marker != "•") {
+                            // Fixed 24dp gutter with tabular numerals keeps `1.`..`10.` aligned cleanly
+                            Text(
+                                text = block.marker,
+                                color = colors.textMuted,
+                                style = bodyStyle.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.Medium,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.widthIn(min = 24.dp),
+                            )
+                        } else {
+                            Text(
+                                text = bulletGlyphForIndentLevel(indentLevel),
+                                color = colors.textMuted,
+                                style = bodyStyle,
+                                fontWeight = FontWeight.Normal,
+                            )
                         }
-                        Text(
-                            text = displayMarker,
-                            color = colors.textMuted,
-                            style = bodyStyle,
-                            fontWeight = FontWeight.Normal,
-                        )
                     }
                     Text(
                         text = annotated,
@@ -2400,9 +3337,10 @@ private fun MarkdownDetailsBlock(
     val tokens = SkeinTheme.tokens
     val chatFont = SkeinTheme.chatFontFamily
     var expanded by remember(blockKey) { mutableStateOf(block.openByDefault) }
-    val summaryAnnotated = remember(block.summary, colors, linkContext, compactMuted, isStreaming, onLinkClick) {
+    val displaySummary = block.summary.ifBlank { skeinString(SkeinStr.markdown_details_default) }
+    val summaryAnnotated = remember(displaySummary, colors, linkContext, compactMuted, isStreaming, onLinkClick) {
         buildInlineMarkdownAnnotated(
-            input = block.summary,
+            input = displaySummary,
             colors = colors,
             linkContext = linkContext,
             onLinkClick = onLinkClick,
@@ -2493,7 +3431,7 @@ private fun MarkdownBlockquoteBlock(
     val alertKind = block.alertKind
     if (alertKind != null) {
         val alertStyle = resolveAlertVisual(alertKind, colors)
-        val alertLabel = skeinString(alertStyle.titleKey)
+        val alertLabel = block.alertTitle.ifBlank { skeinString(alertStyle.titleKey) }
         Surface(
             modifier = modifier.fillMaxWidth(),
             shape = RoundedCornerShape(10.dp),
@@ -2607,14 +3545,36 @@ private data class AlertVisual(
     val titleKey: String,
 )
 
-internal fun markdownAlertTint(kind: MarkdownAlertKind, colors: SkeinColors): Color =
-    when (kind) {
+internal fun markdownAlertTint(kind: MarkdownAlertKind, colors: SkeinColors): Color {
+    val raw = when (kind) {
         MarkdownAlertKind.NOTE -> colors.tokens.statusPlan
         MarkdownAlertKind.TIP -> colors.badgeSuccess
         MarkdownAlertKind.IMPORTANT -> colors.accent
         MarkdownAlertKind.WARNING -> colors.badgeWarning
         MarkdownAlertKind.CAUTION -> colors.badgeDeletion
     }
+    val bgAlpha = markdownAlertBgAlpha(colors.isDark)
+    val alertBg = blendOver(raw.copy(alpha = bgAlpha), colors.background)
+    var tint = ensureContrastOnSurfaces(
+        fg = raw,
+        surfaces = listOf(colors.background, alertBg),
+        dark = colors.isDark,
+        minRatio = WcagAaMinContrast,
+        checkPill = false,
+    )
+    // Ensure contrast against the tint's own alpha-composited alert background (the actual surface).
+    val ownBg = blendOver(tint.copy(alpha = bgAlpha), colors.background)
+    if (contrastRatio(tint, ownBg) < WcagAaMinContrast) {
+        tint = ensureContrastOnSurfaces(
+            fg = tint,
+            surfaces = listOf(colors.background, ownBg),
+            dark = colors.isDark,
+            minRatio = WcagAaMinContrast,
+            checkPill = false,
+        )
+    }
+    return tint
+}
 
 internal fun markdownAlertBgAlpha(isDark: Boolean): Float =
     if (isDark) 0.10f else 0.06f
@@ -3587,11 +4547,22 @@ private fun MarkdownTableBlock(
     val mdPalette = remember(colors) { markdownPaletteFor(colors) }
     val clipboard = rememberPlatformClipboard()
     var copiedTsv by remember(blockKey) { mutableStateOf(false) }
+    var copiedCsv by remember(blockKey) { mutableStateOf(false) }
     var expanded by remember(blockKey) { mutableStateOf(false) }
+    val maxInlineRows = 120
+    var visibleRowLimit by remember(blockKey, block.rows.size) {
+        mutableIntStateOf(if (block.rows.size > 16) minOf(12, block.rows.size) else block.rows.size)
+    }
     LaunchedEffect(copiedTsv) {
         if (copiedTsv) {
             delay(1500L)
             copiedTsv = false
+        }
+    }
+    LaunchedEffect(copiedCsv) {
+        if (copiedCsv) {
+            delay(1500L)
+            copiedCsv = false
         }
     }
     val tableDto = remember(block) {
@@ -3601,6 +4572,11 @@ private fun MarkdownTableBlock(
         val tsv = formatTableTSV?.invoke(tableDto) ?: LocalProtocolRules.formatMarkdownTableTSV(tableDto)
         clipboard.copyText("table", tsv)
         copiedTsv = true
+    }
+    val copyAsCsv = {
+        val csv = LocalProtocolRules.formatMarkdownTableCSV(tableDto)
+        clipboard.copyText("table", csv)
+        copiedCsv = true
     }
 
     // Editorial booktabs ledger directly on open canvas (no heavy TrayBg box).
@@ -3660,6 +4636,38 @@ private fun MarkdownTableBlock(
                 modifier = Modifier
                     .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
                     .clip(RoundedCornerShape(8.dp))
+                    .clickable(role = Role.Button, onClick = copyAsCsv)
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = if (copiedCsv) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                        contentDescription = skeinString(
+                            if (copiedCsv) SkeinStr.table_action_copied_csv else SkeinStr.table_action_copy_csv,
+                        ),
+                        tint = if (copiedCsv) colors.badgeSuccess else colors.textMuted,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = skeinString(
+                            if (copiedCsv) SkeinStr.table_action_copied_csv else SkeinStr.table_action_copy_csv,
+                        ),
+                        color = if (copiedCsv) colors.badgeSuccess else colors.textMuted,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                    .clip(RoundedCornerShape(8.dp))
                     .clickable(role = Role.Button) { expanded = true },
                 contentAlignment = Alignment.Center,
             ) {
@@ -3679,7 +4687,80 @@ private fun MarkdownTableBlock(
             isStreaming = isStreaming,
             insideSelectionContainer = insideSelectionContainer,
             stickyHeaderVerticalScroll = false,
+            inlineVisibleRows = visibleRowLimit,
         )
+        if (block.rows.size > 16) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val remaining = (block.rows.size - visibleRowLimit).coerceAtLeast(0)
+                if (remaining > 0 && visibleRowLimit < maxInlineRows) {
+                    val nextLimit = minOf(visibleRowLimit + 32, minOf(block.rows.size, maxInlineRows))
+                    val step = nextLimit - visibleRowLimit
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 44.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(role = Role.Button) { visibleRowLimit = nextLimit }
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = skeinString(
+                                SkeinStr.markdown_table_show_more,
+                                step,
+                                visibleRowLimit.coerceAtMost(block.rows.size),
+                                block.rows.size,
+                            ),
+                            color = colors.activeControlTint,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (remaining > 0) {
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 44.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(role = Role.Button) { expanded = true }
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = skeinString(SkeinStr.markdown_table_show_all, block.rows.size),
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (visibleRowLimit > 12) {
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 44.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(role = Role.Button) { visibleRowLimit = 12 }
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = skeinString(SkeinStr.markdown_table_collapse),
+                            color = colors.textMuted,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
         HorizontalDivider(thickness = 0.5.dp, color = mdPalette.rule)
     }
 
@@ -3749,6 +4830,34 @@ private fun MarkdownTableBlock(
                             modifier = Modifier
                                 .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
                                 .clip(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button, onClick = copyAsCsv)
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (copiedCsv) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                    contentDescription = null,
+                                    tint = if (copiedCsv) colors.badgeSuccess else colors.activeControlTint,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = skeinString(
+                                        if (copiedCsv) SkeinStr.table_action_copied_csv else SkeinStr.table_action_copy_csv,
+                                    ),
+                                    color = if (copiedCsv) colors.badgeSuccess else colors.activeControlTint,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable(role = Role.Button) { expanded = false },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -3789,6 +4898,7 @@ private fun MarkdownTableGridContent(
     isStreaming: Boolean = false,
     insideSelectionContainer: Boolean = false,
     stickyHeaderVerticalScroll: Boolean = false,
+    inlineVisibleRows: Int = Int.MAX_VALUE,
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
@@ -3814,14 +4924,15 @@ private fun MarkdownTableGridContent(
 
     val naturalColWidths = remember(block) {
         block.headers.indices.map { col ->
-            val headerLen = estimateCellDisplayUnits(block.headers[col])
+            val headerLen = estimateTableCellWidthFast(block.headers[col])
             val maxRowLen = block.rows.maxOfOrNull { row ->
-                estimateCellDisplayUnits(row.getOrElse(col) { "" })
+                estimateTableCellWidthFast(row.getOrElse(col) { "" })
             } ?: 0
             val units = maxOf(headerLen, maxRowLen)
             (units * 8 + 24).coerceIn(76, 240).dp
         }
     }
+    val renderedRowCount = minOf(block.rows.size, inlineVisibleRows)
     val naturalTotalWidth = remember(naturalColWidths) {
         naturalColWidths.fold(0.dp) { acc, w -> acc + w }
     }
@@ -3885,39 +4996,45 @@ private fun MarkdownTableGridContent(
         }
 
         @Composable
+        fun BodyRowContent(row: List<String>) {
+            Row(verticalAlignment = Alignment.Top) {
+                block.headers.indices.forEach { col ->
+                    val cellText = row.getOrElse(col) { "" }
+                    val align = block.alignments.getOrElse(col) { TableColumnAlign.START }.toTextAlign()
+                    val startPad = if (col == 0) 0.dp else 12.dp
+                    val endPad = if (col == lastCol) 0.dp else 12.dp
+                    val annotated = remember(cellText, colors, linkContext, baseTextColor, inlineCodeSize, compactMuted, isStreaming, onLinkClick) {
+                        buildInlineMarkdownAnnotated(
+                            input = cellText,
+                            colors = colors,
+                            linkContext = linkContext,
+                            onLinkClick = onLinkClick,
+                            baseTextColor = baseTextColor,
+                            inlineCodeFontSize = inlineCodeSize,
+                            isMutedThought = compactMuted,
+                            bypassCache = isStreaming,
+                        )
+                    }
+                    Text(
+                        text = annotated,
+                        color = baseTextColor,
+                        style = cellStyle,
+                        textAlign = align,
+                        modifier = Modifier
+                            .width(colWidths[col])
+                            .padding(start = startPad, end = endPad, top = 8.dp, bottom = 8.dp),
+                    )
+                }
+            }
+        }
+
+        @Composable
         fun BodyRowsContent() {
             Column(modifier = Modifier.width(resolvedTableWidth)) {
-                block.rows.forEachIndexed { rowIdx, row ->
-                    Row(verticalAlignment = Alignment.Top) {
-                        block.headers.indices.forEach { col ->
-                            val cellText = row.getOrElse(col) { "" }
-                            val align = block.alignments.getOrElse(col) { TableColumnAlign.START }.toTextAlign()
-                            val startPad = if (col == 0) 0.dp else 12.dp
-                            val endPad = if (col == lastCol) 0.dp else 12.dp
-                            val annotated = remember(cellText, colors, linkContext, baseTextColor, inlineCodeSize, compactMuted, isStreaming, onLinkClick) {
-                                buildInlineMarkdownAnnotated(
-                                    input = cellText,
-                                    colors = colors,
-                                    linkContext = linkContext,
-                                    onLinkClick = onLinkClick,
-                                    baseTextColor = baseTextColor,
-                                    inlineCodeFontSize = inlineCodeSize,
-                                    isMutedThought = compactMuted,
-                                    bypassCache = isStreaming,
-                                )
-                            }
-                            Text(
-                                text = annotated,
-                                color = baseTextColor,
-                                style = cellStyle,
-                                textAlign = align,
-                                modifier = Modifier
-                                    .width(colWidths[col])
-                                    .padding(start = startPad, end = endPad, top = 8.dp, bottom = 8.dp),
-                            )
-                        }
-                    }
-                    if (rowIdx < block.rows.lastIndex) {
+                val count = if (stickyHeaderVerticalScroll) block.rows.size else renderedRowCount
+                for (rowIdx in 0 until count) {
+                    BodyRowContent(block.rows[rowIdx])
+                    if (rowIdx < count - 1) {
                         HorizontalDivider(
                             thickness = 0.5.dp,
                             color = tokens.hairlineBorder.copy(alpha = 0.65f),
@@ -3965,13 +5082,26 @@ private fun MarkdownTableGridContent(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
                             .horizontalScroll(hScrollState),
                     ) {
+                        val lazyBody: @Composable () -> Unit = {
+                            LazyColumn(modifier = Modifier.width(resolvedTableWidth)) {
+                                itemsIndexed(block.rows) { rowIdx, row ->
+                                    BodyRowContent(row)
+                                    if (rowIdx < block.rows.lastIndex) {
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = tokens.hairlineBorder.copy(alpha = 0.65f),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         if (insideSelectionContainer) {
-                            BodyRowsContent()
+                            lazyBody()
                         } else {
-                            SelectionContainer { BodyRowsContent() }
+                            SelectionContainer { lazyBody() }
                         }
                     }
                 }
@@ -4010,13 +5140,119 @@ private fun TableColumnAlign.toTextAlign(): TextAlign = when (this) {
     TableColumnAlign.END -> TextAlign.End
 }
 
-private fun estimateCellDisplayUnits(raw: String): Int {
-    val plain = stripMarkdownForPreview(raw)
-    var units = 0
-    for (ch in plain) {
-        units += if (ch.code > 0x2E80) 2 else 1
+internal fun estimateTableCellWidthFast(raw: String): Int {
+    if (raw.isEmpty()) return 0
+    var maxWidth = 0
+    var lineWidth = 0
+    var i = 0
+    val n = raw.length
+    while (i < n) {
+        val c = raw[i]
+        if (c == '\n') {
+            if (lineWidth > maxWidth) maxWidth = lineWidth
+            lineWidth = 0
+            i++
+            continue
+        }
+        if (c == '<') {
+            val brEnd = matchHtmlBrTagAt(raw, i)
+            if (brEnd > i) {
+                if (lineWidth > maxWidth) maxWidth = lineWidth
+                lineWidth = 0
+                i = brEnd
+                continue
+            }
+            val close = raw.indexOf('>', startIndex = i + 1)
+            if (close > i) {
+                i = close + 1
+                continue
+            }
+        }
+        if (c == '`' || c == '*' || c == '~' || c == '\\') {
+            i++
+            continue
+        }
+        if (c == '!' && i + 1 < n && raw[i + 1] == '[') {
+            i++
+            continue
+        }
+        if (c == '[') {
+            val closeBracket = raw.indexOf(']', startIndex = i + 1)
+            if (closeBracket > i + 1 && closeBracket + 1 < n && raw[closeBracket + 1] == '(') {
+                val closeParen = raw.indexOf(')', startIndex = closeBracket + 2)
+                if (closeParen > closeBracket) {
+                    lineWidth += estimateTableCellWidthFast(raw.substring(i + 1, closeBracket))
+                    i = closeParen + 1
+                    continue
+                }
+            }
+        }
+        if (c == '&') {
+            val entity = decodeHtmlEntityAt(raw, i)
+            if (entity != null) {
+                for (ec in entity.first) lineWidth += if (isWideDisplayChar(ec)) 2 else 1
+                i = entity.second
+                continue
+            }
+        }
+        if (c.isHighSurrogate() && i + 1 < n && raw[i + 1].isLowSurrogate()) {
+            lineWidth += 2
+            i += 2
+            continue
+        }
+        lineWidth += if (isWideDisplayChar(c)) 2 else 1
+        i++
     }
-    return units
+    return maxOf(maxWidth, lineWidth)
+}
+
+private fun isWideDisplayChar(c: Char): Boolean {
+    val code = c.code
+    return code >= 0x2E80 ||
+        code in 0x1100..0x115F ||
+        code in 0xAC00..0xD7A3 ||
+        code in 0xF900..0xFAFF ||
+        code in 0xFF00..0xFF60 ||
+        code in 0xFFE0..0xFFE6
+}
+
+internal const val CODE_LINE_DISPLAY_MAX_CHARS: Int = 1_800
+private const val CODE_DEFAULT_FOLD_LINES: Int = 64
+private const val CODE_STREAM_TAIL_THRESHOLD_LINES: Int = 240
+private const val CODE_CHUNK_LINES: Int = 48
+private const val CODE_SHOW_MORE_STEP: Int = 200
+private const val CODE_EXPAND_ALL_MAX_INLINE: Int = 480
+
+internal fun clampCodeLineForDisplay(line: String, softWrap: Boolean): String {
+    if (line.length <= CODE_LINE_DISPLAY_MAX_CHARS) return line
+    return line.take(CODE_LINE_DISPLAY_MAX_CHARS) + " …"
+}
+
+@Composable
+private fun CodeFooterTextButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color? = null,
+) {
+    val resolvedTint = tint ?: SkeinTheme.colors.activeControlTint
+    Box(
+        modifier = modifier
+            .defaultMinSize(minHeight = 44.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = resolvedTint,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
 }
 
 @Composable
@@ -4034,6 +5270,7 @@ private fun MarkdownCodeBlock(
     val stateKey = blockKey.ifEmpty { block.language + ":" + block.title }
     var copied by remember(stateKey) { mutableStateOf(false) }
     var softWrap by remember(stateKey) { mutableStateOf(false) }
+    var fullscreen by remember(stateKey) { mutableStateOf(false) }
     val scrollState = rememberScrollState()
     LaunchedEffect(copied) {
         if (copied) {
@@ -4045,18 +5282,54 @@ private fun MarkdownCodeBlock(
     val headerLabel = block.title.ifBlank { block.language }
     val wrapContentDesc = skeinString(SkeinStr.markdown_code_toggle_wrap)
     val copyContentDesc = skeinString(if (copied) SkeinStr.common_copied else SkeinStr.common_copy)
+    val openFullDesc = skeinString(SkeinStr.markdown_code_open_full)
     val isDiff = block.language.equals("diff", ignoreCase = true)
-    val highlightedDocument = remember(block.lines, block.language, mdPalette, isDiff, isStreaming) {
+    val totalLineCount = block.lines.size
+    val totalChars = remember(block.lines) {
+        var sum = 0
+        for (line in block.lines) sum += line.length
+        sum
+    }
+    val shouldFold = !isStreaming && (totalLineCount > 120 || totalChars > 16_384)
+    val streamingTailWindow = isStreaming && totalLineCount > CODE_STREAM_TAIL_THRESHOLD_LINES
+    var visibleLineLimit by remember(stateKey, totalLineCount, shouldFold) {
+        mutableIntStateOf(
+            if (shouldFold || streamingTailWindow) minOf(CODE_DEFAULT_FOLD_LINES, totalLineCount) else totalLineCount,
+        )
+    }
+    val visibleStart = if (streamingTailWindow) (totalLineCount - CODE_DEFAULT_FOLD_LINES).coerceAtLeast(0) else 0
+    val effectiveLimit = if (streamingTailWindow) {
+        (totalLineCount - visibleStart).coerceAtLeast(0)
+    } else {
+        visibleLineLimit.coerceIn(0, totalLineCount)
+    }
+    val visibleDisplayLines = remember(block.lines, visibleStart, effectiveLimit, softWrap) {
+        val out = ArrayList<String>(effectiveLimit)
+        for (idx in visibleStart until visibleStart + effectiveLimit) {
+            out.add(clampCodeLineForDisplay(block.lines[idx], softWrap))
+        }
+        out
+    }
+    val highlightedChunks = remember(visibleDisplayLines, block.language, mdPalette, isDiff, isStreaming) {
         if (isDiff) {
-            AnnotatedString("")
+            emptyList()
         } else if (isStreaming) {
-            AnnotatedString(block.lines.joinToString("\n"))
+            visibleDisplayLines.chunked(CODE_CHUNK_LINES).map { chunk ->
+                buildAnnotatedString {
+                    chunk.forEachIndexed { idx, line ->
+                        if (idx > 0) append('\n')
+                        append(line)
+                    }
+                }
+            }
         } else {
-            val highlightedLines = highlightMarkdownCodeLines(block.lines, block.language, mdPalette)
-            buildAnnotatedString {
-                highlightedLines.forEachIndexed { idx, lineAnn ->
-                    if (idx > 0) append('\n')
-                    append(lineAnn)
+            val anns = highlightMarkdownCodeLines(visibleDisplayLines, block.language, mdPalette)
+            anns.chunked(CODE_CHUNK_LINES).map { chunk ->
+                buildAnnotatedString {
+                    chunk.forEachIndexed { idx, lineAnn ->
+                        if (idx > 0) append('\n')
+                        append(lineAnn)
+                    }
                 }
             }
         }
@@ -4142,6 +5415,21 @@ private fun MarkdownCodeBlock(
                         modifier = Modifier.size(15.dp),
                     )
                 }
+
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button) { fullscreen = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.OpenInFull,
+                        contentDescription = openFullDesc,
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
             }
 
             HorizontalDivider(
@@ -4164,16 +5452,14 @@ private fun MarkdownCodeBlock(
                 val codeBodyContent: @Composable () -> Unit = {
                     if (isDiff) {
                         Column(
-                            modifier = if (softWrap) {
-                                Modifier.fillMaxWidth()
-                            } else {
-                                Modifier.width(IntrinsicSize.Max)
-                            },
+                            modifier = if (softWrap) Modifier.fillMaxWidth() else Modifier,
                         ) {
-                            block.lines.forEach { codeLine ->
-                                val isAdd = codeLine.startsWith("+") && !codeLine.startsWith("+++")
-                                val isDel = codeLine.startsWith("-") && !codeLine.startsWith("---")
-                                val isHunk = codeLine.startsWith("@@")
+                            for (lineIdx in visibleStart until visibleStart + effectiveLimit) {
+                                val rawLine = block.lines[lineIdx]
+                                val codeLine = clampCodeLineForDisplay(rawLine, softWrap)
+                                val isAdd = rawLine.startsWith("+") && !rawLine.startsWith("+++")
+                                val isDel = rawLine.startsWith("-") && !rawLine.startsWith("---")
+                                val isHunk = rawLine.startsWith("@@")
                                 val lineColor = when {
                                     isAdd -> colors.badgeAddition
                                     isDel -> colors.badgeDeletion
@@ -4199,20 +5485,177 @@ private fun MarkdownCodeBlock(
                             }
                         }
                     } else {
-                        Text(
-                            text = highlightedDocument,
-                            color = mdPalette.syntaxText,
-                            style = codeTextStyle,
-                            softWrap = softWrap,
-                            modifier = (if (softWrap) Modifier.fillMaxWidth() else Modifier)
-                                .padding(horizontal = 12.dp),
-                        )
+                        Column(
+                            modifier = if (softWrap) Modifier.fillMaxWidth() else Modifier,
+                        ) {
+                            highlightedChunks.forEach { chunk ->
+                                Text(
+                                    text = chunk,
+                                    color = mdPalette.syntaxText,
+                                    style = codeTextStyle,
+                                    softWrap = softWrap,
+                                    modifier = (if (softWrap) Modifier.fillMaxWidth() else Modifier)
+                                        .padding(horizontal = 12.dp),
+                                )
+                            }
+                        }
                     }
                 }
                 if (insideSelectionContainer) {
                     codeBodyContent()
                 } else {
                     SelectionContainer { codeBodyContent() }
+                }
+            }
+
+            if (!streamingTailWindow && (shouldFold || visibleLineLimit < totalLineCount)) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = mdPalette.codeBlockHeaderDivider,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    val shown = visibleLineLimit.coerceIn(0, totalLineCount)
+                    val remaining = (totalLineCount - shown).coerceAtLeast(0)
+                    if (remaining > 0) {
+                        val step = minOf(CODE_SHOW_MORE_STEP, remaining)
+                        val nextLimit = shown + step
+                        CodeFooterTextButton(
+                            label = skeinString(SkeinStr.markdown_code_show_more, step, nextLimit, totalLineCount),
+                            onClick = { visibleLineLimit = nextLimit },
+                        )
+                        CodeFooterTextButton(
+                            label = skeinString(SkeinStr.markdown_code_expand_all, totalLineCount),
+                            onClick = {
+                                if (totalLineCount <= CODE_EXPAND_ALL_MAX_INLINE) {
+                                    visibleLineLimit = totalLineCount
+                                } else {
+                                    fullscreen = true
+                                }
+                            },
+                        )
+                    } else if (totalLineCount > CODE_DEFAULT_FOLD_LINES) {
+                        CodeFooterTextButton(
+                            label = skeinString(SkeinStr.markdown_code_collapse),
+                            onClick = { visibleLineLimit = CODE_DEFAULT_FOLD_LINES },
+                            tint = colors.textMuted,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (fullscreen) {
+        Dialog(
+            onDismissRequest = { fullscreen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = SkeinTheme.sheetBg,
+                border = BorderStroke(0.5.dp, SkeinTheme.tokens.hairlineBorder),
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = headerLabel.ifBlank { openFullDesc },
+                            color = colors.text,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button) {
+                                    clipboard.copyText("code", block.lines.joinToString("\n"))
+                                    copied = true
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                contentDescription = copyContentDesc,
+                                tint = if (copied) colors.badgeSuccess else colors.text,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button) { fullscreen = false },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = skeinString(SkeinStr.common_close),
+                                tint = colors.text,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = SkeinTheme.tokens.hairlineBorder)
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        itemsIndexed(block.lines) { _, rawLine ->
+                            val displayLine = clampCodeLineForDisplay(rawLine, softWrap = true)
+                            val textValue = if (isDiff) {
+                                val isAdd = rawLine.startsWith("+") && !rawLine.startsWith("+++")
+                                val isDel = rawLine.startsWith("-") && !rawLine.startsWith("---")
+                                val isHunk = rawLine.startsWith("@@")
+                                val lineColor = when {
+                                    isAdd -> colors.badgeAddition
+                                    isDel -> colors.badgeDeletion
+                                    isHunk -> colors.statusInfo
+                                    else -> mdPalette.syntaxText
+                                }
+                                val lineBg = when {
+                                    isAdd -> colors.badgeAddition.copy(alpha = 0.12f)
+                                    isDel -> colors.badgeDeletion.copy(alpha = 0.12f)
+                                    isHunk -> colors.statusInfo.copy(alpha = 0.08f)
+                                    else -> Color.Transparent
+                                }
+                                val displayText = displayLine.ifEmpty { " " }
+                                buildAnnotatedString {
+                                    addStyle(SpanStyle(color = lineColor, background = lineBg), 0, displayText.length)
+                                    append(displayText)
+                                }
+                            } else if (isStreaming) {
+                                AnnotatedString(displayLine)
+                            } else {
+                                highlightMarkdownCodeLine(displayLine, block.language, mdPalette)
+                            }
+                            Text(
+                                text = textValue,
+                                color = mdPalette.syntaxText,
+                                style = codeTextStyle,
+                                softWrap = true,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -4370,10 +5813,11 @@ private data class HighlightedLineResult(
     val endState: CodeHighlightState,
 )
 
-private const val CODE_LINE_HIGHLIGHT_CACHE_MAX_ENTRIES: Int = 512
+private const val CODE_LINE_HIGHLIGHT_CACHE_MAX_ENTRIES: Int = 2_048
 internal const val CODE_LINE_HIGHLIGHT_CACHE_MAX_LINE_CHARS: Int = 4_096
 private val codeLineHighlightCache =
     BoundedLruCache<HighlightedLineCacheKey, HighlightedLineResult>(CODE_LINE_HIGHLIGHT_CACHE_MAX_ENTRIES)
+
 
 internal fun clearCodeHighlightCache() = codeLineHighlightCache.clear()
 internal fun codeHighlightCacheSize(): Int = codeLineHighlightCache.size()
@@ -5032,37 +6476,11 @@ private data class ParsedLinkSyntax(
 )
 
 private data class InlineLinkContextKey(
-    val worktreeRootPath: String,
-    val projectRootPath: String,
-    val diffFilesCount: Int,
-    val diffFilesHash: Long,
-    val worktreeFilesCount: Int,
-    val worktreeFilesHash: Long,
+    val contextKeyHash: Long,
 )
 
-private fun inlineLinkContextKeyOf(context: MarkdownLinkContext): InlineLinkContextKey {
-    var diffHash = 1125899906842597L
-    for (stat in context.diffFiles) {
-        diffHash = diffHash * 31L + stat.path.hashCode()
-        diffHash = diffHash * 31L + stat.oldPath.hashCode()
-        diffHash = diffHash * 31L + stat.status.hashCode()
-        diffHash = diffHash * 31L + stat.additions
-        diffHash = diffHash * 31L + stat.deletions
-        diffHash = diffHash * 31L + if (stat.binary) 1 else 0
-    }
-    var wtHash = 1125899906842597L
-    for (path in context.worktreeFiles) {
-        wtHash = wtHash * 31L + path.hashCode()
-    }
-    return InlineLinkContextKey(
-        worktreeRootPath = context.worktreeRootPath,
-        projectRootPath = context.projectRootPath,
-        diffFilesCount = context.diffFiles.size,
-        diffFilesHash = diffHash,
-        worktreeFilesCount = context.worktreeFiles.size,
-        worktreeFilesHash = wtHash,
-    )
-}
+private fun inlineLinkContextKeyOf(context: MarkdownLinkContext): InlineLinkContextKey =
+    InlineLinkContextKey(context.lookupIndex.contextKeyHash)
 
 private data class InlineMarkdownCacheKey(
     val input: String,
@@ -5074,15 +6492,22 @@ private data class InlineMarkdownCacheKey(
     val linkRefs: Map<String, String>,
 )
 
-internal const val INLINE_PLAIN_CACHE_MAX_ENTRIES: Int = 256
-internal const val INLINE_LINKED_CACHE_MAX_ENTRIES: Int = 64
-internal const val INLINE_MARKDOWN_CACHE_MAX_INPUT_CHARS: Int = 65_536
+internal const val INLINE_PLAIN_CACHE_MAX_ENTRIES: Int = 1_024
+internal const val INLINE_LINKED_CACHE_MAX_ENTRIES: Int = 256
+internal const val INLINE_MARKDOWN_CACHE_MAX_INPUT_CHARS: Int = 524_288
 internal const val MAX_INLINE_SCAN_BUDGET_CHARS: Int = 131_072
+private const val INLINE_MARKDOWN_CACHE_MAX_TOTAL_CHARS: Long = 2_097_152L
 
-private val inlinePlainMarkdownCache =
-    BoundedLruCache<InlineMarkdownCacheKey, AnnotatedString>(INLINE_PLAIN_CACHE_MAX_ENTRIES)
-private val inlineLinkedMarkdownCache =
-    BoundedLruCache<InlineMarkdownCacheKey, CachedLinkedInline>(INLINE_LINKED_CACHE_MAX_ENTRIES)
+private val inlinePlainMarkdownCache = BoundedLruCache<InlineMarkdownCacheKey, AnnotatedString>(
+    maxEntries = INLINE_PLAIN_CACHE_MAX_ENTRIES,
+    maxTotalWeight = INLINE_MARKDOWN_CACHE_MAX_TOTAL_CHARS,
+    weightOf = { key, _ -> key.input.length },
+)
+private val inlineLinkedMarkdownCache = BoundedLruCache<InlineMarkdownCacheKey, CachedLinkedInline>(
+    maxEntries = INLINE_LINKED_CACHE_MAX_ENTRIES,
+    maxTotalWeight = INLINE_MARKDOWN_CACHE_MAX_TOTAL_CHARS,
+    weightOf = { key, _ -> key.input.length },
+)
 
 internal fun inlineMarkdownCacheSize(): Int =
     inlinePlainMarkdownCache.size() + inlineLinkedMarkdownCache.size()
@@ -5189,12 +6614,12 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
 
     val linkStyles = TextLinkStyles(
         style = SpanStyle(
-            color = env.colors.accent,
+            color = env.mdPalette.linkFg,
             fontWeight = FontWeight.Medium,
             textDecoration = TextDecoration.Underline,
         ),
         pressedStyle = SpanStyle(
-            color = env.colors.accent,
+            color = env.mdPalette.linkPressedFg,
             fontWeight = FontWeight.Medium,
             textDecoration = TextDecoration.Underline,
             background = env.colors.accent.copy(alpha = if (env.colors.isDark) 0.22f else 0.14f),
@@ -5235,7 +6660,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                         style = SpanStyle(
                             fontFamily = FontFamily.Monospace,
                             fontSize = env.inlineCodeFontSize,
-                            color = env.colors.accent,
+                            color = env.mdPalette.linkFg,
                             fontWeight = FontWeight.Medium,
                             textDecoration = TextDecoration.Underline,
                             background = env.colors.accent.copy(alpha = if (env.colors.isDark) 0.14f else 0.08f),
@@ -5243,7 +6668,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                         pressedStyle = SpanStyle(
                             fontFamily = FontFamily.Monospace,
                             fontSize = env.inlineCodeFontSize,
-                            color = env.colors.accent,
+                            color = env.mdPalette.linkPressedFg,
                             fontWeight = FontWeight.Medium,
                             textDecoration = TextDecoration.Underline,
                             background = env.colors.accent.copy(alpha = if (env.colors.isDark) 0.24f else 0.16f),
@@ -5293,8 +6718,48 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             continue
         }
 
-        // 2b. Inline math span $...$ (protected from emphasis/escape corruption; ignores currency like $5 and $10)
-        if (ch == '$' && i + 1 < input.length && input[i + 1] != '$' && !input[i + 1].isWhitespace()) {
+        // 2b. Display-style inline math $$ ... $$ (may span lines and have content on open/close lines)
+        if (ch == '$' && i + 1 < input.length && input[i + 1] == '$') {
+            var closeDouble = -1
+            var scan = i + 2
+            while (scan + 1 < input.length) {
+                if (input[scan] == '\\' && scan + 1 < input.length) {
+                    scan += 2
+                    continue
+                }
+                if (input[scan] == '$' && input[scan + 1] == '$') {
+                    closeDouble = scan
+                    break
+                }
+                scan++
+            }
+            if (closeDouble > i + 2) {
+                val mathExpr = input.substring(i + 2, closeDouble).trim()
+                if (mathExpr.isNotEmpty()) {
+                    withStyle(
+                        SpanStyle(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = env.inlineCodeFontSize,
+                            color = if (env.isMutedThought) env.baseTextColor else env.mdPalette.inlineCodeFg,
+                            background = if (env.isMutedThought) {
+                                env.colors.accent.copy(alpha = if (env.colors.isDark) 0.08f else 0.06f)
+                            } else {
+                                env.mdPalette.inlineCodeBg
+                            },
+                        ),
+                    ) {
+                        append(mathExpr.replace('\n', ' '))
+                    }
+                    i = closeDouble + 2
+                    continue
+                }
+            }
+        }
+
+        // 2b2. Inline math span $...$ (protected from emphasis/escape corruption; ignores currency/shell vars)
+        if (ch == '$' && i + 1 < input.length &&
+            input[i + 1] != '$' && input[i + 1] != '{' && !input[i + 1].isWhitespace() && !input[i + 1].isDigit()
+        ) {
             val closeDollar = findClosingInlineMathDollar(input, start = i + 1, budget = env.scanBudget)
             if (closeDollar > i + 1) {
                 val mathExpr = input.substring(i + 1, closeDollar)
@@ -5317,13 +6782,32 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             }
         }
 
-        // 2c. Inline HTML <br> / <br/> / <br /> -> newline (essential inside GFM table cells)
+        // 2c. Inline HTML <br> / <br/> / <br /> and paired inline style tags
         if (ch == '<') {
             val brEnd = matchHtmlBrTagAt(input, i)
             if (brEnd > i) {
                 append('\n')
                 i = brEnd
                 continue
+            }
+            val htmlTag = matchInlineHtmlOpenTag(input, i)
+            if (htmlTag != null) {
+                val tagName = htmlTag.first
+                val tagEnd = htmlTag.second
+                val closeStart = findClosingInlineHtmlTag(input, tagEnd, tagName)
+                if (closeStart >= 0) {
+                    val inner = input.substring(tagEnd, closeStart)
+                    val tagStyle = inlineHtmlSpanStyle(tagName, env)
+                    if (tagName == "code" || tagName == "kbd") {
+                        withStyle(tagStyle) { append(inner) }
+                    } else {
+                        withStyle(tagStyle) {
+                            appendInlineMarkdown(inner, env, insideLink, depth + 1)
+                        }
+                    }
+                    i = closeStart + tagName.length + 3
+                    continue
+                }
             }
         }
 
@@ -5404,6 +6888,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                         is MarkdownLinkTarget.FileLink -> "file:${target.file.copyTarget}"
                         is MarkdownLinkTarget.WebUrl -> "web:${target.url}"
                         is MarkdownLinkTarget.DeepLink -> "deep:${target.url}"
+                        is MarkdownLinkTarget.AnchorLink -> "anchor:${target.slug}"
                     }
                     val linkStart = length
                     appendLinkLabel(
@@ -5450,11 +6935,13 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                             is MarkdownLinkTarget.FileLink -> formatFileLinkDisplayLabel("", target.file)
                             is MarkdownLinkTarget.WebUrl -> target.url.removePrefix("mailto:")
                             is MarkdownLinkTarget.DeepLink -> target.url
+                            is MarkdownLinkTarget.AnchorLink -> "#${target.slug}"
                         }
                         val tag = when (target) {
                             is MarkdownLinkTarget.FileLink -> "file:${target.file.copyTarget}"
                             is MarkdownLinkTarget.WebUrl -> "web:${target.url}"
                             is MarkdownLinkTarget.DeepLink -> "deep:${target.url}"
+                            is MarkdownLinkTarget.AnchorLink -> "anchor:${target.slug}"
                         }
                         val linkStart = length
                         append(display)
@@ -5507,153 +6994,71 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             }
         }
 
-        // 7. Bold + Italic (***...***, ___...___, ***bold** italic*, ***italic* bold**, ****text****)
-        if (ch == '*') {
+        // 7. Bold + Italic with CommonMark left/right flanking (***...***, **...**, *...*, same for _)
+        if (ch == '*' || ch == '_') {
             var runLen = 0
-            while (i + runLen < input.length && input[i + runLen] == '*') runLen++
-
-            if (runLen >= 4 && i + 2 < input.length && !input[i + 2].isWhitespace()) {
-                val close = findClosingDelimiter(input, start = i + 2, delimiter = "**", budget = env.scanBudget)
-                if (close > i + 2) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                        appendInlineMarkdown(input.substring(i + 2, close), env, insideLink, depth + 1)
+            while (i + runLen < input.length && input[i + runLen] == ch) runLen++
+            val (canOpen, _) = delimiterFlankingFlags(input, i, runLen)
+            if (canOpen) {
+                if (runLen >= 4) {
+                    val close = findClosingEmphasisDelimiter(input, start = i + 2, delimChar = ch, delimRun = 2, budget = env.scanBudget)
+                    if (close > i + 2) {
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                            appendInlineMarkdown(input.substring(i + 2, close), env, insideLink, depth + 1)
+                        }
+                        i = close + 2
+                        continue
                     }
-                    i = close + 2
-                    continue
-                }
-            } else if (runLen == 3 && i + 3 < input.length && !input[i + 3].isWhitespace()) {
-                val close3 = findClosingDelimiter(input, start = i + 3, delimiter = "***", budget = env.scanBudget)
-                if (close3 > i + 3) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)) {
-                        appendInlineMarkdown(input.substring(i + 3, close3), env, insideLink, depth + 1)
+                } else if (runLen == 3) {
+                    val close3 = findClosingEmphasisDelimiter(input, start = i + 3, delimChar = ch, delimRun = 3, budget = env.scanBudget)
+                    if (close3 > i + 3) {
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)) {
+                            appendInlineMarkdown(input.substring(i + 3, close3), env, insideLink, depth + 1)
+                        }
+                        i = close3 + 3
+                        continue
                     }
-                    i = close3 + 3
-                    continue
-                }
-                // Handle nested forms: `***bold** italic*` (outer `*`) vs `***italic* bold**` (outer `**`)
-                val close1 = findClosingDelimiter(input, start = i + 1, delimiter = "*", budget = env.scanBudget)
-                val close2 = findClosingDelimiter(input, start = i + 2, delimiter = "**", budget = env.scanBudget)
-                if (close1 > i + 3 && (close2 < 0 || close1 > close2)) {
-                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                        appendInlineMarkdown(input.substring(i + 1, close1), env, insideLink, depth + 1)
+                    val close1 = findClosingEmphasisDelimiter(input, start = i + 1, delimChar = ch, delimRun = 1, budget = env.scanBudget)
+                    val close2 = findClosingEmphasisDelimiter(input, start = i + 2, delimChar = ch, delimRun = 2, budget = env.scanBudget)
+                    if (close1 > i + 3 && (close2 < 0 || close1 > close2)) {
+                        withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                            appendInlineMarkdown(input.substring(i + 1, close1), env, insideLink, depth + 1)
+                        }
+                        i = close1 + 1
+                        continue
                     }
-                    i = close1 + 1
-                    continue
-                }
-                if (close2 > i + 2) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                        appendInlineMarkdown(input.substring(i + 2, close2), env, insideLink, depth + 1)
+                    if (close2 > i + 2) {
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                            appendInlineMarkdown(input.substring(i + 2, close2), env, insideLink, depth + 1)
+                        }
+                        i = close2 + 2
+                        continue
                     }
-                    i = close2 + 2
-                    continue
-                }
-            } else if (runLen == 2 && i + 2 < input.length && !input[i + 2].isWhitespace()) {
-                val close = findClosingDelimiter(input, start = i + 2, delimiter = "**", budget = env.scanBudget)
-                if (close > i + 2) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                        appendInlineMarkdown(input.substring(i + 2, close), env, insideLink, depth + 1)
+                } else if (runLen == 2) {
+                    val close = findClosingEmphasisDelimiter(input, start = i + 2, delimChar = ch, delimRun = 2, budget = env.scanBudget)
+                    if (close > i + 2) {
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                            appendInlineMarkdown(input.substring(i + 2, close), env, insideLink, depth + 1)
+                        }
+                        i = close + 2
+                        continue
                     }
-                    i = close + 2
-                    continue
-                }
-            } else if (runLen == 1 && i + 1 < input.length && !input[i + 1].isWhitespace()) {
-                val close = findClosingDelimiter(input, start = i + 1, delimiter = "*", budget = env.scanBudget)
-                if (close > i + 1) {
-                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                        appendInlineMarkdown(input.substring(i + 1, close), env, insideLink, depth + 1)
+                } else {
+                    val close = findClosingEmphasisDelimiter(input, start = i + 1, delimChar = ch, delimRun = 1, budget = env.scanBudget)
+                    if (close > i + 1) {
+                        withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                            appendInlineMarkdown(input.substring(i + 1, close), env, insideLink, depth + 1)
+                        }
+                        i = close + 1
+                        continue
                     }
-                    i = close + 1
-                    continue
                 }
             }
         }
 
-        if (ch == '_' && (i == 0 || !isUnicodeWordChar(input[i - 1]))) {
-            var runLen = 0
-            while (i + runLen < input.length && input[i + runLen] == '_') runLen++
-
-            if (runLen >= 4 && i + 2 < input.length && !input[i + 2].isWhitespace()) {
-                val close = findClosingDelimiter(
-                    input = input,
-                    start = i + 2,
-                    delimiter = "__",
-                    requireWordBoundaryAfter = true,
-                    budget = env.scanBudget,
-                )
-                if (close > i + 2) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                        appendInlineMarkdown(input.substring(i + 2, close), env, insideLink, depth + 1)
-                    }
-                    i = close + 2
-                    continue
-                }
-            } else if (runLen == 3 && i + 3 < input.length && !input[i + 3].isWhitespace()) {
-                val close3 = findClosingDelimiter(
-                    input = input,
-                    start = i + 3,
-                    delimiter = "___",
-                    requireWordBoundaryAfter = true,
-                    budget = env.scanBudget,
-                )
-                if (close3 > i + 3) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)) {
-                        appendInlineMarkdown(input.substring(i + 3, close3), env, insideLink, depth + 1)
-                    }
-                    i = close3 + 3
-                    continue
-                }
-                val close1 = findClosingDelimiter(input, start = i + 1, delimiter = "_", requireWordBoundaryAfter = true, budget = env.scanBudget)
-                val close2 = findClosingDelimiter(input, start = i + 2, delimiter = "__", requireWordBoundaryAfter = true, budget = env.scanBudget)
-                if (close1 > i + 3 && (close2 < 0 || close1 > close2)) {
-                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                        appendInlineMarkdown(input.substring(i + 1, close1), env, insideLink, depth + 1)
-                    }
-                    i = close1 + 1
-                    continue
-                }
-                if (close2 > i + 2) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                        appendInlineMarkdown(input.substring(i + 2, close2), env, insideLink, depth + 1)
-                    }
-                    i = close2 + 2
-                    continue
-                }
-            } else if (runLen == 2 && i + 2 < input.length && !input[i + 2].isWhitespace()) {
-                val close = findClosingDelimiter(
-                    input = input,
-                    start = i + 2,
-                    delimiter = "__",
-                    requireWordBoundaryAfter = true,
-                    budget = env.scanBudget,
-                )
-                if (close > i + 2) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                        appendInlineMarkdown(input.substring(i + 2, close), env, insideLink, depth + 1)
-                    }
-                    i = close + 2
-                    continue
-                }
-            } else if (runLen == 1 && i + 1 < input.length && !input[i + 1].isWhitespace()) {
-                val close = findClosingDelimiter(
-                    input = input,
-                    start = i + 1,
-                    delimiter = "_",
-                    requireWordBoundaryAfter = true,
-                    budget = env.scanBudget,
-                )
-                if (close > i + 1) {
-                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                        appendInlineMarkdown(input.substring(i + 1, close), env, insideLink, depth + 1)
-                    }
-                    i = close + 1
-                    continue
-                }
-            }
-        }
-
-        // 8. Strikethrough (~~...~~)
-        if (input.startsWith("~~", i) && i + 2 < input.length && !input[i + 2].isWhitespace()) {
-            val close = findClosingDelimiter(input, start = i + 2, delimiter = "~~", budget = env.scanBudget)
+        // 8. Strikethrough (~~...~~, reject 3+ tilde runs)
+        if (ch == '~' && input.startsWith("~~", i) && !input.startsWith("~~~", i) && i + 2 < input.length && !input[i + 2].isWhitespace()) {
+            val close = findClosingStrikeDelimiter(input, start = i + 2, budget = env.scanBudget)
             if (close > i + 2) {
                 val strikeStyle = if (insideLink) {
                     SpanStyle(textDecoration = TextDecoration.LineThrough)
@@ -5714,9 +7119,14 @@ private fun findClosingInlineMathDollar(input: String, start: Int, budget: Inlin
             continue
         }
         if (c == '$') {
-            if (pos + 1 < input.length && (input[pos + 1] == '$' || input[pos + 1] in '0'..'9')) {
-                return -1
+            if (pos + 1 < input.length) {
+                val next = input[pos + 1]
+                val nextIsAsciiWord = next in 'a'..'z' || next in 'A'..'Z' || next in '0'..'9' || next == '_'
+                if (next == '$' || nextIsAsciiWord || next == '/' || next == '{' || next == '}') {
+                    return -1
+                }
             }
+            if (pos > start && input[pos - 1] == '$') return -1
             if (pos > start && !input[pos - 1].isWhitespace()) {
                 return pos
             }
@@ -5739,6 +7149,83 @@ private fun matchHtmlBrTagAt(input: String, start: Int): Int {
     return if (p < input.length && input[p] == '>') p + 1 else -1
 }
 
+private val INLINE_HTML_TAG_NAMES = setOf(
+    "b", "strong", "i", "em", "code", "kbd", "s", "del", "strike", "u", "ins", "mark", "sup", "sub",
+)
+
+private fun matchInlineHtmlOpenTag(input: String, start: Int): Pair<String, Int>? {
+    if (start + 2 >= input.length || input[start] != '<') return null
+    val next = input[start + 1]
+    if (!next.isLetter()) return null
+    if (next.isUpperCase() && start + 2 < input.length && input[start + 2] == '>') return null
+    var p = start + 1
+    while (p < input.length && (input[p].isLetterOrDigit() || input[p] == '-')) p++
+    val rawName = input.substring(start + 1, p)
+    val name = rawName.lowercase()
+    if (name !in INLINE_HTML_TAG_NAMES) return null
+    while (p < input.length && (input[p] == ' ' || input[p] == '\t')) p++
+    if (p >= input.length || input[p] != '>') return null
+    return name to (p + 1)
+}
+
+private fun findClosingInlineHtmlTag(input: String, fromIndex: Int, name: String): Int {
+    val closeToken = "</$name>"
+    val openToken = "<$name"
+    var depth = 1
+    var pos = fromIndex
+    while (pos < input.length) {
+        val closeIdx = input.indexOf(closeToken, startIndex = pos, ignoreCase = true)
+        if (closeIdx < 0) return -1
+        var openIdx = input.indexOf(openToken, startIndex = pos, ignoreCase = true)
+        while (openIdx >= 0) {
+            val after = openIdx + openToken.length
+            val boundaryOk = after >= input.length || !input[after].isLetterOrDigit()
+            val isClose = input.startsWith("</", openIdx)
+            if (!boundaryOk || isClose) {
+                openIdx = input.indexOf(openToken, startIndex = after, ignoreCase = true)
+            } else {
+                break
+            }
+        }
+        if (openIdx >= 0 && openIdx < closeIdx) {
+            depth++
+            pos = openIdx + openToken.length
+            continue
+        }
+        depth--
+        if (depth <= 0) return closeIdx
+        pos = closeIdx + closeToken.length
+    }
+    return -1
+}
+
+private fun inlineHtmlSpanStyle(name: String, env: InlineStyleEnv): SpanStyle = when (name) {
+    "b", "strong" -> SpanStyle(fontWeight = FontWeight.Bold)
+    "i", "em" -> SpanStyle(fontStyle = FontStyle.Italic)
+    "code" -> SpanStyle(
+        fontFamily = FontFamily.Monospace,
+        fontSize = env.inlineCodeFontSize,
+        color = if (env.isMutedThought) env.baseTextColor else env.mdPalette.inlineCodeFg,
+        background = if (env.isMutedThought) {
+            env.colors.accent.copy(alpha = if (env.colors.isDark) 0.08f else 0.06f)
+        } else {
+            env.mdPalette.inlineCodeBg
+        },
+    )
+    "kbd" -> SpanStyle(
+        fontFamily = FontFamily.Monospace,
+        fontSize = env.inlineCodeFontSize,
+        color = if (env.isMutedThought) env.baseTextColor else env.mdPalette.inlineCodeFg,
+        background = env.colors.text.copy(alpha = if (env.colors.isDark) 0.12f else 0.08f),
+    )
+    "s", "del", "strike" -> SpanStyle(textDecoration = TextDecoration.LineThrough)
+    "u", "ins" -> SpanStyle(textDecoration = TextDecoration.Underline)
+    "mark" -> SpanStyle(background = env.colors.accent.copy(alpha = if (env.colors.isDark) 0.28f else 0.18f))
+    "sup" -> SpanStyle(baselineShift = BaselineShift.Superscript, fontSize = 10.sp)
+    "sub" -> SpanStyle(baselineShift = BaselineShift.Subscript, fontSize = 10.sp)
+    else -> SpanStyle()
+}
+
 private fun AnnotatedString.Builder.appendLinkLabel(
     rawLabel: String,
     target: MarkdownLinkTarget,
@@ -5758,7 +7245,7 @@ private fun AnnotatedString.Builder.appendLinkLabel(
                 SpanStyle(
                     fontFamily = FontFamily.Monospace,
                     fontSize = env.inlineCodeFontSize,
-                    color = env.colors.accent,
+                    color = env.mdPalette.linkFg,
                     background = env.colors.accent.copy(alpha = if (env.colors.isDark) 0.14f else 0.08f),
                 ),
             ) {
@@ -5770,7 +7257,16 @@ private fun AnnotatedString.Builder.appendLinkLabel(
             append(formatFileLinkDisplayLabel(rawLabel, target.file))
             return
         }
+        val beforeLength = length
         appendInlineMarkdown(rawLabel, env, insideLink = true, depth = depth)
+        val rendered = length > beforeLength
+        val lineSuffix = target.file.lineSuffix
+        if (rendered && lineSuffix.isNotEmpty() && !labelHasLineSuffix(trimmed)) {
+            append(lineSuffix)
+        }
+        if (!rendered) {
+            append(formatFileLinkDisplayLabel("", target.file))
+        }
         return
     }
 
@@ -5779,6 +7275,7 @@ private fun AnnotatedString.Builder.appendLinkLabel(
             is MarkdownLinkTarget.WebUrl -> target.url
             is MarkdownLinkTarget.DeepLink -> target.url
             is MarkdownLinkTarget.FileLink -> target.file.displayPath
+            is MarkdownLinkTarget.AnchorLink -> "#${target.slug}"
         }
         append(fallback)
         return
@@ -5802,9 +7299,24 @@ private fun unwrapSingleInlineCodeSpan(trimmed: String): String? {
 
 private fun containsInlineFormattingChars(text: String): Boolean {
     for (ch in text) {
-        if (ch == '*' || ch == '`' || ch == '~' || ch == '\\' || ch == '[' || ch == '<') return true
+        if (ch == '*' || ch == '`' || ch == '~' || ch == '\\' || ch == '[' || ch == '<' ||
+            ch == '_' || ch == '&' || ch == '$'
+        ) {
+            return true
+        }
     }
     return false
+}
+
+private val LABEL_LINE_SUFFIX_REGEX = Regex(""":\d+(?:-\d+)?(?:[:C]\d+)?$""")
+
+private fun labelHasLineSuffix(label: String): Boolean {
+    val plain = buildString(label.length) {
+        for (ch in label) {
+            if (ch != '*' && ch != '_' && ch != '~' && ch != '`' && ch != '\\') append(ch)
+        }
+    }.trim()
+    return LABEL_LINE_SUFFIX_REGEX.containsMatchIn(plain)
 }
 
 private fun findClosingBackticks(input: String, fromIndex: Int, tickCount: Int, budget: InlineScanBudget? = null): Int {
@@ -5920,7 +7432,7 @@ private fun parseLinkSyntax(input: String, startBracket: Int, budget: InlineScan
 
     if (closeParen < 0) return null
     val label = input.substring(startBracket + 1, closeBracket)
-    val dest = destBuilder.toString().trim()
+    val dest = decodeHtmlEntitiesInText(destBuilder.toString().trim()).trim()
     if (dest.isEmpty()) return null
     return ParsedLinkSyntax(label = label, dest = dest, nextIndex = closeParen + 1)
 }
@@ -6007,6 +7519,149 @@ private fun extractBareUrl(input: String, startIndex: Int): String? {
         return null
     }
     return candidate
+}
+
+private fun isMarkdownFlankingPunct(c: Char?): Boolean =
+    c != null && !c.isWhitespace() && !c.isLetterOrDigit()
+
+private fun delimiterFlankingFlags(input: String, pos: Int, runLen: Int): Pair<Boolean, Boolean> {
+    val before = if (pos > 0) input[pos - 1] else null
+    val after = if (pos + runLen < input.length) input[pos + runLen] else null
+    val beforeWs = before == null || before.isWhitespace()
+    val afterWs = after == null || after.isWhitespace()
+    val beforePunct = isMarkdownFlankingPunct(before)
+    val afterPunct = isMarkdownFlankingPunct(after)
+    val leftFlanking = !afterWs && (!afterPunct || beforeWs || beforePunct)
+    val rightFlanking = !beforeWs && (!beforePunct || afterWs || afterPunct)
+    return if (input[pos] == '_') {
+        (leftFlanking && (!rightFlanking || beforePunct)) to (rightFlanking && (!leftFlanking || afterPunct))
+    } else {
+        leftFlanking to rightFlanking
+    }
+}
+
+private fun findClosingEmphasisDelimiter(
+    input: String,
+    start: Int,
+    delimChar: Char,
+    delimRun: Int,
+    budget: InlineScanBudget? = null,
+): Int {
+    var pos = start
+    while (pos < input.length) {
+        if (budget != null && !budget.consumeOne()) return -1
+        val c = input[pos]
+        if (c == '\\' && pos + 1 < input.length) {
+            pos += 2
+            continue
+        }
+        if (c == '`') {
+            var ticks = 0
+            while (pos + ticks < input.length && input[pos + ticks] == '`') ticks++
+            val close = findClosingBackticks(input, fromIndex = pos + ticks, tickCount = ticks, budget = budget)
+            pos = if (close >= 0) close + ticks else pos + ticks
+            continue
+        }
+        if (c == '!' && pos + 1 < input.length && input[pos + 1] == '[') {
+            val parsed = parseLinkSyntax(input, startBracket = pos + 1, budget = budget)
+            if (parsed != null) {
+                pos = parsed.nextIndex
+                continue
+            }
+        }
+        if (c == '[') {
+            val parsed = parseLinkSyntax(input, startBracket = pos, budget = budget)
+            if (parsed != null) {
+                pos = parsed.nextIndex
+                continue
+            }
+        }
+        if (c == '<') {
+            val closeGt = findAutolinkEnd(input, startIndex = pos)
+            if (closeGt > pos + 1) {
+                val inner = input.substring(pos + 1, closeGt)
+                if (isSupportedAutolinkScheme(inner) || EMAIL_AUTOLINK_REGEX.matches(inner)) {
+                    pos = closeGt + 1
+                    continue
+                }
+            }
+        }
+        if ((input.startsWith("https://", pos, ignoreCase = true) ||
+                input.startsWith("http://", pos, ignoreCase = true)) &&
+            (pos == 0 || !isUnicodeWordChar(input[pos - 1]))
+        ) {
+            val bare = extractBareUrl(input, startIndex = pos)
+            if (bare != null) {
+                pos += bare.length
+                continue
+            }
+        }
+        if (c == delimChar) {
+            var run = 0
+            while (pos + run < input.length && input[pos + run] == delimChar) run++
+            val (canOpen, canClose) = delimiterFlankingFlags(input, pos, run)
+            if (canClose && run >= delimRun) {
+                val closePos = when {
+                    run == delimRun -> pos
+                    delimRun == 1 -> pos + run - 1
+                    delimRun == 2 -> pos + run - 2
+                    else -> pos + run - delimRun
+                }
+                if (closePos > start && !input[closePos - 1].isWhitespace()) {
+                    return closePos
+                }
+            }
+            if (canOpen && !canClose && run >= delimRun) {
+                val innerClose = findClosingEmphasisDelimiter(
+                    input = input,
+                    start = pos + run,
+                    delimChar = delimChar,
+                    delimRun = run.coerceAtMost(3),
+                    budget = budget,
+                )
+                if (innerClose > pos + run) {
+                    pos = innerClose + run.coerceAtMost(3)
+                    continue
+                }
+            }
+            pos += run
+            continue
+        }
+        pos++
+    }
+    return -1
+}
+
+private fun findClosingStrikeDelimiter(
+    input: String,
+    start: Int,
+    budget: InlineScanBudget? = null,
+): Int {
+    var pos = start
+    while (pos < input.length) {
+        if (budget != null && !budget.consumeOne()) return -1
+        val c = input[pos]
+        if (c == '\\' && pos + 1 < input.length) {
+            pos += 2
+            continue
+        }
+        if (c == '`') {
+            var ticks = 0
+            while (pos + ticks < input.length && input[pos + ticks] == '`') ticks++
+            val close = findClosingBackticks(input, fromIndex = pos + ticks, tickCount = ticks, budget = budget)
+            pos = if (close >= 0) close + ticks else pos + ticks
+            continue
+        }
+        if (c == '~') {
+            var run = 0
+            while (pos + run < input.length && input[pos + run] == '~') run++
+            if (run == 2 && pos > start && !input[pos - 1].isWhitespace()) return pos
+            pos += run
+            continue
+        }
+        pos++
+    }
+    return -1
 }
 
 private fun findClosingDelimiter(

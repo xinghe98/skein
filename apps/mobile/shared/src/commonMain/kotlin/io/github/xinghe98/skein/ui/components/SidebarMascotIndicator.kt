@@ -31,9 +31,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import io.github.xinghe98.skein.protocol.SessionCardMascotMotion
 import io.github.xinghe98.skein.protocol.SessionCardStatusDot
 import io.github.xinghe98.skein.resources.Res
 import io.github.xinghe98.skein.resources.mascot_sidebar_needs_input
+import io.github.xinghe98.skein.resources.mascot_sidebar_typing
 import io.github.xinghe98.skein.resources.mascot_sidebar_working
 import io.github.xinghe98.skein.ui.theme.SkeinTheme
 import io.github.xinghe98.skein.ui.theme.rememberReducedMotion
@@ -137,19 +139,25 @@ fun sidebarMascotFrameIndex(
 
 /**
  * Computes the subtle vertical bounce offset in dp for [statusDot] at [elapsedMillis].
- * Returns `0f` when [reducedMotion] is enabled or for non-animated states.
+ * Returns `0f` when [reducedMotion] is enabled, for non-animated states, and for the
+ * [SessionCardMascotMotion.TYPING] motion (agent replying: body stays still, only hands type).
  */
 fun sidebarMascotVerticalBobDp(
     statusDot: SessionCardStatusDot,
     sessionId: String,
     elapsedMillis: Long,
     reducedMotion: Boolean,
+    motion: SessionCardMascotMotion = SessionCardMascotMotion.BOUNCE,
 ): Float {
     if (reducedMotion) return 0f
     val sec = elapsedMillis.coerceAtLeast(0L) / 1000.0
     val phase = sidebarMascotPhaseOffset(sessionId)
     return when (statusDot) {
-        SessionCardStatusDot.WORKING -> (0.55 * sin((sec / 0.28) * 2.0 * PI + phase * PI / 2.0)).toFloat()
+        SessionCardStatusDot.WORKING -> if (motion == SessionCardMascotMotion.TYPING) {
+            0f
+        } else {
+            (0.55 * sin((sec / 0.28) * 2.0 * PI + phase * PI / 2.0)).toFloat()
+        }
         SessionCardStatusDot.NEEDS_INPUT -> (0.75 * sin((sec / 0.76) * 2.0 * PI + phase * PI / 2.0)).toFloat()
         else -> 0f
     }
@@ -157,8 +165,10 @@ fun sidebarMascotVerticalBobDp(
 
 /**
  * Animated 4-frame sidebar mascot sprite indicator rendered on the left of active `WORKING` and
- * `NEEDS_INPUT` session cards. Honors OS Reduced Motion by freezing on frame `0` with zero bob
- * and zero running animation transitions.
+ * `NEEDS_INPUT` session cards. `WORKING` cards play the full-body bouncing sheet while tools run
+ * ([SessionCardMascotMotion.BOUNCE]) and the typing sheet (head/body locked, only the hands cycle,
+ * no bob) while the agent is replying ([SessionCardMascotMotion.TYPING]). Honors OS Reduced Motion
+ * by freezing on frame `0` with zero bob and zero running animation transitions.
  */
 @Composable
 fun SidebarMascotIndicator(
@@ -167,9 +177,14 @@ fun SidebarMascotIndicator(
     contentDescription: String,
     modifier: Modifier = Modifier,
     size: Dp = SidebarMascotSize,
+    motion: SessionCardMascotMotion = SessionCardMascotMotion.BOUNCE,
 ) {
     val drawableRes = when (statusDot) {
-        SessionCardStatusDot.WORKING -> Res.drawable.mascot_sidebar_working
+        SessionCardStatusDot.WORKING -> if (motion == SessionCardMascotMotion.TYPING) {
+            Res.drawable.mascot_sidebar_typing
+        } else {
+            Res.drawable.mascot_sidebar_working
+        }
         SessionCardStatusDot.NEEDS_INPUT -> Res.drawable.mascot_sidebar_needs_input
         else -> return
     }
@@ -217,6 +232,7 @@ fun SidebarMascotIndicator(
             sessionId = sessionId,
             elapsedMillis = elapsedMillis,
             reducedMotion = reducedMotion,
+            motion = motion,
         )
         val frameWidth = (bitmap.width / SIDEBAR_MASCOT_FRAME_COUNT).coerceAtLeast(1)
         val clampedFrame = frameIdx.coerceIn(0, SIDEBAR_MASCOT_FRAME_COUNT - 1)
@@ -277,6 +293,7 @@ fun SidebarMascotWithHarnessOverlap(
     cutoutRingColor: Color,
     compact: Boolean = false,
     modifier: Modifier = Modifier,
+    motion: SessionCardMascotMotion = SessionCardMascotMotion.BOUNCE,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -296,6 +313,7 @@ fun SidebarMascotWithHarnessOverlap(
             sessionId = sessionId,
             contentDescription = statusContentDescription,
             size = m.mascotSize,
+            motion = motion,
         )
 
         // Draw back-to-front so index 0 (the main session's harness) sits on top

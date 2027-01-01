@@ -727,7 +727,7 @@ class IosBridgeClient(
             runCatching {
                 if (isClosed()) return@runCatching
                 invokeUnit("HydrateSessionTimeline", arg(hostId), arg(sessionId))
-                refreshSnapshotInternal()
+                refreshSnapshotInternal(forceFull = false)
             }
         }
 

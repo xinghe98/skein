@@ -1,5 +1,6 @@
 package io.github.xinghe98.skein
 
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import io.github.xinghe98.skein.i18n.SkeinStr
@@ -17,6 +18,8 @@ import io.github.xinghe98.skein.ui.components.MentionAutocompleteSectionKind
 import io.github.xinghe98.skein.ui.components.buildMentionAutocompletePlan
 import io.github.xinghe98.skein.ui.components.detectAutocompleteTrigger
 import io.github.xinghe98.skein.ui.components.rankRoleAutocompleteCandidates
+import io.github.xinghe98.skein.ui.components.resolveAutocompleteCursor
+import io.github.xinghe98.skein.ui.screens.applyAutocompleteSelectionToTextFieldState
 import io.github.xinghe98.skein.ui.screens.extractRoleMentionAttachments
 import io.github.xinghe98.skein.ui.screens.insertAtMentionTokenValue
 import io.github.xinghe98.skein.ui.screens.insertSlashCommandTokenValue
@@ -635,5 +638,122 @@ class ComposerRoleMentionTest {
         assertEquals("/", slashInserted.text)
         assertEquals(TextRange(1), slashInserted.selection)
         assertEquals(AutocompleteKind.COMMANDS, detectAutocompleteTrigger(slashInserted.text, slashInserted.selection.end).kind)
+    }
+
+    @Test
+    fun `iOS Chinese Pinyin U+2006 composition separators fullwidth at and mid-CJK cursor keep role autocomplete working`() {
+        val roles = sampleHostRoles() + ResolvedModelRole(
+            name = "design",
+            builtin = false,
+            configured = true,
+            available = true,
+            effectiveTarget = ModelRoleTarget(
+                harness = ProtocolConstants.HARNESS_OMP,
+                model = "kimi-k3",
+            ),
+            whenHint = "UI/UX design review",
+            ephemeral = true,
+        )
+
+        // 1. iOS Apple Pinyin inserts U+2006 (SIX-PER-EM SPACE) inside marked text when typing ASCII role slugs.
+        val iosPinyinDesign = "请联合 @de\u2006si\u2006gn"
+        val designComp = TextRange(5, iosPinyinDesign.length)
+        val designTrigger = detectAutocompleteTrigger(iosPinyinDesign, iosPinyinDesign.length, designComp)
+        assertEquals(AutocompleteKind.FILES, designTrigger.kind)
+        assertEquals("design", designTrigger.query)
+        assertEquals(4, designTrigger.tokenStart)
+        assertEquals(iosPinyinDesign.length, designTrigger.tokenEnd)
+        assertEquals(
+            listOf("design", "plan"),
+            rankRoleAutocompleteCandidates(roles, designTrigger.query).map { it.name },
+        )
+
+        // Even before composition metadata arrives (or after it clears), U+2006 stays transparent.
+        val planTrigger = detectAutocompleteTrigger("@p\u2006lan")
+        assertEquals(AutocompleteKind.FILES, planTrigger.kind)
+        assertEquals("plan", planTrigger.query)
+        assertEquals(listOf("plan"), rankRoleAutocompleteCandidates(roles, planTrigger.query).map { it.name })
+
+        // 2. Third-party Pinyin apostrophe inside active composition stays part of the query,
+        // while apostrophe outside composition remains a stop character.
+        val thirdPartyPinyin = "@de'si"
+        val inCompTrigger = detectAutocompleteTrigger(thirdPartyPinyin, thirdPartyPinyin.length, TextRange(1, thirdPartyPinyin.length))
+        assertEquals(AutocompleteKind.FILES, inCompTrigger.kind)
+        assertEquals("desi", inCompTrigger.query)
+        assertEquals(AutocompleteKind.NONE, detectAutocompleteTrigger(thirdPartyPinyin, thirdPartyPinyin.length, null).kind)
+
+        // 3. Fullwidth `＠` typed on Chinese keyboard triggers role autocomplete and replaces with ASCII `@role `.
+        val fullwidthText = "请联合＠de\u2006s"
+        val fwTrigger = detectAutocompleteTrigger(fullwidthText, fullwidthText.length, TextRange(4, fullwidthText.length))
+        assertEquals(AutocompleteKind.FILES, fwTrigger.kind)
+        assertEquals("des", fwTrigger.query)
+        assertEquals(3, fwTrigger.tokenStart)
+        assertEquals(fullwidthText.length, fwTrigger.tokenEnd)
+        val fwReplaced = replaceAutocompleteTokenValue(
+            TextFieldValue(fullwidthText, TextRange(fullwidthText.length), TextRange(4, fullwidthText.length)),
+            fwTrigger,
+            "@design ",
+        )!!
+        assertEquals("请联合@design ", fwReplaced.text)
+        assertEquals(TextRange("请联合@design ".length), fwReplaced.selection)
+        assertNull(fwReplaced.composition)
+        // Fullwidth `＠` after ASCII letter (email-like) is still rejected.
+        assertEquals(AutocompleteKind.NONE, detectAutocompleteTrigger("foo＠bar").kind)
+
+        // 4. Cursor placed before CJK text or punctuation (`请联合@|角色`, `(@|)`) triggers autocomplete,
+        // while mid-ASCII-word cursor (`@|task `) stays suppressed.
+        val beforeCjk = "请联合@de角色"
+        val beforeCjkTrigger = detectAutocompleteTrigger(beforeCjk, cursor = 6)
+        assertEquals(AutocompleteKind.FILES, beforeCjkTrigger.kind)
+        assertEquals("de", beforeCjkTrigger.query)
+        assertEquals(3, beforeCjkTrigger.tokenStart)
+        assertEquals(6, beforeCjkTrigger.tokenEnd)
+
+        val insideParens = "(@)"
+        val parenTrigger = detectAutocompleteTrigger(insideParens, cursor = 2)
+        assertEquals(AutocompleteKind.FILES, parenTrigger.kind)
+        assertEquals("", parenTrigger.query)
+
+        assertEquals(AutocompleteKind.NONE, detectAutocompleteTrigger("@task ", cursor = 1).kind)
+
+        // 5. resolveAutocompleteCursor honors IME marked-range selection while ignoring normal user selections.
+        assertEquals(
+            8,
+            resolveAutocompleteCursor(
+                TextFieldValue(text = "@de\u2006si\u2006g", selection = TextRange(1, 8), composition = TextRange(1, 8)),
+            ),
+        )
+        assertEquals(
+            0,
+            resolveAutocompleteCursor(
+                TextFieldValue(text = "@design", selection = TextRange(1, 7), composition = null),
+            ),
+        )
+
+        // 6. applyAutocompleteSelectionToTextFieldState synchronously updates TextFieldState,
+        // strips U+2006 / fullwidth ＠, and survives iOS Pinyin auto-committing Hanzi before click.
+        val state1 = TextFieldState(initialText = "请联合＠de\u2006s", initialSelection = TextRange(8))
+        val applied1 = applyAutocompleteSelectionToTextFieldState(
+            textFieldState = state1,
+            fallbackValue = TextFieldValue("请联合＠de\u2006s", TextRange(8)),
+            fallbackTrigger = fwTrigger,
+            replacement = "@design ",
+        )!!
+        assertEquals("请联合@design ", applied1.text)
+        assertEquals("请联合@design ", state1.text.toString())
+        assertEquals(TextRange("请联合@design ".length), state1.selection)
+        assertNull(state1.composition)
+
+        // Simulate UIKit committing marked text `@de` -> `@的` right as user taps `@design`:
+        val state2 = TextFieldState(initialText = "请联合 @的", initialSelection = TextRange(6))
+        val applied2 = applyAutocompleteSelectionToTextFieldState(
+            textFieldState = state2,
+            fallbackValue = TextFieldValue("请联合 @de", TextRange(7)),
+            fallbackTrigger = detectAutocompleteTrigger("请联合 @de"),
+            replacement = "@design ",
+        )!!
+        assertEquals("请联合 @design ", applied2.text)
+        assertEquals("请联合 @design ", state2.text.toString())
+        assertEquals(TextRange("请联合 @design ".length), state2.selection)
     }
 }

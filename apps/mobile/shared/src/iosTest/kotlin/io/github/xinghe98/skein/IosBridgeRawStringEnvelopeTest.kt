@@ -82,4 +82,37 @@ class IosBridgeRawStringEnvelopeTest {
             resolvePhotoPickerFileName(null, null, "public.png"),
         )
     }
+
+    @Test
+    fun iosBridgeClientDecodesHostRolesFromSnapshotAndListRoles() = runTest {
+        val rolesJson = """{"roles":[{"name":"default","builtin":true,"configured":true,"available":true,"effective_target":{"harness":"omp","model":"grok-4.7"}},{"name":"design","builtin":false,"configured":true,"available":true,"effective_target":{"harness":"omp","model":"kimi-k3"},"when":"UI/UX design","ephemeral":true}]}"""
+        val snapshotWithRoles = """{"hosts":[{"host":{"id":"h1","name":"Mac","connected":true},"phase":"live","roles":[{"name":"design","builtin":false,"configured":true,"available":true,"effective_target":{"harness":"omp","model":"kimi-k3"},"ephemeral":true}]}],"projects":[],"sessions":{},"timelines":{},"diffs":{},"plans":{},"approvals":{}}"""
+        val fakeDelegate = object : IosNativeBridgeDelegate {
+            override val isLinked: Boolean = true
+            override fun registerListeners(sink: IosNativeEventSink?) = Unit
+            override fun invoke(method: String, argsJson: String): String = when (method) {
+                "SetEventStreamEnabled" -> """{"ok":true,"result":null}"""
+                "SchemaVersion" -> """{"ok":true,"result":"${ProtocolConstants.SCHEMA_VERSION}"}"""
+                "SnapshotJSON" -> "\u0001$snapshotWithRoles"
+                "SnapshotDeltaJSON" -> "\u0001" + """{"partial":false,"revs":{},"changed":[],"snapshot":$snapshotWithRoles}"""
+                "ComputeLiveActivityStateJSON" -> "\u0001" + """{"active":false,"running_count":0,"waiting_approval_count":0}"""
+                "GroupedSessionsJSON" -> "\u0001[]"
+                "ListRoles" -> """{"ok":true,"result":"${rolesJson.replace("\"", "\\\"")}"}"""
+                else -> """{"ok":true,"result":null}"""
+            }
+        }
+
+        val client = IosBridgeClient(delegate = fakeDelegate)
+        try {
+            assertTrue(client.refreshSnapshot().isSuccess)
+            val snapRoles = client.state.value.snapshot.hosts.firstOrNull { it.host.id == "h1" }?.roles.orEmpty()
+            assertEquals(listOf("design"), snapRoles.map { it.name })
+
+            val listed = client.listRoles("h1", refresh = false).getOrThrow()
+            assertEquals(listOf("default", "design"), listed.map { it.name })
+            assertEquals("kimi-k3", listed[1].effectiveTarget.model)
+        } finally {
+            client.close()
+        }
+    }
 }

@@ -195,6 +195,114 @@ func ResolveSessionCardStatusDot(
 	return SessionCardDotNone
 }
 
+// SessionCardMascotMotion selects how the animated sidebar mascot moves on an
+// active (WORKING / NEEDS_INPUT) session card across desktop and mobile clients.
+type SessionCardMascotMotion string
+
+const (
+	// SessionCardMascotMotionNone renders no mascot (completed / idle cards).
+	SessionCardMascotMotionNone SessionCardMascotMotion = ""
+	// SessionCardMascotMotionTyping keeps the character's head and body still and
+	// only cycles the typing hands: the agent is streaming a reply or reasoning.
+	SessionCardMascotMotionTyping SessionCardMascotMotion = "typing"
+	// SessionCardMascotMotionBounce plays the full-body bouncing sprite with a
+	// vertical micro-bob: the agent is executing commands / tools, or the card
+	// needs user input (needs-input sprite).
+	SessionCardMascotMotionBounce SessionCardMascotMotion = "bounce"
+)
+
+// ResolveSessionCardMascotMotion resolves the mascot motion for a session card:
+//   - NEEDS_INPUT -> bounce (unchanged waving needs-input sprite)
+//   - WORKING with an in-flight tool / command -> bounce
+//   - WORKING without in-flight tools (plain reply streaming / reasoning) -> typing
+//   - anything else -> none
+func ResolveSessionCardMascotMotion(dot SessionCardStatusDot, toolActive bool) SessionCardMascotMotion {
+	switch dot {
+	case SessionCardDotNeedsInput:
+		return SessionCardMascotMotionBounce
+	case SessionCardDotWorking:
+		if toolActive {
+			return SessionCardMascotMotionBounce
+		}
+		return SessionCardMascotMotionTyping
+	default:
+		return SessionCardMascotMotionNone
+	}
+}
+
+// SessionCardToolActive reports whether a session card should read as "executing
+// commands / tools" rather than "replying":
+//   - timelineToolActive: the locally projected timeline has an in-flight tool /
+//     work-log step (see SessionTimelineHasOpenToolStep);
+//   - presenceActiveTool: the daemon's live peer presence ActiveTool, which also
+//     covers sessions whose timeline is not hydrated on this client;
+//   - a card that is only WORKING because of delegated child subagents (the
+//     session itself is not running) counts as tool work as well.
+func SessionCardToolActive(timelineToolActive bool, presenceActiveTool string, selfRunning bool, activeSubagentCount int) bool {
+	if timelineToolActive || strings.TrimSpace(presenceActiveTool) != "" {
+		return true
+	}
+	return !selfRunning && activeSubagentCount > 0
+}
+
+// SessionTimelineHasOpenToolStep reports whether tl has a tool call or work-log
+// step in flight. Only steps on not-yet-completed turns count, so stale
+// unterminated tools from earlier turns never pin the mascot into the tool
+// animation. Entries are scanned newest-first and the scan stops at the first
+// entry of a completed turn (older entries are settled history), keeping the
+// cost proportional to the live tail.
+func SessionTimelineHasOpenToolStep(tl *SessionTimeline) bool {
+	if tl == nil {
+		return false
+	}
+	turnState := func(turnID string) (open, completed bool) {
+		tid := strings.TrimSpace(turnID)
+		if tid == "" {
+			return false, false
+		}
+		s, ok := tl.Turns[tid]
+		if !ok {
+			return false, false
+		}
+		return !s.Completed, s.Completed
+	}
+	for i := len(tl.ToolCalls) - 1; i >= 0; i-- {
+		tc := tl.ToolCalls[i]
+		open, completed := turnState(tc.TurnID)
+		if completed {
+			break
+		}
+		if toolStepInFlight(tc.Status, open) {
+			return true
+		}
+	}
+	for i := len(tl.WorkLog) - 1; i >= 0; i-- {
+		wl := tl.WorkLog[i]
+		open, completed := turnState(wl.TurnID)
+		if completed {
+			break
+		}
+		if toolStepInFlight(wl.Status, open) {
+			return true
+		}
+	}
+	return false
+}
+
+// toolStepInFlight reports whether a tool/work-log status is live. An empty
+// status only counts when the step is anchored to a known open turn, so legacy
+// entries without status or turn metadata never read as in flight.
+func toolStepInFlight(status string, openTurn bool) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "running", "pending", "in_progress":
+		return true
+	case "":
+		return openTurn
+	default:
+		return false
+	}
+}
+
 // SidebarTrailingKind identifies the semantic right-edge status indicator rendered
 // on a sidebar session row across Desktop and Mobile clients.
 type SidebarTrailingKind string

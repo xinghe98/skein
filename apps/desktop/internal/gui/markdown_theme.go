@@ -1,13 +1,16 @@
 package gui
 
 import (
+	"fmt"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/markdown/parser"
 	"github.com/egoist/mygo/ui/syntax"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
@@ -572,7 +575,7 @@ func (app *App) isMarkdownCodeBlockCopyDisabled(b *markdown.CodeBlockView) bool 
 
 // renderUnifiedCodeBlock renders Skein's recessed code well: a quiet
 // SidebarBg container with a hairline-separated mono fence-title + localized
-// copy header row directly above the syntax-highlighted code body.
+// wrap toggle + copy header row directly above the syntax-highlighted code body.
 func (app *App) renderUnifiedCodeBlock(b *markdown.CodeBlockView) ui.Element {
 	if b == nil {
 		return ui.Element{}
@@ -592,6 +595,8 @@ func (app *App) renderUnifiedCodeBlock(b *markdown.CodeBlockView) ui.Element {
 		return "Code"
 	}
 
+	wrapKey := fmt.Sprintf("mdcode-%x-%d", hashMarkdownTextKey(b.Language+"\x00"+b.Info).hash, b.SourceLine())
+	wrapped := ui.NewSignal(app.markdownCodeWrappedState(wrapKey))
 	copied := ui.NewSignal(false)
 	c := ui.Current()
 	var cancelCopyTimer func()
@@ -652,6 +657,51 @@ func (app *App) renderUnifiedCodeBlock(b *markdown.CodeBlockView) ui.Element {
 						Unselectable()
 				})
 				ui.Spacer()
+				wrapBtn := ui.ButtonBase().
+					Key(fmt.Sprintf("md-code-wrap-%x", hashMarkdownTextKey(wrapKey).hash)).
+					Role(ui.RoleButton).
+					Label(func() string {
+						if app.themeRev != nil {
+							app.themeRev.Get()
+						}
+						return app.msgs().MarkdownCodeToggleWrap()
+					}).
+					Checked(func() bool { return wrapped.Get() }).
+					KeepFocus().
+					TabStop(false).
+					Style(
+						s.Padding(2, SpaceTight),
+						s.Radius(RadiusSM),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(s.Palette.SurfaceHover)),
+						s.Dynamic(func() s.Attr {
+							if app.themeRev != nil {
+								app.themeRev.Get()
+							}
+							if wrapped.Get() {
+								return s.Background(app.currentTheme().Tokens.MenuSelectedBg)
+							}
+							return s.Attr{}
+						}),
+					)
+				wrapBtn.Children(func() {
+					ui.Text(func() string {
+						if app.themeRev != nil {
+							app.themeRev.Get()
+						}
+						return app.msgs().MarkdownCodeWrapShort()
+					}).Style(
+						s.Font(platformChatFont()),
+						s.FontSize(chatDetailFontSize),
+						s.SingleLine(true),
+						s.TextColor(s.Palette.TextMuted),
+					).Unselectable()
+				})
+				wrapBtn.OnClick(func() {
+					next := !wrapped.Peek()
+					wrapped.Set(next)
+					app.setMarkdownCodeWrappedState(wrapKey, next)
+				})
 				ui.Box().Style(s.NoShrink(true)).Children(func() {
 					disabledFn := func() bool {
 						return app.isMarkdownCodeBlockCopyDisabled(b)
@@ -718,6 +768,663 @@ func (app *App) renderUnifiedCodeBlock(b *markdown.CodeBlockView) ui.Element {
 					})
 				})
 			})
-		b.Body()
+		ui.Show(wrapped.Get, func() {
+			spec := app.currentTheme()
+			fontSize, lineHeight, padEm := app.markdownCodeBodyMetrics()
+			pad := padEm * fontSize
+			tabSize := float32(4)
+			if b.TabSize > 0 {
+				tabSize = b.TabSize
+			}
+			ui.DynamicOn(b.Code, func(code string) {
+				lines := splitMarkdownCodeLines(code)
+				ui.Column().
+					Style(
+						s.Width(s.Fill),
+						s.Padding(pad*0.25, pad, pad, pad),
+					).
+					Children(func() {
+						renderTokenizedMarkdownCodeBody(lines, b.Language, spec, fontSize, lineHeight, tabSize, true)
+					})
+			})
+		}, func() {
+			b.Body()
+		})
+	})
+}
+
+const (
+	markdownOversizedCodeLineThreshold  = 160
+	markdownOversizedCodeBytesThreshold = 20 * 1024
+	markdownOversizedCodeMaxLineBytes   = 4096
+	markdownCodeChunkLines              = 48
+	markdownCodeInitialVisibleLines     = 64
+	markdownCodeShowMoreStep            = 200
+	markdownCodeExpandAllCap            = 4096
+	markdownCodeDisplayClampBytes       = 4096
+	markdownCodeWrappedSplitBytes       = 16384
+)
+
+func (app *App) markdownCodeBodyMetrics() (fontSize, lineHeight, padEm float32) {
+	fontSize = chatBodyFontSize * chatCodeSizeRatio
+	lineHeight = chatCodeLineHeight
+	padEm = 14.0 / 15.0
+	if app != nil && app.mdOpts.Theme != nil {
+		th := app.mdOpts.Theme
+		if th.FontSize > 0 && th.CodeSize > 0 {
+			fontSize = th.FontSize * th.CodeSize
+		}
+		if th.CodeLineHeight > 0 {
+			lineHeight = th.CodeLineHeight
+		}
+		if th.CodeBlockPadding > 0 {
+			padEm = th.CodeBlockPadding
+		}
+	}
+	return fontSize, lineHeight, padEm
+}
+
+func splitMarkdownCodeLines(code string) []string {
+	code = strings.TrimSuffix(code, "\n")
+	if code == "" {
+		return []string{""}
+	}
+	return strings.Split(code, "\n")
+}
+
+func markdownCodeTokenColor(cc *markdown.CodeColors, kind syntax.TokenKind) s.Color {
+	if cc != nil {
+		if c := cc.Tokens[kind].Color; c.IsSet() {
+			return c
+		}
+		if cc.Text.IsSet() {
+			return cc.Text
+		}
+	}
+	return s.Palette.Text
+}
+
+func markdownSyntaxLanguageNamed(lang string) *syntax.Language {
+	if lang == "" {
+		return nil
+	}
+	if l := syntax.LanguageNamed(lang); l != nil {
+		return l
+	}
+	if mapped, ok := mapFenceLanguageAlias(lang); ok {
+		if l := syntax.LanguageNamed(mapped); l != nil {
+			return l
+		}
+	}
+	return nil
+}
+
+// markdownClampCodeDisplayLine enforces two hard layout-safety bounds: an
+// unwrapped display line is clamped to <= 4096 bytes (with UTF-8 boundary and
+// ellipsis) so DirectWrite never overflows uint16 glyph clusters and MyGo never
+// refuses the 32 MiB layout cache; wrapped lines are split into <= 16384-byte
+// sub-lines for the same reason.
+func markdownClampCodeDisplayLine(line string, wrapped bool) []string {
+	if wrapped {
+		if len(line) <= markdownCodeWrappedSplitBytes {
+			return []string{line}
+		}
+		out := make([]string, 0, len(line)/markdownCodeWrappedSplitBytes+1)
+		for len(line) > markdownCodeWrappedSplitBytes {
+			cut := markdownCodeWrappedSplitBytes
+			for cut > 0 && cut < len(line) && !utf8.RuneStart(line[cut]) {
+				cut--
+			}
+			if cut <= 0 {
+				cut = markdownCodeWrappedSplitBytes
+			}
+			out = append(out, line[:cut])
+			line = line[cut:]
+		}
+		if line != "" {
+			out = append(out, line)
+		}
+		return out
+	}
+	if len(line) <= markdownCodeDisplayClampBytes {
+		return []string{line}
+	}
+	limit := markdownCodeDisplayClampBytes - len(" …")
+	cut := limit
+	if cut > len(line) {
+		cut = len(line)
+	}
+	for cut > 0 && cut < len(line) && !utf8.RuneStart(line[cut]) {
+		cut--
+	}
+	if cut <= 0 {
+		cut = limit
+	}
+	return []string{line[:cut] + " …"}
+}
+
+// renderTokenizedMarkdownCodeBody renders code lines in bounded 48-line
+// batches (one ui.Spans element per batch) with MyGo-compatible syntax token
+// colors, clamping/wrapping pathological long lines.
+func renderTokenizedMarkdownCodeBody(lines []string, lang string, spec ThemeSpec, fontSize, lineHeight, tabSize float32, wrapped bool) ui.Element {
+	if tabSize <= 0 {
+		tabSize = 4
+	}
+	var cc *markdown.CodeColors
+	if spec.UI != nil {
+		cc = markdownCodeSyntaxColors(spec)
+	}
+	if cc == nil {
+		cc = markdown.DefaultCodeColors()
+	}
+	var tok syntax.Tokenizer
+	if l := markdownSyntaxLanguageNamed(lang); l != nil {
+		tok = l.Tokenizer
+	}
+	base := s.Of(
+		s.Font(platformCodeFont()),
+		s.FontSize(fontSize),
+		s.LineHeight(lineHeight),
+		s.TabSize(tabSize),
+	)
+	colStyle := s.Of(s.Width(s.Fill), s.Align(s.Start))
+	if wrapped {
+		colStyle = s.Width(s.Fill)
+	}
+	col := ui.Column().Style(colStyle)
+	col.Children(func() {
+		display := make([]string, 0, len(lines))
+		for _, ln := range lines {
+			display = append(display, markdownClampCodeDisplayLine(ln, wrapped)...)
+		}
+		var state uint64
+		for start := 0; start < len(display); start += markdownCodeChunkLines {
+			end := min(start+markdownCodeChunkLines, len(display))
+			spans := make([]ui.Span, 0, (end-start)*4)
+			for li := start; li < end; li++ {
+				if li > start {
+					spans = append(spans, ui.Span{Text: "\n"})
+				}
+				line := display[li]
+				if tok == nil {
+					if line != "" {
+						spans = append(spans, ui.Span{Text: line, Style: s.TextColor(markdownCodeTokenColor(cc, syntax.TokenText))})
+					}
+					continue
+				}
+				toks, nextState := tok.Tokenize(line, state, nil)
+				state = nextState
+				pos := 0
+				for _, tk := range toks {
+					stop := min(tk.End, len(line))
+					if stop > pos {
+						sp := ui.Span{Text: line[pos:stop], Style: s.TextColor(markdownCodeTokenColor(cc, tk.Kind))}
+						if ts := cc.Tokens[tk.Kind]; ts.Bold {
+							sp.Style = s.Of(sp.Style, s.FontWeight(s.Semibold))
+						} else if ts.Italic {
+							sp.Style = s.Of(sp.Style, s.Italic(true))
+						}
+						spans = append(spans, sp)
+					}
+					pos = max(pos, stop)
+				}
+				if pos < len(line) {
+					spans = append(spans, ui.Span{Text: line[pos:], Style: s.TextColor(markdownCodeTokenColor(cc, syntax.TokenText))})
+				}
+			}
+			if len(spans) == 0 {
+				spans = append(spans, ui.Span{Text: " "})
+			}
+			ui.Spans(spans).
+				Style(s.Of(base, s.NoWrap(!wrapped))).
+				Selectable()
+		}
+	})
+	return col
+}
+
+func markdownMaxLineBytesInRange(src string, start, end int) int {
+	if start < 0 {
+		start = 0
+	}
+	if end > len(src) {
+		end = len(src)
+	}
+	if end <= start {
+		return 0
+	}
+	maxLen := 0
+	lineLen := 0
+	for i := start; i < end; i++ {
+		if src[i] == '\n' {
+			if lineLen > maxLen {
+				maxLen = lineLen
+			}
+			lineLen = 0
+			continue
+		}
+		lineLen++
+		if lineLen > maxLen {
+			maxLen = lineLen
+		}
+	}
+	if lineLen > maxLen {
+		maxLen = lineLen
+	}
+	return maxLen
+}
+
+func markdownCodeBlockNeedsWindowing(d *parser.Document, i int, b *parser.Block) bool {
+	if d == nil || b == nil || b.Kind != parser.CodeBlock {
+		return false
+	}
+	if d.LineCount(i) > markdownOversizedCodeLineThreshold {
+		return true
+	}
+	if b.End-b.Start > markdownOversizedCodeBytesThreshold {
+		return true
+	}
+	return markdownMaxLineBytesInRange(d.Source(), b.Start, b.End) > markdownOversizedCodeMaxLineBytes
+}
+
+// hasOversizedMarkdownCodeBlock is the lightweight zero-parse guard that keeps
+// messages containing giant code blocks on app.mdOpts (so the windowed code
+// renderer runs) even when they contain no tables/quotes/headings.
+func hasOversizedMarkdownCodeBlock(content string) bool {
+	if len(content) < markdownOversizedCodeLineThreshold {
+		return false
+	}
+	inFence := false
+	var fenceChar byte
+	fenceLen, fenceQuote := 0, 0
+	lines, bytes, maxLine := 0, 0, 0
+	for pos := 0; pos < len(content); {
+		nl := strings.IndexByte(content[pos:], '\n')
+		var line string
+		if nl < 0 {
+			line = content[pos:]
+			pos = len(content)
+		} else {
+			line = content[pos : pos+nl]
+			pos += nl + 1
+		}
+		if inFence {
+			if isMarkdownFenceCloseRelaxed(line, fenceChar, fenceLen, fenceQuote) {
+				inFence = false
+				fenceChar, fenceLen, fenceQuote = 0, 0, 0
+				lines, bytes, maxLine = 0, 0, 0
+				continue
+			}
+			if len(line) > maxLine {
+				maxLine = len(line)
+			}
+			lines++
+			bytes += len(line) + 1
+			if lines > markdownOversizedCodeLineThreshold || bytes > markdownOversizedCodeBytesThreshold || maxLine > markdownOversizedCodeMaxLineBytes {
+				return true
+			}
+			continue
+		}
+		if ch, n, qd, ok := parseMarkdownFenceOpenRelaxed(line); ok {
+			inFence = true
+			fenceChar, fenceLen, fenceQuote = ch, n, qd
+			lines, bytes, maxLine = 0, 0, 0
+			continue
+		}
+		unquoted, _ := stripBlockquotePrefixes(line)
+		if !isBlankMarkdownLine(unquoted) && markdownLeadingIndentCols(unquoted) >= 4 {
+			ln := strings.TrimLeft(unquoted, " \t")
+			if len(ln) > maxLine {
+				maxLine = len(ln)
+			}
+			lines++
+			bytes += len(ln) + 1
+			if lines > markdownOversizedCodeLineThreshold || bytes > markdownOversizedCodeBytesThreshold || maxLine > markdownOversizedCodeMaxLineBytes {
+				return true
+			}
+			continue
+		}
+		if !isBlankMarkdownLine(line) {
+			lines, bytes, maxLine = 0, 0, 0
+		}
+	}
+	return false
+}
+
+// renderWindowedOversizedCodeBlock renders giant code blocks through Skein's
+// recessed well with a soft-wrap toggle, full-fidelity copy, 48-line tokenized
+// batches, and 64 -> +200 -> expand-all (safely capped) / collapse windowing.
+func (app *App) renderWindowedOversizedCodeBlock(d *parser.Document, i int, b *parser.Block, quoteDepth int) ui.Element {
+	if app == nil || d == nil || b == nil {
+		return ui.Element{}
+	}
+	lang := b.Language()
+	info := b.Info()
+	src := d.Source()
+	totalLines := d.LineCount(i)
+	if totalLines < 1 {
+		totalLines = 1
+	}
+	visibleLimit := min(totalLines, markdownCodeExpandAllCap)
+	if visibleLimit < 1 {
+		visibleLimit = 1
+	}
+	key := fmt.Sprintf("mdcode-ovr-%x-%d-%d", hashMarkdownTextKey(src).hash, b.Start, quoteDepth)
+	st := app.markdownCodeBlockExpandState(key)
+	initialVisible := st.visibleLines
+	if initialVisible <= 0 {
+		initialVisible = markdownCodeInitialVisibleLines
+	}
+	if initialVisible > visibleLimit {
+		initialVisible = visibleLimit
+	}
+	collapseTarget := min(markdownCodeInitialVisibleLines, visibleLimit)
+	visibleSig := ui.NewSignal(initialVisible)
+	wrapSig := ui.NewSignal(st.wrapped)
+	persist := func() {
+		app.setMarkdownCodeBlockExpandState(key, markdownCodeBlockExpandState{
+			wrapped:      wrapSig.Peek(),
+			visibleLines: visibleSig.Peek(),
+		})
+	}
+
+	m := app.msgs()
+	titleFn := func() string {
+		return parseCodeBlockFenceTitle(lang, info)
+	}
+	groupLabelFn := func() string {
+		if t := titleFn(); t != "" {
+			return "Code, " + t
+		}
+		return "Code"
+	}
+	copied := ui.NewSignal(false)
+	c := ui.Current()
+	var cancelCopyTimer func()
+	ui.OnCleanup(func() {
+		if cancelCopyTimer != nil {
+			cancelCopyTimer()
+			cancelCopyTimer = nil
+		}
+	})
+
+	box := ui.Column().
+		Key(fmt.Sprintf("md-code-windowed-%d", b.Start)).
+		Role(ui.RoleGroup).
+		Label(groupLabelFn).
+		Style(
+			s.Width(s.Fill),
+			s.Radius(RadiusLG),
+			s.Overflow(s.Clip),
+			s.BorderWidth(1),
+			s.Dynamic(func() s.Attr {
+				if app.themeRev != nil {
+					app.themeRev.Get()
+				}
+				spec := app.currentTheme()
+				return s.Of(
+					s.Background(markdownCodeBlockSurface(spec)),
+					s.BorderColor(markdownCodeBlockBorderColor(spec)),
+				)
+			}),
+		)
+
+	return box.Children(func() {
+		// Header row: title + wrap toggle + full-copy button.
+		ui.Row().
+			Style(
+				s.Width(s.Fill),
+				s.Padding(SpaceTight, Space2, SpaceTight, Space3),
+				s.Align(s.Center),
+				s.Gap(Space2),
+				s.BorderWidth(0, 0, 1, 0),
+				s.Dynamic(func() s.Attr {
+					if app.themeRev != nil {
+						app.themeRev.Get()
+					}
+					return s.BorderColor(markdownCodeBlockHeaderDivider(app.currentTheme()))
+				}),
+			).
+			Children(func() {
+				ui.Show(func() bool { return titleFn() != "" }, func() {
+					ui.Text(titleFn).
+						Style(
+							s.Font(platformCodeFont()),
+							s.FontSize(chatDetailFontSize),
+							s.FontWeight(s.Medium),
+							s.SingleLine(true),
+							s.MinWidth(0),
+							s.TextColor(s.Palette.TextMuted),
+						).
+						TruncateMiddle().
+						Unselectable()
+				})
+				ui.Spacer()
+				wrapBtn := ui.ButtonBase().
+					Key(fmt.Sprintf("md-code-win-wrap-%d", b.Start)).
+					Role(ui.RoleButton).
+					Label(func() string {
+						if app.themeRev != nil {
+							app.themeRev.Get()
+						}
+						return app.msgs().MarkdownCodeToggleWrap()
+					}).
+					Checked(func() bool { return wrapSig.Get() }).
+					KeepFocus().
+					TabStop(false).
+					Style(
+						s.Padding(2, SpaceTight),
+						s.Radius(RadiusSM),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(s.Palette.SurfaceHover)),
+						s.Dynamic(func() s.Attr {
+							if app.themeRev != nil {
+								app.themeRev.Get()
+							}
+							if wrapSig.Get() {
+								return s.Background(app.currentTheme().Tokens.MenuSelectedBg)
+							}
+							return s.Attr{}
+						}),
+					)
+				wrapBtn.Children(func() {
+					ui.Text(func() string {
+						if app.themeRev != nil {
+							app.themeRev.Get()
+						}
+						return app.msgs().MarkdownCodeWrapShort()
+					}).Style(
+						s.Font(platformChatFont()),
+						s.FontSize(chatDetailFontSize),
+						s.SingleLine(true),
+						s.TextColor(s.Palette.TextMuted),
+					).Unselectable()
+				})
+				wrapBtn.OnClick(func() {
+					next := !wrapSig.Peek()
+					wrapSig.Set(next)
+					persist()
+				})
+				copyIcon, checkIcon := markdownCodeCopySVGs()
+				btn := ui.ButtonBase().
+					Key(fmt.Sprintf("md-code-win-copy-%d", b.Start)).
+					Role(ui.RoleButton).
+					Label(func() string {
+						if app.themeRev != nil {
+							app.themeRev.Get()
+						}
+						return app.msgs().MarkdownCodeCopyLabel()
+					}).
+					KeepFocus().
+					TabStop(false).
+					Style(
+						s.Padding(2, SpaceTight),
+						s.Radius(RadiusSM),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(s.Palette.SurfaceHover)),
+					)
+				btn.Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(Space1)).Children(func() {
+						ui.Show(copied.Get, func() {
+							if checkIcon != nil {
+								ui.Icon(checkIcon).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+							}
+						}, func() {
+							if copyIcon != nil {
+								ui.Icon(copyIcon).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+							}
+						})
+						ui.Text(func() string {
+							if app.themeRev != nil {
+								app.themeRev.Get()
+							}
+							if copied.Get() {
+								return app.msgs().MarkdownCodeCopied()
+							}
+							return app.msgs().MarkdownCodeCopy()
+						}).Style(
+							s.Font(platformChatFont()),
+							s.FontSize(chatDetailFontSize),
+							s.SingleLine(true),
+							s.TextColor(s.Palette.TextMuted),
+						).Unselectable()
+					})
+				})
+				btn.OnClick(func() {
+					// Copy ALWAYS copies the complete unmodified code block.
+					app.writeClipboardText(d.Lines(i))
+					copied.Set(true)
+					if cancelCopyTimer != nil {
+						cancelCopyTimer()
+						cancelCopyTimer = nil
+					}
+					if c != nil {
+						cancelCopyTimer = c.After(2*time.Second, func() {
+							copied.Set(false)
+						})
+					}
+				})
+			})
+
+		// Body + window footer react to wrap/visible state.
+		type codeWindowBodyKey struct {
+			wrapped bool
+			shown   int
+		}
+		ui.DynamicOn(func() codeWindowBodyKey {
+			shown := visibleSig.Get()
+			if shown <= 0 {
+				shown = initialVisible
+			}
+			if shown > visibleLimit {
+				shown = visibleLimit
+			}
+			return codeWindowBodyKey{wrapped: wrapSig.Get(), shown: shown}
+		}, func(k codeWindowBodyKey) {
+			spec := app.currentTheme()
+			fontSize, lineHeight, padEm := app.markdownCodeBodyMetrics()
+			pad := padEm * fontSize
+			lines := make([]string, 0, k.shown)
+			for li := range k.shown {
+				if li >= totalLines {
+					break
+				}
+				ln, _ := d.Line(i, li)
+				lines = append(lines, ln)
+			}
+			base := s.Of(
+				s.Font(platformCodeFont()),
+				s.FontSize(fontSize),
+				s.LineHeight(lineHeight),
+				s.TabSize(4),
+			)
+			if k.wrapped {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(pad*0.25, pad, pad, pad)).Children(func() {
+					renderTokenizedMarkdownCodeBody(lines, lang, spec, fontSize, lineHeight, 4, true)
+				})
+			} else {
+				ui.Column().Style(s.Width(s.Fill), base, s.Overflow(s.ScrollX)).Children(func() {
+					ui.Column().
+						Style(
+							s.Padding(pad*0.25, pad, pad, pad),
+							s.NoShrink(true),
+							s.Align(s.Start),
+						).
+						Children(func() {
+							renderTokenizedMarkdownCodeBody(lines, lang, spec, fontSize, lineHeight, 4, false)
+						})
+				})
+			}
+
+			renderMiniBtn := func(key string, label string, onClick func()) {
+				b := ui.ButtonBase().Key(key).
+					Role(ui.RoleButton).
+					Label(label).
+					KeepFocus().
+					TabStop(false).
+					Style(
+						s.Padding(2, SpaceTight),
+						s.Radius(RadiusSM),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(s.Palette.SurfaceHover)),
+					)
+				b.Children(func() {
+					ui.Text(label).Style(s.Font(platformChatFont()), s.FontSize(chatDetailFontSize), s.SingleLine(true), s.TextColor(s.Palette.TextMuted))
+				})
+				b.OnClick(onClick)
+			}
+
+			needFooter := k.shown < visibleLimit || k.shown > collapseTarget
+			if !needFooter {
+				return
+			}
+			ui.Row().
+				Style(
+					s.Width(s.Fill),
+					s.Padding(SpaceTight, Space3, SpaceTight, Space3),
+					s.Gap(Space2),
+					s.Align(s.Center),
+					s.Wrap(true),
+					s.BorderWidth(0, 1, 0, 0),
+					s.Dynamic(func() s.Attr {
+						if app.themeRev != nil {
+							app.themeRev.Get()
+						}
+						return s.BorderColor(markdownCodeBlockHeaderDivider(app.currentTheme()))
+					}),
+				).
+				Children(func() {
+					if k.shown < visibleLimit {
+						more := min(markdownCodeShowMoreStep, visibleLimit-k.shown)
+						nextShown := k.shown + more
+						renderMiniBtn(
+							fmt.Sprintf("md-code-win-more-%d-%d", b.Start, k.shown),
+							m.MarkdownCodeShowMore(more, k.shown, totalLines),
+							func() {
+								visibleSig.Set(nextShown)
+								persist()
+							},
+						)
+						renderMiniBtn(
+							fmt.Sprintf("md-code-win-all-%d", b.Start),
+							m.MarkdownCodeExpandAll(visibleLimit),
+							func() {
+								visibleSig.Set(visibleLimit)
+								persist()
+							},
+						)
+					}
+					if k.shown > collapseTarget {
+						renderMiniBtn(
+							fmt.Sprintf("md-code-win-collapse-%d", b.Start),
+							m.MarkdownCodeCollapse(),
+							func() {
+								visibleSig.Set(collapseTarget)
+								persist()
+							},
+						)
+					}
+				})
+		})
 	})
 }

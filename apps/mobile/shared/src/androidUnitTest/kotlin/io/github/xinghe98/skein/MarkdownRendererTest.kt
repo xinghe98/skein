@@ -4,6 +4,7 @@ import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.protocol.DiffFileStat
@@ -635,6 +636,207 @@ class MarkdownRendererTest {
             "Inline markdown cache must stay bounded at plain + linked capacities",
             inlineMarkdownCacheSize() <= INLINE_PLAIN_CACHE_MAX_ENTRIES + INLINE_LINKED_CACHE_MAX_ENTRIES,
         )
+    }
+
+    @Test
+    fun `parser handles setext guard fence indents comments refs details headings frontmatter blockquotes and tables`() {
+        // Single '-' must not flash Setext H2
+        val dashSingle = MarkdownParser.parse("Paragraph line\n-")
+        assertTrue(dashSingle.none { it is MarkdownBlock.Heading && it.level == 2 })
+        val dashDouble = MarkdownParser.parse("Title Two\n--")
+        assertEquals(MarkdownBlock.Heading(2, "Title Two"), dashDouble.first())
+
+        // 4-space indented closing fence is literal code
+        val fenceMd = "```\nline1\n    ```\nline2\n```"
+        val code = MarkdownParser.parse(fenceMd).filterIsInstance<MarkdownBlock.CodeBlock>().single()
+        assertEquals(listOf("line1", "    ```", "line2"), code.lines)
+
+        // HTML comment inside a blockquote fence must be preserved
+        val commentMd = "> ```html\n> <!-- keep -->\n> <div>ok</div>\n> ```\n\nAfter"
+        val commentBlocks = MarkdownParser.parse(commentMd)
+        val quote = commentBlocks.first() as MarkdownBlock.Blockquote
+        val quoteCode = quote.blocks.filterIsInstance<MarkdownBlock.CodeBlock>().single()
+        assertTrue(quoteCode.lines.any { it.contains("<!-- keep -->") })
+        assertEquals(MarkdownBlock.Paragraph("After"), commentBlocks.last())
+
+        // Reference definition cannot interrupt a paragraph; 2-line definition works after blank
+        val refNoInterrupt = MarkdownParser.parse("Hello\n[id]: https://example.com")
+        assertTrue(refNoInterrupt.none { it is MarkdownBlock.Heading })
+        val refBlocks = MarkdownParser.parse("See [docs].\n\n[docs]:\n  https://example.com")
+        val refPara = refBlocks.filterIsInstance<MarkdownBlock.Paragraph>().single()
+        val clicked = mutableListOf<MarkdownLinkTarget>()
+        val ann = buildInlineMarkdownAnnotated(refPara.text, darkColors, MarkdownLinkContext.Empty, clicked::add)
+        val link = ann.getLinkAnnotations(0, ann.length).single().item as LinkAnnotation.Clickable
+        link.linkInteractionListener?.onClick(link)
+        assertEquals(listOf(MarkdownLinkTarget.WebUrl("https://example.com")), clicked)
+
+        // Tilde fence info may contain backticks in title
+        val tildeMd = "~~~markdown title=\"use `foo`\"\nbody\n~~~"
+        val tilde = MarkdownParser.parse(tildeMd).filterIsInstance<MarkdownBlock.CodeBlock>().single()
+        assertEquals("markdown", tilde.language)
+        assertEquals("use `foo`", tilde.title)
+
+        // Table preserves intentional empty first cell on indented row, breaks on '>'
+        val tableMd = "| h1 | h2 | h3 |\n| --- | --- | --- |\n   | col2 | col3\n> quote after"
+        val parsedTable = MarkdownParser.parse(tableMd)
+        val table = parsedTable.first() as MarkdownBlock.Table
+        assertEquals(listOf("h1", "h2", "h3"), table.headers)
+        assertEquals(listOf(listOf("", "col2", "col3")), table.rows)
+        assertEquals(MarkdownBlock.Paragraph("quote after"), (parsedTable[1] as MarkdownBlock.Blockquote).blocks.single())
+
+        // Blockquote lazy continuation and alert custom title
+        val quoteMd = "> First line\ncontinued lazy\n\nAfter"
+        val quoteLazy = MarkdownParser.parse(quoteMd)
+        assertEquals(MarkdownBlock.Paragraph("First line continued lazy"), (quoteLazy[0] as MarkdownBlock.Blockquote).blocks.single())
+        assertEquals(MarkdownBlock.Paragraph("After"), quoteLazy[1])
+
+        val alertCustom = MarkdownParser.parse("> [!NOTE] Custom Title\n> Body text").single() as MarkdownBlock.Blockquote
+        assertEquals(MarkdownAlertKind.NOTE, alertCustom.alertKind)
+        assertEquals("Custom Title", alertCustom.alertTitle)
+        assertEquals(listOf(MarkdownBlock.Paragraph("Body text")), alertCustom.blocks)
+
+        // Empty ATX headings and hash-only closing headings; 'C#' preserved
+        val headings = MarkdownParser.parse("#\n\n## \n\n### ###\n\n# C#").filterIsInstance<MarkdownBlock.Heading>()
+        assertEquals(listOf(1, 2, 3, 1), headings.map { it.level })
+        assertEquals(listOf("", "", "", "C#"), headings.map { it.text })
+
+        // YAML frontmatter stripped completely
+        val fm = MarkdownParser.parse("---\nname: demo\ndescription: test\n---\n# Hello")
+        assertEquals(listOf(MarkdownBlock.Heading(1, "Hello")), fm)
+
+        // Details: open attribute word boundary, summary attributes, nested details, default summary, fenced close skip
+        val nested = MarkdownParser.parse(
+            "<details open><summary class=\"x\">Outer</summary>\n<details>\n<summary>Inner</summary>\nBody\n</details>\n</details>",
+        ).single() as MarkdownBlock.Details
+        assertTrue(nested.openByDefault)
+        assertEquals("Outer", nested.summary)
+        val inner = nested.blocks.filterIsInstance<MarkdownBlock.Details>().single()
+        assertEquals("Inner", inner.summary)
+
+        val dataOpen = MarkdownParser.parse("<details data-open=\"true\"><summary>X</summary>\nY\n</details>").single() as MarkdownBlock.Details
+        assertFalse(dataOpen.openByDefault)
+
+        val defaultSummary = MarkdownParser.parse("<details>\nBody only\n</details>").single() as MarkdownBlock.Details
+        assertEquals("", defaultSummary.summary)
+
+        val fencedClose = MarkdownParser.parse(
+            "<details>\n<summary>S</summary>\n```\n</details>\n```\nBody inside\n</details>",
+        ).single() as MarkdownBlock.Details
+        assertTrue(fencedClose.blocks.any { it is MarkdownBlock.CodeBlock })
+        assertTrue(fencedClose.blocks.any { it is MarkdownBlock.Paragraph && it.text.contains("Body inside") })
+    }
+
+    @Test
+    fun `list parser supports six levels ordered tasks empty items auto increment lazy and multi paragraph indent`() {
+        val nested = MarkdownParser.parse(
+            "- L0\n  - L1\n    - L2\n      - L3\n        - L4\n          - L5",
+        ).filterIsInstance<MarkdownBlock.BulletItem>()
+        assertEquals(listOf(0, 1, 2, 3, 4, 5), nested.map { it.indentLevel })
+        assertEquals(listOf("L0", "L1", "L2", "L3", "L4", "L5"), nested.map { it.text })
+
+        val ordered = MarkdownParser.parse("1.\n1.\n1.").filterIsInstance<MarkdownBlock.BulletItem>()
+        assertEquals(listOf("1.", "2.", "3."), ordered.map { it.marker })
+        assertEquals(listOf("", "", ""), ordered.map { it.text })
+
+        val orderedTask = MarkdownParser.parse("1. [ ] todo\n2. [x] done").filterIsInstance<MarkdownBlock.BulletItem>()
+        assertEquals(listOf(false, true), orderedTask.map { it.checked })
+        assertEquals(listOf("todo", "done"), orderedTask.map { it.text })
+
+        val lazy = MarkdownParser.parse("- first line\nlazy continuation")
+        val lazyItem = lazy.single() as MarkdownBlock.BulletItem
+        assertEquals("first line lazy continuation", lazyItem.text)
+
+        val multiPara = MarkdownParser.parse("- Para 1\n\n  Para 2").filterIsInstance<MarkdownBlock.Paragraph>()
+        assertEquals(1, multiPara.size)
+        assertEquals("Para 2", multiPara.single().text)
+        assertTrue(multiPara.single().indentLevel > 0)
+    }
+
+    @Test
+    fun `inline parser enforces flanking math html entities html tags anchors and formatted file link suffix`() {
+        val colors = darkColors
+        val md = markdownPaletteFor(colors)
+
+        val flank = buildInlineMarkdownAnnotated("修改了*.kt和*.go文件", colors, bypassCache = true)
+        assertEquals("修改了*.kt和*.go文件", flank.text)
+        assertTrue(flank.spanStyles.none { it.item.fontStyle == FontStyle.Italic })
+
+        val flank2 = buildInlineMarkdownAnnotated("a*“斜体”*b", colors, bypassCache = true)
+        assertEquals("a*“斜体”*b", flank2.text)
+        assertTrue(flank2.spanStyles.none { it.item.fontStyle == FontStyle.Italic })
+
+        val nested = buildInlineMarkdownAnnotated("**outer *inner* outer**", colors, bypassCache = true)
+        assertEquals("outer inner outer", nested.text)
+        assertTrue(nested.spanStyles.any { it.item.fontWeight == FontWeight.Bold })
+        assertTrue(nested.spanStyles.any { it.item.fontStyle == FontStyle.Italic })
+
+        val tripleTilde = buildInlineMarkdownAnnotated("~~~x~~~", colors, bypassCache = true)
+        assertEquals("~~~x~~~", tripleTilde.text)
+        assertTrue(tripleTilde.spanStyles.none { it.item.textDecoration == TextDecoration.LineThrough })
+
+        val shellInput = "\$HOME/\$USER and \${a}/\${b} and \$FOO=\$BAR"
+        val shell = buildInlineMarkdownAnnotated(shellInput, colors, bypassCache = true)
+        assertEquals(shellInput, shell.text)
+        assertTrue(shell.spanStyles.none { it.item.fontFamily == FontFamily.Monospace })
+
+        val mathOk = buildInlineMarkdownAnnotated("Inline \$a_b + c_d\$ ok", colors, bypassCache = true)
+        assertEquals("Inline a_b + c_d ok", mathOk.text)
+        assertTrue(mathOk.spanStyles.any { it.item.fontFamily == FontFamily.Monospace })
+
+        val multiMath = buildInlineMarkdownAnnotated("Value \$\$ a + b\n + c \$\$ end", colors, bypassCache = true)
+        assertTrue(multiMath.text.contains("a + b"))
+        assertTrue(multiMath.text.contains("+ c"))
+        assertFalse(multiMath.text.contains("$$"))
+
+        val clicked = mutableListOf<MarkdownLinkTarget>()
+        val linkAnn = buildInlineMarkdownAnnotated(
+            "Go [docs](https://a.example/?a=1&amp;b=2)",
+            colors,
+            MarkdownLinkContext.Empty,
+            clicked::add,
+            bypassCache = true,
+        )
+        val clickable = linkAnn.getLinkAnnotations(0, linkAnn.length).single().item as LinkAnnotation.Clickable
+        clickable.linkInteractionListener?.onClick(clickable)
+        assertEquals(listOf(MarkdownLinkTarget.WebUrl("https://a.example/?a=1&b=2")), clicked)
+        assertEquals(md.linkFg, clickable.styles?.style?.color)
+
+        val anchorClicks = mutableListOf<MarkdownLinkTarget>()
+        val anchorAnn = buildInlineMarkdownAnnotated(
+            "See [Section](#my-section)",
+            colors,
+            MarkdownLinkContext.Empty,
+            anchorClicks::add,
+            bypassCache = true,
+        )
+        val anchorClickable = anchorAnn.getLinkAnnotations(0, anchorAnn.length).single().item as LinkAnnotation.Clickable
+        anchorClickable.linkInteractionListener?.onClick(anchorClickable)
+        assertEquals(listOf(MarkdownLinkTarget.AnchorLink("my-section")), anchorClicks)
+
+        val htmlAnn = buildInlineMarkdownAnnotated(
+            "Hello <b>bold</b> <i>it</i> <code>`raw`</code> <kbd>K</kbd> <s>gone</s> <u>under</u> <mark>hi</mark> <sup>2</sup> <sub>1</sub><br/>next State<S> ok",
+            colors,
+            bypassCache = true,
+        )
+        assertFalse(htmlAnn.text.contains("<b>"))
+        assertTrue(htmlAnn.text.contains("Hello bold it `raw` K gone under hi 2 1"))
+        assertTrue(htmlAnn.text.contains("next State<S> ok"))
+        assertTrue(htmlAnn.spanStyles.any { it.item.fontWeight == FontWeight.Bold })
+        assertTrue(htmlAnn.spanStyles.any { it.item.fontStyle == FontStyle.Italic })
+        assertTrue(htmlAnn.spanStyles.any { it.item.fontFamily == FontFamily.Monospace })
+        assertTrue(htmlAnn.spanStyles.any { it.item.textDecoration == TextDecoration.LineThrough })
+        assertTrue(htmlAnn.spanStyles.any { it.item.textDecoration == TextDecoration.Underline })
+        assertTrue(htmlAnn.spanStyles.any { it.item.baselineShift == BaselineShift.Superscript })
+
+        val fileAnn = buildInlineMarkdownAnnotated("[**App.kt**](file:///repo/App.kt#L42)", colors, bypassCache = true)
+        assertEquals("App.kt:42", fileAnn.text)
+
+        val ent = buildInlineMarkdownAnnotated(
+            "&ldquo;hi&rdquo; &ndash; &hellip; &rarr; &le; &ge; &ne; &plusmn; &trade;",
+            colors,
+            bypassCache = true,
+        )
+        assertEquals("\u201Chi\u201D – … → ≤ ≥ ≠ ± ™", ent.text)
     }
 
     @Test

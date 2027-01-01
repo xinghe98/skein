@@ -853,15 +853,19 @@ func TestInlineImagesDataURIBrokenErrorLinkedAffordanceEmphasisStripAndPersistEx
 	checkStrip("*Note ![alt](design/linked.png)*", "*Note*")
 	checkStrip("**![alt](design/linked.png)**", "")
 
-	// 3. filterDesktopGalleryImageRefs keeps deep-quoted (>3) images un-suppressed while deduping shallow quotes.
+	// 3. filterDesktopGalleryImageRefs keeps very-deep-quoted (>6) images un-suppressed while deduping shallow quotes.
 	shallowQuoteMD := "> See ![Quoted](design/quoted.png) here."
 	if filtered := filterDesktopGalleryImageRefs(shallowQuoteMD, protocol.ExtractMarkdownGalleryImageRefs(shallowQuoteMD)); len(filtered) != 0 {
 		t.Fatalf("shallow quote image is rendered in-place, expected 0 gallery dups, got %+v", filtered)
 	}
 	deepQuoteMD := "> > > > ![Deep](design/quoted.png)"
 	deepRefs := []protocol.MarkdownImageRef{{RawURL: "design/quoted.png", NormalizedPath: "design/quoted.png", Alt: "Deep", Explicit: true}}
-	if filtered := filterDesktopGalleryImageRefs(deepQuoteMD, deepRefs); len(filtered) != 1 {
-		t.Fatalf("depth-4 quote disables custom Block hook, expected gallery ref preserved, got %+v", filtered)
+	if filtered := filterDesktopGalleryImageRefs(deepQuoteMD, deepRefs); len(filtered) != 0 {
+		t.Fatalf("depth-4 quote is rendered in-place by custom Block hook (max depth 6), expected 0 gallery dups, got %+v", filtered)
+	}
+	tooDeepQuoteMD := "> > > > > > > ![Deep](design/quoted.png)"
+	if filtered := filterDesktopGalleryImageRefs(tooDeepQuoteMD, deepRefs); len(filtered) != 1 {
+		t.Fatalf("depth-7 quote exceeds markdownMaxCustomQuoteDepth=6 and disables custom Block hook, expected gallery ref preserved, got %+v", filtered)
 	}
 
 	// 4. Headless render: linked image preserves external URL affordance, broken image shows error summary,

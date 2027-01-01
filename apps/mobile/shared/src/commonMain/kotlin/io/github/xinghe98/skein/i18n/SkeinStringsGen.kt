@@ -345,7 +345,13 @@ enum class SkeinStringKey(val id: String) {
     MARKDOWN_ALERT_NOTE("markdown_alert_note"),
     MARKDOWN_ALERT_TIP("markdown_alert_tip"),
     MARKDOWN_ALERT_WARNING("markdown_alert_warning"),
+    MARKDOWN_CODE_COLLAPSE("markdown_code_collapse"),
+    MARKDOWN_CODE_EXPAND_ALL("markdown_code_expand_all"),
+    MARKDOWN_CODE_OPEN_FULL("markdown_code_open_full"),
+    MARKDOWN_CODE_SHOW_MORE("markdown_code_show_more"),
     MARKDOWN_CODE_TOGGLE_WRAP("markdown_code_toggle_wrap"),
+    MARKDOWN_CONTENT_EXPAND_FULL("markdown_content_expand_full"),
+    MARKDOWN_DETAILS_DEFAULT("markdown_details_default"),
     MARKDOWN_FILE_LINK_ATTACH_COMPOSER("markdown_file_link_attach_composer"),
     MARKDOWN_FILE_LINK_ATTACHED_FEEDBACK("markdown_file_link_attached_feedback"),
     MARKDOWN_FILE_LINK_COPY_PATH("markdown_file_link_copy_path"),
@@ -359,7 +365,10 @@ enum class SkeinStringKey(val id: String) {
     MARKDOWN_FILE_LINK_WORKSPACE_BADGE("markdown_file_link_workspace_badge"),
     MARKDOWN_IMAGE_OPEN_EXTERNAL("markdown_image_open_external"),
     MARKDOWN_IMAGE_SVG_PREVIEW_HINT("markdown_image_svg_preview_hint"),
+    MARKDOWN_TABLE_COLLAPSE("markdown_table_collapse"),
     MARKDOWN_TABLE_SCROLL_HINT("markdown_table_scroll_hint"),
+    MARKDOWN_TABLE_SHOW_ALL("markdown_table_show_all"),
+    MARKDOWN_TABLE_SHOW_MORE("markdown_table_show_more"),
     MEMORIES_ADD_TITLE("memories_add_title"),
     MEMORIES_CONTENT_PLACEHOLDER("memories_content_placeholder"),
     MEMORIES_DELETE_CD("memories_delete_cd"),
@@ -931,7 +940,9 @@ enum class SkeinStringKey(val id: String) {
     SUBAGENT_TRAY_RUNNING_MANY("subagent_tray_running_many"),
     SUBAGENT_TRAY_RUNNING_SINGLE("subagent_tray_running_single"),
     SYNC_PROGRESS_LABEL("sync_progress_label"),
+    TABLE_ACTION_COPIED_CSV("table_action_copied_csv"),
     TABLE_ACTION_COPIED_EXCEL("table_action_copied_excel"),
+    TABLE_ACTION_COPY_CSV("table_action_copy_csv"),
     TABLE_ACTION_COPY_EXCEL("table_action_copy_excel"),
     TABLE_ACTION_EXPAND("table_action_expand"),
     TABLE_ACTION_SHARE_CSV("table_action_share_csv"),
@@ -1607,7 +1618,13 @@ object SkeinStr {
     const val markdown_alert_note: String = "markdown_alert_note"
     const val markdown_alert_tip: String = "markdown_alert_tip"
     const val markdown_alert_warning: String = "markdown_alert_warning"
+    const val markdown_code_collapse: String = "markdown_code_collapse"
+    const val markdown_code_expand_all: String = "markdown_code_expand_all"
+    const val markdown_code_open_full: String = "markdown_code_open_full"
+    const val markdown_code_show_more: String = "markdown_code_show_more"
     const val markdown_code_toggle_wrap: String = "markdown_code_toggle_wrap"
+    const val markdown_content_expand_full: String = "markdown_content_expand_full"
+    const val markdown_details_default: String = "markdown_details_default"
     const val markdown_file_link_attach_composer: String = "markdown_file_link_attach_composer"
     const val markdown_file_link_attached_feedback: String = "markdown_file_link_attached_feedback"
     const val markdown_file_link_copy_path: String = "markdown_file_link_copy_path"
@@ -1621,7 +1638,10 @@ object SkeinStr {
     const val markdown_file_link_workspace_badge: String = "markdown_file_link_workspace_badge"
     const val markdown_image_open_external: String = "markdown_image_open_external"
     const val markdown_image_svg_preview_hint: String = "markdown_image_svg_preview_hint"
+    const val markdown_table_collapse: String = "markdown_table_collapse"
     const val markdown_table_scroll_hint: String = "markdown_table_scroll_hint"
+    const val markdown_table_show_all: String = "markdown_table_show_all"
+    const val markdown_table_show_more: String = "markdown_table_show_more"
     const val memories_add_title: String = "memories_add_title"
     const val memories_content_placeholder: String = "memories_content_placeholder"
     const val memories_delete_cd: String = "memories_delete_cd"
@@ -2193,7 +2213,9 @@ object SkeinStr {
     const val subagent_tray_running_many: String = "subagent_tray_running_many"
     const val subagent_tray_running_single: String = "subagent_tray_running_single"
     const val sync_progress_label: String = "sync_progress_label"
+    const val table_action_copied_csv: String = "table_action_copied_csv"
     const val table_action_copied_excel: String = "table_action_copied_excel"
+    const val table_action_copy_csv: String = "table_action_copy_csv"
     const val table_action_copy_excel: String = "table_action_copy_excel"
     const val table_action_expand: String = "table_action_expand"
     const val table_action_share_csv: String = "table_action_share_csv"
@@ -2606,7 +2628,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1250) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1261) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2948,7 +2970,13 @@ object SkeinStringCatalog {
         put("markdown_alert_note", "Note")
         put("markdown_alert_tip", "Tip")
         put("markdown_alert_warning", "Warning")
+        put("markdown_code_collapse", "Collapse code")
+        put("markdown_code_expand_all", "Expand all %1\$d lines")
+        put("markdown_code_open_full", "View code fullscreen")
+        put("markdown_code_show_more", "Show %1\$d more lines (%2\$d/%3\$d)")
         put("markdown_code_toggle_wrap", "Toggle line wrap")
+        put("markdown_content_expand_full", "Show full message (%1\$d lines)")
+        put("markdown_details_default", "Details")
         put("markdown_file_link_attach_composer", "Reference in Composer")
         put("markdown_file_link_attached_feedback", "Added to composer")
         put("markdown_file_link_copy_path", "Copy Path")
@@ -2962,7 +2990,10 @@ object SkeinStringCatalog {
         put("markdown_file_link_workspace_badge", "Workspace")
         put("markdown_image_open_external", "Open image link")
         put("markdown_image_svg_preview_hint", "Vector image (.svg)")
+        put("markdown_table_collapse", "Collapse table")
         put("markdown_table_scroll_hint", "Swipe horizontally for more")
+        put("markdown_table_show_all", "Show all %1\$d rows")
+        put("markdown_table_show_more", "Show %1\$d more rows (%2\$d/%3\$d)")
         put("memories_add_title", "Add or Update Memory")
         put("memories_content_placeholder", "Memory content…")
         put("memories_delete_cd", "Delete memory")
@@ -3534,7 +3565,9 @@ object SkeinStringCatalog {
         put("subagent_tray_running_many", "%1\$d colleagues running · %2\$s")
         put("subagent_tray_running_single", "Colleague running · %1\$s")
         put("sync_progress_label", "Syncing %1\$d%%")
+        put("table_action_copied_csv", "Copied CSV")
         put("table_action_copied_excel", "Copied TSV")
+        put("table_action_copy_csv", "Copy CSV")
         put("table_action_copy_excel", "Copy Excel")
         put("table_action_expand", "Expand")
         put("table_action_share_csv", "Share CSV")
@@ -3859,7 +3892,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1250) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1261) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -4201,7 +4234,13 @@ object SkeinStringCatalog {
         put("markdown_alert_note", "说明")
         put("markdown_alert_tip", "提示")
         put("markdown_alert_warning", "警告")
+        put("markdown_code_collapse", "收起代码")
+        put("markdown_code_expand_all", "展开全部 %1\$d 行")
+        put("markdown_code_open_full", "全屏查看代码")
+        put("markdown_code_show_more", "再显示 %1\$d 行（已显示 %2\$d/%3\$d 行）")
         put("markdown_code_toggle_wrap", "切换自动换行")
+        put("markdown_content_expand_full", "展开完整内容（共 %1\$d 行）")
+        put("markdown_details_default", "详细信息")
         put("markdown_file_link_attach_composer", "引用到输入框")
         put("markdown_file_link_attached_feedback", "已添加到输入框")
         put("markdown_file_link_copy_path", "复制路径")
@@ -4215,7 +4254,10 @@ object SkeinStringCatalog {
         put("markdown_file_link_workspace_badge", "工作区")
         put("markdown_image_open_external", "打开图片链接")
         put("markdown_image_svg_preview_hint", "矢量图（.svg）")
+        put("markdown_table_collapse", "收起表格")
         put("markdown_table_scroll_hint", "左右滑动查看更多")
+        put("markdown_table_show_all", "显示全部 %1\$d 行")
+        put("markdown_table_show_more", "再显示 %1\$d 行（已显示 %2\$d/%3\$d 行）")
         put("memories_add_title", "新增或更新记忆")
         put("memories_content_placeholder", "输入记忆内容…")
         put("memories_delete_cd", "删除记忆")
@@ -4787,7 +4829,9 @@ object SkeinStringCatalog {
         put("subagent_tray_running_many", "%1\$d 位协作者运行中 · %2\$s")
         put("subagent_tray_running_single", "协作者运行中 · %1\$s")
         put("sync_progress_label", "正在同步 %1\$d%%")
+        put("table_action_copied_csv", "已复制 CSV")
         put("table_action_copied_excel", "已复制 TSV")
+        put("table_action_copy_csv", "复制 CSV")
         put("table_action_copy_excel", "复制 Excel")
         put("table_action_expand", "展开全屏")
         put("table_action_share_csv", "分享 CSV")

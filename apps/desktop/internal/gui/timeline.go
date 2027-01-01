@@ -1115,10 +1115,11 @@ func planStepGlyphAndColor(spec ThemeSpec, status string, threadRunning bool) (s
 }
 
 const (
-	markdownMetaCacheMaxEntries   = 256
-	largeMarkdownChunkThreshold   = 6144
-	largeMarkdownChunkTargetBytes = 3584
-	largeMarkdownMinTailBytes     = 256
+	markdownMetaCacheMaxEntries       = 1024
+	markdownMetaCacheMaxBytes         = 32 * 1024 * 1024
+	largeMarkdownChunkThreshold       = 6144
+	largeMarkdownChunkTargetBytes     = 3584
+	largeMarkdownStreamChunkThreshold = largeMarkdownChunkThreshold * 2
 )
 
 type markdownContentMeta struct {
@@ -1137,21 +1138,83 @@ var emptyMarkdownContentMeta = markdownContentMeta{
 
 type markdownMetaCacheEntry struct {
 	ptrKey  markdownPtrKey
+	key     markdownTextCacheKey
 	base    markdownContentMeta
 	chunked *markdownContentMeta
+	bytes   int
+	lruPrev *markdownMetaCacheEntry
+	lruNext *markdownMetaCacheEntry
+}
+
+// markdownChunksEntry is the lightweight chunk-only cache result: it computes
+// disjoint block-level chunks plus extracted reference/footnote definitions
+// without running table/outline/gallery extraction or parser.Parse.
+type markdownChunksEntry struct {
+	ptrKey         markdownPtrKey
+	key            markdownTextCacheKey
+	content        string
+	chunks         []string
+	linkDefsSuffix string
+	footnoteDefs   map[string]string
+	bytes          int
+	lruPrev        *markdownChunksEntry
+	lruNext        *markdownChunksEntry
+}
+
+var emptyMarkdownChunksEntry = markdownChunksEntry{chunks: []string{""}}
+
+type markdownCodeBlockExpandState struct {
+	wrapped      bool
+	visibleLines int
+}
+
+type timelineRowMemoKey struct {
+	hasThread    bool
+	threadID     string
+	msgSig       uint64
+	msgCount     int
+	vimEnabled   bool
+	visualIdx    int
+	flashActive  bool
+	draftActive  bool
+	draftPrompt  string
+	draftAttHash uint64
+	liveActive   bool
+	listRev      uint64
+}
+
+type timelineRowMemoState struct {
+	key   timelineRowMemoKey
+	items []timelineRowItem
 }
 
 // markdownMetaCache caches expensive Markdown structural inspections (tables,
-// heading outlines, and safe block-level chunk splits for huge messages) with
-// an O(1) string-header fast path and exact content verification on hash hit.
+// heading outlines, and safe block-level chunk splits for huge messages) and
+// lightweight chunk-only splits with a 1024-entry / 32 MiB LRU budget and an
+// O(1) string-header fast path with exact content verification on hash hits.
 type markdownMetaCache struct {
-	mu         sync.Mutex
-	maxEntries int
-	entries    map[markdownTextCacheKey]*markdownMetaCacheEntry
-	byPtr      map[markdownPtrKey]*markdownMetaCacheEntry
-	order      []markdownTextCacheKey
-	hits       uint64
-	misses     uint64
+	mu           sync.Mutex
+	maxEntries   int
+	maxBytes     int
+	entries      map[markdownTextCacheKey]*markdownMetaCacheEntry
+	byPtr        map[markdownPtrKey]*markdownMetaCacheEntry
+	lruHead      *markdownMetaCacheEntry
+	lruTail      *markdownMetaCacheEntry
+	totalBytes   int
+	chunkEntries map[markdownTextCacheKey]*markdownChunksEntry
+	chunkByPtr   map[markdownPtrKey]*markdownChunksEntry
+	chunkHead    *markdownChunksEntry
+	chunkTail    *markdownChunksEntry
+	chunkBytes   int
+	hits         uint64
+	misses       uint64
+	chunkHits    uint64
+	chunkMisses  uint64
+	codeStates   map[string]markdownCodeBlockExpandState
+	codeWrap     map[string]bool
+	tableRows    map[string]int
+	rowMemo      timelineRowMemoState
+	rowMemoValid bool
 }
 
 func newMarkdownMetaCache(maxEntries int) *markdownMetaCache {
@@ -1159,11 +1222,26 @@ func newMarkdownMetaCache(maxEntries int) *markdownMetaCache {
 		maxEntries = markdownMetaCacheMaxEntries
 	}
 	return &markdownMetaCache{
-		maxEntries: maxEntries,
-		entries:    make(map[markdownTextCacheKey]*markdownMetaCacheEntry, maxEntries),
-		byPtr:      make(map[markdownPtrKey]*markdownMetaCacheEntry, maxEntries),
-		order:      make([]markdownTextCacheKey, 0, maxEntries),
+		maxEntries:   maxEntries,
+		maxBytes:     markdownMetaCacheMaxBytes,
+		entries:      make(map[markdownTextCacheKey]*markdownMetaCacheEntry, maxEntries),
+		byPtr:        make(map[markdownPtrKey]*markdownMetaCacheEntry, maxEntries),
+		chunkEntries: make(map[markdownTextCacheKey]*markdownChunksEntry, maxEntries),
+		chunkByPtr:   make(map[markdownPtrKey]*markdownChunksEntry, maxEntries),
+		codeStates:   make(map[string]markdownCodeBlockExpandState),
+		codeWrap:     make(map[string]bool),
+		tableRows:    make(map[string]int),
 	}
+}
+
+func (app *App) ensureMarkdownMetaCache() *markdownMetaCache {
+	if app == nil {
+		return nil
+	}
+	if app.mdMetaCache == nil {
+		app.mdMetaCache = newMarkdownMetaCache(markdownMetaCacheMaxEntries)
+	}
+	return app.mdMetaCache
 }
 
 func (app *App) cachedMarkdownMeta(content string, allowChunking bool) *markdownContentMeta {
@@ -1173,10 +1251,375 @@ func (app *App) cachedMarkdownMeta(content string, allowChunking bool) *markdown
 	if app == nil {
 		return buildStandaloneMarkdownMeta(content, allowChunking)
 	}
-	if app.mdMetaCache == nil {
-		app.mdMetaCache = newMarkdownMetaCache(markdownMetaCacheMaxEntries)
+	return app.ensureMarkdownMetaCache().GetOrCompute(content, allowChunking)
+}
+
+// cachedMarkdownChunks computes/reuses only the lightweight block-level chunk
+// split and extracted Markdown definitions; it never runs table/outline/gallery
+// extraction or parser.Parse, keeping cold session entry instant.
+func (app *App) cachedMarkdownChunks(content string, isStreaming bool) *markdownChunksEntry {
+	_ = isStreaming
+	if content == "" {
+		return &emptyMarkdownChunksEntry
 	}
-	return app.mdMetaCache.GetOrCompute(content, allowChunking)
+	if app == nil {
+		return buildStandaloneMarkdownChunks(content)
+	}
+	return app.ensureMarkdownMetaCache().GetOrComputeChunks(content)
+}
+
+func buildStandaloneMarkdownChunks(content string) *markdownChunksEntry {
+	split := splitMarkdownIntoChunks(content, largeMarkdownChunkTargetBytes)
+	return &markdownChunksEntry{
+		content:        content,
+		chunks:         split.chunks,
+		linkDefsSuffix: split.linkDefsSuffix,
+		footnoteDefs:   split.footnoteDefs,
+	}
+}
+
+func markdownMetaEntryBytes(content string) int {
+	return len(content) + len(content)/4 + 256
+}
+
+func markdownChunkEntryBytes(content string, entry *markdownChunksEntry) int {
+	n := len(content) + len(content)/4 + 256
+	n += len(entry.chunks) * 24
+	n += len(entry.linkDefsSuffix) * 2
+	for label, def := range entry.footnoteDefs {
+		n += len(label) + len(def)
+	}
+	return n
+}
+
+func (c *markdownMetaCache) unlinkMetaLocked(e *markdownMetaCacheEntry) {
+	if e.lruPrev != nil {
+		e.lruPrev.lruNext = e.lruNext
+	} else if c.lruHead == e {
+		c.lruHead = e.lruNext
+	}
+	if e.lruNext != nil {
+		e.lruNext.lruPrev = e.lruPrev
+	} else if c.lruTail == e {
+		c.lruTail = e.lruPrev
+	}
+	e.lruPrev, e.lruNext = nil, nil
+}
+
+func (c *markdownMetaCache) pushFrontMetaLocked(e *markdownMetaCacheEntry) {
+	e.lruPrev = nil
+	e.lruNext = c.lruHead
+	if c.lruHead != nil {
+		c.lruHead.lruPrev = e
+	} else {
+		c.lruTail = e
+	}
+	c.lruHead = e
+}
+
+func (c *markdownMetaCache) touchMetaLocked(e *markdownMetaCacheEntry) {
+	c.unlinkMetaLocked(e)
+	c.pushFrontMetaLocked(e)
+}
+
+func (c *markdownMetaCache) removeMetaLocked(e *markdownMetaCacheEntry) {
+	if e == nil {
+		return
+	}
+	c.unlinkMetaLocked(e)
+	if c.entries[e.key] == e {
+		delete(c.entries, e.key)
+	}
+	if c.byPtr[e.ptrKey] == e {
+		delete(c.byPtr, e.ptrKey)
+	}
+	c.totalBytes -= e.bytes
+	if c.totalBytes < 0 {
+		c.totalBytes = 0
+	}
+}
+
+func (c *markdownMetaCache) insertMetaLocked(e *markdownMetaCacheEntry) {
+	c.entries[e.key] = e
+	c.byPtr[e.ptrKey] = e
+	c.totalBytes += e.bytes
+	c.pushFrontMetaLocked(e)
+}
+
+func (c *markdownMetaCache) evictMetaLocked() {
+	maxN := c.maxEntries
+	if maxN <= 0 {
+		maxN = markdownMetaCacheMaxEntries
+	}
+	maxB := c.maxBytes
+	if maxB <= 0 {
+		maxB = markdownMetaCacheMaxBytes
+	}
+	for (len(c.entries) > maxN || c.totalBytes > maxB) && len(c.entries) > 1 && c.lruTail != nil {
+		c.removeMetaLocked(c.lruTail)
+	}
+}
+
+func (c *markdownMetaCache) unlinkChunkLocked(e *markdownChunksEntry) {
+	if e.lruPrev != nil {
+		e.lruPrev.lruNext = e.lruNext
+	} else if c.chunkHead == e {
+		c.chunkHead = e.lruNext
+	}
+	if e.lruNext != nil {
+		e.lruNext.lruPrev = e.lruPrev
+	} else if c.chunkTail == e {
+		c.chunkTail = e.lruPrev
+	}
+	e.lruPrev, e.lruNext = nil, nil
+}
+
+func (c *markdownMetaCache) pushFrontChunkLocked(e *markdownChunksEntry) {
+	e.lruPrev = nil
+	e.lruNext = c.chunkHead
+	if c.chunkHead != nil {
+		c.chunkHead.lruPrev = e
+	} else {
+		c.chunkTail = e
+	}
+	c.chunkHead = e
+}
+
+func (c *markdownMetaCache) touchChunkLocked(e *markdownChunksEntry) {
+	c.unlinkChunkLocked(e)
+	c.pushFrontChunkLocked(e)
+}
+
+func (c *markdownMetaCache) removeChunkLocked(e *markdownChunksEntry) {
+	if e == nil {
+		return
+	}
+	c.unlinkChunkLocked(e)
+	if c.chunkEntries[e.key] == e {
+		delete(c.chunkEntries, e.key)
+	}
+	if c.chunkByPtr[e.ptrKey] == e {
+		delete(c.chunkByPtr, e.ptrKey)
+	}
+	c.chunkBytes -= e.bytes
+	if c.chunkBytes < 0 {
+		c.chunkBytes = 0
+	}
+}
+
+func (c *markdownMetaCache) insertChunkLocked(e *markdownChunksEntry) {
+	c.chunkEntries[e.key] = e
+	c.chunkByPtr[e.ptrKey] = e
+	c.chunkBytes += e.bytes
+	c.pushFrontChunkLocked(e)
+}
+
+func (c *markdownMetaCache) evictChunkLocked() {
+	maxN := c.maxEntries
+	if maxN <= 0 {
+		maxN = markdownMetaCacheMaxEntries
+	}
+	maxB := c.maxBytes
+	if maxB <= 0 {
+		maxB = markdownMetaCacheMaxBytes
+	}
+	for (len(c.chunkEntries) > maxN || c.chunkBytes > maxB) && len(c.chunkEntries) > 1 && c.chunkTail != nil {
+		c.removeChunkLocked(c.chunkTail)
+	}
+}
+
+func (c *markdownMetaCache) GetOrComputeChunks(content string) *markdownChunksEntry {
+	if content == "" {
+		return &emptyMarkdownChunksEntry
+	}
+	if c == nil {
+		return buildStandaloneMarkdownChunks(content)
+	}
+	pk := makeMarkdownPtrKey(content)
+	c.mu.Lock()
+	if e := c.chunkByPtr[pk]; e != nil && e.content == content {
+		c.chunkHits++
+		c.touchChunkLocked(e)
+		c.mu.Unlock()
+		return e
+	}
+	key := hashMarkdownTextKey(content)
+	if e := c.chunkEntries[key]; e != nil && e.content == content {
+		c.chunkHits++
+		c.chunkByPtr[pk] = e
+		c.touchChunkLocked(e)
+		c.mu.Unlock()
+		return e
+	}
+	c.mu.Unlock()
+
+	split := splitMarkdownIntoChunks(content, largeMarkdownChunkTargetBytes)
+	entry := &markdownChunksEntry{
+		ptrKey:         pk,
+		key:            key,
+		content:        content,
+		chunks:         split.chunks,
+		linkDefsSuffix: split.linkDefsSuffix,
+		footnoteDefs:   split.footnoteDefs,
+	}
+	entry.bytes = markdownChunkEntryBytes(content, entry)
+
+	c.mu.Lock()
+	c.chunkMisses++
+	if prev := c.chunkEntries[key]; prev != nil {
+		c.removeChunkLocked(prev)
+	}
+	if c.chunkByPtr == nil {
+		c.chunkByPtr = make(map[markdownPtrKey]*markdownChunksEntry)
+	}
+	if c.chunkEntries == nil {
+		c.chunkEntries = make(map[markdownTextCacheKey]*markdownChunksEntry)
+	}
+	c.insertChunkLocked(entry)
+	c.evictChunkLocked()
+	c.mu.Unlock()
+	return entry
+}
+
+func normalizeMarkdownDefLabel(label string) string {
+	return strings.ToLower(strings.TrimSpace(label))
+}
+
+// chunkForDisplay returns chunk chunkIdx annotated with the extracted shared
+// reference link definitions (when the chunk contains a reference) and any
+// cross-chunk footnote definitions it references.
+func (entry *markdownChunksEntry) chunkForDisplay(chunkIdx int) string {
+	if entry == nil || chunkIdx < 0 || chunkIdx >= len(entry.chunks) {
+		return ""
+	}
+	chunk := entry.chunks[chunkIdx]
+	if len(entry.chunks) <= 1 {
+		return chunk
+	}
+	if entry.linkDefsSuffix == "" && len(entry.footnoteDefs) == 0 {
+		return chunk
+	}
+	if !strings.ContainsRune(chunk, '[') {
+		return chunk
+	}
+	var extra []string
+	if entry.linkDefsSuffix != "" && !strings.Contains(chunk, entry.linkDefsSuffix) {
+		extra = append(extra, entry.linkDefsSuffix)
+	}
+	if len(entry.footnoteDefs) > 0 && strings.Contains(chunk, "[^") {
+		labels := make([]string, 0, len(entry.footnoteDefs))
+		for label := range entry.footnoteDefs {
+			labels = append(labels, label)
+		}
+		sort.Strings(labels)
+		added := make(map[string]bool, len(labels))
+		for pos := 0; pos < len(chunk); {
+			rel := strings.Index(chunk[pos:], "[^")
+			if rel < 0 {
+				break
+			}
+			start := pos + rel + 2
+			endRel := strings.IndexByte(chunk[start:], ']')
+			if endRel <= 0 {
+				pos = start
+				continue
+			}
+			rawLabel := chunk[start : start+endRel]
+			pos = start + endRel + 1
+			if pos < len(chunk) && chunk[pos] == ':' {
+				continue
+			}
+			norm := normalizeMarkdownDefLabel(rawLabel)
+			if added[norm] {
+				continue
+			}
+			defText, ok := entry.footnoteDefs[norm]
+			if !ok {
+				continue
+			}
+			if markdownContainsFoldASCII(chunk, "[^"+norm+"]:") {
+				continue
+			}
+			added[norm] = true
+			extra = append(extra, defText)
+		}
+	}
+	if len(extra) == 0 {
+		return chunk
+	}
+	return chunk + "\n\n" + strings.Join(extra, "\n\n")
+}
+
+func (app *App) markdownCodeBlockExpandState(key string) markdownCodeBlockExpandState {
+	st := markdownCodeBlockExpandState{visibleLines: markdownCodeInitialVisibleLines}
+	c := app.ensureMarkdownMetaCache()
+	if c == nil {
+		return st
+	}
+	c.mu.Lock()
+	if saved, ok := c.codeStates[key]; ok {
+		st = saved
+	}
+	c.mu.Unlock()
+	if st.visibleLines <= 0 {
+		st.visibleLines = markdownCodeInitialVisibleLines
+	}
+	return st
+}
+
+func (app *App) setMarkdownCodeBlockExpandState(key string, st markdownCodeBlockExpandState) {
+	c := app.ensureMarkdownMetaCache()
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.codeStates[key] = st
+	c.mu.Unlock()
+}
+
+func (app *App) markdownCodeWrappedState(key string) bool {
+	c := app.ensureMarkdownMetaCache()
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	w := c.codeWrap[key]
+	c.mu.Unlock()
+	return w
+}
+
+func (app *App) setMarkdownCodeWrappedState(key string, wrapped bool) {
+	c := app.ensureMarkdownMetaCache()
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.codeWrap[key] = wrapped
+	c.mu.Unlock()
+}
+
+func (app *App) markdownTableVisibleRows(key string, fallback int) int {
+	c := app.ensureMarkdownMetaCache()
+	if c == nil {
+		return fallback
+	}
+	c.mu.Lock()
+	rows, ok := c.tableRows[key]
+	c.mu.Unlock()
+	if !ok || rows <= 0 {
+		return fallback
+	}
+	return rows
+}
+
+func (app *App) setMarkdownTableVisibleRows(key string, rows int) {
+	c := app.ensureMarkdownMetaCache()
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.tableRows[key] = rows
+	c.mu.Unlock()
 }
 
 func hasMarkdownQuoteOrHTMLBlock(content string) bool {
@@ -1206,7 +1649,7 @@ func computeMarkdownMetaBase(content string) markdownContentMeta {
 		hasTables = len(client.ExtractMarkdownTables(content)) > 0
 	}
 	hasInlineImg := strings.Contains(content, "![")
-	hasRichBlocks := hasTables || hasInlineImg || containsCarouselFence(content) || hasMarkdownQuoteOrHTMLBlock(content)
+	hasRichBlocks := hasTables || hasInlineImg || containsCarouselFence(content) || hasMarkdownQuoteOrHTMLBlock(content) || hasOversizedMarkdownCodeBlock(content)
 	var outline []protocol.OutlineHeading
 	if strings.Contains(content, "#") {
 		outline = client.ExtractMarkdownOutline(content)
@@ -1273,19 +1716,18 @@ func (c *markdownMetaCache) GetOrCompute(content string, allowChunking bool) *ma
 	pk := makeMarkdownPtrKey(content)
 
 	c.mu.Lock()
-	if e := c.byPtr[pk]; e != nil {
+	if e := c.byPtr[pk]; e != nil && e.base.content == content {
 		c.hits++
+		c.touchMetaLocked(e)
 		preloaded := e.chunked
 		c.mu.Unlock()
 		return c.resultForEntry(e, preloaded, allowChunking)
 	}
-	c.mu.Unlock()
-
 	key := hashMarkdownTextKey(content)
-
-	c.mu.Lock()
 	if e := c.entries[key]; e != nil && e.base.content == content {
 		c.hits++
+		c.byPtr[pk] = e
+		c.touchMetaLocked(e)
 		preloaded := e.chunked
 		c.mu.Unlock()
 		return c.resultForEntry(e, preloaded, allowChunking)
@@ -1294,6 +1736,7 @@ func (c *markdownMetaCache) GetOrCompute(content string, allowChunking bool) *ma
 
 	entry := &markdownMetaCacheEntry{
 		ptrKey: pk,
+		key:    key,
 		base:   computeMarkdownMetaBase(content),
 	}
 	if allowChunking && len(content) > largeMarkdownChunkThreshold {
@@ -1306,38 +1749,16 @@ func (c *markdownMetaCache) GetOrCompute(content string, allowChunking bool) *ma
 			entry.chunked = &cp
 		}
 	}
+	entry.bytes = markdownMetaEntryBytes(content)
 	preloaded := entry.chunked
 
 	c.mu.Lock()
 	c.misses++
-	maxN := c.maxEntries
-	if maxN <= 0 {
-		maxN = markdownMetaCacheMaxEntries
+	if prev := c.entries[key]; prev != nil {
+		c.removeMetaLocked(prev)
 	}
-	if prev, exists := c.entries[key]; exists {
-		if prev != nil && c.byPtr[prev.ptrKey] == prev {
-			delete(c.byPtr, prev.ptrKey)
-		}
-		c.entries[key] = entry
-		c.byPtr[pk] = entry
-	} else {
-		for len(c.entries) >= maxN && len(c.order) > 0 {
-			evictKey := c.order[0]
-			c.order = c.order[1:]
-			if evicted, ok := c.entries[evictKey]; ok {
-				if evicted != nil && c.byPtr[evicted.ptrKey] == evicted {
-					delete(c.byPtr, evicted.ptrKey)
-				}
-				delete(c.entries, evictKey)
-			}
-		}
-		if cap(c.order) > 4*maxN && len(c.order) <= maxN {
-			c.order = append([]markdownTextCacheKey(nil), c.order...)
-		}
-		c.entries[key] = entry
-		c.byPtr[pk] = entry
-		c.order = append(c.order, key)
-	}
+	c.insertMetaLocked(entry)
+	c.evictMetaLocked()
 	c.mu.Unlock()
 
 	return c.resultForEntry(entry, preloaded, allowChunking)
@@ -1428,6 +1849,10 @@ const maxChunkSkipRefDefBytes = 64 * 1024
 
 func parseMarkdownFenceOpenRelaxed(line string) (fenceChar byte, fenceLen int, quoteDepth int, ok bool) {
 	unquoted, qDepth := stripBlockquotePrefixes(line)
+	// CommonMark: 4+ leading spaces at top level are an indented code block, never a fence open.
+	if markdownLeadingIndentCols(unquoted) > 3 {
+		return 0, 0, 0, false
+	}
 	trimmed := strings.TrimLeft(unquoted, " \t")
 	if len(trimmed) < 3 {
 		return 0, 0, 0, false
@@ -1454,6 +1879,9 @@ func isMarkdownFenceCloseRelaxed(line string, fenceChar byte, fenceLen, quoteDep
 	if quoteDepth > 0 {
 		unquoted = stripNBlockquotePrefixes(line, quoteDepth)
 	}
+	if markdownLeadingIndentCols(unquoted) > 3 {
+		return false
+	}
 	trimmed := strings.TrimLeft(unquoted, " \t")
 	if len(trimmed) < fenceLen || trimmed[0] != fenceChar {
 		return false
@@ -1473,53 +1901,108 @@ func isMarkdownFenceCloseRelaxed(line string, fenceChar byte, fenceLen, quoteDep
 	return true
 }
 
-func isMarkdownRefOrFootnoteDefLine(line string) bool {
+// parseMarkdownDefLine recognizes true CommonMark link reference definitions
+// (`[label]: destination`) and footnote definitions (`[^id]: body`) while
+// rejecting prose lines like `[INFO]: Starting server` or `[0]: 42`.
+func parseMarkdownDefLine(line string) (isFootnote bool, label string, ok bool) {
+	unquoted := line
+	if qd, rest := stripMarkdownQuotePrefixes(line); qd > 0 {
+		unquoted = rest
+	}
 	i := 0
-	for i < len(line) && i < 3 && line[i] == ' ' {
+	for i < len(unquoted) && i < 3 && unquoted[i] == ' ' {
 		i++
 	}
-	if i >= len(line) || line[i] != '[' {
-		return false
+	if i >= len(unquoted) || unquoted[i] != '[' {
+		return false, "", false
 	}
-	closeIdx := strings.IndexByte(line[i+1:], ']')
-	if closeIdx <= 0 {
-		return false
+	if i+1 < len(unquoted) && unquoted[i+1] == '^' {
+		end := strings.IndexByte(unquoted[i+2:], ']')
+		if end <= 0 {
+			return false, "", false
+		}
+		after := i + 2 + end + 1
+		if after >= len(unquoted) || unquoted[after] != ':' {
+			return false, "", false
+		}
+		return true, unquoted[i+2 : i+2+end], true
 	}
-	afterClose := i + 1 + closeIdx + 1
-	return afterClose < len(line) && line[afterClose] == ':'
+	j := i + 1
+	for j < len(unquoted) && unquoted[j] != ']' {
+		if unquoted[j] == '\\' && j+1 < len(unquoted) {
+			j += 2
+			continue
+		}
+		if unquoted[j] == '[' {
+			return false, "", false
+		}
+		j++
+	}
+	if j >= len(unquoted) || j <= i+1 {
+		return false, "", false
+	}
+	label = unquoted[i+1 : j]
+	if strings.TrimSpace(label) == "" {
+		return false, "", false
+	}
+	after := j + 1
+	if after >= len(unquoted) || unquoted[after] != ':' {
+		return false, "", false
+	}
+	rest := strings.TrimLeft(unquoted[after+1:], " \t")
+	if rest == "" {
+		return false, "", false
+	}
+	if rest[0] == '<' {
+		end := strings.IndexByte(rest[1:], '>')
+		return false, label, end >= 0
+	}
+	tok := rest
+	if sp := strings.IndexAny(rest, " \t"); sp >= 0 {
+		tok = rest[:sp]
+	}
+	if tok == "" {
+		return false, "", false
+	}
+	if !strings.ContainsAny(tok, ":/\\.#") {
+		return false, "", false
+	}
+	return false, label, true
 }
 
-func markdownContainsRefOrFootnoteDef(content string) bool {
-	inFence := false
-	fenceChar := byte(0)
-	fenceLen := 0
-	fenceQuote := 0
-	for pos := 0; pos < len(content); {
-		nl := strings.IndexByte(content[pos:], '\n')
-		var line string
-		if nl < 0 {
-			line = content[pos:]
-			pos = len(content)
-		} else {
-			line = content[pos : pos+nl]
-			pos += nl + 1
-		}
-		if inFence {
-			if isMarkdownFenceCloseRelaxed(line, fenceChar, fenceLen, fenceQuote) {
-				inFence = false
-			}
-			continue
-		}
-		if ch, n, qd, ok := parseMarkdownFenceOpenRelaxed(line); ok {
-			inFence = true
-			fenceChar, fenceLen, fenceQuote = ch, n, qd
-			continue
-		}
-		if isMarkdownRefOrFootnoteDefLine(line) {
-			return true
-		}
+func isMarkdownRefOrFootnoteDefLine(line string) bool {
+	_, _, ok := parseMarkdownDefLine(line)
+	return ok
+}
+
+func isTopLevelOrderedListItemLine(line string) bool {
+	unquoted := line
+	if qd, rest := stripMarkdownQuotePrefixes(line); qd > 0 {
+		_ = rest
+		return false
 	}
-	return false
+	cols := 0
+	i := 0
+	for i < len(unquoted) && unquoted[i] == ' ' {
+		cols++
+		i++
+	}
+	if cols > 1 || i >= len(unquoted) {
+		return false
+	}
+	digits := 0
+	for i < len(unquoted) && unquoted[i] >= '0' && unquoted[i] <= '9' && digits < 10 {
+		digits++
+		i++
+	}
+	if digits == 0 || digits > 9 || i >= len(unquoted) {
+		return false
+	}
+	if unquoted[i] != '.' && unquoted[i] != ')' {
+		return false
+	}
+	i++
+	return i < len(unquoted) && (unquoted[i] == ' ' || unquoted[i] == '\t')
 }
 
 func isOrderedListItemLine(line string) bool {
@@ -1570,51 +2053,86 @@ func peekNextNonBlankLine(content string, start int) (string, bool) {
 }
 
 func updateDetailsDepth(depth int, line string) int {
-	lower := strings.ToLower(line)
-	for i := 0; i < len(lower); {
-		openIdx := strings.Index(lower[i:], "<details")
-		closeIdx := strings.Index(lower[i:], "</details>")
-		if openIdx < 0 && closeIdx < 0 {
+	for i := 0; i < len(line); {
+		rel := strings.IndexByte(line[i:], '<')
+		if rel < 0 {
 			break
 		}
-		if openIdx >= 0 && (closeIdx < 0 || openIdx < closeIdx) {
-			after := i + openIdx + len("<details")
-			if after >= len(lower) || lower[after] == '>' || lower[after] == ' ' || lower[after] == '\t' || lower[after] == '\r' {
-				depth++
-			}
-			i = after
-		} else {
+		pos := i + rel
+		if len(line)-pos >= len("</details>") && strings.EqualFold(line[pos:pos+len("</details>")], "</details>") {
 			if depth > 0 {
 				depth--
 			}
-			i = i + closeIdx + len("</details>")
+			i = pos + len("</details>")
+			continue
 		}
+		if len(line)-pos >= len("<details") && strings.EqualFold(line[pos:pos+len("<details")], "<details") {
+			after := pos + len("<details")
+			if after >= len(line) || line[after] == '>' || line[after] == ' ' || line[after] == '\t' || line[after] == '\r' {
+				depth++
+				i = after
+				continue
+			}
+		}
+		i = pos + 1
 	}
 	return depth
 }
 
-// splitMarkdownIntoSafeBlocks splits a large completed Markdown document into
+type markdownChunkSplit struct {
+	chunks         []string
+	linkDefsSuffix string
+	footnoteDefs   map[string]string
+}
+
+// splitMarkdownIntoSafeBlocks splits a large Markdown document into
 // virtualizable block-level chunks (~targetBytes each) strictly at top-level
-// blank lines or before ATX headings outside fenced code blocks (including
-// blockquoted/indented fences), GFM pipe tables, display math blocks ($$ / \[...\]),
-// <details> HTML blocks, indented list continuations, and loose ordered lists.
-// Documents containing reference link or footnote definitions (<= 64KB) are kept
-// intact so definitions remain resolvable.
+// blank lines, before ATX headings, or before top-level ordered list items
+// outside fenced code blocks (0..3 leading spaces), GFM pipe tables, display
+// math blocks, and <details> HTML blocks. Reference link / footnote definition
+// lines are extracted into a shared suffix/map so chunks resolve links intact.
 func splitMarkdownIntoSafeBlocks(content string, targetBytes int) []string {
+	return splitMarkdownIntoChunks(content, targetBytes).chunks
+}
+
+func splitMarkdownIntoChunks(content string, targetBytes int) markdownChunkSplit {
 	if targetBytes <= 0 {
 		targetBytes = largeMarkdownChunkTargetBytes
 	}
 	if len(content) <= targetBytes {
-		return []string{content}
+		return markdownChunkSplit{chunks: []string{content}}
 	}
-	if len(content) <= maxChunkSkipRefDefBytes && markdownContainsRefOrFootnoteDef(content) {
-		return []string{content}
-	}
-
 	est := len(content)/targetBytes + 2
 	chunks := make([]string, 0, est)
-	chunkStarts := make([]int, 0, est)
+	var linkDefsBuilder strings.Builder
+	footnoteDefs := make(map[string]string, 4)
+	var footnoteLabel string
+	var footnoteBuilder strings.Builder
+	flushFootnote := func() {
+		if footnoteLabel == "" {
+			return
+		}
+		def := strings.TrimRight(footnoteBuilder.String(), "\r\n")
+		if def != "" {
+			if _, exists := footnoteDefs[footnoteLabel]; !exists {
+				footnoteDefs[footnoteLabel] = def
+			}
+		}
+		footnoteLabel = ""
+		footnoteBuilder.Reset()
+	}
+	appendChunk := func(start, end int) {
+		if end <= start {
+			return
+		}
+		chunk := strings.TrimRight(content[start:end], "\r\n")
+		if chunk != "" {
+			chunks = append(chunks, chunk)
+		}
+	}
 
+	hasBracketClose := strings.Contains(content, `\]`)
+	hasDollarClose := strings.Count(content, "$$") >= 2
 	chunkStart := 0
 	inFence := false
 	fenceChar := byte(0)
@@ -1622,11 +2140,13 @@ func splitMarkdownIntoSafeBlocks(content string, targetBytes int) []string {
 	fenceQuoteDepth := 0
 	inTable := false
 	inMathDollar := false
+	dollarMathQuoteDepth := 0
 	inMathBracket := false
+	bracketMathQuoteDepth := 0
 	detailsDepth := 0
-	inOrderedList := false
 	prevWasQuote := false
 	skippingBlanks := false
+	paragraphActive := false
 
 	for pos := 0; pos < len(content); {
 		lineStart := pos
@@ -1651,42 +2171,78 @@ func splitMarkdownIntoSafeBlocks(content string, targetBytes int) []string {
 			chunkStart = lineStart
 		}
 
-		if inFence {
-			if isMarkdownFenceCloseRelaxed(line, fenceChar, fenceLen, fenceQuoteDepth) {
-				inFence = false
-				fenceChar = 0
-				fenceLen = 0
-				fenceQuoteDepth = 0
+		if footnoteLabel != "" {
+			if isBlankMarkdownLine(line) {
+				footnoteBuilder.WriteString(line)
+				footnoteBuilder.WriteByte('\n')
+			} else {
+				_, uq := stripMarkdownQuotePrefixes(line)
+				if markdownLeadingIndentCols(uq) >= 4 {
+					footnoteBuilder.WriteString(line)
+					footnoteBuilder.WriteByte('\n')
+					pos = nextPos
+					continue
+				}
+				flushFootnote()
 			}
-			pos = nextPos
-			continue
+		}
+
+		if inFence {
+			_, actualDepth := stripBlockquotePrefixes(line)
+			if fenceQuoteDepth > 0 && actualDepth < fenceQuoteDepth {
+				inFence = false
+				fenceChar, fenceLen, fenceQuoteDepth = 0, 0, 0
+			} else if isMarkdownFenceCloseRelaxed(line, fenceChar, fenceLen, fenceQuoteDepth) {
+				inFence = false
+				fenceChar, fenceLen, fenceQuoteDepth = 0, 0, 0
+				pos = nextPos
+				continue
+			} else {
+				pos = nextPos
+				continue
+			}
 		}
 
 		if inMathDollar {
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "$$") || strings.HasSuffix(trimmed, "$$") {
+			_, actualDepth := stripBlockquotePrefixes(line)
+			if dollarMathQuoteDepth > 0 && actualDepth < dollarMathQuoteDepth {
 				inMathDollar = false
+				dollarMathQuoteDepth = 0
+			} else {
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(trimmed, "$$") || strings.HasSuffix(trimmed, "$$") {
+					inMathDollar = false
+					dollarMathQuoteDepth = 0
+				}
+				pos = nextPos
+				continue
 			}
-			pos = nextPos
-			continue
 		}
 
 		if inMathBracket {
-			if strings.Contains(line, `\]`) {
+			_, actualDepth := stripBlockquotePrefixes(line)
+			if bracketMathQuoteDepth > 0 && actualDepth < bracketMathQuoteDepth {
 				inMathBracket = false
+				bracketMathQuoteDepth = 0
+			} else {
+				if strings.Contains(line, `\]`) {
+					inMathBracket = false
+					bracketMathQuoteDepth = 0
+				}
+				pos = nextPos
+				continue
 			}
-			pos = nextPos
-			continue
 		}
+
+		unquoted, qDepth := stripBlockquotePrefixes(line)
 
 		if isBlankMarkdownLine(line) {
 			inTable = false
+			paragraphActive = false
 			canSplitHere := detailsDepth == 0 && lineStart > chunkStart && lineStart-chunkStart >= targetBytes
 			if canSplitHere {
 				if nextLine, hasNext := peekNextNonBlankLine(content, nextPos); hasNext {
 					if isIndentedListContinuationLine(nextLine) {
-						canSplitHere = false
-					} else if inOrderedList && isOrderedListItemLine(nextLine) {
 						canSplitHere = false
 					} else if prevWasQuote && isBlockquoteLine(nextLine) {
 						canSplitHere = false
@@ -1694,14 +2250,9 @@ func splitMarkdownIntoSafeBlocks(content string, targetBytes int) []string {
 				}
 			}
 			if canSplitHere {
-				chunk := strings.TrimRight(content[chunkStart:lineStart], "\r\n")
-				if chunk != "" {
-					chunks = append(chunks, chunk)
-					chunkStarts = append(chunkStarts, chunkStart)
-				}
+				appendChunk(chunkStart, lineStart)
 				chunkStart = nextPos
 				skippingBlanks = true
-				inOrderedList = false
 				prevWasQuote = false
 			}
 			pos = nextPos
@@ -1710,29 +2261,33 @@ func splitMarkdownIntoSafeBlocks(content string, targetBytes int) []string {
 
 		if ch, n, qd, ok := parseMarkdownFenceOpenRelaxed(line); ok {
 			inFence = true
-			fenceChar = ch
-			fenceLen = n
-			fenceQuoteDepth = qd
+			fenceChar, fenceLen, fenceQuoteDepth = ch, n, qd
 			inTable = false
+			paragraphActive = false
 			pos = nextPos
 			continue
 		}
 
-		trimmedLine := strings.TrimSpace(line)
+		trimmedLine := strings.TrimSpace(unquoted)
 		if strings.HasPrefix(trimmedLine, "$$") {
-			// Multi-line display math unless opened and closed on the same line (e.g. $$x^2$$).
-			if trimmedLine == "$$" || !strings.HasSuffix(trimmedLine[2:], "$$") {
+			if strings.HasPrefix(trimmedLine, "$$") && (trimmedLine == "$$" || !strings.HasSuffix(trimmedLine[2:], "$$")) && hasDollarClose {
 				inMathDollar = true
+				dollarMathQuoteDepth = qDepth
 			}
 			inTable = false
+			paragraphActive = false
+			prevWasQuote = isBlockquoteLine(line)
 			pos = nextPos
 			continue
 		}
 		if strings.HasPrefix(trimmedLine, `\[`) {
-			if !strings.Contains(trimmedLine[2:], `\]`) {
+			if !strings.Contains(trimmedLine[2:], `\]`) && hasBracketClose {
 				inMathBracket = true
+				bracketMathQuoteDepth = qDepth
 			}
 			inTable = false
+			paragraphActive = false
+			prevWasQuote = isBlockquoteLine(line)
 			pos = nextPos
 			continue
 		}
@@ -1741,54 +2296,73 @@ func splitMarkdownIntoSafeBlocks(content string, targetBytes int) []string {
 			detailsDepth = updateDetailsDepth(detailsDepth, line)
 		}
 
-		if !inTable && detailsDepth == 0 && isATXHeadingLine(line) {
-			if lineStart > chunkStart && lineStart-chunkStart >= targetBytes {
-				chunk := strings.TrimRight(content[chunkStart:lineStart], "\r\n")
-				if chunk != "" {
-					chunks = append(chunks, chunk)
-					chunkStarts = append(chunkStarts, chunkStart)
+		if !paragraphActive && qDepth == 0 {
+			if isFootnote, label, ok := parseMarkdownDefLine(line); ok {
+				if isFootnote {
+					footnoteLabel = normalizeMarkdownDefLabel(label)
+					footnoteBuilder.Reset()
+					footnoteBuilder.WriteString(line)
+					footnoteBuilder.WriteByte('\n')
+				} else {
+					linkDefsBuilder.WriteString(line)
+					linkDefsBuilder.WriteByte('\n')
 				}
+				paragraphActive = false
+				prevWasQuote = isBlockquoteLine(line)
+				inTable = false
+				pos = nextPos
+				continue
+			}
+		}
+
+		if detailsDepth == 0 && lineStart > chunkStart && lineStart-chunkStart >= targetBytes && isTopLevelOrderedListItemLine(line) {
+			appendChunk(chunkStart, lineStart)
+			chunkStart = lineStart
+		}
+
+		if !inTable && detailsDepth == 0 && isATXHeadingLine(unquoted) {
+			if lineStart > chunkStart && lineStart-chunkStart >= targetBytes {
+				appendChunk(chunkStart, lineStart)
 				chunkStart = lineStart
 			}
-			inOrderedList = false
+			paragraphActive = false
 			prevWasQuote = false
 			pos = nextPos
 			continue
 		}
-
-		if isOrderedListItemLine(line) {
-			inOrderedList = true
-		} else if !isIndentedListContinuationLine(line) {
-			inOrderedList = false
-		}
 		prevWasQuote = isBlockquoteLine(line)
-
-		if strings.IndexByte(line, '|') >= 0 {
+		if strings.IndexByte(unquoted, '|') >= 0 {
 			inTable = true
+			paragraphActive = false
 		} else {
 			inTable = false
+			if isPreprocessHeadingBoundary(unquoted) || isPreprocessThematicBreak(unquoted) || isPreprocessHTMLBlockLine(unquoted) {
+				paragraphActive = false
+			} else {
+				paragraphActive = true
+			}
 		}
 		pos = nextPos
 	}
+	flushFootnote()
 
-	if len(chunks) == 0 {
-		return []string{content}
-	}
 	if chunkStart < len(content) {
 		tail := strings.TrimRight(content[chunkStart:], "\r\n")
 		if tail != "" {
-			if len(tail) < largeMarkdownMinTailBytes && len(chunkStarts) > 0 {
-				lastStart := chunkStarts[len(chunkStarts)-1]
-				chunks[len(chunks)-1] = strings.TrimRight(content[lastStart:], "\r\n")
-			} else {
-				chunks = append(chunks, tail)
-			}
+			chunks = append(chunks, tail)
 		}
 	}
 	if len(chunks) <= 1 {
-		return []string{content}
+		return markdownChunkSplit{chunks: []string{content}}
 	}
-	return chunks
+	res := markdownChunkSplit{chunks: chunks}
+	if b := linkDefsBuilder.String(); b != "" {
+		res.linkDefsSuffix = strings.TrimRight(b, "\r\n")
+	}
+	if len(footnoteDefs) > 0 {
+		res.footnoteDefs = footnoteDefs
+	}
+	return res
 }
 
 func (app *App) markdownOptsFor(withTableBlock bool) *markdown.Options {
@@ -1809,6 +2383,17 @@ type timelineRowItem struct {
 	isLiveStatus bool
 	chunkIdx     int
 	chunkCount   int
+}
+
+// Equal lets ui.List keep mounted rows stable as chunkCount grows during
+// streaming (the live count is resolved reactively inside the row body).
+func (a timelineRowItem) Equal(b timelineRowItem) bool {
+	return a.threadID == b.threadID &&
+		a.msgID == b.msgID &&
+		a.role == b.role &&
+		a.isPeerCard == b.isPeerCard &&
+		a.isLiveStatus == b.isLiveStatus &&
+		a.chunkIdx == b.chunkIdx
 }
 
 type timelineRowKey struct {
@@ -1903,6 +2488,43 @@ func timelineMsgToLastRowIdx(items []timelineRowItem, msgIdx int) int {
 	return last
 }
 
+func (app *App) timelineMessageChunkCount(msg *timelineMessage, msgIdx int) int {
+	if msg == nil || msg.PeerCard != nil || msg.Role != protocol.RoleAssistant {
+		return 1
+	}
+	isVisualMsg := app.vimEnabled && msgIdx == app.timelineVisualMsgIdx && app.timelineVisualCtrl != nil
+	isFlashActive := app.isFlashActive() && app.flashRuntime != nil && app.flashRuntime.Query() != ""
+	if isVisualMsg || isFlashActive {
+		return 1
+	}
+	threshold := largeMarkdownChunkThreshold
+	if !msg.Done {
+		threshold = largeMarkdownStreamChunkThreshold
+	}
+	if len(msg.Content) <= threshold {
+		return 1
+	}
+	entry := app.cachedMarkdownChunks(msg.Content, !msg.Done)
+	if len(entry.chunks) > 1 {
+		return len(entry.chunks)
+	}
+	return 1
+}
+
+func (app *App) timelineMessageChunkText(msg *timelineMessage, chunkIdx int) string {
+	if msg == nil {
+		return ""
+	}
+	entry := app.cachedMarkdownChunks(msg.Content, !msg.Done)
+	if len(entry.chunks) <= 1 {
+		if chunkIdx == 0 {
+			return msg.Content
+		}
+		return ""
+	}
+	return entry.chunkForDisplay(chunkIdx)
+}
+
 func (app *App) buildTimelineRowItems() []timelineRowItem {
 	th := app.activeThread()
 	if th == nil || len(th.Messages) == 0 {
@@ -1937,23 +2559,13 @@ func (app *App) buildTimelineRowItems() []timelineRowItem {
 		}
 		return nil
 	}
-	isFlashActive := app.isFlashActive() && app.flashRuntime != nil && app.flashRuntime.Query() != ""
 	out := make([]timelineRowItem, 0, len(th.Messages)+1)
 	for msgIdx, msg := range th.Messages {
 		if msg == nil {
 			continue
 		}
-		chunkCount := 1
-		isVisualMsg := app.vimEnabled && msgIdx == app.timelineVisualMsgIdx && app.timelineVisualCtrl != nil
-		if !isVisualMsg && !isFlashActive &&
-			msg.Role == protocol.RoleAssistant && msg.PeerCard == nil && msg.Done &&
-			len(msg.Content) > largeMarkdownChunkThreshold {
-			meta := app.cachedMarkdownMeta(msg.Content, true)
-			if len(meta.chunks) > 1 {
-				chunkCount = len(meta.chunks)
-			}
-		}
-		for ci := 0; ci < chunkCount; ci++ {
+		chunkCount := app.timelineMessageChunkCount(msg, msgIdx)
+		for ci := range chunkCount {
 			out = append(out, timelineRowItem{
 				threadID:   th.ID,
 				msgID:      msg.ID,
@@ -1976,11 +2588,84 @@ func (app *App) buildTimelineRowItems() []timelineRowItem {
 	return out
 }
 
+func (app *App) timelineRowItemsMemoKey() timelineRowMemoKey {
+	key := timelineRowMemoKey{
+		vimEnabled: app.vimEnabled,
+		visualIdx:  app.timelineVisualMsgIdx,
+	}
+	if app.timelineListRev != nil {
+		key.listRev = app.timelineListRev.Peek()
+	}
+	if app.isFlashActive() && app.flashRuntime != nil && app.flashRuntime.Query() != "" {
+		key.flashActive = true
+	}
+	th := app.activeThread()
+	if th != nil {
+		key.hasThread = true
+		key.threadID = th.ID
+		key.msgCount = len(th.Messages)
+		var h uint64 = 14695981039346656037
+		mix := func(v uint64) {
+			h ^= v
+			h *= 1099511628211
+		}
+		for _, m := range th.Messages {
+			if m == nil {
+				mix(0x9e3779b97f4a7c15)
+				continue
+			}
+			mix(uint64(m.ID))
+			mix(uint64(len(m.Content)))
+			if m.Done {
+				mix(1)
+			} else {
+				mix(2)
+			}
+			if m.PeerCard != nil {
+				mix(3)
+			}
+		}
+		key.msgSig = h
+	}
+	if dm := app.pendingDraftUserMessage(th); dm != nil {
+		key.draftActive = true
+		key.draftPrompt = dm.Content
+		key.draftAttHash = uint64(len(dm.Attachments))*131 + uint64(len(dm.RawAttachments))
+	}
+	if app.resolveTimelineLiveStatus(th).Active {
+		key.liveActive = true
+	}
+	return key
+}
+
+// currentTimelineRowItems reuses the active timelineRowItem slice across
+// scroll/anchor/range helpers instead of rebuilding it per call.
+func (app *App) currentTimelineRowItems() []timelineRowItem {
+	c := app.ensureMarkdownMetaCache()
+	if c == nil {
+		return app.buildTimelineRowItems()
+	}
+	key := app.timelineRowItemsMemoKey()
+	c.mu.Lock()
+	if c.rowMemoValid && c.rowMemo.key == key {
+		items := c.rowMemo.items
+		c.mu.Unlock()
+		return items
+	}
+	c.mu.Unlock()
+	items := app.buildTimelineRowItems()
+	c.mu.Lock()
+	c.rowMemo = timelineRowMemoState{key: key, items: items}
+	c.rowMemoValid = true
+	c.mu.Unlock()
+	return items
+}
+
 func (app *App) timelineFirstRowForMsgIdx(msgIdx int) int {
 	if msgIdx < 0 {
 		return 0
 	}
-	items := app.buildTimelineRowItems()
+	items := app.currentTimelineRowItems()
 	row := timelineMsgToFirstRowIdx(items, msgIdx)
 	if row < 0 {
 		return 0
@@ -1989,7 +2674,7 @@ func (app *App) timelineFirstRowForMsgIdx(msgIdx int) int {
 }
 
 func (app *App) timelineRowRangeToMsgRange(firstRow, lastRow int) (firstMsg, lastMsg int, ok bool) {
-	items := app.buildTimelineRowItems()
+	items := app.currentTimelineRowItems()
 	if len(items) == 0 || lastRow < firstRow || firstRow < 0 || firstRow >= len(items) {
 		return 0, 0, false
 	}
@@ -2005,7 +2690,7 @@ func (app *App) timelineRowRangeToMsgRange(firstRow, lastRow int) (firstMsg, las
 }
 
 func (app *App) timelineRowForOutlineHeading(msgIdx int, heading protocol.OutlineHeading) int {
-	items := app.buildTimelineRowItems()
+	items := app.currentTimelineRowItems()
 	firstRow := timelineMsgToFirstRowIdx(items, msgIdx)
 	if firstRow < 0 {
 		return 0
@@ -2017,10 +2702,9 @@ func (app *App) timelineRowForOutlineHeading(msgIdx int, heading protocol.Outlin
 	if msgIdx < 0 || msgIdx >= len(msgs) || msgs[msgIdx] == nil {
 		return firstRow
 	}
-	meta := app.cachedMarkdownMeta(msgs[msgIdx].Content, true)
-	for ci, chunk := range meta.chunks {
-		chunkMeta := app.cachedMarkdownMeta(chunk, false)
-		for _, ch := range chunkMeta.outline {
+	entry := app.cachedMarkdownChunks(msgs[msgIdx].Content, !msgs[msgIdx].Done)
+	for ci, chunk := range entry.chunks {
+		for _, ch := range client.ExtractMarkdownOutline(chunk) {
 			if (heading.Slug != "" && ch.Slug == heading.Slug) || (heading.Title != "" && ch.Title == heading.Title && ch.Level == heading.Level) {
 				target := firstRow + ci
 				if target < len(items) {
@@ -2180,10 +2864,11 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 						listEl := bindList(&app.timelineList, ui.List(listItems, func(it timelineRowItem) timelineRowKey {
 							return timelineRowKey{threadID: it.threadID, msgID: it.msgID, chunkIdx: it.chunkIdx}
 						}, func(it timelineRowItem, r ui.ListRow) {
+							rowIdx := ui.Untrack(r.Index)
 							logicalIdxFn := func() int {
 								return timelineRowToMsgIdx(listItems.Get(), r.Index())
 							}
-							app.renderTimelineMessage(app.currentTheme(), it, logicalIdxFn)
+							app.renderTimelineMessage(app.currentTheme(), it, logicalIdxFn, rowIdx)
 						}))
 						listEl = listEl.EstimatedRowHeight(140).FollowEnd()
 						listEl.Key("messages-timeline").
@@ -2192,7 +2877,7 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 							Style(
 								style.Width(style.Fill),
 								style.Height(style.Fill),
-								style.Gap(Space4),
+								style.Gap(0),
 								style.Dynamic(func() style.Attr {
 									winH := c.Size().Get().Height
 									padV := float32(18)
@@ -2888,7 +3573,17 @@ func (app *App) renderTimelineSearchBar(_ ThemeSpec) {
 		})
 }
 
-func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxFn func() int) {
+func timelineRowTopGap(rowIdx int, item timelineRowItem) float32 {
+	if rowIdx <= 0 {
+		return 0
+	}
+	if item.chunkIdx == 0 || item.isLiveStatus {
+		return Space4
+	}
+	return Space3
+}
+
+func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxFn func() int, rowIdx int) {
 	if item.isLiveStatus {
 		app.renderTimelineBottomLiveStatus(app.currentTheme(), item.threadID)
 		return
@@ -2946,6 +3641,9 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 	}
 
 	rowAttrs := []style.Attr{style.Width(style.Fill), style.Justify(style.Center)}
+	if topGap := timelineRowTopGap(rowIdx, item); topGap > 0 {
+		rowAttrs = append(rowAttrs, style.Padding(topGap, 0, 0, 0))
+	}
 	if item.chunkIdx == 0 {
 		rowAttrs = append(rowAttrs, transitionTimelineEntry().attr())
 	}
@@ -3246,36 +3944,17 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 
 			// Assistant: Harness provenance + Thinking disclosure + Activity summary & details + Content + Files Changed Chip
 			isFirstChunk := item.chunkIdx == 0
-			isLastChunk := item.chunkCount <= 1 || item.chunkIdx >= item.chunkCount-1
-			isChunked := item.chunkCount > 1
 
 			if isFirstChunk {
 				app.renderAssistantHarnessAndThought(app.currentTheme(), threadID, msgID, msgIdxFn)
 				app.renderTimelineActivitySection(app.currentTheme(), threadID, msgID, msgIdxFn)
 			}
 
-			chunkTextFor := func(curMsg *timelineMessage) string {
-				if curMsg == nil {
-					return ""
-				}
-				if !isChunked {
-					return curMsg.Content
-				}
-				meta := app.cachedMarkdownMeta(curMsg.Content, true)
-				if item.chunkIdx >= 0 && item.chunkIdx < len(meta.chunks) {
-					return meta.chunks[item.chunkIdx]
-				}
-				if isFirstChunk {
-					return curMsg.Content
-				}
-				return ""
-			}
-
 			type asstBodyKey struct {
 				isVisual         bool
 				hasFocusedCode   bool
 				chunkIdx         int
-				chunkCount       int
+				isSettledChunk   bool
 				useRichOpts      bool
 				flashQuery       string
 				highlightContent string
@@ -3287,21 +3966,23 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 				fq := flashQueryFn()
 				hc := ""
 				useRichOpts := true
+				isSettledChunk := false
 				if _, curMsg := resolve(); curMsg != nil {
+					chunkCount := app.timelineMessageChunkCount(curMsg, msgIdxFn())
+					isSettledChunk = chunkCount > 1 && item.chunkIdx < chunkCount-1
 					if isFirstChunk && fq != "" {
 						hc = curMsg.Content
 					}
-					if isChunked {
-						useRichOpts = app.cachedMarkdownMeta(chunkTextFor(curMsg), false).hasRichBlocks
-					} else if curMsg.Done {
-						useRichOpts = app.cachedMarkdownMeta(curMsg.Content, false).hasRichBlocks
+					if isSettledChunk || curMsg.Done {
+						chunkText := app.timelineMessageChunkText(curMsg, item.chunkIdx)
+						useRichOpts = app.cachedMarkdownMeta(chunkText, false).hasRichBlocks
 					}
 				}
 				return asstBodyKey{
 					isVisual:         isVisualFn(),
 					hasFocusedCode:   isFirstChunk && hasFocusedCodeFn(),
 					chunkIdx:         item.chunkIdx,
-					chunkCount:       item.chunkCount,
+					isSettledChunk:   isSettledChunk,
 					useRichOpts:      useRichOpts,
 					flashQuery:       fq,
 					highlightContent: hc,
@@ -3357,13 +4038,14 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 					})
 				}
 				mdOpts := app.markdownOptsFor(k.useRichOpts)
+				chunkIdx := item.chunkIdx
 				var mv *markdown.ViewElement
-				if isChunked {
+				if k.isSettledChunk {
 					mv = markdown.View(
 						func() string {
 							app.timelineRev.Get()
 							_, curMsg := resolve()
-							return preprocessMarkdownForDisplay(chunkTextFor(curMsg))
+							return preprocessMarkdownForDisplay(app.timelineMessageChunkText(curMsg, chunkIdx))
 						},
 						mdOpts,
 					)
@@ -3372,10 +4054,7 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 						func() string {
 							app.timelineRev.Get()
 							_, curMsg := resolve()
-							if curMsg == nil {
-								return ""
-							}
-							return preprocessMarkdownForDisplay(curMsg.Content)
+							return preprocessMarkdownForDisplay(app.timelineMessageChunkText(curMsg, chunkIdx))
 						},
 						func() bool {
 							app.timelineRev.Get()
@@ -3388,14 +4067,21 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 						mdOpts,
 					)
 				}
-				chunkIdx := item.chunkIdx
 				app.registerMarkdownView(msgID, chunkIdx, mv)
 				ui.OnCleanup(func() {
 					app.unregisterMarkdownView(msgID, chunkIdx, mv)
 				})
 			})
 
-			if isLastChunk {
+			isLastChunkFn := func() bool {
+				app.timelineRev.Get()
+				_, curMsg := resolve()
+				if curMsg == nil {
+					return true
+				}
+				return item.chunkIdx >= app.timelineMessageChunkCount(curMsg, msgIdxFn())-1
+			}
+			ui.Show(isLastChunkFn, func() {
 				type asstGalleryKey struct {
 					show     bool
 					content  string
@@ -3426,7 +4112,7 @@ func (app *App) renderTimelineMessage(_ ThemeSpec, item timelineRowItem, msgIdxF
 				})
 
 				app.renderTimelineAssistantFooter(threadID, msgID, msgIdxFn)
-			}
+			})
 		})
 	})
 }
@@ -3537,7 +4223,7 @@ func (app *App) renderTimelineSystemCard(
 						}
 						return preprocessMarkdownForDisplay(curMsg.Content)
 					},
-					app.markdownOptsFor(false),
+					app.markdownOptsFor(true),
 				)
 			})
 		})
@@ -4499,6 +5185,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 								expanded      bool
 								isVisual      bool
 								useTableOpts  bool
+								chunkCount    int
 								flashQuery    string
 								highlightBody string
 								themeRev      uint64
@@ -4513,16 +5200,23 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 								}
 								hb := ""
 								useTableOpts := false
+								chunkCount := 0
 								if _, _, pc := resolvePeer(); pc != nil {
 									if fq != "" {
 										hb = pc.Body
 									}
-									useTableOpts = app.cachedMarkdownMeta(pc.Body, false).hasRichBlocks
+									if showBodyFn() && strings.TrimSpace(pc.Body) != "" {
+										useTableOpts = app.cachedMarkdownMeta(pc.Body, false).hasRichBlocks
+										if len(pc.Body) > largeMarkdownStreamChunkThreshold {
+											chunkCount = len(app.cachedMarkdownChunks(pc.Body, true).chunks)
+										}
+									}
 								}
 								return peerBodyKey{
 									expanded:      showBodyFn(),
 									isVisual:      isVisualFn(),
 									useTableOpts:  useTableOpts,
+									chunkCount:    chunkCount,
 									flashQuery:    fq,
 									highlightBody: hb,
 									themeRev:      app.themeRev.Get(),
@@ -4577,6 +5271,32 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 									_, _, pc := resolvePeer()
 									return pc != nil && strings.TrimSpace(pc.Body) != ""
 								}, func() {
+									if k.chunkCount > 1 {
+										ui.Column().Style(style.Width(style.Fill), style.Gap(0)).Children(func() {
+											for ci := range k.chunkCount {
+												chunkIdx := ci
+												markdown.View(
+													func() string {
+														app.timelineRev.Get()
+														_, _, pc := resolvePeer()
+														if pc == nil {
+															return ""
+														}
+														entry := app.cachedMarkdownChunks(pc.Body, true)
+														if len(entry.chunks) <= 1 {
+															if chunkIdx == 0 {
+																return preprocessMarkdownForDisplay(pc.Body)
+															}
+															return ""
+														}
+														return preprocessMarkdownForDisplay(entry.chunkForDisplay(chunkIdx))
+													},
+													app.peerMarkdownOpts(spec, k.useTableOpts),
+												)
+											}
+										})
+										return
+									}
 									markdown.Stream(
 										func() string {
 											app.timelineRev.Get()

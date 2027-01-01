@@ -1248,5 +1248,16 @@
   "markdown_image_open_external": "Open image link",
   "markdown_image_svg_preview_hint": "Vector image (.svg)",
   "markdown_table_scroll_hint": "Swipe horizontally for more",
-  "common_collapse": "Collapse"
+  "common_collapse": "Collapse",
+  "markdown_details_default": "Details",
+  "markdown_code_show_more": "Show %1$d more lines (%2$d/%3$d)",
+  "markdown_code_expand_all": "Expand all %1$d lines",
+  "markdown_code_collapse": "Collapse code",
+  "markdown_code_open_full": "View code fullscreen",
+  "markdown_table_show_more": "Show %1$d more rows (%2$d/%3$d)",
+  "markdown_table_show_all": "Show all %1$d rows",
+  "markdown_table_collapse": "Collapse table",
+  "table_action_copy_csv": "Copy CSV",
+  "table_action_copied_csv": "Copied CSV",
+  "markdown_content_expand_full": "Show full message (%1$d lines)"
 }

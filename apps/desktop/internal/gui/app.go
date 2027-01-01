@@ -728,6 +728,7 @@ type App struct {
 	composerACFilesLoaded        map[string]bool
 	composerACCommandsInFlight   map[string]bool
 	composerACCommandsLoaded     map[string]bool
+	composerACRolesAttempted     map[string]bool
 	composerPickedFiles          map[string]bool
 	composerPickedSessions       map[string]pickedSessionMention
 	nextMsgID                  int

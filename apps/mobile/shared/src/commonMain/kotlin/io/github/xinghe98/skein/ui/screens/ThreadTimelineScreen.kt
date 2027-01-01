@@ -107,6 +107,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
@@ -253,11 +254,17 @@ import io.github.xinghe98.skein.ui.components.ComposerContextDetailStrip
 import io.github.xinghe98.skein.ui.components.ComposerTopMetaRow
 import io.github.xinghe98.skein.ui.components.CrossSessionApprovalPeekChip
 import io.github.xinghe98.skein.ui.components.DiffStatsText
+import io.github.xinghe98.skein.ui.components.LARGE_MARKDOWN_SLICE_THRESHOLD_CHARS
 import io.github.xinghe98.skein.ui.components.LocalSkeinWindowHeightDp
 import io.github.xinghe98.skein.ui.components.MASCOT_TIMELINE_HEIGHT_DP
 import io.github.xinghe98.skein.ui.components.MarkdownLinkContext
 import io.github.xinghe98.skein.ui.components.MarkdownLinkTarget
+import io.github.xinghe98.skein.ui.components.MarkdownSegmentedDocument
+import io.github.xinghe98.skein.ui.components.MarkdownSliceContent
 import io.github.xinghe98.skein.ui.components.MarkdownText
+import io.github.xinghe98.skein.ui.components.MarkdownVirtualSlice
+import io.github.xinghe98.skein.ui.components.computeHeadingAnchorSlug
+import io.github.xinghe98.skein.ui.components.segmentMarkdownForTimeline
 import io.github.xinghe98.skein.ui.components.MentionAttachmentPill
 import io.github.xinghe98.skein.ui.components.MentionHighlightOutputTransformation
 import io.github.xinghe98.skein.ui.components.MentionLookup
@@ -324,6 +331,7 @@ import io.github.xinghe98.skein.ui.components.isRoleMentionSuffixBoundary
 import io.github.xinghe98.skein.ui.components.localizedEffortLabel
 import io.github.xinghe98.skein.ui.components.parsePeerTurnPrompt
 import io.github.xinghe98.skein.ui.components.peerKindTint
+import io.github.xinghe98.skein.ui.components.resolveAutocompleteCursor
 import io.github.xinghe98.skein.ui.components.resolveHarnessBrand
 import io.github.xinghe98.skein.ui.components.resolveModelBrand
 import io.github.xinghe98.skein.ui.components.resolvePeerCoupling
@@ -553,6 +561,56 @@ internal fun replaceAutocompleteTokenValue(
         selection = TextRange(nextCursor),
         composition = null,
     )
+}
+
+/**
+ * Synchronously replaces the active `@` or `/` autocomplete token directly in [textFieldState]
+ * and returns the resulting [TextFieldValue] with cleared IME composition.
+ *
+ * Re-detecting against the live [TextFieldState] buffer (mirroring desktop
+ * `acceptComposerAutocomplete`) prevents iOS IME marked-text commits or async `LaunchedEffect`
+ * hops from clobbering `@role`, `@file`, `@session`, or `/command` completions.
+ */
+internal fun applyAutocompleteSelectionToTextFieldState(
+    textFieldState: TextFieldState,
+    fallbackValue: TextFieldValue,
+    fallbackTrigger: AutocompleteTrigger,
+    replacement: String,
+): TextFieldValue? {
+    val liveText = textFieldState.text.toString()
+    val liveValue = TextFieldValue(
+        text = liveText,
+        selection = textFieldState.selection,
+        composition = textFieldState.composition,
+    )
+    val liveCursor = resolveAutocompleteCursor(liveValue)
+    val liveTrigger = detectAutocompleteTrigger(liveValue.text, liveCursor, liveValue.composition)
+    val (targetValue, effectiveTrigger) = when {
+        liveTrigger.kind != AutocompleteKind.NONE -> liveValue to liveTrigger
+        fallbackTrigger.kind != AutocompleteKind.NONE &&
+            liveText == fallbackValue.text -> liveValue to fallbackTrigger
+        fallbackTrigger.kind != AutocompleteKind.NONE -> fallbackValue to fallbackTrigger
+        else -> return null
+    }
+    val nextValue = replaceAutocompleteTokenValue(
+        value = targetValue,
+        activeTrigger = effectiveTrigger,
+        replacement = replacement,
+    ) ?: return null
+    textFieldState.edit {
+        if (asCharSequence().toString() == targetValue.text) {
+            val safeStart = effectiveTrigger.tokenStart.coerceIn(0, length)
+            val safeEnd = effectiveTrigger.tokenEnd.coerceIn(safeStart, length)
+            replace(safeStart, safeEnd, replacement)
+        } else {
+            replace(0, length, nextValue.text)
+        }
+        selection = TextRange(
+            nextValue.selection.start.coerceIn(0, length),
+            nextValue.selection.end.coerceIn(0, length),
+        )
+    }
+    return nextValue
 }
 
 internal fun insertAtMentionTokenValue(value: TextFieldValue): TextFieldValue {
@@ -1951,6 +2009,7 @@ internal data class TimelineAutoScrollStructuralSignature(
     val isRunning: Boolean,
     val liveStatusPhase: String = "",
     val liveStatusDetailKey: String = "",
+    val lazyRowCount: Int = itemCount,
 )
 
 internal data class TimelineAutoScrollSignature(
@@ -1963,6 +2022,7 @@ internal data class TimelineAutoScrollSignature(
     val isRunning: Boolean,
     val liveStatusPhase: String = "",
     val liveStatusDetailKey: String = "",
+    val lazyRowCount: Int = itemCount,
 ) {
     fun toStructuralSignature(): TimelineAutoScrollStructuralSignature =
         TimelineAutoScrollStructuralSignature(
@@ -1974,6 +2034,7 @@ internal data class TimelineAutoScrollSignature(
             isRunning = isRunning,
             liveStatusPhase = liveStatusPhase,
             liveStatusDetailKey = liveStatusDetailKey,
+            lazyRowCount = lazyRowCount,
         )
 }
 
@@ -2045,6 +2106,7 @@ internal fun computeTimelineAutoScrollSignature(
     isRunning: Boolean,
     liveStatusPhase: String = "",
     liveStatusDetailKey: String = "",
+    lazyRowCount: Int = items.size,
 ): TimelineAutoScrollSignature {
     var userAndOptCount = 0
     items.forEach { item ->
@@ -2067,6 +2129,7 @@ internal fun computeTimelineAutoScrollSignature(
         isRunning = isRunning,
         liveStatusPhase = liveStatusPhase,
         liveStatusDetailKey = liveStatusDetailKey,
+        lazyRowCount = lazyRowCount,
     )
 }
 
@@ -2097,6 +2160,7 @@ private fun rememberTimelineAutoScrollController(
     liveStatusPhase: String = "",
     liveStatusDetailKey: String = "",
     headerItemCount: Int = 0,
+    lazyRowCount: Int = items.size,
 ): TimelineAutoScrollController {
     val autoScrollSig = remember(
         sessionKey,
@@ -2105,6 +2169,7 @@ private fun rememberTimelineAutoScrollController(
         isRunning,
         liveStatusPhase,
         liveStatusDetailKey,
+        lazyRowCount,
     ) {
         computeTimelineAutoScrollSignature(
             sessionId = sessionKey,
@@ -2113,6 +2178,7 @@ private fun rememberTimelineAutoScrollController(
             isRunning = isRunning,
             liveStatusPhase = liveStatusPhase,
             liveStatusDetailKey = liveStatusDetailKey,
+            lazyRowCount = lazyRowCount,
         )
     }
 
@@ -2128,7 +2194,7 @@ private fun rememberTimelineAutoScrollController(
     var isJumpAnimating by remember(sessionKey) { mutableStateOf(false) }
     var userScrollingTowardLatest by remember(sessionKey) { mutableStateOf(false) }
 
-    val currentItemCount by rememberUpdatedState(items.size)
+    val currentItemCount by rememberUpdatedState(lazyRowCount)
     val currentHeaderItemCount by rememberUpdatedState(headerItemCount)
     val currentReducedMotion by rememberUpdatedState(reducedMotion)
     val currentSig by rememberUpdatedState(autoScrollSig)
@@ -2192,8 +2258,8 @@ private fun rememberTimelineAutoScrollController(
     }
 
     // 1) Initial Session Entry Scroll
-    LaunchedEffect(sessionKey, isChatPaneActive, items.isNotEmpty()) {
-        if (isChatPaneActive && items.isNotEmpty() && !hasInitialScrolled) {
+    LaunchedEffect(sessionKey, isChatPaneActive, lazyRowCount > 0) {
+        if (isChatPaneActive && lazyRowCount > 0 && !hasInitialScrolled) {
             val targetIdx = fallbackBottomAnchorIndex()
             val anchorVisible = listState.layoutInfo.visibleItemsInfo
                 .lastOrNull()?.key == TIMELINE_BOTTOM_ANCHOR_KEY
@@ -2452,9 +2518,16 @@ private enum class ActiveSessionModal {
     MEMORIES,
 }
 
-private const val MARKDOWN_OUTLINE_CACHE_MAX_CHARS: Int = 65_536
+private const val MARKDOWN_OUTLINE_CACHE_MAX_CHARS: Int = 524_288
+private const val COLD_SYNC_SEGMENT_BUDGET_CHARS: Int = 65_536
 private const val PATCH_STATS_FNV_OFFSET_BASIS: Int = -2128831035 // 0x811c9dc5
 private const val PATCH_STATS_FNV_PRIME: Int = 16777619          // 0x01000193
+
+internal data class MarkdownSegmentCacheKey(
+    val content: String,
+    val isStreaming: Boolean,
+    val hasImageLoader: Boolean,
+)
 
 internal data class PatchStatsCacheKey(
     val length: Int,
@@ -2476,6 +2549,7 @@ internal fun patchStatsCacheKeyOf(patch: String): PatchStatsCacheKey {
 }
 
 private val markdownOutlineCache = BoundedLruCache<String, List<OutlineHeadingDto>>(128)
+private val markdownSegmentCache = BoundedLruCache<MarkdownSegmentCacheKey, MarkdownSegmentedDocument>(128)
 private val unifiedPatchStatsCache = BoundedLruCache<PatchStatsCacheKey, List<DiffFileStat>>(32)
 
 internal fun getCachedUnifiedPatchStats(patch: String): List<DiffFileStat>? =
@@ -2490,6 +2564,7 @@ internal fun unifiedPatchStatsCacheSize(): Int = unifiedPatchStatsCache.size()
 
 internal fun clearThreadTimelineUiCaches() {
     markdownOutlineCache.clear()
+    markdownSegmentCache.clear()
     unifiedPatchStatsCache.clear()
     approvalBoundaryCache.clear()
     timelineProjectionCache.clear()
@@ -2606,7 +2681,7 @@ private data class TimelineProjectionCacheEntry(
     val items: List<TimelineDisplayItem>,
 )
 
-private val timelineProjectionCache = BoundedLruCache<String, TimelineProjectionCacheEntry>(4)
+private val timelineProjectionCache = BoundedLruCache<String, TimelineProjectionCacheEntry>(16)
 
 private fun hashStringSlice(s: String, start: Int, end: Int): Int {
     var h = 0
@@ -3262,6 +3337,426 @@ private data class ActiveOutlineState(
     val headings: List<OutlineHeadingDto>,
 )
 
+@Immutable
+internal data class TimelineLazyRow(
+    val key: String,
+    val contentType: String,
+    val logicalItemIndex: Int,
+    val item: TimelineDisplayItem,
+    val slice: MarkdownVirtualSlice? = null,
+    val segmentedDocument: MarkdownSegmentedDocument? = null,
+    val sliceIndex: Int = 0,
+    val sliceCount: Int = 1,
+    val topGapDp: Int = 16,
+) {
+    val isFirstSlice: Boolean
+        get() = sliceIndex == 0
+
+    val isLastSlice: Boolean
+        get() = sliceIndex == sliceCount - 1
+
+    val isMiddleSlice: Boolean
+        get() = sliceCount > 1 && sliceIndex > 0 && sliceIndex < sliceCount - 1
+}
+
+@Immutable
+internal data class VirtualizedTimelineProjection(
+    val rows: List<TimelineLazyRow>,
+    val firstRowIndexByLogicalItem: List<Int>,
+    val hasPendingColdSegments: Boolean = false,
+) {
+    fun firstRowIndexForLogicalItem(logicalItemIndex: Int): Int {
+        if (logicalItemIndex < 0 || logicalItemIndex >= firstRowIndexByLogicalItem.size) return -1
+        return firstRowIndexByLogicalItem[logicalItemIndex]
+    }
+}
+
+internal fun buildVirtualizedTimelineProjection(
+    items: List<TimelineDisplayItem>,
+    hasImageLoader: Boolean,
+): VirtualizedTimelineProjection {
+    if (items.isEmpty()) {
+        return VirtualizedTimelineProjection(
+            rows = emptyList(),
+            firstRowIndexByLogicalItem = emptyList(),
+            hasPendingColdSegments = false,
+        )
+    }
+    val rows = ArrayList<TimelineLazyRow>(items.size + 8)
+    val firstRowIndices = ArrayList<Int>(items.size)
+    val seenKeys = HashSet<String>(items.size * 2 + 8)
+    val eagerTailStart = (items.size - 3).coerceAtLeast(0)
+    var coldCharsBudget = COLD_SYNC_SEGMENT_BUDGET_CHARS
+    var hasPendingCold = false
+
+    for (logicalIdx in items.indices) {
+        val item = items[logicalIdx]
+        firstRowIndices.add(rows.size)
+        if (item is TimelineDisplayItem.AssistantTurnBlock) {
+            val content = item.message?.content.orEmpty()
+            if (content.length > LARGE_MARKDOWN_SLICE_THRESHOLD_CHARS) {
+                val cacheKey = MarkdownSegmentCacheKey(
+                    content = content,
+                    isStreaming = item.isStreaming,
+                    hasImageLoader = hasImageLoader,
+                )
+                val cached = markdownSegmentCache.get(cacheKey)
+                val segmented: MarkdownSegmentedDocument? = when {
+                    cached != null -> cached
+                    logicalIdx >= eagerTailStart || coldCharsBudget > 0 -> {
+                        coldCharsBudget -= content.length
+                        segmentMarkdownForTimeline(
+                            markdown = content,
+                            isStreaming = item.isStreaming,
+                            showInlineGallery = true,
+                            hasImageLoader = hasImageLoader,
+                        ).also { computed ->
+                            markdownSegmentCache.put(cacheKey, computed)
+                        }
+                    }
+                    else -> {
+                        hasPendingCold = true
+                        null
+                    }
+                }
+                if (segmented != null && segmented.slices.size > 1) {
+                    val slices = segmented.slices
+                    val count = slices.size
+                    for (sIdx in slices.indices) {
+                        val slice = slices[sIdx]
+                        val baseKey = "${item.key}#ms:${slice.stableKeySuffix}"
+                        val rowKey = if (seenKeys.add(baseKey)) {
+                            baseKey
+                        } else {
+                            var dup = sIdx
+                            var candidate = "$baseKey#$dup"
+                            while (!seenKeys.add(candidate)) {
+                                dup++
+                                candidate = "$baseKey#$dup"
+                            }
+                            candidate
+                        }
+                        val rowContentType = when (sIdx) {
+                            0 -> "assistant_turn_head"
+                            count - 1 -> "assistant_turn_tail"
+                            else -> "assistant_turn_body"
+                        }
+                        rows.add(
+                            TimelineLazyRow(
+                                key = rowKey,
+                                contentType = rowContentType,
+                                logicalItemIndex = logicalIdx,
+                                item = item,
+                                slice = slice,
+                                segmentedDocument = segmented,
+                                sliceIndex = sIdx,
+                                sliceCount = count,
+                                topGapDp = if (sIdx == 0) 16 else slice.topGapDp.coerceAtLeast(0),
+                            ),
+                        )
+                    }
+                    continue
+                } else if (segmented != null && segmented.slices.size == 1) {
+                    seenKeys.add(item.key)
+                    rows.add(
+                        TimelineLazyRow(
+                            key = item.key,
+                            contentType = "assistant_turn",
+                            logicalItemIndex = logicalIdx,
+                            item = item,
+                            slice = segmented.slices[0],
+                            segmentedDocument = segmented,
+                            sliceIndex = 0,
+                            sliceCount = 1,
+                            topGapDp = 16,
+                        ),
+                    )
+                    continue
+                }
+            }
+        }
+        seenKeys.add(item.key)
+        rows.add(
+            TimelineLazyRow(
+                key = item.key,
+                contentType = timelineDisplayItemContentType(item),
+                logicalItemIndex = logicalIdx,
+                item = item,
+                slice = null,
+                segmentedDocument = null,
+                sliceIndex = 0,
+                sliceCount = 1,
+                topGapDp = 16,
+            ),
+        )
+    }
+
+    return VirtualizedTimelineProjection(
+        rows = rows,
+        firstRowIndexByLogicalItem = firstRowIndices,
+        hasPendingColdSegments = hasPendingCold,
+    )
+}
+
+internal fun collectUncachedMarkdownSegmentKeys(
+    items: List<TimelineDisplayItem>,
+    hasImageLoader: Boolean,
+): List<MarkdownSegmentCacheKey> {
+    val missing = ArrayList<MarkdownSegmentCacheKey>()
+    for (item in items) {
+        val block = item as? TimelineDisplayItem.AssistantTurnBlock ?: continue
+        val content = block.message?.content.orEmpty()
+        if (content.length <= LARGE_MARKDOWN_SLICE_THRESHOLD_CHARS) continue
+        val key = MarkdownSegmentCacheKey(
+            content = content,
+            isStreaming = block.isStreaming,
+            hasImageLoader = hasImageLoader,
+        )
+        if (markdownSegmentCache.get(key) == null) {
+            missing.add(key)
+        }
+    }
+    return missing
+}
+
+private fun hexDigitValue(c: Char): Int = when (c) {
+    in '0'..'9' -> c - '0'
+    in 'a'..'f' -> c - 'a' + 10
+    in 'A'..'F' -> c - 'A' + 10
+    else -> -1
+}
+
+private fun decodeAnchorPercentEncoding(raw: String): String {
+    if (!raw.contains('%')) return raw
+    return runCatching {
+        val bytes = ByteArray(raw.length * 3)
+        var byteLen = 0
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (ch == '%' && i + 2 < raw.length) {
+                val hi = hexDigitValue(raw[i + 1])
+                val lo = hexDigitValue(raw[i + 2])
+                if (hi >= 0 && lo >= 0) {
+                    bytes[byteLen++] = ((hi shl 4) or lo).toByte()
+                    i += 3
+                    continue
+                }
+            }
+            val encoded = ch.toString().encodeToByteArray()
+            for (b in encoded) {
+                bytes[byteLen++] = b
+            }
+            i++
+        }
+        bytes.decodeToString(0, byteLen)
+    }.getOrDefault(raw)
+}
+
+internal fun normalizeAnchorSlug(raw: String): String =
+    decodeAnchorPercentEncoding(raw.trim().removePrefix("#").trim()).lowercase()
+
+private fun sliceHeadingMatchCount(
+    slice: MarkdownVirtualSlice,
+    primarySlug: String,
+    secondarySlug: String,
+): Int {
+    if (slice.headingSlugs.isEmpty()) return 0
+    var matches = 0
+    for (candidate in slice.headingSlugs) {
+        val norm = normalizeAnchorSlug(candidate)
+        if (norm.isEmpty()) continue
+        if (norm == primarySlug ||
+            (secondarySlug.isNotEmpty() && norm == secondarySlug) ||
+            (secondarySlug.isNotEmpty() && normalizeAnchorSlug(computeHeadingAnchorSlug(candidate)) == secondarySlug)
+        ) {
+            matches++
+        }
+    }
+    return matches
+}
+
+private fun markdownTextContainsHeadingSlug(
+    markdown: String,
+    primarySlug: String,
+    secondarySlug: String,
+): Boolean {
+    if (markdown.isBlank() || !markdown.contains('#')) return false
+    var inFence = false
+    var fenceChar = '`'
+    var lineStart = 0
+    val len = markdown.length
+    while (lineStart <= len) {
+        val nl = markdown.indexOf('\n', lineStart)
+        val lineEnd = if (nl < 0) len else nl
+        val line = markdown.substring(lineStart, lineEnd).trim()
+        if (line.startsWith("```") || line.startsWith("~~~")) {
+            val ch = line[0]
+            if (!inFence) {
+                inFence = true
+                fenceChar = ch
+            } else if (ch == fenceChar) {
+                inFence = false
+            }
+        } else if (!inFence && line.startsWith('#')) {
+            var hashes = 0
+            while (hashes < line.length && hashes < 7 && line[hashes] == '#') {
+                hashes++
+            }
+            if (hashes in 1..6 && hashes < line.length && line[hashes].isWhitespace()) {
+                val headingTitle = line.substring(hashes).trim().trimEnd('#').trim()
+                val slug = normalizeAnchorSlug(computeHeadingAnchorSlug(headingTitle))
+                if (slug.isNotEmpty() && (slug == primarySlug || (secondarySlug.isNotEmpty() && slug == secondarySlug))) {
+                    return true
+                }
+            }
+        }
+        if (nl < 0) break
+        lineStart = nl + 1
+    }
+    return false
+}
+
+private fun timelineItemMarkdownBody(item: TimelineDisplayItem): String =
+    when (item) {
+        is TimelineDisplayItem.AssistantTurnBlock -> item.message?.content.orEmpty()
+        is TimelineDisplayItem.SystemMessageItem -> item.message.content
+        is TimelineDisplayItem.PeerMessageItem -> item.peerMessage.body
+        else -> ""
+    }
+
+internal fun resolveLazyRowIndexForOutlineHeading(
+    projection: VirtualizedTimelineProjection,
+    logicalItemIdx: Int,
+    heading: OutlineHeadingDto,
+    sameTitleOccurrenceIdx: Int = 0,
+): Int {
+    val rows = projection.rows
+    if (rows.isEmpty()) return -1
+    val firstIdx = projection.firstRowIndexForLogicalItem(logicalItemIdx)
+    if (firstIdx < 0) return 0
+    val firstRow = rows[firstIdx]
+    if (firstRow.sliceCount <= 1) return firstIdx
+
+    val endExclusive = (firstIdx + firstRow.sliceCount).coerceAtMost(rows.size)
+    val rawSlug = normalizeAnchorSlug(heading.slug)
+    val titleSlug = normalizeAnchorSlug(computeHeadingAnchorSlug(heading.title))
+
+    // Pass A: if heading.slug carries a distinct deduplicated suffix (e.g. "overview-1"), check exact match first.
+    if (rawSlug.isNotEmpty() && rawSlug != titleSlug) {
+        for (rIdx in firstIdx until endExclusive) {
+            val sl = rows[rIdx].slice ?: continue
+            if (sl.headingSlugs.any { normalizeAnchorSlug(it) == rawSlug }) {
+                return rIdx
+            }
+        }
+    }
+
+    // Pass B: match normalized heading slug across slices, honoring duplicate heading occurrence ordinal.
+    val primary = titleSlug.ifEmpty { rawSlug }
+    if (primary.isNotEmpty()) {
+        var seenMatches = 0
+        var firstMatchRow = -1
+        for (rIdx in firstIdx until endExclusive) {
+            val sl = rows[rIdx].slice ?: continue
+            val count = sliceHeadingMatchCount(sl, primary, rawSlug)
+            if (count > 0) {
+                if (firstMatchRow < 0) firstMatchRow = rIdx
+                if (seenMatches + count > sameTitleOccurrenceIdx) {
+                    return rIdx
+                }
+                seenMatches += count
+            }
+        }
+        if (firstMatchRow >= 0) return firstMatchRow
+    }
+
+    return firstIdx
+}
+
+internal fun resolveLazyRowIndexForAnchorLink(
+    rows: List<TimelineLazyRow>,
+    rawSlug: String,
+    preferredLogicalItemIdx: Int = -1,
+): Int {
+    if (rows.isEmpty()) return -1
+    val directSlug = normalizeAnchorSlug(rawSlug)
+    if (directSlug.isEmpty()) return -1
+    val computedSlug = normalizeAnchorSlug(computeHeadingAnchorSlug(decodeAnchorPercentEncoding(rawSlug.removePrefix("#"))))
+
+    // Support GitHub-style "-1", "-2" duplicate anchor suffix when slices store base slugs.
+    val dashIdx = directSlug.lastIndexOf('-')
+    val dupSuffixOrdinal = if (dashIdx > 0 && dashIdx < directSlug.lastIndex) {
+        directSlug.substring(dashIdx + 1).toIntOrNull()?.takeIf { it > 0 }
+    } else {
+        null
+    }
+    val baseWithoutDupSuffix = if (dupSuffixOrdinal != null) directSlug.substring(0, dashIdx) else ""
+
+    fun matchLogicalRange(startRowIdx: Int, endExclusive: Int): Int {
+        val head = rows[startRowIdx]
+        if (head.slice == null) {
+            val body = timelineItemMarkdownBody(head.item)
+            if (markdownTextContainsHeadingSlug(body, directSlug, computedSlug) ||
+                (baseWithoutDupSuffix.isNotEmpty() && markdownTextContainsHeadingSlug(body, baseWithoutDupSuffix, ""))
+            ) {
+                return startRowIdx
+            }
+            return -1
+        }
+        for (rIdx in startRowIdx until endExclusive) {
+            val sl = rows[rIdx].slice ?: continue
+            if (sliceHeadingMatchCount(sl, directSlug, computedSlug) > 0) {
+                return rIdx
+            }
+        }
+        if (dupSuffixOrdinal != null && baseWithoutDupSuffix.isNotEmpty()) {
+            var seen = 0
+            var firstMatch = -1
+            for (rIdx in startRowIdx until endExclusive) {
+                val sl = rows[rIdx].slice ?: continue
+                val c = sliceHeadingMatchCount(sl, baseWithoutDupSuffix, "")
+                if (c > 0) {
+                    if (firstMatch < 0) firstMatch = rIdx
+                    if (seen + c > dupSuffixOrdinal) return rIdx
+                    seen += c
+                }
+            }
+            if (firstMatch >= 0) return firstMatch
+        }
+        return -1
+    }
+
+    // Build contiguous [start, end) row spans per logical item.
+    val spans = ArrayList<IntRange>()
+    var idx = 0
+    while (idx < rows.size) {
+        val logical = rows[idx].logicalItemIndex
+        var end = idx + 1
+        while (end < rows.size && rows[end].logicalItemIndex == logical) {
+            end++
+        }
+        spans.add(idx until end)
+        idx = end
+    }
+
+    if (preferredLogicalItemIdx >= 0) {
+        val prefSpan = spans.firstOrNull { rows[it.first].logicalItemIndex == preferredLogicalItemIdx }
+        if (prefSpan != null) {
+            val hit = matchLogicalRange(prefSpan.first, prefSpan.last + 1)
+            if (hit >= 0) return hit
+        }
+    }
+
+    for (sIdx in spans.lastIndex downTo 0) {
+        val span = spans[sIdx]
+        if (rows[span.first].logicalItemIndex == preferredLogicalItemIdx) continue
+        val hit = matchLogicalRange(span.first, span.last + 1)
+        if (hit >= 0) return hit
+    }
+    return -1
+}
+
 internal const val MAX_SAVEABLE_COMPOSER_CHARS: Int = 32_768
 
 internal fun boundedTextFieldValueSaver(
@@ -3434,16 +3929,18 @@ fun ThreadWorkspaceScreen(
         ThreadSessionUiState()
     }
 
-    val preferredHostId = session?.hostId?.ifBlank { null } ?: draft?.hostId.orEmpty()
-    val resolvedHostState = uiState.resolveHostState(preferredHostId)
-    val resolvedHostId = resolvedHostState?.host?.id ?: preferredHostId
-    val hostName = resolvedHostState?.host?.name?.ifBlank { resolvedHostId }.orEmpty()
-
     val resolvedProjectId = session?.projectId ?: draft?.projectId.orEmpty()
         .ifBlank { uiState.projects.firstOrNull()?.id.orEmpty() }
     val resolvedProject = uiState.projects.firstOrNull { it.id == resolvedProjectId }
     val projectName = resolvedProject?.name?.ifBlank { resolvedProjectId }.orEmpty()
     val isGitProject = resolvedProject?.isGit != false
+
+    val preferredHostId = session?.hostId?.ifBlank { null }
+        ?: draft?.hostId?.ifBlank { null }
+        ?: resolvedProject?.hostId.orEmpty()
+    val resolvedHostState = uiState.resolveHostState(preferredHostId)
+    val resolvedHostId = resolvedHostState?.host?.id ?: preferredHostId
+    val hostName = resolvedHostState?.host?.name?.ifBlank { resolvedHostId }.orEmpty()
     val visiblePanes = remember(isGitProject) {
         if (!isGitProject) {
             listOf(ThreadPane.CHAT, ThreadPane.ARTIFACTS, ThreadPane.FILES, ThreadPane.PLAN)
@@ -3571,7 +4068,10 @@ fun ThreadWorkspaceScreen(
             worktreeFiles = effectiveWorktreeFiles,
         )
     }
-    val onMarkdownLinkClick: (MarkdownLinkTarget) -> Unit = remember(uriHandler, actions, session?.id) {
+    val anchorJumpCallbackRef = remember(session?.id) {
+        mutableStateOf<((String, Int) -> Unit)?>(null)
+    }
+    val onMarkdownLinkClick: (MarkdownLinkTarget) -> Unit = remember(uriHandler, actions, session?.id, anchorJumpCallbackRef) {
         { target ->
             when (target) {
                 is MarkdownLinkTarget.WebUrl -> {
@@ -3582,6 +4082,9 @@ fun ThreadWorkspaceScreen(
                 }
                 is MarkdownLinkTarget.FileLink -> {
                     inspectedFileLink = target.file
+                }
+                is MarkdownLinkTarget.AnchorLink -> {
+                    anchorJumpCallbackRef.value?.invoke(target.slug, -1)
                 }
             }
         }
@@ -3646,6 +4149,7 @@ fun ThreadWorkspaceScreen(
     var searchOpen by rememberSaveable(session?.id) { mutableStateOf(false) }
     var searchQuery by rememberSaveable(session?.id) { mutableStateOf("") }
     var searchMatchCursor by rememberSaveable(session?.id) { mutableIntStateOf(0) }
+    var searchJumpTrigger by remember(session?.id) { mutableIntStateOf(0) }
     var renamingActive by rememberSaveable(session?.id) { mutableStateOf(false) }
     var renameDraft by rememberSaveable(session?.id) { mutableStateOf("") }
     var overflowExpanded by remember { mutableStateOf(false) }
@@ -3782,11 +4286,32 @@ fun ThreadWorkspaceScreen(
     // Defer non-critical metadata refreshes until after the 260ms push transition completes
     // so snapshot decode storms never stutter the screen-push animation.
     val latestUiState by rememberUpdatedState(uiState)
-    LaunchedEffect(session?.id, currentWorktreeId, resolvedHostId, resolvedProjectId) {
+    val isHostInteractiveForRoles = resolvedHostState != null &&
+        (uiState.demoMode || resolvedHostState.isLive || resolvedHostState.host.connected)
+    var attemptedRolesRefreshHostId by remember(resolvedHostId) { mutableStateOf<String?>(null) }
+    fun ensureHostRolesLoaded(forceAttempt: Boolean = false) {
+        if (resolvedHostId.isBlank()) return
+        val stateNow = latestUiState
+        val hostNow = stateNow.resolveHostState(resolvedHostId) ?: return
+        val interactiveNow = stateNow.demoMode || hostNow.isLive || hostNow.host.connected
+        if (!interactiveNow || hostNow.roles.isNotEmpty()) return
+        if (!forceAttempt && attemptedRolesRefreshHostId == resolvedHostId) return
+        attemptedRolesRefreshHostId = resolvedHostId
+        actions.onRefreshModelRoles(resolvedHostId, false)
+    }
+
+    LaunchedEffect(
+        session?.id,
+        currentWorktreeId,
+        resolvedHostId,
+        resolvedProjectId,
+        isHostInteractiveForRoles,
+    ) {
         if (!reducedMotion) {
             delay(280L)
         }
         val stateNow = latestUiState
+        ensureHostRolesLoaded(forceAttempt = false)
         if (session != null && stateNow.sessionCommands[session.id] == null) {
             actions.onRefreshSessionCommands(session.id)
         }
@@ -3869,18 +4394,40 @@ fun ThreadWorkspaceScreen(
     }
     val timelineContentFingerprint = rememberTimelineContentFingerprint(timeline)
     val workspaceArtifacts = uiState.artifactsForWorkspace(resolvedHostId, resolvedProjectId, currentWorktreeId)
-    val recentArtifactPaths = remember(
+    val workspaceArtifactPaths = remember(workspaceArtifacts) {
+        workspaceArtifacts?.artifacts?.map { it.path }.orEmpty()
+    }
+    val diffFilesForArtifacts = sessionDiff?.files.orEmpty()
+    val latestTimelineForArtifacts by rememberUpdatedState(timeline)
+    var lastArtifactPathsSessionId by remember { mutableStateOf(activeSessionId) }
+    val recentArtifactPaths by produceState(
+        emptyList(),
+        activeSessionId,
         timelineContentFingerprint,
-        sessionDiff?.files,
+        diffFilesForArtifacts,
         effectiveWorktreeFiles,
-        workspaceArtifacts,
+        workspaceArtifactPaths,
     ) {
-        collectRecentPreviewArtifactPaths(
-            timeline = timeline,
-            diffFiles = sessionDiff?.files.orEmpty(),
-            worktreeFiles = effectiveWorktreeFiles,
-            workspaceArtifactPaths = workspaceArtifacts?.artifacts?.map { it.path }.orEmpty(),
-        )
+        if (lastArtifactPathsSessionId != activeSessionId) {
+            lastArtifactPathsSessionId = activeSessionId
+            value = emptyList()
+        }
+        val snapshotTimeline = latestTimelineForArtifacts
+        if (snapshotTimeline == null &&
+            diffFilesForArtifacts.isEmpty() &&
+            workspaceArtifactPaths.isEmpty()
+        ) {
+            value = emptyList()
+            return@produceState
+        }
+        value = withContext(Dispatchers.Default) {
+            collectRecentPreviewArtifactPaths(
+                timeline = snapshotTimeline,
+                diffFiles = diffFilesForArtifacts,
+                worktreeFiles = effectiveWorktreeFiles,
+                workspaceArtifactPaths = workspaceArtifactPaths,
+            )
+        }
     }
     val hasPeerMessagesInTimeline = remember(timelineContentFingerprint) {
         if (timeline == null) {
@@ -4040,10 +4587,49 @@ fun ThreadWorkspaceScreen(
             isStartingSession = isDraftMode && draft?.isSubmitting == true,
         )
     }
-    val showOlderHistoryHeader = renderableTimelineItems.isNotEmpty() && timeline?.timelineIncomplete == true
+    val hasWorkspaceImageLoader = loadWorkspaceImage != null
+    var segmentWarmGeneration by remember(activeSessionKey) { mutableIntStateOf(0) }
+    val virtualizedTimeline = remember(
+        renderableTimelineItems,
+        hasWorkspaceImageLoader,
+        segmentWarmGeneration,
+    ) {
+        buildVirtualizedTimelineProjection(
+            items = renderableTimelineItems,
+            hasImageLoader = hasWorkspaceImageLoader,
+        )
+    }
+    LaunchedEffect(
+        renderableTimelineItems,
+        hasWorkspaceImageLoader,
+        virtualizedTimeline.hasPendingColdSegments,
+    ) {
+        if (!virtualizedTimeline.hasPendingColdSegments) return@LaunchedEffect
+        val keysToWarm = collectUncachedMarkdownSegmentKeys(
+            items = renderableTimelineItems,
+            hasImageLoader = hasWorkspaceImageLoader,
+        )
+        if (keysToWarm.isEmpty()) return@LaunchedEffect
+        val computedPairs = withContext(Dispatchers.Default) {
+            keysToWarm.map { key ->
+                key to segmentMarkdownForTimeline(
+                    markdown = key.content,
+                    isStreaming = key.isStreaming,
+                    showInlineGallery = true,
+                    hasImageLoader = key.hasImageLoader,
+                )
+            }
+        }
+        for ((k, seg) in computedPairs) {
+            markdownSegmentCache.put(k, seg)
+        }
+        segmentWarmGeneration++
+    }
+    val lazyTimelineRows = virtualizedTimeline.rows
+    val showOlderHistoryHeader = lazyTimelineRows.isNotEmpty() && timeline?.timelineIncomplete == true
     val timelineHeaderItemCount = if (showOlderHistoryHeader) 1 else 0
-    val initialTailIndex = if (renderableTimelineItems.isNotEmpty()) {
-        renderableTimelineItems.size + timelineHeaderItemCount
+    val initialTailIndex = if (lazyTimelineRows.isNotEmpty()) {
+        lazyTimelineRows.size + timelineHeaderItemCount
     } else {
         0
     }
@@ -4071,7 +4657,37 @@ fun ThreadWorkspaceScreen(
             ""
         },
         headerItemCount = timelineHeaderItemCount,
+        lazyRowCount = lazyTimelineRows.size,
     )
+
+    val latestVirtualizedTimeline by rememberUpdatedState(virtualizedTimeline)
+    val latestTimelineHeaderItemCount by rememberUpdatedState(timelineHeaderItemCount)
+    val jumpToMarkdownAnchor: (String, Int) -> Unit = remember(
+        activeSessionKey,
+        listState,
+        autoScrollController,
+        coroutineScope,
+    ) {
+        { rawSlug, preferredLogicalItemIdx ->
+            val targetLazyRowIdx = resolveLazyRowIndexForAnchorLink(
+                rows = latestVirtualizedTimeline.rows,
+                rawSlug = rawSlug,
+                preferredLogicalItemIdx = preferredLogicalItemIdx,
+            )
+            if (targetLazyRowIdx >= 0) {
+                if (activePane != ThreadPane.CHAT) {
+                    activePane = ThreadPane.CHAT
+                }
+                autoScrollController.disengageAutoFollow()
+                coroutineScope.launch {
+                    listState.animateScrollToItem(latestTimelineHeaderItemCount + targetLazyRowIdx)
+                }
+            }
+        }
+    }
+    SideEffect {
+        anchorJumpCallbackRef.value = jumpToMarkdownAnchor
+    }
 
     val chatCanvasBg = if (colors.isDark) colors.background else colors.surface
     val isHeaderScrolled by remember(listState, activePane) {
@@ -4091,11 +4707,15 @@ fun ThreadWorkspaceScreen(
     )
     val hasAttachedHeaderSubBar = session != null && (showReviewTabs || searchOpen)
 
-    LaunchedEffect(searchMatchedIndices, searchMatchCursor, timelineHeaderItemCount) {
+    LaunchedEffect(searchMatchedIndices, searchMatchCursor, searchJumpTrigger, timelineHeaderItemCount) {
         if (searchMatchedIndices.isNotEmpty()) {
             val safeIdx = searchMatchCursor.coerceIn(0, searchMatchedIndices.lastIndex)
             if (safeIdx != searchMatchCursor) searchMatchCursor = safeIdx
-            listState.animateScrollToItem(searchMatchedIndices[safeIdx] + timelineHeaderItemCount)
+            val targetRowIdx = latestVirtualizedTimeline.firstRowIndexForLogicalItem(searchMatchedIndices[safeIdx])
+            if (targetRowIdx >= 0) {
+                autoScrollController.disengageAutoFollow()
+                listState.animateScrollToItem(targetRowIdx + timelineHeaderItemCount)
+            }
         }
     }
 
@@ -4254,11 +4874,13 @@ fun ThreadWorkspaceScreen(
                 onPrevMatch = {
                     if (searchMatchedIndices.isNotEmpty()) {
                         searchMatchCursor = (searchMatchCursor - 1 + searchMatchedIndices.size) % searchMatchedIndices.size
+                        searchJumpTrigger++
                     }
                 },
                 onNextMatch = {
                     if (searchMatchedIndices.isNotEmpty()) {
                         searchMatchCursor = (searchMatchCursor + 1) % searchMatchedIndices.size
+                        searchJumpTrigger++
                     }
                 },
                 onClose = {
@@ -4457,18 +5079,21 @@ fun ThreadWorkspaceScreen(
                                         it.peerMessage.id.trim() == tid
                                 }
                                 if (targetIdx >= 0) {
-                                    autoScrollController.disengageAutoFollow()
-                                    expandedPeerKeys[renderableTimelineItems[targetIdx].key] = true
-                                    coroutineScope.launch {
-                                        listState.animateScrollToItem(targetIdx + timelineHeaderItemCount)
+                                    val targetRowIdx = latestVirtualizedTimeline.firstRowIndexForLogicalItem(targetIdx)
+                                    if (targetRowIdx >= 0) {
+                                        autoScrollController.disengageAutoFollow()
+                                        expandedPeerKeys[renderableTimelineItems[targetIdx].key] = true
+                                        coroutineScope.launch {
+                                            listState.animateScrollToItem(targetRowIdx + timelineHeaderItemCount)
+                                        }
                                     }
                                 }
                             }
                         }
 
-                        val showJumpToBottom by remember(listState, renderableTimelineItems.size, searchQuery) {
+                        val showJumpToBottom by remember(listState, lazyTimelineRows.size, searchQuery) {
                             derivedStateOf {
-                                renderableTimelineItems.isNotEmpty() &&
+                                lazyTimelineRows.isNotEmpty() &&
                                     listState.canScrollForward &&
                                     (!autoScrollController.autoFollow || searchQuery.isNotBlank())
                             }
@@ -4537,6 +5162,7 @@ fun ThreadWorkspaceScreen(
                             } else {
                                 Modifier
                             }
+                            val hasEmptyStateItem = lazyTimelineRows.isEmpty() && timeline?.queuedTurns.orEmpty().isEmpty()
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier
@@ -4549,10 +5175,10 @@ fun ThreadWorkspaceScreen(
                                     top = 12.dp,
                                     bottom = composerDockHeight + 24.dp,
                                 ),
-                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(0.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                if (renderableTimelineItems.isEmpty() && timeline?.queuedTurns.orEmpty().isEmpty()) {
+                                if (hasEmptyStateItem) {
                                     val isHydrating = timeline == null || timeline.timelineIncomplete
                                     item(
                                         key = if (isHydrating) "hydrating-timeline" else "empty-timeline",
@@ -4593,7 +5219,7 @@ fun ThreadWorkspaceScreen(
                                     }
                                 }
 
-                                if (renderableTimelineItems.isNotEmpty() && timeline?.timelineIncomplete == true) {
+                                if (showOlderHistoryHeader) {
                                     item(
                                         key = "hydrating-older-history",
                                         contentType = "hydrating_header",
@@ -4618,12 +5244,36 @@ fun ThreadWorkspaceScreen(
                                 }
 
                                 itemsIndexed(
-                                    items = renderableTimelineItems,
-                                    key = { _, it -> it.key },
-                                    contentType = { _, it -> timelineDisplayItemContentType(it) },
-                                ) { idx, item ->
+                                    items = lazyTimelineRows,
+                                    key = { _, row -> row.key },
+                                    contentType = { _, row -> row.contentType },
+                                ) { rowIdx, row ->
+                                    val logicalIdx = row.logicalItemIndex
+                                    val item = row.item
+                                    val rowTopSpacing = when {
+                                        rowIdx == 0 && !showOlderHistoryHeader -> 0.dp
+                                        row.sliceIndex == 0 -> 16.dp
+                                        else -> row.topGapDp.dp
+                                    }
+                                    val rowOnLinkClick: (MarkdownLinkTarget) -> Unit = remember(
+                                        onMarkdownLinkClick,
+                                        jumpToMarkdownAnchor,
+                                        logicalIdx,
+                                    ) {
+                                        { target ->
+                                            if (target is MarkdownLinkTarget.AnchorLink) {
+                                                jumpToMarkdownAnchor(target.slug, logicalIdx)
+                                            } else {
+                                                onMarkdownLinkClick(target)
+                                            }
+                                        }
+                                    }
                                     Box(
-                                        modifier = itemMeasureModifier,
+                                        modifier = if (rowTopSpacing > 0.dp) {
+                                            itemMeasureModifier.padding(top = rowTopSpacing)
+                                        } else {
+                                            itemMeasureModifier
+                                        },
                                         contentAlignment = Alignment.TopStart,
                                     ) {
                                     when (item) {
@@ -4643,28 +5293,13 @@ fun ThreadWorkspaceScreen(
                                         }
 
                                         is TimelineDisplayItem.AssistantTurnBlock -> {
-                                            val thoughtKey = item.key
-                                            val thoughtExpanded = expandedThoughts[thoughtKey] ?: false
-                                            val toolsExpanded = expandedTools[thoughtKey] ?: false
-                                            val metricsExpanded = expandedTurnMetrics[thoughtKey] ?: false
-                                            val turnItemExpandedMap = item.activitySummary.items.associate { actItem ->
-                                                actItem.id to (expandedActivityItems["$thoughtKey|${actItem.id}"] ?: false)
-                                            }
-                                            val prevPeer = renderableTimelineItems.getOrNull(idx - 1) as? TimelineDisplayItem.PeerMessageItem
-                                            val coupledAbove = prevPeer != null && resolvePeerCoupling(
-                                                peerMsgId = prevPeer.peerMessage.id,
-                                                woke = prevPeer.wokeTurn,
-                                                nextIsAssistant = true,
-                                                nextTrigger = item.peerTrigger,
-                                                nextDone = !item.isStreaming,
-                                            ).coupled
-                                            val tailGrowthWindowStart = (renderableTimelineItems.lastIndex - 2).coerceAtLeast(0)
-                                            val isTailGrowthItem = idx >= tailGrowthWindowStart
-                                            var tailTurnHeightPx by remember(item.key) { mutableIntStateOf(-1) }
-                                            val tailGrowthModifier = if (isTailGrowthItem) {
+                                            val tailGrowthWindowStart = (lazyTimelineRows.lastIndex - 2).coerceAtLeast(0)
+                                            val isTailGrowthRow = rowIdx >= tailGrowthWindowStart
+                                            var tailRowHeightPx by remember(row.key) { mutableIntStateOf(-1) }
+                                            val tailGrowthModifier = if (isTailGrowthRow) {
                                                 Modifier.onSizeChanged { size ->
-                                                    val prev = tailTurnHeightPx
-                                                    tailTurnHeightPx = size.height
+                                                    val prev = tailRowHeightPx
+                                                    tailRowHeightPx = size.height
                                                     if (prev >= 0 && size.height > prev) {
                                                         autoScrollController.onBottomContentHeightIncreased(size.height - prev)
                                                     }
@@ -4672,49 +5307,111 @@ fun ThreadWorkspaceScreen(
                                             } else {
                                                 Modifier
                                             }
-                                            AssistantTurnCard(
-                                                block = item,
-                                                thoughtExpanded = thoughtExpanded,
-                                                toolsExpanded = toolsExpanded,
-                                                expandedActivityItemIds = turnItemExpandedMap,
-                                                searchQuery = searchQuery,
-                                                modifier = tailGrowthModifier,
-                                                linkContext = markdownLinkContext,
-                                                onLinkClick = onMarkdownLinkClick,
-                                                peerPresences = uiState.peerPresences,
-                                                sessions = uiState.sessions,
-                                                coupledAbove = coupledAbove,
-                                                coupledAboveKind = if (coupledAbove) prevPeer?.peerMessage?.kind.orEmpty() else "",
-                                                onToggleThought = { expandedThoughts[thoughtKey] = !thoughtExpanded },
-                                                onToggleTools = { expandedTools[thoughtKey] = !toolsExpanded },
-                                                onToggleActivityItem = { itemId ->
-                                                    val key = "$thoughtKey|$itemId"
-                                                    expandedActivityItems[key] = !(expandedActivityItems[key] ?: false)
-                                                },
-                                                onInspectActivityItem = { itemId ->
-                                                    expandedTools[thoughtKey] = true
-                                                    expandedActivityItems["$thoughtKey|$itemId"] = true
-                                                },
-                                                onOpenDiff = {
-                                                    activePane = if (isGitProject) ThreadPane.DIFF else ThreadPane.ARTIFACTS
-                                                },
-                                                onLoadWorkspaceImage = loadWorkspaceImage,
-                                                imageCacheScopeKey = workspaceImageCacheScopeKey,
-                                                formatTableTSV = actions.onFormatTableTSV,
-                                                stripMarkdownToPlainText = actions.onStripMarkdownToPlainText,
-                                                extractMarkdownOutline = actions.onExtractMarkdownOutline,
-                                                onOpenOutline = { headings ->
-                                                    activeOutline = ActiveOutlineState(
-                                                        itemIndex = idx,
-                                                        headings = headings,
-                                                    )
-                                                },
-                                                onOpenChildSession = { childSid -> actions.onOpenThread(childSid) },
-                                                metricsExpanded = metricsExpanded,
-                                                onMetricsExpandedChange = { next ->
-                                                    expandedTurnMetrics[thoughtKey] = next
-                                                },
-                                            )
+
+                                            if (row.isMiddleSlice && row.slice != null) {
+                                                MarkdownSliceContent(
+                                                    slice = row.slice,
+                                                    modifier = tailGrowthModifier.fillMaxWidth(),
+                                                    linkContext = markdownLinkContext,
+                                                    onLinkClick = rowOnLinkClick,
+                                                    onLoadWorkspaceImage = loadWorkspaceImage,
+                                                    imageCacheScopeKey = workspaceImageCacheScopeKey,
+                                                    formatTableTSV = actions.onFormatTableTSV,
+                                                    galleryRefs = emptyList(),
+                                                    isStreaming = false,
+                                                )
+                                            } else if (!row.isFirstSlice && row.isLastSlice && row.slice != null) {
+                                                val thoughtKey = item.key
+                                                val metricsExpanded = expandedTurnMetrics[thoughtKey] ?: false
+                                                AssistantTurnTailSlice(
+                                                    block = item,
+                                                    slice = row.slice,
+                                                    segmentedDocument = row.segmentedDocument,
+                                                    modifier = tailGrowthModifier,
+                                                    linkContext = markdownLinkContext,
+                                                    onLinkClick = rowOnLinkClick,
+                                                    onOpenDiff = {
+                                                        activePane = if (isGitProject) ThreadPane.DIFF else ThreadPane.ARTIFACTS
+                                                    },
+                                                    onLoadWorkspaceImage = loadWorkspaceImage,
+                                                    imageCacheScopeKey = workspaceImageCacheScopeKey,
+                                                    formatTableTSV = actions.onFormatTableTSV,
+                                                    stripMarkdownToPlainText = actions.onStripMarkdownToPlainText,
+                                                    extractMarkdownOutline = actions.onExtractMarkdownOutline,
+                                                    onOpenOutline = { headings ->
+                                                        activeOutline = ActiveOutlineState(
+                                                            itemIndex = logicalIdx,
+                                                            headings = headings,
+                                                        )
+                                                    },
+                                                    metricsExpanded = metricsExpanded,
+                                                    onMetricsExpandedChange = { next ->
+                                                        expandedTurnMetrics[thoughtKey] = next
+                                                    },
+                                                )
+                                            } else {
+                                                val thoughtKey = item.key
+                                                val thoughtExpanded = expandedThoughts[thoughtKey] ?: false
+                                                val toolsExpanded = expandedTools[thoughtKey] ?: false
+                                                val metricsExpanded = expandedTurnMetrics[thoughtKey] ?: false
+                                                val turnItemExpandedMap = item.activitySummary.items.associate { actItem ->
+                                                    actItem.id to (expandedActivityItems["$thoughtKey|${actItem.id}"] ?: false)
+                                                }
+                                                val prevPeer = renderableTimelineItems.getOrNull(logicalIdx - 1) as? TimelineDisplayItem.PeerMessageItem
+                                                val coupledAbove = prevPeer != null && resolvePeerCoupling(
+                                                    peerMsgId = prevPeer.peerMessage.id,
+                                                    woke = prevPeer.wokeTurn,
+                                                    nextIsAssistant = true,
+                                                    nextTrigger = item.peerTrigger,
+                                                    nextDone = !item.isStreaming,
+                                                ).coupled
+                                                AssistantTurnCard(
+                                                    block = item,
+                                                    thoughtExpanded = thoughtExpanded,
+                                                    toolsExpanded = toolsExpanded,
+                                                    expandedActivityItemIds = turnItemExpandedMap,
+                                                    searchQuery = searchQuery,
+                                                    modifier = tailGrowthModifier,
+                                                    linkContext = markdownLinkContext,
+                                                    onLinkClick = rowOnLinkClick,
+                                                    peerPresences = uiState.peerPresences,
+                                                    sessions = uiState.sessions,
+                                                    coupledAbove = coupledAbove,
+                                                    coupledAboveKind = if (coupledAbove) prevPeer?.peerMessage?.kind.orEmpty() else "",
+                                                    onToggleThought = { expandedThoughts[thoughtKey] = !thoughtExpanded },
+                                                    onToggleTools = { expandedTools[thoughtKey] = !toolsExpanded },
+                                                    onToggleActivityItem = { itemId ->
+                                                        val key = "$thoughtKey|$itemId"
+                                                        expandedActivityItems[key] = !(expandedActivityItems[key] ?: false)
+                                                    },
+                                                    onInspectActivityItem = { itemId ->
+                                                        expandedTools[thoughtKey] = true
+                                                        expandedActivityItems["$thoughtKey|$itemId"] = true
+                                                    },
+                                                    onOpenDiff = {
+                                                        activePane = if (isGitProject) ThreadPane.DIFF else ThreadPane.ARTIFACTS
+                                                    },
+                                                    onLoadWorkspaceImage = loadWorkspaceImage,
+                                                    imageCacheScopeKey = workspaceImageCacheScopeKey,
+                                                    formatTableTSV = actions.onFormatTableTSV,
+                                                    stripMarkdownToPlainText = actions.onStripMarkdownToPlainText,
+                                                    extractMarkdownOutline = actions.onExtractMarkdownOutline,
+                                                    onOpenOutline = { headings ->
+                                                        activeOutline = ActiveOutlineState(
+                                                            itemIndex = logicalIdx,
+                                                            headings = headings,
+                                                        )
+                                                    },
+                                                    onOpenChildSession = { childSid -> actions.onOpenThread(childSid) },
+                                                    metricsExpanded = metricsExpanded,
+                                                    onMetricsExpandedChange = { next ->
+                                                        expandedTurnMetrics[thoughtKey] = next
+                                                    },
+                                                    slice = row.slice,
+                                                    segmentedDocument = row.segmentedDocument,
+                                                    isLastSlice = row.isLastSlice,
+                                                )
+                                            }
                                         }
 
                                         is TimelineDisplayItem.SystemMessageItem -> {
@@ -4722,14 +5419,14 @@ fun ThreadWorkspaceScreen(
                                                 message = item.message,
                                                 searchQuery = searchQuery,
                                                 linkContext = markdownLinkContext,
-                                                onLinkClick = onMarkdownLinkClick,
+                                                onLinkClick = rowOnLinkClick,
                                                 onLoadWorkspaceImage = loadWorkspaceImage,
                                                 imageCacheScopeKey = workspaceImageCacheScopeKey,
                                             )
                                         }
 
                                         is TimelineDisplayItem.PeerMessageItem -> {
-                                            val nextAssistant = renderableTimelineItems.getOrNull(idx + 1) as? TimelineDisplayItem.AssistantTurnBlock
+                                            val nextAssistant = renderableTimelineItems.getOrNull(logicalIdx + 1) as? TimelineDisplayItem.AssistantTurnBlock
                                             val coupling = resolvePeerCoupling(
                                                 peerMsgId = item.peerMessage.id,
                                                 woke = item.wokeTurn,
@@ -4750,7 +5447,7 @@ fun ThreadWorkspaceScreen(
                                                 replyToSenderSessionId = item.replyToSenderSessionId,
                                                 replyToPreview = item.replyToPreview,
                                                 linkContext = markdownLinkContext,
-                                                onLinkClick = onMarkdownLinkClick,
+                                                onLinkClick = rowOnLinkClick,
                                                 onLoadWorkspaceImage = loadWorkspaceImage,
                                                 imageCacheScopeKey = workspaceImageCacheScopeKey,
                                                 coupledBelow = coupling.coupled,
@@ -4793,12 +5490,23 @@ fun ThreadWorkspaceScreen(
                                     }
                                 }
 
-                                if (renderableTimelineItems.isNotEmpty() || bottomLiveStatus.active) {
+                                if (lazyTimelineRows.isNotEmpty() || bottomLiveStatus.active) {
+                                    val anchorTopSpacing = if (hasEmptyStateItem || showOlderHistoryHeader || lazyTimelineRows.isNotEmpty()) {
+                                        16.dp
+                                    } else {
+                                        0.dp
+                                    }
                                     item(
                                         key = TIMELINE_BOTTOM_ANCHOR_KEY,
                                         contentType = "bottom_anchor",
                                     ) {
-                                        Box(modifier = itemMeasureModifier) {
+                                        Box(
+                                            modifier = if (anchorTopSpacing > 0.dp) {
+                                                itemMeasureModifier.padding(top = anchorTopSpacing)
+                                            } else {
+                                                itemMeasureModifier
+                                            },
+                                        ) {
                                             Spacer(modifier = Modifier.height(1.dp))
                                             TimelineLiveStatusBar(
                                                 status = bottomLiveStatus,
@@ -4937,11 +5645,15 @@ fun ThreadWorkspaceScreen(
                                             val (targetIdx, targetItemId) = located
                                             val block = renderableTimelineItems[targetIdx] as? TimelineDisplayItem.AssistantTurnBlock
                                             if (block != null) {
-                                                expandedActivityItems["${block.key}|$targetItemId"] = true
+                                                threadUiState.expandedTools[block.key] = true
+                                                threadUiState.expandedActivityItems["${block.key}|$targetItemId"] = true
                                             }
-                                            autoScrollController.disengageAutoFollow()
-                                            coroutineScope.launch {
-                                                listState.animateScrollToItem(targetIdx)
+                                            val targetRowIdx = latestVirtualizedTimeline.firstRowIndexForLogicalItem(targetIdx)
+                                            if (targetRowIdx >= 0) {
+                                                autoScrollController.disengageAutoFollow()
+                                                coroutineScope.launch {
+                                                    listState.animateScrollToItem(timelineHeaderItemCount + targetRowIdx)
+                                                }
                                             }
                                         }
                                     },
@@ -5012,6 +5724,7 @@ fun ThreadWorkspaceScreen(
                                     peerPresences = uiState.peerPresences,
                                     projectWorktrees = projectWorktrees,
                                     roles = resolvedHostState?.roles.orEmpty(),
+                                    onEnsureRolesLoaded = { ensureHostRolesLoaded(forceAttempt = true) },
                                     composerValueState = composerValueState,
                                     composerAttachments = composerAttachments,
                                     attachmentError = attachmentError,
@@ -5129,6 +5842,7 @@ fun ThreadWorkspaceScreen(
                 draft = draft,
                 harnesses = resolvedHostState?.harnesses.orEmpty(),
                 roles = resolvedHostState?.roles.orEmpty(),
+                onEnsureRolesLoaded = { ensureHostRolesLoaded(forceAttempt = true) },
                 projectName = projectName,
                 hostName = hostName,
                 hostPhase = resolvedHostState?.phase.orEmpty(),
@@ -5308,6 +6022,7 @@ fun ThreadWorkspaceScreen(
                     }
                 },
                 onInsertAtMention = {
+                    ensureHostRolesLoaded(forceAttempt = true)
                     if (resolvedHostId.isNotBlank() && currentWorktreeId.isNotBlank()) {
                         actions.onRefreshWorktreeFiles(resolvedHostId, currentWorktreeId, "")
                     }
@@ -5706,6 +6421,7 @@ fun ThreadWorkspaceScreen(
                             inspectedFileLink = target.file
                         }
                     }
+                    is MarkdownLinkTarget.AnchorLink -> Unit
                 }
             },
         )
@@ -5715,16 +6431,30 @@ fun ThreadWorkspaceScreen(
     if (outlineState != null) {
         DocumentOutlineModalSheet(
             headings = outlineState.headings,
-            onJumpToMessage = {
+            onJumpToHeading = { headingIdx, heading ->
                 activeOutline = null
                 if (activePane != ThreadPane.CHAT) {
                     activePane = ThreadPane.CHAT
                 }
-                val safeIdx = outlineState.itemIndex.coerceIn(0, renderableTimelineItems.lastIndex.coerceAtLeast(0))
-                if (renderableTimelineItems.isNotEmpty()) {
+                val targetTitleSlug = normalizeAnchorSlug(computeHeadingAnchorSlug(heading.title))
+                var sameTitleOccurrence = 0
+                if (targetTitleSlug.isNotEmpty()) {
+                    for (i in 0 until headingIdx.coerceAtMost(outlineState.headings.size)) {
+                        if (normalizeAnchorSlug(computeHeadingAnchorSlug(outlineState.headings[i].title)) == targetTitleSlug) {
+                            sameTitleOccurrence++
+                        }
+                    }
+                }
+                val targetLazyRowIdx = resolveLazyRowIndexForOutlineHeading(
+                    projection = virtualizedTimeline,
+                    logicalItemIdx = outlineState.itemIndex,
+                    heading = heading,
+                    sameTitleOccurrenceIdx = sameTitleOccurrence,
+                )
+                if (targetLazyRowIdx >= 0) {
                     autoScrollController.disengageAutoFollow()
                     coroutineScope.launch {
-                        listState.animateScrollToItem(safeIdx)
+                        listState.animateScrollToItem(timelineHeaderItemCount + targetLazyRowIdx)
                     }
                 }
             },
@@ -5760,6 +6490,7 @@ private fun ThreadComposerInputDock(
     peerPresences: Map<String, PeerPresence>,
     projectWorktrees: List<WorktreeInfo>,
     roles: List<ResolvedModelRole>,
+    onEnsureRolesLoaded: () -> Unit = {},
     composerValueState: MutableState<TextFieldValue>,
     composerAttachments: androidx.compose.runtime.snapshots.SnapshotStateList<ContextAttachment>,
     attachmentError: String?,
@@ -5804,14 +6535,26 @@ private fun ThreadComposerInputDock(
             recentSentPrompts.removeAt(0)
         }
     }
-    val rawTrigger = remember(composerValue.text, composerValue.selection) {
-        val cursor = if (composerValue.selection.collapsed) composerValue.selection.end else 0
-        detectAutocompleteTrigger(composerValue.text, cursor)
+    val composerTextFieldState = remember(sid) {
+        TextFieldState(
+            initialText = composerValueState.value.text,
+            initialSelection = composerValueState.value.selection,
+        )
+    }
+    val rawTrigger = remember(composerValue.text, composerValue.selection, composerValue.composition) {
+        val cursor = resolveAutocompleteCursor(composerValue)
+        detectAutocompleteTrigger(composerValue.text, cursor, composerValue.composition)
     }
     val activeTrigger = if (dismissedAutocompleteText == composerValue.text) {
         rawTrigger.copy(kind = AutocompleteKind.NONE)
     } else {
         rawTrigger
+    }
+    val currentOnEnsureRolesLoaded by rememberUpdatedState(onEnsureRolesLoaded)
+    LaunchedEffect(activeTrigger.kind == AutocompleteKind.FILES, roles.isEmpty()) {
+        if (activeTrigger.kind == AutocompleteKind.FILES && roles.isEmpty()) {
+            currentOnEnsureRolesLoaded()
+        }
     }
 
     ComposerAutocompleteTray(
@@ -5825,9 +6568,10 @@ private fun ThreadComposerInputDock(
             } else {
                 ""
             }
-            val nextValue = replaceAutocompleteTokenValue(
-                value = composerValueState.value,
-                activeTrigger = activeTrigger,
+            val nextValue = applyAutocompleteSelectionToTextFieldState(
+                textFieldState = composerTextFieldState,
+                fallbackValue = composerValueState.value,
+                fallbackTrigger = activeTrigger,
                 replacement = replacement,
             ) ?: return@ComposerAutocompleteTray
             if (composerAttachments.none {
@@ -5844,9 +6588,10 @@ private fun ThreadComposerInputDock(
             syncComposerDraft(nextValue.text, composerAttachments.toList())
         },
         onSelectCommand = { cmd ->
-            val nextValue = replaceAutocompleteTokenValue(
-                value = composerValueState.value,
-                activeTrigger = activeTrigger,
+            val nextValue = applyAutocompleteSelectionToTextFieldState(
+                textFieldState = composerTextFieldState,
+                fallbackValue = composerValueState.value,
+                fallbackTrigger = activeTrigger,
                 replacement = "/${cmd.name} ",
             ) ?: return@ComposerAutocompleteTray
             promptHistoryNav.reset()
@@ -5861,9 +6606,10 @@ private fun ThreadComposerInputDock(
         peerPresences = peerPresences,
         worktrees = projectWorktrees,
         onSelectSession = { targetSession ->
-            val nextValue = replaceAutocompleteTokenValue(
-                value = composerValueState.value,
-                activeTrigger = activeTrigger,
+            val nextValue = applyAutocompleteSelectionToTextFieldState(
+                textFieldState = composerTextFieldState,
+                fallbackValue = composerValueState.value,
+                fallbackTrigger = activeTrigger,
                 replacement = "",
             ) ?: return@ComposerAutocompleteTray
             if (composerAttachments.none {
@@ -5887,9 +6633,10 @@ private fun ThreadComposerInputDock(
         onSelectRole = { selectedRole ->
             val canonical = ModelRoleRules.canonicalRoleName(selectedRole.name)
             if (canonical.isNotEmpty()) {
-                val nextValue = replaceAutocompleteTokenValue(
-                    value = composerValueState.value,
-                    activeTrigger = activeTrigger,
+                val nextValue = applyAutocompleteSelectionToTextFieldState(
+                    textFieldState = composerTextFieldState,
+                    fallbackValue = composerValueState.value,
+                    fallbackTrigger = activeTrigger,
                     replacement = "@$canonical ",
                 ) ?: return@ComposerAutocompleteTray
                 promptHistoryNav.reset()
@@ -5902,6 +6649,7 @@ private fun ThreadComposerInputDock(
 
     ExplicitFourVerbComposer(
         value = composerValue,
+        externalTextFieldState = composerTextFieldState,
         attachments = composerAttachments,
         attachmentError = attachmentError,
         mentionLookup = composerMentionLookup,
@@ -6950,6 +7698,180 @@ private fun ThreadSearchStrip(
 // Editorial Transcript Item Views
 // -----------------------------------------------------------------------------
 
+private const val USER_BUBBLE_COLLAPSE_CHAR_THRESHOLD: Int = 6_000
+private const val USER_BUBBLE_COLLAPSE_LINE_THRESHOLD: Int = 140
+private const val USER_BUBBLE_PREVIEW_MAX_CHARS: Int = 4_500
+private const val USER_BUBBLE_PREVIEW_MAX_LINES: Int = 100
+private const val USER_BUBBLE_TEXT_CHUNK_MAX_CHARS: Int = 4_000
+private const val USER_BUBBLE_MAX_EXPANDED_CHARS: Int = 64_000
+private const val USER_BUBBLE_MAX_EXPANDED_VISUAL_LINES: Int = 2_200
+private const val USER_BUBBLE_ESTIMATED_WRAP_COLS: Int = 38
+
+private const val THOUGHT_SURFACE_MAX_EXPANDED_CHARS: Int = 48_000
+private const val THOUGHT_SURFACE_MAX_EXPANDED_VISUAL_LINES: Int = 1_800
+private const val THOUGHT_ESTIMATED_WRAP_COLS: Int = 44
+
+@Immutable
+internal data class UserBubbleTextLayoutBounds(
+    val totalLines: Int,
+    val isCollapsible: Boolean,
+    val previewEndOffset: Int,
+    val expandedSafeEndOffset: Int,
+    val isHardTruncatedWhenExpanded: Boolean,
+)
+
+private fun safeSurrogateCutIndex(text: String, rawCut: Int): Int {
+    val clamped = rawCut.coerceIn(0, text.length)
+    if (clamped in 1 until text.length &&
+        text[clamped - 1].isHighSurrogate() &&
+        text[clamped].isLowSurrogate()
+    ) {
+        return clamped - 1
+    }
+    return clamped
+}
+
+private fun safeLineOrSurrogateCutIndex(text: String, rawCut: Int, lookback: Int = 256): Int {
+    val clamped = safeSurrogateCutIndex(text, rawCut)
+    if (clamped >= text.length || clamped <= 0) return clamped
+    val floor = (clamped - lookback).coerceAtLeast(1)
+    for (idx in (clamped - 1) downTo floor) {
+        if (text[idx] == '\n') {
+            return idx
+        }
+    }
+    return clamped
+}
+
+internal fun inspectUserBubbleTextLayout(text: String): UserBubbleTextLayoutBounds {
+    val len = text.length
+    if (len == 0) {
+        return UserBubbleTextLayoutBounds(
+            totalLines = 0,
+            isCollapsible = false,
+            previewEndOffset = 0,
+            expandedSafeEndOffset = 0,
+            isHardTruncatedWhenExpanded = false,
+        )
+    }
+    var physicalLines = 1
+    var estimatedVisualLines = 1
+    var currentLineCols = 0
+    var previewEnd = -1
+    var expandedEnd = -1
+
+    for (i in 0 until len) {
+        val ch = text[i]
+        if (ch == '\n') {
+            if (previewEnd < 0 && physicalLines >= USER_BUBBLE_PREVIEW_MAX_LINES) {
+                previewEnd = i
+            }
+            physicalLines++
+            estimatedVisualLines++
+            currentLineCols = 0
+        } else {
+            currentLineCols++
+            if (currentLineCols > 0 && currentLineCols % USER_BUBBLE_ESTIMATED_WRAP_COLS == 0) {
+                estimatedVisualLines++
+            }
+            if (previewEnd < 0 && i + 1 >= USER_BUBBLE_PREVIEW_MAX_CHARS && i + 1 < len) {
+                previewEnd = safeLineOrSurrogateCutIndex(text, i + 1, lookback = 120)
+            }
+        }
+        if (expandedEnd < 0 &&
+            i + 1 < len &&
+            (i + 1 >= USER_BUBBLE_MAX_EXPANDED_CHARS || estimatedVisualLines >= USER_BUBBLE_MAX_EXPANDED_VISUAL_LINES)
+        ) {
+            expandedEnd = safeLineOrSurrogateCutIndex(text, i + 1)
+        }
+    }
+
+    val resolvedPreviewEnd = if (previewEnd >= 0) previewEnd else len
+    val resolvedExpandedEnd = if (expandedEnd >= 0) expandedEnd else len
+    val collapsible = len > USER_BUBBLE_COLLAPSE_CHAR_THRESHOLD ||
+        physicalLines > USER_BUBBLE_COLLAPSE_LINE_THRESHOLD
+    val reportedTotalLines = if (physicalLines <= 1 && len > USER_BUBBLE_COLLAPSE_CHAR_THRESHOLD) {
+        estimatedVisualLines
+    } else {
+        physicalLines
+    }
+    return UserBubbleTextLayoutBounds(
+        totalLines = reportedTotalLines,
+        isCollapsible = collapsible,
+        previewEndOffset = resolvedPreviewEnd,
+        expandedSafeEndOffset = resolvedExpandedEnd,
+        isHardTruncatedWhenExpanded = resolvedExpandedEnd < len,
+    )
+}
+
+internal fun splitAnnotatedStringIntoChunks(
+    styled: AnnotatedString,
+    maxChunkChars: Int = USER_BUBBLE_TEXT_CHUNK_MAX_CHARS,
+): List<AnnotatedString> {
+    val safeMax = maxChunkChars.coerceAtLeast(256)
+    if (styled.length <= safeMax) return listOf(styled)
+    val raw = styled.text
+    val out = ArrayList<AnnotatedString>((raw.length / safeMax) + 2)
+    var cursor = 0
+    val minLookbackFloorOffset = safeMax / 2
+    while (cursor < raw.length) {
+        val remaining = raw.length - cursor
+        if (remaining <= safeMax) {
+            out.add(styled.subSequence(cursor, raw.length))
+            break
+        }
+        val hardLimit = safeSurrogateCutIndex(raw, cursor + safeMax)
+        val searchFloor = (cursor + minLookbackFloorOffset).coerceAtMost(hardLimit)
+        var newlineCut = -1
+        for (idx in (hardLimit - 1) downTo searchFloor) {
+            if (raw[idx] == '\n') {
+                newlineCut = idx
+                break
+            }
+        }
+        if (newlineCut >= cursor) {
+            out.add(styled.subSequence(cursor, newlineCut))
+            cursor = newlineCut + 1
+            if (cursor == raw.length) {
+                // Preserve a trailing blank line when the original string ended with '\n'
+                out.add(AnnotatedString(""))
+                break
+            }
+        } else {
+            val safeCut = if (hardLimit > cursor) hardLimit else (cursor + 1).coerceAtMost(raw.length)
+            out.add(styled.subSequence(cursor, safeCut))
+            cursor = safeCut
+        }
+    }
+    return out
+}
+
+private fun boundExpandedThoughtMarkdown(markdown: String): Pair<String, Boolean> {
+    val len = markdown.length
+    if (len == 0) return "" to false
+    var visualLines = 1
+    var lineCols = 0
+    for (i in 0 until len) {
+        val ch = markdown[i]
+        if (ch == '\n') {
+            visualLines++
+            lineCols = 0
+        } else {
+            lineCols++
+            if (lineCols > 0 && lineCols % THOUGHT_ESTIMATED_WRAP_COLS == 0) {
+                visualLines++
+            }
+        }
+        if (i + 1 < len &&
+            (i + 1 >= THOUGHT_SURFACE_MAX_EXPANDED_CHARS || visualLines >= THOUGHT_SURFACE_MAX_EXPANDED_VISUAL_LINES)
+        ) {
+            val cut = safeLineOrSurrogateCutIndex(markdown, i + 1)
+            return (markdown.substring(0, cut).trimEnd('\r') + "\n\n…") to true
+        }
+    }
+    return markdown to false
+}
+
 @Composable
 private fun UserChatBubbleSurface(
     text: String,
@@ -7094,8 +8016,29 @@ private fun UserChatBubbleSurface(
             }
 
             if (text.isNotBlank() || (imageAttachments.isEmpty() && nonImageAttachments.isEmpty() && annotations.isEmpty())) {
+                val textHash = remember(text) { fastStringHash(text) }
+                var textExpanded by rememberSaveable(text.length, textHash) { mutableStateOf(false) }
+                val layoutBounds = remember(text) { inspectUserBubbleTextLayout(text) }
+                val isCollapsedPreview = layoutBounds.isCollapsible && !textExpanded
+                val displayRawText = remember(text, layoutBounds, isCollapsedPreview) {
+                    when {
+                        isCollapsedPreview -> {
+                            val cut = layoutBounds.previewEndOffset.coerceIn(0, text.length)
+                            if (cut < text.length) {
+                                text.substring(0, cut).trimEnd('\r') + "\n…"
+                            } else {
+                                text
+                            }
+                        }
+                        layoutBounds.isHardTruncatedWhenExpanded -> {
+                            val cut = layoutBounds.expandedSafeEndOffset.coerceIn(0, text.length)
+                            text.substring(0, cut).trimEnd('\r') + "\n…"
+                        }
+                        else -> text
+                    }
+                }
                 val styledText = remember(
-                    text,
+                    displayRawText,
                     attachments,
                     annotations,
                     searchQuery,
@@ -7108,7 +8051,7 @@ private fun UserChatBubbleSurface(
                     colors.text,
                 ) {
                     buildUserBubbleAnnotatedText(
-                        text = text,
+                        text = displayRawText,
                         attachments = attachments,
                         annotations = annotations,
                         searchQuery = searchQuery,
@@ -7121,19 +8064,79 @@ private fun UserChatBubbleSurface(
                         searchHighlightFg = colors.text,
                     )
                 }
+                val styledChunks = remember(styledText) {
+                    splitAnnotatedStringIntoChunks(styledText, USER_BUBBLE_TEXT_CHUNK_MAX_CHARS)
+                }
                 if (onClick != null) {
-                    Text(
-                        text = styledText,
-                        color = colors.text,
-                        style = bodyStyle,
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                        styledChunks.forEach { chunk ->
+                            Text(
+                                text = chunk,
+                                color = colors.text,
+                                style = bodyStyle,
+                            )
+                        }
+                    }
                 } else {
                     SelectionContainer {
-                        Text(
-                            text = styledText,
-                            color = colors.text,
-                            style = bodyStyle,
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                            styledChunks.forEach { chunk ->
+                                Text(
+                                    text = chunk,
+                                    color = colors.text,
+                                    style = bodyStyle,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (layoutBounds.isCollapsible) {
+                    val clipboard = rememberPlatformClipboard()
+                    var copiedFullPrompt by remember(text.length, textHash) { mutableStateOf(false) }
+                    LaunchedEffect(copiedFullPrompt) {
+                        if (copiedFullPrompt) {
+                            delay(1500L)
+                            copiedFullPrompt = false
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (!textExpanded) {
+                            SkeinContextChip(
+                                label = skeinString(SkeinStr.markdown_content_expand_full, layoutBounds.totalLines),
+                                leadingGlyph = null,
+                                leadingIcon = Icons.Outlined.ExpandMore,
+                                tint = colors.text,
+                                containerColor = SkeinTheme.cardBg,
+                                onClick = { textExpanded = true },
+                            )
+                        } else {
+                            SkeinContextChip(
+                                label = skeinString(SkeinStr.common_collapse),
+                                leadingGlyph = null,
+                                leadingIcon = Icons.Outlined.KeyboardArrowUp,
+                                tint = colors.textMuted,
+                                containerColor = SkeinTheme.cardBg,
+                                onClick = { textExpanded = false },
+                            )
+                            if (layoutBounds.isHardTruncatedWhenExpanded) {
+                                SkeinContextChip(
+                                    label = skeinString(
+                                        if (copiedFullPrompt) SkeinStr.common_copied else SkeinStr.common_copy,
+                                    ),
+                                    leadingGlyph = null,
+                                    leadingIcon = if (copiedFullPrompt) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                    tint = if (copiedFullPrompt) tokens.statusDone else colors.textMuted,
+                                    containerColor = SkeinTheme.cardBg,
+                                    onClick = {
+                                        clipboard.copyText("prompt", text)
+                                        copiedFullPrompt = true
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -7448,25 +8451,20 @@ private fun AssistantTurnCard(
     onOpenChildSession: ((String) -> Unit)? = null,
     metricsExpanded: Boolean? = null,
     onMetricsExpandedChange: ((Boolean) -> Unit)? = null,
+    slice: MarkdownVirtualSlice? = null,
+    segmentedDocument: MarkdownSegmentedDocument? = null,
+    isLastSlice: Boolean = true,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
     val clipboard = rememberPlatformClipboard()
-    val fileSharer = rememberPlatformFileSharer()
     var copiedMsg by remember(block.key) { mutableStateOf(false) }
-    var copiedPlain by remember(block.key) { mutableStateOf(false) }
 
     LaunchedEffect(copiedMsg) {
         if (copiedMsg) {
             delay(1500L)
             copiedMsg = false
-        }
-    }
-    LaunchedEffect(copiedPlain) {
-        if (copiedPlain) {
-            delay(1500L)
-            copiedPlain = false
         }
     }
 
@@ -7684,6 +8682,16 @@ private fun AssistantTurnCard(
                 block.thoughts.mapNotNull { it.content.takeIf { c -> c.isNotBlank() } }
                     .joinToString("\n\n")
             }
+            val (boundedThoughtMarkdown, isThoughtSurfaceBounded) = remember(thoughtMarkdown) {
+                boundExpandedThoughtMarkdown(thoughtMarkdown)
+            }
+            var copiedFullThought by remember(block.key) { mutableStateOf(false) }
+            LaunchedEffect(copiedFullThought) {
+                if (copiedFullThought) {
+                    delay(1500L)
+                    copiedFullThought = false
+                }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -7707,7 +8715,7 @@ private fun AssistantTurnCard(
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         MarkdownText(
-                            markdown = thoughtMarkdown,
+                            markdown = boundedThoughtMarkdown,
                             linkContext = linkContext,
                             onLinkClick = onLinkClick,
                             compactMuted = true,
@@ -7719,6 +8727,22 @@ private fun AssistantTurnCard(
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                         )
+                        if (isThoughtSurfaceBounded) {
+                            Box(modifier = Modifier.padding(horizontal = 12.dp)) {
+                                SkeinContextChip(
+                                    label = skeinString(
+                                        if (copiedFullThought) SkeinStr.common_copied else SkeinStr.common_copy,
+                                    ),
+                                    leadingGlyph = null,
+                                    leadingIcon = if (copiedFullThought) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                    tint = if (copiedFullThought) tokens.statusDone else colors.textMuted,
+                                    onClick = {
+                                        clipboard.copyText("thought", thoughtMarkdown)
+                                        copiedFullThought = true
+                                    },
+                                )
+                            }
+                        }
                         SkeinExpandedCollapseFooter(onCollapse = onToggleThought)
                     }
                 }
@@ -7767,200 +8791,312 @@ private fun AssistantTurnCard(
                     )
                 }
             }
-            MarkdownText(
-                markdown = content,
-                linkContext = linkContext,
-                onLinkClick = onLinkClick,
-                onLoadWorkspaceImage = onLoadWorkspaceImage,
-                imageCacheScopeKey = imageCacheScopeKey,
-                formatTableTSV = formatTableTSV,
-                isStreaming = block.isStreaming,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            if (slice != null) {
+                MarkdownSliceContent(
+                    slice = slice,
+                    modifier = Modifier.fillMaxWidth(),
+                    linkContext = linkContext,
+                    onLinkClick = onLinkClick,
+                    onLoadWorkspaceImage = onLoadWorkspaceImage,
+                    imageCacheScopeKey = imageCacheScopeKey,
+                    formatTableTSV = formatTableTSV,
+                    galleryRefs = if (isLastSlice) segmentedDocument?.galleryRefs.orEmpty() else emptyList(),
+                    isStreaming = isLastSlice && block.isStreaming,
+                )
+            } else {
+                MarkdownText(
+                    markdown = content,
+                    linkContext = linkContext,
+                    onLinkClick = onLinkClick,
+                    onLoadWorkspaceImage = onLoadWorkspaceImage,
+                    imageCacheScopeKey = imageCacheScopeKey,
+                    formatTableTSV = formatTableTSV,
+                    isStreaming = block.isStreaming,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
 
-        // 3a. OMP-style Per-Turn Token Throughput & Total Token Footer
-        // Reserved at 44.dp while streaming so first-token metrics mount with 0.dp vertical jump,
-        // and placed ABOVE post-completion export actions so turn completion never shoves the rate strip down.
-        val turnMetrics = block.turnMetrics
-        if (turnMetrics != null && turnMetrics.hasDisplayData) {
-            TurnMetricsFooter(
-                metrics = turnMetrics,
-                expanded = metricsExpanded,
-                onExpandedChange = onMetricsExpandedChange,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        } else if (block.isStreaming) {
-            Spacer(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp),
+        if (isLastSlice) {
+            AssistantTurnFooterSection(
+                block = block,
+                content = content,
+                copiedMsg = copiedMsg,
+                onCopiedMsg = { copiedMsg = true },
+                onOpenDiff = onOpenDiff,
+                stripMarkdownToPlainText = stripMarkdownToPlainText,
+                extractMarkdownOutline = extractMarkdownOutline,
+                onOpenOutline = onOpenOutline,
+                metricsExpanded = metricsExpanded,
+                onMetricsExpandedChange = onMetricsExpandedChange,
             )
         }
+    }
+}
 
-        // 3b. Office document export & outline action bar on completed assistant turns
-        if (content.isNotBlank() && !block.isStreaming) {
-            val allowOutlineCache = content.length <= MARKDOWN_OUTLINE_CACHE_MAX_CHARS
-            val cachedOutline = remember(content, extractMarkdownOutline, allowOutlineCache) {
-                if (extractMarkdownOutline == null || !content.contains('#')) {
-                    emptyList()
-                } else if (allowOutlineCache) {
-                    markdownOutlineCache.get(content)
-                } else {
-                    null
+@Composable
+private fun AssistantTurnTailSlice(
+    block: TimelineDisplayItem.AssistantTurnBlock,
+    slice: MarkdownVirtualSlice,
+    segmentedDocument: MarkdownSegmentedDocument?,
+    modifier: Modifier = Modifier,
+    linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
+    onLinkClick: (MarkdownLinkTarget) -> Unit = {},
+    onOpenDiff: () -> Unit,
+    onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
+    imageCacheScopeKey: String = "",
+    formatTableTSV: ((MarkdownTableDto) -> String)? = null,
+    stripMarkdownToPlainText: ((String) -> String)? = null,
+    extractMarkdownOutline: ((String) -> List<OutlineHeadingDto>)? = null,
+    onOpenOutline: ((List<OutlineHeadingDto>) -> Unit)? = null,
+    metricsExpanded: Boolean? = null,
+    onMetricsExpandedChange: ((Boolean) -> Unit)? = null,
+) {
+    var copiedMsg by remember(block.key) { mutableStateOf(false) }
+    LaunchedEffect(copiedMsg) {
+        if (copiedMsg) {
+            delay(1500L)
+            copiedMsg = false
+        }
+    }
+    val content = block.message?.content.orEmpty()
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        MarkdownSliceContent(
+            slice = slice,
+            modifier = Modifier.fillMaxWidth(),
+            linkContext = linkContext,
+            onLinkClick = onLinkClick,
+            onLoadWorkspaceImage = onLoadWorkspaceImage,
+            imageCacheScopeKey = imageCacheScopeKey,
+            formatTableTSV = formatTableTSV,
+            galleryRefs = segmentedDocument?.galleryRefs.orEmpty(),
+            isStreaming = block.isStreaming,
+        )
+        AssistantTurnFooterSection(
+            block = block,
+            content = content,
+            copiedMsg = copiedMsg,
+            onCopiedMsg = { copiedMsg = true },
+            onOpenDiff = onOpenDiff,
+            stripMarkdownToPlainText = stripMarkdownToPlainText,
+            extractMarkdownOutline = extractMarkdownOutline,
+            onOpenOutline = onOpenOutline,
+            metricsExpanded = metricsExpanded,
+            onMetricsExpandedChange = onMetricsExpandedChange,
+        )
+    }
+}
+
+@Composable
+private fun AssistantTurnFooterSection(
+    block: TimelineDisplayItem.AssistantTurnBlock,
+    content: String,
+    copiedMsg: Boolean,
+    onCopiedMsg: () -> Unit,
+    onOpenDiff: () -> Unit,
+    stripMarkdownToPlainText: ((String) -> String)? = null,
+    extractMarkdownOutline: ((String) -> List<OutlineHeadingDto>)? = null,
+    onOpenOutline: ((List<OutlineHeadingDto>) -> Unit)? = null,
+    metricsExpanded: Boolean? = null,
+    onMetricsExpandedChange: ((Boolean) -> Unit)? = null,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val clipboard = rememberPlatformClipboard()
+    val fileSharer = rememberPlatformFileSharer()
+    var copiedPlain by remember(block.key) { mutableStateOf(false) }
+
+    LaunchedEffect(copiedPlain) {
+        if (copiedPlain) {
+            delay(1500L)
+            copiedPlain = false
+        }
+    }
+
+    // 3a. OMP-style Per-Turn Token Throughput & Total Token Footer
+    // Reserved at 44.dp while streaming so first-token metrics mount with 0.dp vertical jump,
+    // and placed ABOVE post-completion export actions so turn completion never shoves the rate strip down.
+    val turnMetrics = block.turnMetrics
+    if (turnMetrics != null && turnMetrics.hasDisplayData) {
+        TurnMetricsFooter(
+            metrics = turnMetrics,
+            expanded = metricsExpanded,
+            onExpandedChange = onMetricsExpandedChange,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    } else if (block.isStreaming) {
+        Spacer(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp),
+        )
+    }
+
+    // 3b. Office document export & outline action bar on completed assistant turns
+    if (content.isNotBlank() && !block.isStreaming) {
+        val allowOutlineCache = content.length <= MARKDOWN_OUTLINE_CACHE_MAX_CHARS
+        val cachedOutline = remember(content, extractMarkdownOutline, allowOutlineCache) {
+            if (extractMarkdownOutline == null || !content.contains('#')) {
+                emptyList()
+            } else if (allowOutlineCache) {
+                markdownOutlineCache.get(content)
+            } else {
+                null
+            }
+        }
+        val outlineHeadings by produceState(
+            initialValue = cachedOutline.orEmpty(),
+            key1 = content,
+            key2 = extractMarkdownOutline,
+        ) {
+            if (cachedOutline != null) {
+                value = cachedOutline
+                return@produceState
+            }
+            val extractor = extractMarkdownOutline ?: return@produceState
+            val computed = withContext(Dispatchers.Default) {
+                runCatching { extractor(content) }.getOrDefault(emptyList())
+            }
+            if (allowOutlineCache) {
+                markdownOutlineCache.put(content, computed)
+            }
+            value = computed
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SkeinContextChip(
+                label = skeinString(
+                    if (copiedMsg) SkeinStr.common_copied else SkeinStr.turn_action_copy_markdown,
+                ),
+                leadingGlyph = null,
+                leadingIcon = if (copiedMsg) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                tint = if (copiedMsg) tokens.statusDone else colors.textMuted,
+                onClick = {
+                    clipboard.copyText("markdown", content)
+                    onCopiedMsg()
+                },
+            )
+            if (stripMarkdownToPlainText != null) {
+                SkeinContextChip(
+                    label = skeinString(
+                        if (copiedPlain) SkeinStr.turn_action_copied_plain else SkeinStr.turn_action_copy_plain,
+                    ),
+                    leadingGlyph = null,
+                    leadingIcon = if (copiedPlain) Icons.Outlined.Check else Icons.Outlined.Description,
+                    tint = if (copiedPlain) tokens.statusDone else colors.textMuted,
+                    onClick = {
+                        val plain = stripMarkdownToPlainText(content)
+                        clipboard.copyText("plain", plain)
+                        copiedPlain = true
+                    },
+                )
+            }
+            SkeinContextChip(
+                label = skeinString(SkeinStr.turn_action_share_md),
+                leadingGlyph = null,
+                leadingIcon = Icons.Outlined.Share,
+                tint = colors.textMuted,
+                onClick = {
+                    fileSharer.openOrShareFile(
+                        fileName = "response.md",
+                        mimeType = "text/markdown",
+                        bytes = content.encodeToByteArray(),
+                        shareOnly = true,
+                    )
+                },
+            )
+            if (outlineHeadings.size >= 2 && onOpenOutline != null) {
+                SkeinContextChip(
+                    label = "${skeinString(SkeinStr.turn_action_outline)} (${outlineHeadings.size})",
+                    leadingGlyph = null,
+                    leadingIcon = Icons.AutoMirrored.Outlined.FormatListBulleted,
+                    tint = colors.activeControlTint,
+                    onClick = { onOpenOutline(outlineHeadings) },
+                )
+            }
+        }
+    }
+
+    // 4. Tail Diff Summary Pill (Desktop parity: semantic green/red colors, omit zero side, comma-grouped, hide 0 files)
+    val hasDiffStats = block.diffFilesCount > 0 || block.diffAdditions > 0 || block.diffDeletions > 0
+    if (block.showDiffSummary && hasDiffStats) {
+        val filesPrefix = if (block.diffFilesCount > 0) {
+            skeinString(SkeinStr.thread_files_changed_chip, block.diffFilesCount, 0, 0)
+                .substringBefore("+0")
+                .trim()
+        } else {
+            ""
+        }
+        val diffSummaryAnnotated = remember(
+            filesPrefix,
+            block.diffAdditions,
+            block.diffDeletions,
+            colors.text,
+            colors.badgeAddition,
+            colors.badgeDeletion,
+        ) {
+            buildAnnotatedString {
+                var wrote = false
+                if (filesPrefix.isNotEmpty()) {
+                    withStyle(SpanStyle(color = colors.text)) {
+                        append(filesPrefix)
+                    }
+                    wrote = true
+                }
+                if (block.diffAdditions > 0) {
+                    if (wrote) append(' ')
+                    withStyle(SpanStyle(color = colors.badgeAddition, fontWeight = FontWeight.SemiBold)) {
+                        append('+')
+                        append(formatGroupedInt(block.diffAdditions))
+                    }
+                    wrote = true
+                }
+                if (block.diffDeletions > 0) {
+                    if (wrote) append(' ')
+                    withStyle(SpanStyle(color = colors.badgeDeletion, fontWeight = FontWeight.SemiBold)) {
+                        append('-')
+                        append(formatGroupedInt(block.diffDeletions))
+                    }
                 }
             }
-            val outlineHeadings by produceState(
-                initialValue = cachedOutline.orEmpty(),
-                key1 = content,
-                key2 = extractMarkdownOutline,
-            ) {
-                if (cachedOutline != null) {
-                    value = cachedOutline
-                    return@produceState
-                }
-                val extractor = extractMarkdownOutline ?: return@produceState
-                val computed = withContext(Dispatchers.Default) {
-                    runCatching { extractor(content) }.getOrDefault(emptyList())
-                }
-                if (allowOutlineCache) {
-                    markdownOutlineCache.put(content, computed)
-                }
-                value = computed
-            }
+        }
+        SkeinCompactSurface(
+            onClick = onOpenDiff,
+            shape = RoundedCornerShape(12.dp),
+            color = SkeinTheme.cardBg,
+            border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+            pressedScale = 0.985f,
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .defaultMinSize(minHeight = 44.dp) // design-lint:allow-card-height
+                    .padding(horizontal = 13.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                SkeinContextChip(
-                    label = skeinString(
-                        if (copiedMsg) SkeinStr.common_copied else SkeinStr.turn_action_copy_markdown,
-                    ),
-                    leadingGlyph = null,
-                    leadingIcon = if (copiedMsg) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                    tint = if (copiedMsg) tokens.statusDone else colors.textMuted,
-                    onClick = {
-                        clipboard.copyText("markdown", content)
-                        copiedMsg = true
-                    },
+                Text(
+                    text = diffSummaryAnnotated,
+                    style = SkeinChatTypography.metaMono.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
-                if (stripMarkdownToPlainText != null) {
-                    SkeinContextChip(
-                        label = skeinString(
-                            if (copiedPlain) SkeinStr.turn_action_copied_plain else SkeinStr.turn_action_copy_plain,
-                        ),
-                        leadingGlyph = null,
-                        leadingIcon = if (copiedPlain) Icons.Outlined.Check else Icons.Outlined.Description,
-                        tint = if (copiedPlain) tokens.statusDone else colors.textMuted,
-                        onClick = {
-                            val plain = stripMarkdownToPlainText(content)
-                            clipboard.copyText("plain", plain)
-                            copiedPlain = true
-                        },
-                    )
-                }
-                SkeinContextChip(
-                    label = skeinString(SkeinStr.turn_action_share_md),
-                    leadingGlyph = null,
-                    leadingIcon = Icons.Outlined.Share,
-                    tint = colors.textMuted,
-                    onClick = {
-                        fileSharer.openOrShareFile(
-                            fileName = "response.md",
-                            mimeType = "text/markdown",
-                            bytes = content.encodeToByteArray(),
-                            shareOnly = true,
-                        )
-                    },
+                Text(
+                    text = skeinString(SkeinStr.thread_tab_diff) + " ›",
+                    color = if (colors.isDark) colors.accent else colors.text,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
                 )
-                if (outlineHeadings.size >= 2 && onOpenOutline != null) {
-                    SkeinContextChip(
-                        label = "${skeinString(SkeinStr.turn_action_outline)} (${outlineHeadings.size})",
-                        leadingGlyph = null,
-                        leadingIcon = Icons.AutoMirrored.Outlined.FormatListBulleted,
-                        tint = colors.activeControlTint,
-                        onClick = { onOpenOutline(outlineHeadings) },
-                    )
-                }
-            }
-        }
-
-        // 4. Tail Diff Summary Pill (Desktop parity: semantic green/red colors, omit zero side, comma-grouped, hide 0 files)
-        val hasDiffStats = block.diffFilesCount > 0 || block.diffAdditions > 0 || block.diffDeletions > 0
-        if (block.showDiffSummary && hasDiffStats) {
-            val filesPrefix = if (block.diffFilesCount > 0) {
-                skeinString(SkeinStr.thread_files_changed_chip, block.diffFilesCount, 0, 0)
-                    .substringBefore("+0")
-                    .trim()
-            } else {
-                ""
-            }
-            val diffSummaryAnnotated = remember(
-                filesPrefix,
-                block.diffAdditions,
-                block.diffDeletions,
-                colors.text,
-                colors.badgeAddition,
-                colors.badgeDeletion,
-            ) {
-                buildAnnotatedString {
-                    var wrote = false
-                    if (filesPrefix.isNotEmpty()) {
-                        withStyle(SpanStyle(color = colors.text)) {
-                            append(filesPrefix)
-                        }
-                        wrote = true
-                    }
-                    if (block.diffAdditions > 0) {
-                        if (wrote) append(' ')
-                        withStyle(SpanStyle(color = colors.badgeAddition, fontWeight = FontWeight.SemiBold)) {
-                            append('+')
-                            append(formatGroupedInt(block.diffAdditions))
-                        }
-                        wrote = true
-                    }
-                    if (block.diffDeletions > 0) {
-                        if (wrote) append(' ')
-                        withStyle(SpanStyle(color = colors.badgeDeletion, fontWeight = FontWeight.SemiBold)) {
-                            append('-')
-                            append(formatGroupedInt(block.diffDeletions))
-                        }
-                    }
-                }
-            }
-            SkeinCompactSurface(
-                onClick = onOpenDiff,
-                shape = RoundedCornerShape(12.dp),
-                color = SkeinTheme.cardBg,
-                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
-                pressedScale = 0.985f,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 44.dp) // design-lint:allow-card-height
-                        .padding(horizontal = 13.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = diffSummaryAnnotated,
-                        style = SkeinChatTypography.metaMono.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = skeinString(SkeinStr.thread_tab_diff) + " ›",
-                        color = if (colors.isDark) colors.accent else colors.text,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
             }
         }
     }
@@ -8031,7 +9167,7 @@ private fun SystemTurnCard(
 @Composable
 private fun DocumentOutlineModalSheet(
     headings: List<OutlineHeadingDto>,
-    onJumpToMessage: () -> Unit = {},
+    onJumpToHeading: (Int, OutlineHeadingDto) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
 ) {
     val colors = SkeinTheme.colors
@@ -8107,7 +9243,7 @@ private fun DocumentOutlineModalSheet(
                                     bottom = 6.dp,
                                 ),
                                 onClick = {
-                                    onJumpToMessage()
+                                    onJumpToHeading(idx, heading)
                                 },
                             ) {
                                 Row(
@@ -8621,6 +9757,7 @@ private fun DraftWorkspaceContent(
     draft: DraftSessionState?,
     harnesses: List<HarnessInfo> = emptyList(),
     roles: List<ResolvedModelRole> = emptyList(),
+    onEnsureRolesLoaded: () -> Unit = {},
     projectName: String,
     hostName: String,
     hostPhase: String,
@@ -8854,14 +9991,26 @@ private fun DraftWorkspaceContent(
             color = if (colors.isDark) colors.background else colors.surface,
         )
 
-        val rawTrigger = remember(composerValue.text, composerValue.selection) {
-            val cursor = if (composerValue.selection.collapsed) composerValue.selection.end else 0
-            detectAutocompleteTrigger(composerValue.text, cursor)
+        val composerTextFieldState = remember(projectId) {
+            TextFieldState(
+                initialText = composerValue.text,
+                initialSelection = composerValue.selection,
+            )
+        }
+        val rawTrigger = remember(composerValue.text, composerValue.selection, composerValue.composition) {
+            val cursor = resolveAutocompleteCursor(composerValue)
+            detectAutocompleteTrigger(composerValue.text, cursor, composerValue.composition)
         }
         val activeTrigger = if (dismissedAutocompleteText == composerValue.text || rawTrigger.kind == AutocompleteKind.COMMANDS) {
             rawTrigger.copy(kind = AutocompleteKind.NONE)
         } else {
             rawTrigger
+        }
+        val currentOnEnsureRolesLoaded by rememberUpdatedState(onEnsureRolesLoaded)
+        LaunchedEffect(activeTrigger.kind == AutocompleteKind.FILES, roles.isEmpty()) {
+            if (activeTrigger.kind == AutocompleteKind.FILES && roles.isEmpty()) {
+                currentOnEnsureRolesLoaded()
+            }
         }
 
         Column(
@@ -8884,9 +10033,10 @@ private fun DraftWorkspaceContent(
                     } else {
                         ""
                     }
-                    val nextValue = replaceAutocompleteTokenValue(
-                        value = composerValue,
-                        activeTrigger = activeTrigger,
+                    val nextValue = applyAutocompleteSelectionToTextFieldState(
+                        textFieldState = composerTextFieldState,
+                        fallbackValue = composerValue,
+                        fallbackTrigger = activeTrigger,
                         replacement = replacement,
                     ) ?: return@ComposerAutocompleteTray
                     onAddAttachment(filePath)
@@ -8900,9 +10050,10 @@ private fun DraftWorkspaceContent(
                 peerPresences = peerPresences,
                 worktrees = worktrees,
                 onSelectSession = { targetSession ->
-                    val nextValue = replaceAutocompleteTokenValue(
-                        value = composerValue,
-                        activeTrigger = activeTrigger,
+                    val nextValue = applyAutocompleteSelectionToTextFieldState(
+                        textFieldState = composerTextFieldState,
+                        fallbackValue = composerValue,
+                        fallbackTrigger = activeTrigger,
                         replacement = "",
                     ) ?: return@ComposerAutocompleteTray
                     onAddSessionAttachment(targetSession)
@@ -8912,9 +10063,10 @@ private fun DraftWorkspaceContent(
                 onSelectRole = { selectedRole ->
                     val canonical = ModelRoleRules.canonicalRoleName(selectedRole.name)
                     if (canonical.isNotEmpty()) {
-                        val nextValue = replaceAutocompleteTokenValue(
-                            value = composerValue,
-                            activeTrigger = activeTrigger,
+                        val nextValue = applyAutocompleteSelectionToTextFieldState(
+                            textFieldState = composerTextFieldState,
+                            fallbackValue = composerValue,
+                            fallbackTrigger = activeTrigger,
                             replacement = "@$canonical ",
                         ) ?: return@ComposerAutocompleteTray
                         onValueChange(nextValue)
@@ -8953,6 +10105,7 @@ private fun DraftWorkspaceContent(
 
             ExplicitFourVerbComposer(
                 value = composerValue,
+                externalTextFieldState = composerTextFieldState,
                 attachments = attachments,
                 attachmentError = attachmentError,
                 mentionLookup = draftMentionLookup,
@@ -9157,6 +10310,7 @@ private fun ExplicitFourVerbComposer(
     onStepPromptHistoryUp: (String, TextRange) -> String? = { _, _ -> null },
     onStepPromptHistoryDown: (String, TextRange) -> String? = { _, _ -> null },
     onPromptHistoryCursorMoved: () -> Unit = {},
+    externalTextFieldState: TextFieldState? = null,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -9167,6 +10321,76 @@ private fun ExplicitFourVerbComposer(
     var pendingFocusRequest by remember { mutableStateOf(false) }
     var hadFocusSinceExpand by remember { mutableStateOf(false) }
     val inputFocusRequester = remember { FocusRequester() }
+    val textFieldState = externalTextFieldState ?: remember {
+        TextFieldState(
+            initialText = value.text,
+            initialSelection = value.selection,
+        )
+    }
+    val currentValue by rememberUpdatedState(value)
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentOnTypingActivity by rememberUpdatedState(onTypingActivity)
+    val currentOnStepPromptHistoryUp by rememberUpdatedState(onStepPromptHistoryUp)
+    val currentOnStepPromptHistoryDown by rememberUpdatedState(onStepPromptHistoryDown)
+    val currentOnPromptHistoryCursorMoved by rememberUpdatedState(onPromptHistoryCursorMoved)
+    var lastEmitted by remember(textFieldState) { mutableStateOf<Pair<String, TextRange>?>(null) }
+
+    LaunchedEffect(textFieldState, value.text, value.selection, value.composition) {
+        val currentText = textFieldState.text.toString()
+        val currentSel = textFieldState.selection
+        val currentComp = textFieldState.composition
+        if (lastEmitted == (value.text to value.selection) && currentComp == value.composition) {
+            lastEmitted = null
+            return@LaunchedEffect
+        }
+        if (value.text == currentText && value.selection == currentSel &&
+            (value.composition != null || currentComp == null)
+        ) {
+            return@LaunchedEffect
+        }
+        val textChanged = value.text != currentText
+        val clearComposition = value.composition == null && currentComp != null
+        if (!textChanged && !clearComposition && currentComp != null) {
+            return@LaunchedEffect
+        }
+        lastEmitted = null
+        textFieldState.edit {
+            if (textChanged) {
+                replace(0, length, value.text)
+            }
+            selection = TextRange(
+                value.selection.start.coerceIn(0, length),
+                value.selection.end.coerceIn(0, length),
+            )
+        }
+    }
+
+    LaunchedEffect(textFieldState) {
+        snapshotFlow {
+            Triple(
+                textFieldState.text.toString(),
+                textFieldState.selection,
+                textFieldState.composition,
+            )
+        }.collect { (text, selection, composition) ->
+            val cur = currentValue
+            if (text != cur.text || selection != cur.selection || composition != cur.composition) {
+                if (text != cur.text) {
+                    currentOnTypingActivity()
+                } else if (selection != cur.selection) {
+                    currentOnPromptHistoryCursorMoved()
+                }
+                lastEmitted = text to selection
+                currentOnValueChange(
+                    TextFieldValue(
+                        text = text,
+                        selection = selection,
+                        composition = composition,
+                    ),
+                )
+            }
+        }
+    }
     var contextDetailExpanded by remember(isDraftMode) { mutableStateOf(false) }
     // When running:
     // - canSteer == true: default is STEER; toggling switches to QUEUE.
@@ -9720,72 +10944,6 @@ private fun ExplicitFourVerbComposer(
                 // Uses BasicTextField(state = ...) so Android contentReceiver (IME clipboard
                 // images, long-press paste, drag-and-drop) and hardware keyboard Ctrl/Cmd+V work directly.
                 val inputTextStyle = SkeinTheme.chatStyle(SkeinChatTypography.composerInput)
-                val textFieldState = remember {
-                    TextFieldState(
-                        initialText = value.text,
-                        initialSelection = value.selection,
-                    )
-                }
-                val currentValue by rememberUpdatedState(value)
-                val currentOnValueChange by rememberUpdatedState(onValueChange)
-                val currentOnTypingActivity by rememberUpdatedState(onTypingActivity)
-                val currentOnStepPromptHistoryUp by rememberUpdatedState(onStepPromptHistoryUp)
-                val currentOnStepPromptHistoryDown by rememberUpdatedState(onStepPromptHistoryDown)
-                val currentOnPromptHistoryCursorMoved by rememberUpdatedState(onPromptHistoryCursorMoved)
-                var lastEmitted by remember { mutableStateOf<Pair<String, TextRange>?>(null) }
-
-                LaunchedEffect(textFieldState) {
-                    snapshotFlow {
-                        Triple(
-                            textFieldState.text.toString(),
-                            textFieldState.selection,
-                            textFieldState.composition,
-                        )
-                    }.collect { (text, selection, composition) ->
-                        val cur = currentValue
-                        if (text != cur.text || selection != cur.selection || composition != cur.composition) {
-                            if (text != cur.text) {
-                                currentOnTypingActivity()
-                            } else if (selection != cur.selection) {
-                                currentOnPromptHistoryCursorMoved()
-                            }
-                            lastEmitted = text to selection
-                            currentOnValueChange(
-                                TextFieldValue(
-                                    text = text,
-                                    selection = selection,
-                                    composition = composition,
-                                ),
-                            )
-                        }
-                    }
-                }
-
-                LaunchedEffect(value.text, value.selection) {
-                    val currentText = textFieldState.text.toString()
-                    val currentSel = textFieldState.selection
-                    if (lastEmitted == (value.text to value.selection)) {
-                        lastEmitted = null
-                        return@LaunchedEffect
-                    }
-                    if (value.text == currentText && value.selection == currentSel) {
-                        return@LaunchedEffect
-                    }
-                    val textChanged = value.text != currentText
-                    if (!textChanged && textFieldState.composition != null) {
-                        return@LaunchedEffect
-                    }
-                    lastEmitted = null
-                    textFieldState.edit {
-                        if (textChanged) {
-                            replace(0, length, value.text)
-                        }
-                        selection = TextRange(
-                            value.selection.start.coerceIn(0, length),
-                            value.selection.end.coerceIn(0, length),
-                        )
-                    }
-                }
 
                 Box(
                     modifier = Modifier
@@ -10330,12 +11488,14 @@ fun ThreadTimelineScreen(
     val uriHandler = LocalUriHandler.current
     val sessionKey = session?.id.orEmpty()
     var inspectedFileLink by remember(sessionKey) { mutableStateOf<ParsedFileLink?>(null) }
-    val onLegacyMarkdownLinkClick: (MarkdownLinkTarget) -> Unit = remember(uriHandler, sessionKey) {
+    val legacyAnchorJumpRef = remember(sessionKey) { mutableStateOf<((String, Int) -> Unit)?>(null) }
+    val onLegacyMarkdownLinkClick: (MarkdownLinkTarget) -> Unit = remember(uriHandler, sessionKey, legacyAnchorJumpRef) {
         { target ->
             when (target) {
                 is MarkdownLinkTarget.WebUrl -> runCatching { uriHandler.openUri(target.url) }
                 is MarkdownLinkTarget.DeepLink -> Unit
                 is MarkdownLinkTarget.FileLink -> inspectedFileLink = target.file
+                is MarkdownLinkTarget.AnchorLink -> legacyAnchorJumpRef.value?.invoke(target.slug, -1)
             }
         }
     }
@@ -10378,6 +11538,31 @@ fun ThreadTimelineScreen(
             peerFallbackLabel = legacyPeerFallback,
         )
     }
+    var legacyWarmGen by remember(sessionKey) { mutableIntStateOf(0) }
+    val legacyVirtualized = remember(items, legacyWarmGen) {
+        buildVirtualizedTimelineProjection(items = items, hasImageLoader = false)
+    }
+    LaunchedEffect(items, legacyVirtualized.hasPendingColdSegments) {
+        if (!legacyVirtualized.hasPendingColdSegments) return@LaunchedEffect
+        val keysToWarm = collectUncachedMarkdownSegmentKeys(items = items, hasImageLoader = false)
+        if (keysToWarm.isEmpty()) return@LaunchedEffect
+        val computedPairs = withContext(Dispatchers.Default) {
+            keysToWarm.map { k ->
+                k to segmentMarkdownForTimeline(
+                    markdown = k.content,
+                    isStreaming = k.isStreaming,
+                    showInlineGallery = true,
+                    hasImageLoader = false,
+                )
+            }
+        }
+        for ((k, seg) in computedPairs) {
+            markdownSegmentCache.put(k, seg)
+        }
+        legacyWarmGen++
+    }
+    val legacyRows = legacyVirtualized.rows
+    val latestLegacyVirtualized by rememberUpdatedState(legacyVirtualized)
     val expandedPeerKeys = remember(sessionKey) { mutableStateMapOf<String, Boolean>() }
     val legacyScope = rememberCoroutineScope()
     val legacyPeerMessages = remember(items) {
@@ -10385,20 +11570,6 @@ fun ThreadTimelineScreen(
     }
     val legacyPeerReplies = remember(sessionKey, legacyPeerMessages) {
         indexPeerRepliesByParentId(sessionKey, legacyPeerMessages)
-    }
-    val jumpToLegacyPeerMessage: (String) -> Unit = remember(items, expandedPeerKeys, listState, legacyScope) {
-        { targetId ->
-            val tid = targetId.trim()
-            val targetIdx = items.indexOfFirst {
-                it is TimelineDisplayItem.PeerMessageItem && it.peerMessage.id.trim() == tid
-            }
-            if (targetIdx >= 0) {
-                expandedPeerKeys[items[targetIdx].key] = true
-                legacyScope.launch {
-                    listState.animateScrollToItem(targetIdx)
-                }
-            }
-        }
     }
     val legacyBottomLiveStatus = remember(session, timeline, items, pendingApprovals) {
         TimelineLiveStatusFallback.resolveFromTimeline(
@@ -10422,7 +11593,50 @@ fun ThreadTimelineScreen(
         } else {
             ""
         },
+        lazyRowCount = legacyRows.size,
     )
+    val jumpToLegacyAnchor: (String, Int) -> Unit = remember(sessionKey, listState, autoScrollController, legacyScope) {
+        { rawSlug, preferredLogicalIdx ->
+            val targetRowIdx = resolveLazyRowIndexForAnchorLink(
+                rows = latestLegacyVirtualized.rows,
+                rawSlug = rawSlug,
+                preferredLogicalItemIdx = preferredLogicalIdx,
+            )
+            if (targetRowIdx >= 0) {
+                autoScrollController.disengageAutoFollow()
+                legacyScope.launch {
+                    listState.animateScrollToItem(targetRowIdx)
+                }
+            }
+        }
+    }
+    SideEffect {
+        legacyAnchorJumpRef.value = jumpToLegacyAnchor
+    }
+    val jumpToLegacyPeerMessage: (String) -> Unit = remember(
+        items,
+        expandedPeerKeys,
+        listState,
+        legacyScope,
+        autoScrollController,
+    ) {
+        { targetId ->
+            val tid = targetId.trim()
+            val targetIdx = items.indexOfFirst {
+                it is TimelineDisplayItem.PeerMessageItem && it.peerMessage.id.trim() == tid
+            }
+            if (targetIdx >= 0) {
+                val targetRowIdx = latestLegacyVirtualized.firstRowIndexForLogicalItem(targetIdx)
+                if (targetRowIdx >= 0) {
+                    autoScrollController.disengageAutoFollow()
+                    expandedPeerKeys[items[targetIdx].key] = true
+                    legacyScope.launch {
+                        listState.animateScrollToItem(targetRowIdx)
+                    }
+                }
+            }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -10485,6 +11699,7 @@ fun ThreadTimelineScreen(
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
+            val hasLegacyEmpty = legacyRows.isEmpty() && queuedTurns.isEmpty()
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -10496,9 +11711,9 @@ fun ThreadTimelineScreen(
                     top = 12.dp,
                     bottom = dockHeight + 24.dp,
                 ),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp),
             ) {
-                if (items.isEmpty() && queuedTurns.isEmpty()) {
+                if (hasLegacyEmpty) {
                     item(key = "legacy-empty", contentType = "empty_state") {
                         SkeinEmptyState(
                             icon = Icons.Outlined.Forum,
@@ -10510,119 +11725,176 @@ fun ThreadTimelineScreen(
                 }
 
                 itemsIndexed(
-                    items = items,
-                    key = { _, it -> it.key },
-                    contentType = { _, it -> timelineDisplayItemContentType(it) },
-                ) { idx, item ->
-                    when (item) {
-                        is TimelineDisplayItem.UserTurnItem -> {
-                            UserTurnBubbleCard(message = item.message, searchQuery = "")
-                        }
-                        is TimelineDisplayItem.AssistantTurnBlock -> {
-                            val tExp = expandedThoughts[item.key] ?: false
-                            val toolExp = expandedTools[item.key] ?: false
-                            val turnItemExpandedMap = item.activitySummary.items.associate { actItem ->
-                                actItem.id to (expandedActivityItems["${item.key}|${actItem.id}"] ?: false)
-                            }
-                            val prevPeer = items.getOrNull(idx - 1) as? TimelineDisplayItem.PeerMessageItem
-                            val coupledAbove = prevPeer != null && resolvePeerCoupling(
-                                peerMsgId = prevPeer.peerMessage.id,
-                                woke = prevPeer.wokeTurn,
-                                nextIsAssistant = true,
-                                nextTrigger = item.peerTrigger,
-                                nextDone = !item.isStreaming,
-                            ).coupled
-                            val tailGrowthWindowStart = (items.lastIndex - 2).coerceAtLeast(0)
-                            val isTailGrowthItem = idx >= tailGrowthWindowStart
-                            var tailTurnHeightPx by remember(item.key) { mutableIntStateOf(-1) }
-                            val tailGrowthModifier = if (isTailGrowthItem) {
-                                Modifier.onSizeChanged { size ->
-                                    val prev = tailTurnHeightPx
-                                    tailTurnHeightPx = size.height
-                                    if (prev >= 0 && size.height > prev) {
-                                        autoScrollController.onBottomContentHeightIncreased(size.height - prev)
-                                    }
-                                }
+                    items = legacyRows,
+                    key = { _, row -> row.key },
+                    contentType = { _, row -> row.contentType },
+                ) { rowIdx, row ->
+                    val logicalIdx = row.logicalItemIndex
+                    val item = row.item
+                    val rowTopSpacing = when {
+                        rowIdx == 0 -> 0.dp
+                        row.sliceIndex == 0 -> 16.dp
+                        else -> row.topGapDp.dp
+                    }
+                    val rowLinkClick: (MarkdownLinkTarget) -> Unit = remember(
+                        onLegacyMarkdownLinkClick,
+                        jumpToLegacyAnchor,
+                        logicalIdx,
+                    ) {
+                        { target ->
+                            if (target is MarkdownLinkTarget.AnchorLink) {
+                                jumpToLegacyAnchor(target.slug, logicalIdx)
                             } else {
-                                Modifier
+                                onLegacyMarkdownLinkClick(target)
                             }
-                            AssistantTurnCard(
-                                block = item,
-                                thoughtExpanded = tExp,
-                                toolsExpanded = toolExp,
-                                expandedActivityItemIds = turnItemExpandedMap,
-                                searchQuery = "",
-                                modifier = tailGrowthModifier,
-                                onLinkClick = onLegacyMarkdownLinkClick,
-                                sessions = listOfNotNull(session),
-                                coupledAbove = coupledAbove,
-                                coupledAboveKind = if (coupledAbove) prevPeer?.peerMessage?.kind.orEmpty() else "",
-                                onToggleThought = { expandedThoughts[item.key] = !tExp },
-                                onToggleTools = { expandedTools[item.key] = !toolExp },
-                                onToggleActivityItem = { itemId ->
-                                    val key = "${item.key}|$itemId"
-                                    expandedActivityItems[key] = !(expandedActivityItems[key] ?: false)
-                                },
-                                onInspectActivityItem = { itemId ->
-                                    expandedTools[item.key] = true
-                                    expandedActivityItems["${item.key}|$itemId"] = true
-                                },
-                                onOpenDiff = {},
-                            )
                         }
-                        is TimelineDisplayItem.SystemMessageItem -> SystemTurnCard(
-                            message = item.message,
-                            onLinkClick = onLegacyMarkdownLinkClick,
-                        )
-                        is TimelineDisplayItem.PeerMessageItem -> {
-                            val nextAssistant = items.getOrNull(idx + 1) as? TimelineDisplayItem.AssistantTurnBlock
-                            val coupling = resolvePeerCoupling(
-                                peerMsgId = item.peerMessage.id,
-                                woke = item.wokeTurn,
-                                nextIsAssistant = nextAssistant != null,
-                                nextTrigger = nextAssistant?.peerTrigger,
-                                nextDone = !(nextAssistant?.isStreaming ?: false),
+                    }
+                    Box(
+                        modifier = if (rowTopSpacing > 0.dp) {
+                            Modifier.fillMaxWidth().padding(top = rowTopSpacing)
+                        } else {
+                            Modifier.fillMaxWidth()
+                        },
+                    ) {
+                        when (item) {
+                            is TimelineDisplayItem.UserTurnItem -> {
+                                UserTurnBubbleCard(message = item.message, searchQuery = "")
+                            }
+                            is TimelineDisplayItem.AssistantTurnBlock -> {
+                                val tailGrowthWindowStart = (legacyRows.lastIndex - 2).coerceAtLeast(0)
+                                val isTailGrowthRow = rowIdx >= tailGrowthWindowStart
+                                var tailRowHeightPx by remember(row.key) { mutableIntStateOf(-1) }
+                                val tailGrowthModifier = if (isTailGrowthRow) {
+                                    Modifier.onSizeChanged { size ->
+                                        val prev = tailRowHeightPx
+                                        tailRowHeightPx = size.height
+                                        if (prev >= 0 && size.height > prev) {
+                                            autoScrollController.onBottomContentHeightIncreased(size.height - prev)
+                                        }
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                                if (row.isMiddleSlice && row.slice != null) {
+                                    MarkdownSliceContent(
+                                        slice = row.slice,
+                                        modifier = tailGrowthModifier.fillMaxWidth(),
+                                        onLinkClick = rowLinkClick,
+                                        galleryRefs = emptyList(),
+                                        isStreaming = false,
+                                    )
+                                } else if (!row.isFirstSlice && row.isLastSlice && row.slice != null) {
+                                    AssistantTurnTailSlice(
+                                        block = item,
+                                        slice = row.slice,
+                                        segmentedDocument = row.segmentedDocument,
+                                        modifier = tailGrowthModifier,
+                                        onLinkClick = rowLinkClick,
+                                        onOpenDiff = {},
+                                    )
+                                } else {
+                                    val tExp = expandedThoughts[item.key] ?: false
+                                    val toolExp = expandedTools[item.key] ?: false
+                                    val turnItemExpandedMap = item.activitySummary.items.associate { actItem ->
+                                        actItem.id to (expandedActivityItems["${item.key}|${actItem.id}"] ?: false)
+                                    }
+                                    val prevPeer = items.getOrNull(logicalIdx - 1) as? TimelineDisplayItem.PeerMessageItem
+                                    val coupledAbove = prevPeer != null && resolvePeerCoupling(
+                                        peerMsgId = prevPeer.peerMessage.id,
+                                        woke = prevPeer.wokeTurn,
+                                        nextIsAssistant = true,
+                                        nextTrigger = item.peerTrigger,
+                                        nextDone = !item.isStreaming,
+                                    ).coupled
+                                    AssistantTurnCard(
+                                        block = item,
+                                        thoughtExpanded = tExp,
+                                        toolsExpanded = toolExp,
+                                        expandedActivityItemIds = turnItemExpandedMap,
+                                        searchQuery = "",
+                                        modifier = tailGrowthModifier,
+                                        onLinkClick = rowLinkClick,
+                                        sessions = listOfNotNull(session),
+                                        coupledAbove = coupledAbove,
+                                        coupledAboveKind = if (coupledAbove) prevPeer?.peerMessage?.kind.orEmpty() else "",
+                                        onToggleThought = { expandedThoughts[item.key] = !tExp },
+                                        onToggleTools = { expandedTools[item.key] = !toolExp },
+                                        onToggleActivityItem = { itemId ->
+                                            val key = "${item.key}|$itemId"
+                                            expandedActivityItems[key] = !(expandedActivityItems[key] ?: false)
+                                        },
+                                        onInspectActivityItem = { itemId ->
+                                            expandedTools[item.key] = true
+                                            expandedActivityItems["${item.key}|$itemId"] = true
+                                        },
+                                        onOpenDiff = {},
+                                        slice = row.slice,
+                                        segmentedDocument = row.segmentedDocument,
+                                        isLastSlice = row.isLastSlice,
+                                    )
+                                }
+                            }
+                            is TimelineDisplayItem.SystemMessageItem -> SystemTurnCard(
+                                message = item.message,
+                                onLinkClick = rowLinkClick,
                             )
-                            PeerCard(
-                                message = item.peerMessage,
-                                currentSessionId = session?.id.orEmpty(),
-                                sessions = listOfNotNull(session),
-                                peerPresences = emptyMap(),
-                                onJumpToSession = {},
-                                wokeTurn = item.wokeTurn,
-                                steeredTurn = item.steeredTurn,
-                                replyToSender = item.replyToSender,
-                                replyToSenderSessionId = item.replyToSenderSessionId,
-                                replyToPreview = item.replyToPreview,
-                                onLinkClick = onLegacyMarkdownLinkClick,
-                                coupledBelow = coupling.coupled,
-                                coupledLive = coupling.live,
-                                expanded = expandedPeerKeys[item.key] ?: false,
-                                onExpandedChange = { expandedPeerKeys[item.key] = it },
-                                allPeerMessages = legacyPeerMessages,
-                                repliesSummary = legacyPeerReplies[item.peerMessage.id.trim()],
-                                onJumpToPeerMessage = jumpToLegacyPeerMessage,
-                            )
-                        }
-                        is TimelineDisplayItem.OptimisticTurnItem -> {
-                            OptimisticBubbleCard(
-                                message = item.optimistic,
-                                onRetry = { onRetryOptimistic(item.optimistic.clientMsgId) },
-                                onDismiss = { onDismissOptimistic(item.optimistic.clientMsgId) },
-                            )
-                        }
-                        is TimelineDisplayItem.SessionErrorItem -> {
-                            SessionErrorTrayCard(payload = item.payload)
+                            is TimelineDisplayItem.PeerMessageItem -> {
+                                val nextAssistant = items.getOrNull(logicalIdx + 1) as? TimelineDisplayItem.AssistantTurnBlock
+                                val coupling = resolvePeerCoupling(
+                                    peerMsgId = item.peerMessage.id,
+                                    woke = item.wokeTurn,
+                                    nextIsAssistant = nextAssistant != null,
+                                    nextTrigger = nextAssistant?.peerTrigger,
+                                    nextDone = !(nextAssistant?.isStreaming ?: false),
+                                )
+                                PeerCard(
+                                    message = item.peerMessage,
+                                    currentSessionId = session?.id.orEmpty(),
+                                    sessions = listOfNotNull(session),
+                                    peerPresences = emptyMap(),
+                                    onJumpToSession = {},
+                                    wokeTurn = item.wokeTurn,
+                                    steeredTurn = item.steeredTurn,
+                                    replyToSender = item.replyToSender,
+                                    replyToSenderSessionId = item.replyToSenderSessionId,
+                                    replyToPreview = item.replyToPreview,
+                                    onLinkClick = rowLinkClick,
+                                    coupledBelow = coupling.coupled,
+                                    coupledLive = coupling.live,
+                                    expanded = expandedPeerKeys[item.key] ?: false,
+                                    onExpandedChange = { expandedPeerKeys[item.key] = it },
+                                    allPeerMessages = legacyPeerMessages,
+                                    repliesSummary = legacyPeerReplies[item.peerMessage.id.trim()],
+                                    onJumpToPeerMessage = jumpToLegacyPeerMessage,
+                                )
+                            }
+                            is TimelineDisplayItem.OptimisticTurnItem -> {
+                                OptimisticBubbleCard(
+                                    message = item.optimistic,
+                                    onRetry = { onRetryOptimistic(item.optimistic.clientMsgId) },
+                                    onDismiss = { onDismissOptimistic(item.optimistic.clientMsgId) },
+                                )
+                            }
+                            is TimelineDisplayItem.SessionErrorItem -> {
+                                SessionErrorTrayCard(payload = item.payload)
+                            }
                         }
                     }
                 }
 
-                if (items.isNotEmpty() || legacyBottomLiveStatus.active) {
+                if (legacyRows.isNotEmpty() || legacyBottomLiveStatus.active) {
+                    val anchorTop = if (hasLegacyEmpty || legacyRows.isNotEmpty()) 16.dp else 0.dp
                     item(
                         key = TIMELINE_BOTTOM_ANCHOR_KEY,
                         contentType = "bottom_anchor",
                     ) {
-                        Box(modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = if (anchorTop > 0.dp) {
+                                Modifier.fillMaxWidth().padding(top = anchorTop)
+                            } else {
+                                Modifier.fillMaxWidth()
+                            },
+                        ) {
                             Spacer(modifier = Modifier.height(1.dp))
                             TimelineLiveStatusBar(
                                 status = legacyBottomLiveStatus,

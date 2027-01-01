@@ -1248,5 +1248,16 @@
   "markdown_image_open_external": "打开图片链接",
   "markdown_image_svg_preview_hint": "矢量图（.svg）",
   "markdown_table_scroll_hint": "左右滑动查看更多",
-  "common_collapse": "收起"
+  "common_collapse": "收起",
+  "markdown_details_default": "详细信息",
+  "markdown_code_show_more": "再显示 %1$d 行（已显示 %2$d/%3$d 行）",
+  "markdown_code_expand_all": "展开全部 %1$d 行",
+  "markdown_code_collapse": "收起代码",
+  "markdown_code_open_full": "全屏查看代码",
+  "markdown_table_show_more": "再显示 %1$d 行（已显示 %2$d/%3$d 行）",
+  "markdown_table_show_all": "显示全部 %1$d 行",
+  "markdown_table_collapse": "收起表格",
+  "table_action_copy_csv": "复制 CSV",
+  "table_action_copied_csv": "已复制 CSV",
+  "markdown_content_expand_full": "展开完整内容（共 %1$d 行）"
 }
