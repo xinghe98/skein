@@ -371,13 +371,28 @@
       "title": { "type": "String" }
     }
   },
-  "hostPhaseLive": "live",
-  "hostPhaseSyncing": "syncing_seq",
-  "hostPhaseConnectingWSS": "connecting_wss",
-  "hostPhaseFallbackRelay": "fallback_relay",
-  "hostPhaseConnectingSSH": "connecting_ssh",
-  "hostPhaseConnectingLocal": "connecting_local",
-  "hostPhaseDisconnected": "disconnected",
+  "hostPhaseLive": "Live",
+  "hostPhaseSyncing": "Syncing",
+  "hostPhaseConnectingWSS": "Connecting WSS",
+  "hostPhaseFallbackRelay": "Relay Fallback",
+  "hostPhaseConnectingSSH": "Connecting SSH",
+  "hostPhaseConnectingLocal": "Connecting Local",
+  "hostPhaseDisconnected": "Disconnected",
+  "hostConnectFailedRetries": "Connection failed after {count} retries",
+  "@hostConnectFailedRetries": {
+    "description": "Sticky danger toast title shown after automatic reconnect fails consecutively.",
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "hostConnectFailedRetriesNamed": "Failed to connect to {host} after {count} retries",
+  "@hostConnectFailedRetriesNamed": {
+    "description": "Sticky danger toast title naming the host after automatic reconnect fails consecutively.",
+    "placeholders": {
+      "host": { "type": "String" },
+      "count": { "type": "int" }
+    }
+  },
   "cutLabel": "Cut",
   "copyLabel": "Copy",
   "pasteLabel": "Paste",
@@ -498,7 +513,7 @@
   "diagViewInSettings": "View in Settings",
   "diagConfigBrokenSaveHint": "config.toml has syntax or validation errors; this change applies to the current session only until fixed.",
   "projectModalTitle": "Open Project or Folder",
-  "projectModalSubtitle": "Choose any local folder or Git repository, or enter a path to get started.",
+  "projectModalSubtitle": "Choose any local folder or Git repository, or enter a path or Git URL to get started.",
   "projectBrowseLocalTitle": "Open from Local Computer",
   "projectBrowseLocalDesc": "Pick any local folder or Git repository using the native folder chooser.",
   "projectBrowseLocalBtn": "Browse Local Folder…",
@@ -531,14 +546,14 @@
   "projectLocalHostDisconnectedHint": "Local host is not connected. Connect the local daemon or check Hosts & Pairing in Settings.",
   "projectBrowseUnavailableErr": "System folder chooser is unavailable in this environment. Enter the path manually below.",
   "projectRecentSection": "Opened Projects",
-  "projectManualPathLabel": "Or enter folder or repository path",
-  "projectManualPathPlaceholder": "Enter folder or Git repository path (e.g. {example})…",
+  "projectManualPathLabel": "Or enter folder or repository path / Git URL",
+  "projectManualPathPlaceholder": "Enter folder or Git repository path or URL (e.g. {example})…",
   "@projectManualPathPlaceholder": {
     "placeholders": {
       "example": { "type": "String" }
     }
   },
-  "projectErrEmptyPath": "Please choose a folder or enter a path.",
+  "projectErrEmptyPath": "Please choose a folder or enter a path or Git URL.",
   "projectErrNotDir": "Path does not exist or is not a directory: {path}",
   "@projectErrNotDir": {
     "placeholders": {
@@ -547,6 +562,7 @@
   },
   "projectErrNotGitRepo": "Selected folder is not a valid Git repository. Pick a directory containing .git or run git init first.",
   "projectOpeningBtn": "Opening…",
+  "projectCloningBtn": "Cloning…",
   "emptyLandingTitle": "No project open",
   "emptyLandingBody": "Open any local folder or Git repository to start a session, or open Settings to configure hosts and preferences.",
   "emptyLandingOpenBtn": "Open Project…",
@@ -1108,6 +1124,19 @@
   "@errWorktreeNotFound": {
     "placeholders": {
       "worktreeId": { "type": "String" }
+    }
+  },
+  "errGitCloneFailed": "Failed to clone Git repository ({url}): {reason}",
+  "@errGitCloneFailed": {
+    "placeholders": {
+      "url": { "type": "String" },
+      "reason": { "type": "String" }
+    }
+  },
+  "errGitCloneFailedGeneric": "Failed to clone Git repository: {url}",
+  "@errGitCloneFailedGeneric": {
+    "placeholders": {
+      "url": { "type": "String" }
     }
   },
   "composerAccessLabel": "Access",
@@ -2924,10 +2953,12 @@
   "collabVerbBlocked": "hit a blocker",
   "collabPhasePending": "Awaiting approval",
   "collabPhaseDispatched": "Handed off",
+  "collabPhaseBackground": "In background",
   "collabPhaseWorking": "Working",
   "collabPhaseReported": "Reported back",
   "collabPhaseFailed": "Didn't finish",
   "collabWorkingPresence": "Working independently. Results will return here when done…",
+  "collabBackgroundPresence": "Running in the background and will report back when finished",
   "collabDispatchedPresence": "Handed off to work independently",
   "collabRulesFold": "Ground rules ({count})",
   "@collabRulesFold": {
@@ -3284,6 +3315,27 @@
       "title": { "type": "String" }
     }
   },
+  "subagentTrayBackgroundSingle": "Colleague in background · {title}",
+  "@subagentTrayBackgroundSingle": {
+    "placeholders": {
+      "title": { "type": "String" }
+    }
+  },
+  "subagentTrayBackgroundMany": "{count} colleagues in background · {title}",
+  "@subagentTrayBackgroundMany": {
+    "placeholders": {
+      "count": { "type": "int" },
+      "title": { "type": "String" }
+    }
+  },
+  "bgToolsTraySingle": "Background task running · will report back",
+  "bgToolsTrayMany": "{count} background tasks running · will report back",
+  "@bgToolsTrayMany": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "bgTrayStopWaiting": "Stop waiting",
   "subagentTrayApprovalSingle": "Colleague needs approval · {title}",
   "@subagentTrayApprovalSingle": {
     "placeholders": {
@@ -3313,6 +3365,7 @@
       "count": { "type": "int" }
     }
   },
+  "sidebarBackgroundBadge": "Background",
   "errQuotaExhausted": "Model usage quota exhausted. Switch to another model or harness to continue.",
   "sessionErrorQuotaTitle": "Model quota exhausted",
   "sessionErrorSwitchModelBtn": "Switch Model / Harness",
@@ -3589,5 +3642,29 @@
       "total": { "type": "int" }
     }
   },
-  "markdownTableCollapse": "Collapse table"
+  "markdownTableCollapse": "Collapse table",
+  "settingsSecMobilePush": "Mobile Offline Push & Dynamic Island",
+  "settingsMobilePushRefresh": "Refresh Status",
+  "settingsMobilePushChecking": "Checking host push status…",
+  "settingsMobilePushOffline": "Connect a host to inspect direct APNs and relay push status.",
+  "settingsMobilePushReadyDirect": "Direct APNs ready",
+  "settingsMobilePushReady": "Push ready",
+  "settingsMobilePushUnavailable": "Push unavailable",
+  "settingsMobilePushError": "Push config or delivery error",
+  "settingsMobilePushSummary": "{count} registered mobile device(s) · Transport: {transport}",
+  "@settingsMobilePushSummary": {
+    "placeholders": {
+      "count": { "type": "int" },
+      "transport": { "type": "String" }
+    }
+  },
+  "settingsMobilePushReasonApnsConfig": "Host direct APNs config is invalid. Check .p8 key path, Key ID, and Team ID in ~/.skein/config.toml.",
+  "settingsMobilePushReasonNoTransport": "Host has neither direct APNs configured nor a push-capable relay connected; iOS cannot update Dynamic Island or deliver background alerts while suspended.",
+  "settingsMobilePushReasonRelayUnsupported": "The connected relay does not support push forwarding and direct APNs is not configured on the host.",
+  "settingsMobilePushLastError": "Last error: {err}",
+  "@settingsMobilePushLastError": {
+    "placeholders": {
+      "err": { "type": "String" }
+    }
+  }
 }

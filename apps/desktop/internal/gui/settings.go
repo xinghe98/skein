@@ -28,7 +28,7 @@ const (
 	settingsPageUsage      = "usage"
 	settingsPageAbout      = "about"
 
-	desktopAppVersion = "0.1.47"
+	desktopAppVersion = "0.1.48"
 )
 
 type segmentedOption struct {
@@ -87,6 +87,7 @@ func (app *App) openSettings(page string) {
 	}
 	if app.settingsPage == settingsPageGeneral {
 		app.refreshOfficeToolchainAsync(false)
+		app.refreshPushStatusAsync(false)
 	}
 	if app.settingsPage == settingsPageRoles {
 		hid := app.ensureRolesSelectedHost()
@@ -167,6 +168,7 @@ func (app *App) selectSettingsPage(page string) {
 	}
 	if page == settingsPageGeneral {
 		app.refreshOfficeToolchainAsync(false)
+		app.refreshPushStatusAsync(false)
 	}
 	if page == settingsPageRoles {
 		hid := app.ensureRolesSelectedHost()
@@ -1024,6 +1026,12 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 			Render:   app.renderSettingRowNotifyOnPeerAlert,
 		},
 		{
+			ID:       "mobile-push-status",
+			Page:     m.SettingsPageGeneral(),
+			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecNotifications() + " " + m.SettingsSecMobilePush() + " apns push ios dynamic island live activity relay 推送 灵动岛 离线 通知",
+			Render:   app.renderSettingBlockMobilePush,
+		},
+		{
 			ID:       "peer-policy",
 			Page:     m.SettingsPageGeneral(),
 			Keywords: m.SettingsPageGeneral() + " " + m.SettingsSecPeerCollaboration() + " " + m.SettingsRowPeerPolicy() + " " + m.SettingsRowPeerPolicyDesc() + " peer collaboration policy off ambient read ask wake auto 多会话 协同 协作 策略 唤醒",
@@ -1396,6 +1404,8 @@ func (app *App) renderSettingsGeneralPage(spec ThemeSpec) {
 				renderSettingsRule()
 				app.renderSettingRowNotifyOnPeerAlert(spec)
 			})
+			renderSettingsRule()
+			app.renderSettingBlockMobilePush(spec)
 		})
 	})
 

@@ -170,6 +170,13 @@ func localizeRPCErrorWith(m locales.Messages, err error) string {
 			return m.ErrCapabilityUnsupported(extractRPCStringArg(rpcErr.Args, "capability"))
 		case protocol.ErrWorktreeNotFound:
 			return m.ErrWorktreeNotFound(extractRPCStringArg(rpcErr.Args, "worktree_id", "worktreeId"))
+		case protocol.ErrGitCloneFailed:
+			urlStr := extractRPCStringArg(rpcErr.Args, "url")
+			reason := extractRPCStringArg(rpcErr.Args, "reason")
+			if reason != "" {
+				return m.ErrGitCloneFailed(urlStr, reason)
+			}
+			return m.ErrGitCloneFailedGeneric(urlStr)
 		case protocol.ErrRelayUnreachable:
 			relayURL := extractRPCStringArg(rpcErr.Args, "relay_url", "relayUrl")
 			if relayURL == "" && strings.Contains(strings.ToLower(rpcErr.Message), "disconnected") {
@@ -484,6 +491,7 @@ func (app *App) drainPendingAsyncStateCore() bool {
 	}
 	if openProjDone {
 		app.openProjInFlight = false
+		app.openProjCloning = false
 	}
 	if clearProjDraft {
 		ensureString(&app.openProjDraft).Set("")
@@ -1179,6 +1187,8 @@ type sidebarThreadMeta struct {
 	lastCompletedMs     int64
 	status              protocol.SessionStatus
 	running             bool
+	backgroundSubagents int
+	backgroundTools     int
 	unread              bool
 	muted               bool
 	pinned              bool
@@ -1244,9 +1254,11 @@ type activeThreadComposerMeta struct {
 }
 
 type activeThreadTimelineMeta struct {
-	status         protocol.SessionStatus
-	running        bool
-	queuedCount    int
+	status              protocol.SessionStatus
+	running             bool
+	backgroundSubagents int
+	backgroundTools     int
+	queuedCount         int
 	hasPendingAppr bool
 	apprID         string
 	apprSummary    string
@@ -1292,6 +1304,8 @@ func captureSidebarThreadMeta(th *threadItem) sidebarThreadMeta {
 		lastCompletedMs:     timeUnixMilliOrZero(th.effectiveCompletedAt()),
 		status:              th.Status,
 		running:             isThreadRunningItem(th),
+		backgroundSubagents: th.BackgroundSubagents,
+		backgroundTools:     th.BackgroundTools,
 		unread:              th.Unread,
 		muted:               th.Muted,
 		pinned:              th.Pinned,
@@ -1392,9 +1406,11 @@ func captureActiveThreadMeta(th *threadItem) activeThreadMetaSnapshot {
 			ctxIsLive:           ctxIsLive,
 		},
 		timeline: activeThreadTimelineMeta{
-			status:         th.Status,
-			running:        running,
-			queuedCount:    len(th.QueuedTurns),
+			status:              th.Status,
+			running:             running,
+			backgroundSubagents: th.BackgroundSubagents,
+			backgroundTools:     th.BackgroundTools,
+			queuedCount:         len(th.QueuedTurns),
 			hasPendingAppr: th.PendingApproval != nil,
 			apprID:         apprID,
 			apprSummary:    apprSummary,
@@ -1429,7 +1445,8 @@ func hostsStateChanged(prev, next []client.HostState) bool {
 			a.Host.Connected != b.Host.Connected ||
 			a.Host.DaemonVersion != b.Host.DaemonVersion ||
 			a.ActiveMode != b.ActiveMode ||
-			a.Phase != b.Phase {
+			a.Phase != b.Phase ||
+			a.ReconnectFailures != b.ReconnectFailures {
 			return true
 		}
 		if (a.Phase == client.PhaseSyncingSeq || b.Phase == client.PhaseSyncingSeq) &&
@@ -1849,6 +1866,7 @@ func (app *App) syncFromPool() {
 	}
 	app.hosts = snap.Hosts
 	app.hostMap = hostMap
+	app.syncReconnectFailureToasts(snap.Hosts)
 	app.syncUsageQuotasFromHosts(snap.Hosts)
 
 	// Preserve smoke workspace only when no live host has connected and pool has zero data.
@@ -2246,6 +2264,8 @@ func (app *App) syncFromPool() {
 			prevTh.ReasoningEffort = sess.ReasoningEffort
 			prevTh.AccessMode = sess.AccessMode
 			prevTh.Status = sess.Status
+			prevTh.BackgroundSubagents = sess.BackgroundSubagents
+			prevTh.BackgroundTools = sess.BackgroundTools
 			prevTh.Unread = sess.Unread
 			prevTh.Muted = sess.Muted
 			prevTh.Pinned = sess.Pinned
@@ -2402,6 +2422,8 @@ func (app *App) syncFromPool() {
 			PeerOverlaps:        overlaps,
 			PeerPresence:        presence,
 			TimelineToolActive:  client.SessionTimelineHasOpenToolStep(tl),
+			BackgroundSubagents: sess.BackgroundSubagents,
+			BackgroundTools:     sess.BackgroundTools,
 			ContextUsage:        contextUsage,
 			Messages:            msgs,
 		}
@@ -3120,6 +3142,8 @@ func (app *App) syncEphemeralThreadsFromSnapshot(
 			prevTh.ReasoningEffort = sess.ReasoningEffort
 			prevTh.AccessMode = sess.AccessMode
 			prevTh.Status = sess.Status
+			prevTh.BackgroundSubagents = sess.BackgroundSubagents
+			prevTh.BackgroundTools = sess.BackgroundTools
 			prevTh.Unread = sess.Unread
 			prevTh.Muted = sess.Muted
 			prevTh.Pinned = false
@@ -3265,6 +3289,8 @@ func (app *App) syncEphemeralThreadsFromSnapshot(
 			PeerOverlaps:        overlaps,
 			PeerPresence:        presence,
 			TimelineToolActive:  client.SessionTimelineHasOpenToolStep(tl),
+			BackgroundSubagents: sess.BackgroundSubagents,
+			BackgroundTools:     sess.BackgroundTools,
 			ContextUsage:        contextUsage,
 			Messages:            msgs,
 		}
@@ -3881,6 +3907,104 @@ func sessionWorkspaceRootFromSnapshot(sess protocol.Session, snap client.StateSn
 		}
 	}
 	return ""
+}
+
+const desktopHostFailedToastKeyPrefix = "host-connect-failed:"
+
+func hostFailedToastKey(hostID string) string {
+	return desktopHostFailedToastKeyPrefix + strings.TrimSpace(hostID)
+}
+
+func isNonFallbackSecurityRPCError(err *protocol.RPCError) bool {
+	if err == nil {
+		return false
+	}
+	return err.ErrorCode == protocol.ErrCertFingerprintMismatch ||
+		err.ErrorCode == protocol.ErrRelayE2EEAuthFailed
+}
+
+func (app *App) syncReconnectFailureToasts(hosts []client.HostState) {
+	if app.hostFailedToastShown == nil {
+		app.hostFailedToastShown = make(map[string]bool)
+	}
+	seen := make(map[string]struct{}, len(hosts))
+	m := app.msgs()
+	for _, hs := range hosts {
+		hid := strings.TrimSpace(hs.Host.ID)
+		if hid == "" {
+			continue
+		}
+		seen[hid] = struct{}{}
+		if hs.Phase == client.PhaseLive || hs.ReconnectFailures == 0 {
+			if app.hostFailedToastShown[hid] {
+				delete(app.hostFailedToastShown, hid)
+				app.dismissToastByKey(hostFailedToastKey(hid))
+			}
+			continue
+		}
+		if hs.Phase == client.PhaseDisconnected &&
+			hs.ReconnectFailures >= client.MaxReconnectFailuresBeforeAlert &&
+			!isNonFallbackSecurityRPCError(hs.LastError) &&
+			!app.hostFailedToastShown[hid] {
+			app.hostFailedToastShown[hid] = true
+			hostName := strings.TrimSpace(hs.Host.Name)
+			title := m.HostConnectFailedRetries(client.MaxReconnectFailuresBeforeAlert)
+			if hostName != "" {
+				title = m.HostConnectFailedRetriesNamed(hostName, client.MaxReconnectFailuresBeforeAlert)
+			}
+			body := ""
+			if hs.LastError != nil {
+				body = localizeRPCErrorWith(m, hs.LastError)
+			}
+			if strings.TrimSpace(body) == "" {
+				body = m.NotifyBodyErrorFallback()
+			}
+			targetID := hs.Host.ID
+			isLocal := isLocalHostState(hs)
+			app.showToastSpec(ToastSpec{
+				Title: title,
+				Body:  body,
+				Tone:  ToastToneDanger,
+				Key:   hostFailedToastKey(hid),
+				Action: &ToastAction{
+					Label: m.ProjectBrowseRemoteRetry(),
+					Run: func() {
+						delete(app.hostFailedToastShown, hid)
+						if app.pool == nil {
+							return
+						}
+						if isLocal {
+							app.retryLocalConnect()
+							return
+						}
+						app.beginHostSync(targetID)
+						app.bgWG.Add(1)
+						go func() {
+							defer app.bgWG.Done()
+							defer func() {
+								app.endHostSync(targetID)
+								app.poolDirty.Store(true)
+								app.invalidateUI()
+							}()
+							ctx, cancel := context.WithTimeout(app.bgCtx, 45*time.Second)
+							defer cancel()
+							if err := app.pool.ConnectHost(ctx, targetID); err != nil {
+								app.enqueueActionError(err)
+							} else {
+								app.refreshHostWorkspace(app.bgCtx, targetID)
+							}
+						}()
+					},
+				},
+			})
+		}
+	}
+	for hid := range app.hostFailedToastShown {
+		if _, ok := seen[hid]; !ok {
+			delete(app.hostFailedToastShown, hid)
+			app.dismissToastByKey(hostFailedToastKey(hid))
+		}
+	}
 }
 
 func (app *App) notifyDesktopHostDisconnected(hs client.HostState) {
@@ -6245,9 +6369,6 @@ func (app *App) hostBannerStatus(hs client.HostState) string {
 func (app *App) hostBannerBadge(spec ThemeSpec, hs client.HostState) (string, style.Color, bool) {
 	m := app.msgs()
 	if app.isActiveHostSyncing() || hs.Phase == client.PhaseSyncingSeq {
-		if pct, ok := client.SyncProgressPercent(hs.SyncLocalSeq, hs.SyncTargetSeq); ok {
-			return m.SyncingBadge(pct), spec.BadgeWarning, false
-		}
 		return "↻ " + m.HostPhaseSyncing(), spec.BadgeWarning, false
 	}
 	switch hs.Phase {

@@ -9,9 +9,10 @@ import (
 type EventType string
 
 const (
-	EventSessionCreated    EventType = "session.created"
-	EventSessionUpdated    EventType = "session.updated"
-	EventSessionDeleted    EventType = "session.deleted"
+	EventSessionCreated           EventType = "session.created"
+	EventSessionUpdated           EventType = "session.updated"
+	EventSessionBackgroundUpdated EventType = "session.background_updated"
+	EventSessionDeleted           EventType = "session.deleted"
 	EventTurnStarted       EventType = "turn.started"
 	EventTurnSteered       EventType = "turn.steered"
 	EventTurnQueued        EventType = "turn.queued"
@@ -97,6 +98,14 @@ const (
 	RoleAssistant MessageRole = "assistant"
 	RoleSystem    MessageRole = "system"
 )
+
+// SessionBackgroundPayload is carried by the ephemeral live event
+// EventSessionBackgroundUpdated to report adapter-watched background subagent
+// wakeups or background tools remaining active after a parent turn yields.
+type SessionBackgroundPayload struct {
+	BackgroundSubagents int `json:"background_subagents"`
+	BackgroundTools     int `json:"background_tools"`
+}
 
 // TurnStartedPayload is carried by EventTurnStarted.
 type TurnStartedPayload struct {

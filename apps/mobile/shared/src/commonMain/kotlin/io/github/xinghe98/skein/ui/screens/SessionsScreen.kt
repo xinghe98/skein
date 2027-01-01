@@ -122,6 +122,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -203,6 +204,7 @@ import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.state.matchesSessionFilter
 import io.github.xinghe98.skein.ui.components.BrandLogo
+import io.github.xinghe98.skein.ui.components.CalmBackgroundPresenceRing
 import io.github.xinghe98.skein.ui.components.DiffStatsText
 import io.github.xinghe98.skein.ui.components.LocalSkeinWindowHeightDp
 import io.github.xinghe98.skein.ui.components.ReportListScrollInProgress
@@ -2705,8 +2707,11 @@ private fun LazyListScope.skeinSessionBucketItems(
                     pendingApproval = pendingApproval,
                     pendingApprovalCount = maxOf(pendingApprovals.size, session.unreadApprovals),
                     activeSubagentCount = subRollup.count,
+                    subagentBackgroundCount = subRollup.backgroundCount,
                     subagentNeedsApproval = subRollup.waitingApproval,
                     subagentApprovalCount = subRollup.approvalCount,
+                    backgroundSubagents = session.backgroundSubagents,
+                    backgroundTools = session.backgroundTools,
                     waitingSinceEpochMs = rowWaitingSinceMs,
                     workingSinceEpochMs = rowWorkingSinceMs,
                     waitingEscalationEnabled = uiState.waitingEscalationEnabled,
@@ -2863,8 +2868,7 @@ private fun SessionsHostSwitcherTrigger(
     val primaryLabel = when (summary.mode) {
         HostSwitcherMode.EMPTY -> {
             if (summary.activeConnecting) {
-                val base = skeinString(SkeinStr.sessions_host_connecting)
-                if (summary.syncPercent != null) "$base · ${summary.syncPercent}%" else base
+                skeinString(SkeinStr.sessions_host_connecting)
             } else {
                 skeinString(SkeinStr.sessions_host_none)
             }
@@ -2872,29 +2876,13 @@ private fun SessionsHostSwitcherTrigger(
         HostSwitcherMode.SINGLE_HOST,
         HostSwitcherMode.SCOPED_HOST,
         -> {
-            val hostLabel = localizedHostDisplayName(
+            localizedHostDisplayName(
                 isLocal = summary.selectedIsLocal,
                 name = summary.selectedHostName,
                 hostId = summary.selectedHostId,
             )
-            if (summary.activeConnecting && summary.syncPercent != null) {
-                "$hostLabel · ${summary.syncPercent}%"
-            } else {
-                hostLabel
-            }
         }
-        HostSwitcherMode.ALL_HOSTS -> {
-            if (summary.activeConnecting && summary.syncPercent != null) {
-                val connectingLabel = localizedHostDisplayName(
-                    isLocal = summary.connectingIsLocal,
-                    name = summary.connectingName,
-                    hostId = summary.connectingHostId,
-                )
-                "$connectingLabel · ${summary.syncPercent}%"
-            } else {
-                skeinString(SkeinStr.sidebar_host_scope_all)
-            }
-        }
+        HostSwitcherMode.ALL_HOSTS -> skeinString(SkeinStr.sidebar_host_scope_all)
     }
 
     val labelColor = when (summary.tone) {
@@ -3973,8 +3961,11 @@ internal fun SkeinSessionRow(
     pendingApproval: ApprovalRequest?,
     pendingApprovalCount: Int,
     activeSubagentCount: Int = 0,
+    subagentBackgroundCount: Int = 0,
     subagentNeedsApproval: Boolean = false,
     subagentApprovalCount: Int = 0,
+    backgroundSubagents: Int = 0,
+    backgroundTools: Int = 0,
     shape: Shape,
     showBottomDivider: Boolean,
     selected: Boolean,
@@ -4031,6 +4022,24 @@ internal fun SkeinSessionRow(
     } else {
         0
     }
+    val canShowBackgroundBadge = !isRunning &&
+        !session.archived &&
+        !isError &&
+        !isSleeping &&
+        !isNeedsApproval &&
+        !subagentNeedsApproval
+    val allSubagentsBackgroundWaiting = canShowBackgroundBadge &&
+        visibleSubagentCount > 0 &&
+        subagentBackgroundCount >= visibleSubagentCount
+    val bgOnlySubagentCount = if (canShowBackgroundBadge && visibleSubagentCount == 0 && backgroundSubagents > 0) {
+        backgroundSubagents
+    } else {
+        0
+    }
+    val showBackgroundToolsBadge = canShowBackgroundBadge &&
+        visibleSubagentCount == 0 &&
+        backgroundSubagents == 0 &&
+        backgroundTools > 0
     val statusDot = resolveSessionCardStatusDot(
         status = session.status,
         isRunning = effectiveWorking,
@@ -4239,6 +4248,9 @@ internal fun SkeinSessionRow(
                             trailingKind = trailingKind,
                             pendingApprovalCount = effectivePendingApprovalCount,
                             activeSubagentCount = visibleSubagentCount,
+                            allSubagentsBackgroundWaiting = allSubagentsBackgroundWaiting,
+                            bgOnlySubagentCount = bgOnlySubagentCount,
+                            showBackgroundToolsBadge = showBackgroundToolsBadge,
                             completedAtIso = completedAtIso,
                             waitingSinceEpochMs = waitingSinceEpochMs,
                             workingSinceEpochMs = workingSinceEpochMs,
@@ -5150,6 +5162,9 @@ private fun SessionStatusInline(
     trailingKind: SidebarTrailingKind,
     pendingApprovalCount: Int,
     activeSubagentCount: Int = 0,
+    allSubagentsBackgroundWaiting: Boolean = false,
+    bgOnlySubagentCount: Int = 0,
+    showBackgroundToolsBadge: Boolean = false,
     completedAtIso: String = "",
     waitingSinceEpochMs: Long? = null,
     workingSinceEpochMs: Long? = null,
@@ -5157,6 +5172,60 @@ private fun SessionStatusInline(
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
+    val calmBgTextColor = lerp(colors.textMuted, tokens.statusWorking, 0.55f)
+    if (bgOnlySubagentCount > 0) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            CalmBackgroundPresenceRing(
+                color = tokens.statusWorking,
+                size = 12.dp,
+                strokeWidth = 1.3.dp,
+            )
+            Text(
+                text = if (bgOnlySubagentCount == 1) {
+                    skeinString(SkeinStr.sidebar_subagent_running_one)
+                } else {
+                    skeinString(SkeinStr.sidebar_subagent_running_many, bgOnlySubagentCount)
+                },
+                color = calmBgTextColor,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    fontFeatureSettings = "tnum",
+                ),
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+        return
+    }
+    if (showBackgroundToolsBadge) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            CalmBackgroundPresenceRing(
+                color = tokens.statusWorking,
+                size = 12.dp,
+                strokeWidth = 1.3.dp,
+            )
+            Text(
+                text = skeinString(SkeinStr.sidebar_background_badge),
+                color = calmBgTextColor,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                ),
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+        return
+    }
     when (trailingKind) {
         SidebarTrailingKind.APPROVAL_QUESTION,
         SidebarTrailingKind.APPROVAL,
@@ -5235,20 +5304,28 @@ private fun SessionStatusInline(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (workingSinceEpochMs != null) {
+                if (!allSubagentsBackgroundWaiting && workingSinceEpochMs != null) {
                     SessionWorkingElapsedText(workingSinceEpochMs = workingSinceEpochMs)
                 }
-                BraidedThinkingIndicator(
-                    color = tokens.statusWorking,
-                    modifier = Modifier.size(width = 14.dp, height = 10.dp),
-                )
+                if (allSubagentsBackgroundWaiting) {
+                    CalmBackgroundPresenceRing(
+                        color = tokens.statusWorking,
+                        size = 12.dp,
+                        strokeWidth = 1.3.dp,
+                    )
+                } else {
+                    BraidedThinkingIndicator(
+                        color = tokens.statusWorking,
+                        modifier = Modifier.size(width = 14.dp, height = 10.dp),
+                    )
+                }
                 Text(
                     text = if (activeSubagentCount == 1) {
                         skeinString(SkeinStr.sidebar_subagent_running_one)
                     } else {
                         skeinString(SkeinStr.sidebar_subagent_running_many, activeSubagentCount)
                     },
-                    color = tokens.statusWorking,
+                    color = if (allSubagentsBackgroundWaiting) calmBgTextColor else tokens.statusWorking,
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontSize = 11.sp,
                         lineHeight = 14.sp,

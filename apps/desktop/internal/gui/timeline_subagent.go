@@ -20,12 +20,85 @@ import (
 const (
 	colleagueVisibleLimit        = 4
 	colleagueRingPeriodSec       = 1.45
+	colleagueBgRingPeriodSec     = 2.9
 	colleagueRingStaticPhase     = -math.Pi / 2.0
 	colleagueCompactMaxRunes     = 84
 	colleagueWideMaxRunes        = 140
 	colleaguePairMinCenterWidth  = float32(460)
 	colleagueLedgerMaxBodyHeight = float32(460)
 )
+
+func threadSessionSnapshotForBackground(th *threadItem) protocol.Session {
+	if th == nil {
+		return protocol.Session{}
+	}
+	return protocol.Session{
+		ID:                  th.ID,
+		Status:              th.Status,
+		Archived:            th.Archived,
+		BackgroundSubagents: th.BackgroundSubagents,
+		BackgroundTools:     th.BackgroundTools,
+	}
+}
+
+func threadHasBackgroundActivity(th *threadItem) bool {
+	if th == nil || th.Archived || th.Status == protocol.SessionStopped || th.Status == protocol.SessionError {
+		return false
+	}
+	return th.BackgroundSubagents > 0 || th.BackgroundTools > 0
+}
+
+func threadBackgroundWaitingIDs(th *threadItem) map[string]bool {
+	if th == nil || isThreadRunningItem(th) || th.BackgroundSubagents <= 0 {
+		return nil
+	}
+	sess := threadSessionSnapshotForBackground(th)
+	if sess.Archived || sess.Status == protocol.SessionStopped || sess.Status == protocol.SessionError {
+		return nil
+	}
+	var items []client.ActivityItem
+	for _, m := range th.Messages {
+		if m == nil || m.Role != protocol.RoleAssistant {
+			continue
+		}
+		if m.Activity.HasActivity() && m.Activity.SubagentCount == 0 {
+			continue
+		}
+		sum := resolveMessageActivity(m)
+		msgTurnID := strings.TrimSpace(m.TurnID)
+		for _, it := range sum.Items {
+			if it.Category != client.ActivityCategorySubagent {
+				continue
+			}
+			if strings.TrimSpace(it.TurnID) == "" && msgTurnID != "" {
+				it.TurnID = msgTurnID
+			}
+			items = append(items, it)
+		}
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	return client.ResolveBackgroundWaitingDispatchedIDs(sess, items)
+}
+
+func (app *App) isSubagentBgWaiting(msg *timelineMessage, sa client.ActivityItem) bool {
+	if app == nil || resolveSubagentPhase(sa) != "dispatched" {
+		return false
+	}
+	if msg != nil && !msg.Done {
+		return false
+	}
+	th := app.activeThread()
+	if th == nil || th.BackgroundSubagents <= 0 || isThreadRunningItem(th) {
+		return false
+	}
+	id := strings.TrimSpace(sa.ID)
+	if id == "" {
+		return false
+	}
+	return threadBackgroundWaitingIDs(th)[id]
+}
 
 // resolveSubagentPhase returns the canonical collaboration lifecycle phase for a
 // subagent item ("pending" | "dispatched" | "working" | "reported" | "failed"),
@@ -398,7 +471,7 @@ func colleagueShouldShowTelemetryStrip(sa client.ActivityItem) bool {
 	return subagentTelemetryHasDisplayData(c.Metrics)
 }
 
-func colleaguePhasePresentation(m locales.Messages, spec ThemeSpec, sa client.ActivityItem, turnActive bool) (label string, col s.Color) {
+func colleaguePhasePresentation(m locales.Messages, spec ThemeSpec, sa client.ActivityItem, turnActive, bgWaiting bool) (label string, col s.Color) {
 	phase := resolveSubagentPhase(sa)
 	live := isSubagentLive(sa, turnActive)
 	switch {
@@ -408,6 +481,12 @@ func colleaguePhasePresentation(m locales.Messages, spec ThemeSpec, sa client.Ac
 		return m.CollabPhaseFailed(), spec.Tokens.StatusFailed
 	case live:
 		return m.CollabPhaseWorking(), spec.Tokens.StatusWorking
+	case phase == "dispatched" && bgWaiting:
+		bgCol := spec.Tokens.StatusWorking
+		if bgCol.A == 0 && spec.UI != nil {
+			bgCol = spec.UI.Accent
+		}
+		return m.CollabPhaseBackground(), bgCol
 	case phase == "dispatched":
 		if spec.UI != nil && spec.UI.TextMuted.IsSet() {
 			return m.CollabPhaseDispatched(), spec.UI.TextMuted
@@ -486,7 +565,7 @@ func collabSectionHeadingLabel(m locales.Messages, sec client.CollabBriefSection
 	}
 }
 
-func formatColleagueTranscriptCopyText(m locales.Messages, sa client.ActivityItem, displayName string, turnActive bool) string {
+func formatColleagueTranscriptCopyText(m locales.Messages, sa client.ActivityItem, displayName string, turnActive, bgWaiting bool) string {
 	c := sa.Collab
 	var blocks []string
 
@@ -546,6 +625,9 @@ func formatColleagueTranscriptCopyText(m locales.Messages, sa client.ActivityIte
 	case live:
 		replyHeader = displayName + " " + m.CollabVerbWorking()
 		replyParts = append(replyParts, m.CollabWorkingPresence())
+	case phase == "dispatched" && bgWaiting:
+		replyHeader = displayName + " " + m.CollabPhaseBackground()
+		replyParts = append(replyParts, m.CollabBackgroundPresence())
 	case phase == "dispatched":
 		replyHeader = displayName + " " + m.CollabVerbDispatched()
 		replyParts = append(replyParts, m.CollabDispatchedPresence())
@@ -601,16 +683,17 @@ func colleagueCirclePath(cx, cy, rad float32) *ui.Path {
 }
 
 // drawColleagueAvatarRing paints the 28×28 colleague monogram medallion disc and
-// outer semantic presence ring (orbiting live arc, static dashed handoff ring,
-// solid reported ring with done indicator, dotted pending ring, or failed ring).
+// outer semantic presence ring (orbiting live arc, slow calm background arc,
+// static dashed handoff ring, solid reported ring with done indicator, dotted
+// pending ring, or failed ring).
 func drawColleagueAvatarRing(
 	p *ui.Painter,
 	r ui.Rect,
 	tone, statusCol, cardBg s.Color,
 	phase string,
-	isLive, animate, reduceMotion, slow bool,
+	isLive, bgWaiting, animate, reduceMotion, slow bool,
 ) {
-	drawColleagueAvatarRingWithSettle(p, r, tone, statusCol, cardBg, phase, isLive, animate, reduceMotion, slow, 1.0)
+	drawColleagueAvatarRingWithSettle(p, r, tone, statusCol, cardBg, phase, isLive, bgWaiting, animate, reduceMotion, slow, 1.0)
 }
 
 func drawColleagueAvatarRingWithSettle(
@@ -618,7 +701,7 @@ func drawColleagueAvatarRingWithSettle(
 	r ui.Rect,
 	tone, statusCol, cardBg s.Color,
 	phase string,
-	isLive, animate, reduceMotion, slow bool,
+	isLive, bgWaiting, animate, reduceMotion, slow bool,
 	settleProgress float32,
 ) {
 	if r.W <= 6 || r.H <= 6 {
@@ -677,6 +760,34 @@ func drawColleagueAvatarRingWithSettle(
 		}
 		arcCol := tone.Alpha(0.92)
 		strokeW := float32(1.65)
+		p.StrokePolyline(arc[:], strokeW, arcCol)
+		for _, end := range [2][2]float32{arc[0], arc[segs-1]} {
+			p.Fill(ui.Rect{X: end[0] - strokeW*0.5, Y: end[1] - strokeW*0.5, W: strokeW, H: strokeW}, arcCol, strokeW*0.5)
+		}
+
+	case phase == "dispatched" && bgWaiting:
+		// Calm background ring: slower 2.9s orbiting arc with softer opacity (~0.60),
+		// distinct from active 1.45s working ring and static dashed handoff ring.
+		ringCol := tone
+		if ringCol.A == 0 {
+			ringCol = statusCol
+		}
+		p.Border(ringRect, ringCol.Alpha(0.16), 1.2, ringRad)
+		ang := activityLoaderFramePhase(p, colleagueBgRingPeriodSec, colleagueRingStaticPhase, animate, reduceMotion, slow)
+		const (
+			arcSpan = 88.0 * math.Pi / 180.0
+			segs    = 12
+		)
+		var arc [segs][2]float32
+		for i := 0; i < segs; i++ {
+			a := ang + arcSpan*float64(i)/float64(segs-1)
+			arc[i] = [2]float32{
+				cx + ringRad*float32(math.Cos(a)),
+				cy + ringRad*float32(math.Sin(a)),
+			}
+		}
+		arcCol := ringCol.Alpha(0.60)
+		strokeW := float32(1.45)
 		p.StrokePolyline(arc[:], strokeW, arcCol)
 		for _, end := range [2][2]float32{arc[0], arc[segs-1]} {
 			p.Fill(ui.Rect{X: end[0] - strokeW*0.5, Y: end[1] - strokeW*0.5, W: strokeW, H: strokeW}, arcCol, strokeW*0.5)
@@ -1013,6 +1124,7 @@ func (app *App) renderFoldedSubagentSection(msg *timelineMessage, foldKey string
 							turnActive bool
 							phase      string
 							live       bool
+							bgWaiting  bool
 							dataSig    string
 							themeRev   uint64
 						}
@@ -1029,13 +1141,16 @@ func (app *App) renderFoldedSubagentSection(msg *timelineMessage, foldKey string
 								if !ok || !activityItemHasDetails(sa) {
 									continue
 								}
+								live := isSubagentLive(sa, turnActive)
+								bgWaiting := !live && app.isSubagentBgWaiting(msg, sa)
 								return openRowDrawerKey{
 									selectedID: id,
 									slot:       slot,
 									rowLen:     len(rowItemIDs),
 									turnActive: turnActive,
 									phase:      resolveSubagentPhase(sa),
-									live:       isSubagentLive(sa, turnActive),
+									live:       live,
+									bgWaiting:  bgWaiting,
 									dataSig:    colleagueLedgerDataSignature(sa),
 									themeRev:   tRev,
 								}
@@ -1225,6 +1340,7 @@ func (app *App) renderColleagueAvatarBox(
 		cardBg       s.Color
 		phase        string
 		isLive       bool
+		bgWaiting    bool
 		animate      bool
 		reduceMotion bool
 		startedAt    time.Time
@@ -1249,6 +1365,7 @@ func (app *App) renderColleagueAvatarBox(
 		tone := colleagueToneColor(spec, toneIdx)
 		phase := resolveSubagentPhase(sa)
 		live := isSubagentLive(sa, turnActive)
+		bgWaiting := !live && app.isSubagentBgWaiting(msg, sa)
 		var statusCol s.Color
 		switch phase {
 		case "pending":
@@ -1270,6 +1387,7 @@ func (app *App) renderColleagueAvatarBox(
 			cardBg:       cardBg,
 			phase:        phase,
 			isLive:       live,
+			bgWaiting:    bgWaiting,
 			animate:      app.shouldAnimateThinkingIn(c),
 			reduceMotion: c != nil && c.Preferences().ReduceMotion,
 			startedAt:    sa.StartedAt,
@@ -1317,7 +1435,7 @@ func (app *App) renderColleagueAvatarBox(
 				return
 			}
 			slow := !paintSt.startedAt.IsZero() && !p.Now().IsZero() && p.Now().Sub(paintSt.startedAt) > thinkingLoaderSlowAfter
-			drawColleagueAvatarRingWithSettle(p, r, paintSt.tone, paintSt.statusCol, paintSt.cardBg, paintSt.phase, paintSt.isLive, paintSt.animate, paintSt.reduceMotion, slow, settleProgress)
+			drawColleagueAvatarRingWithSettle(p, r, paintSt.tone, paintSt.statusCol, paintSt.cardBg, paintSt.phase, paintSt.isLive, paintSt.bgWaiting, paintSt.animate, paintSt.reduceMotion, slow, settleProgress)
 		}).
 		Children(func() {
 			ui.Text(func() string {
@@ -1420,7 +1538,9 @@ func (app *App) renderColleagueCard(
 		if !ok {
 			return ""
 		}
-		lbl, _ := colleaguePhasePresentation(app.msgs(), app.currentTheme(), sa, msg != nil && !msg.Done)
+		turnActive := msg != nil && !msg.Done
+		bgWaiting := !isSubagentLive(sa, turnActive) && app.isSubagentBgWaiting(msg, sa)
+		lbl, _ := colleaguePhasePresentation(app.msgs(), app.currentTheme(), sa, turnActive, bgWaiting)
 		return lbl
 	}
 	phaseColorFn := func() s.Color {
@@ -1430,7 +1550,9 @@ func (app *App) renderColleagueCard(
 		if !ok {
 			return s.Palette.TextMuted
 		}
-		_, col := colleaguePhasePresentation(app.msgs(), app.currentTheme(), sa, msg != nil && !msg.Done)
+		turnActive := msg != nil && !msg.Done
+		bgWaiting := !isSubagentLive(sa, turnActive) && app.isSubagentBgWaiting(msg, sa)
+		_, col := colleaguePhasePresentation(app.msgs(), app.currentTheme(), sa, turnActive, bgWaiting)
 		return col
 	}
 	summaryFn := func() string {
@@ -1849,7 +1971,8 @@ func (app *App) renderColleagueLedgerDrawer(
 	}
 	phase := resolveSubagentPhase(sa)
 	live := isSubagentLive(sa, turnActive)
-	phaseLbl, phaseCol := colleaguePhasePresentation(m, spec, sa, turnActive)
+	bgWaiting := !live && app.isSubagentBgWaiting(msg, sa)
+	phaseLbl, phaseCol := colleaguePhasePresentation(m, spec, sa, turnActive, bgWaiting)
 	metaParts := colleagueMetaParts(m, sa)
 	durText := formatActivityDuration(sa.DurationMs)
 	detailKey := activityDetailKey(foldKey, sa.ID)
@@ -1996,7 +2119,7 @@ func (app *App) renderColleagueLedgerDrawer(
 										}),
 									)
 								copyBtn.OnClick(func() {
-									if txt := formatColleagueTranscriptCopyText(app.msgs(), sa, displayName, turnActive); txt != "" {
+									if txt := formatColleagueTranscriptCopyText(app.msgs(), sa, displayName, turnActive, bgWaiting); txt != "" {
 										app.writeClipboardText(txt)
 										app.markCopiedFeedback(copyTarget)
 									}
@@ -2129,6 +2252,12 @@ func (app *App) renderColleagueLedgerDrawer(
 								case live:
 									verb = m.CollabVerbWorking()
 									verbCol = spec.Tokens.StatusWorking
+								case phase == "dispatched" && bgWaiting:
+									verb = m.CollabPhaseBackground()
+									verbCol = spec.Tokens.StatusWorking
+									if verbCol.A == 0 && spec.UI != nil {
+										verbCol = spec.UI.Accent
+									}
 								case phase == "dispatched":
 									verb = m.CollabVerbDispatched()
 								case phase == "failed":
@@ -2151,7 +2280,7 @@ func (app *App) renderColleagueLedgerDrawer(
 									false, // terminal entry: no dangling stitch below
 									stitchCol,
 									func() {
-										app.renderColleagueReplyBody(spec, m, msg.ID, sa, tone, phase, live)
+										app.renderColleagueReplyBody(spec, m, msg.ID, sa, tone, phase, live, bgWaiting)
 									},
 								)
 							})
@@ -2776,6 +2905,7 @@ func (app *App) renderColleagueReplyBody(
 	tone s.Color,
 	phase string,
 	live bool,
+	bgWaiting bool,
 ) {
 	c := ui.Current()
 	col := sa.Collab
@@ -2821,6 +2951,29 @@ func (app *App) renderColleagueReplyBody(
 					drawSubagentRelayLoader(p, r, tone, muted, strokeW, animate, reduceMotion, slow)
 				})
 			ui.Text(m.CollabWorkingPresence()).
+				Style(
+					s.Font(platformChatFont()),
+					s.FontSize(chatDetailFontSize),
+					s.MinWidth(0),
+					s.Grow(1),
+					s.TextColor(s.Palette.TextMuted),
+				)
+		})
+		renderUpdates()
+
+	case phase == "dispatched" && bgWaiting:
+		ui.Row().Style(s.Width(s.Fill), s.Gap(SpaceTight), s.Align(s.Center)).Children(func() {
+			animate := app.shouldAnimateThinkingIn(c)
+			reduceMotion := c.Preferences().ReduceMotion
+			strokeW := GlyphStrokeWeight(spec.Dark)
+			muted := spec.UI.TextMuted
+			ui.Box().Key(fmt.Sprintf("collab-bg-relay-%d-%s", msgID, sa.ID)).
+				AccessHidden(true).
+				Style(s.Width(18), s.Height(12), s.NoShrink(true)).
+				Draw(func(p *ui.Painter, r ui.Rect) {
+					drawSubagentRelayLoader(p, r, tone.Alpha(0.60), muted, strokeW, animate, reduceMotion, true)
+				})
+			ui.Text(m.CollabBackgroundPresence()).
 				Style(
 					s.Font(platformChatFont()),
 					s.FontSize(chatDetailFontSize),
@@ -3141,6 +3294,7 @@ func (app *App) renderExpandedSubagentEntry(msg *timelineMessage, foldKey string
 				turnActive bool
 				phase      string
 				live       bool
+				bgWaiting  bool
 				dataSig    string
 				themeRev   uint64
 			}
@@ -3156,11 +3310,14 @@ func (app *App) renderExpandedSubagentEntry(msg *timelineMessage, foldKey string
 					return expDrawerKey{themeRev: tRev}
 				}
 				turnActive := msg != nil && !msg.Done
+				live := isSubagentLive(sa, turnActive)
+				bgWaiting := !live && app.isSubagentBgWaiting(msg, sa)
 				return expDrawerKey{
 					open:       true,
 					turnActive: turnActive,
 					phase:      resolveSubagentPhase(sa),
-					live:       isSubagentLive(sa, turnActive),
+					live:       live,
+					bgWaiting:  bgWaiting,
 					dataSig:    colleagueLedgerDataSignature(sa),
 					themeRev:   tRev,
 				}

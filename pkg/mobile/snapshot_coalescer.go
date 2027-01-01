@@ -350,6 +350,7 @@ func isCoalescedEventType(typ protocol.EventType) bool {
 		protocol.EventMessageCompleted,
 		protocol.EventTurnCompleted,
 		protocol.EventSessionUpdated,
+		protocol.EventSessionBackgroundUpdated,
 		protocol.EventDiffUpdated:
 		return true
 	default:

@@ -202,7 +202,8 @@ func (c PeerConfig) ToProtocol() protocol.PeerPolicy {
 }
 
 // DaemonConfig configures local loopback, optional direct WSS, E2EE Relay,
-// and optional self-hosted app update package distribution directory / LAN Web OTA URL.
+// optional direct Apple APNs push credentials, and optional self-hosted app
+// update package distribution directory / LAN Web OTA URL.
 type DaemonConfig struct {
 	LoopbackListen string `toml:"loopback_listen" json:"loopback_listen"`
 	WSSListen      string `toml:"wss_listen" json:"wss_listen"`
@@ -212,6 +213,10 @@ type DaemonConfig struct {
 	RelayAutoBind  bool   `toml:"relay_auto_bind" json:"relay_auto_bind"`
 	UpdatesDir     string `toml:"updates_dir" json:"updates_dir,omitempty"`
 	UpdatesURL     string `toml:"updates_url" json:"updates_url,omitempty"`
+	APNSKeyPath    string `toml:"apns_key_path" json:"apns_key_path,omitempty"`
+	APNSKeyID      string `toml:"apns_key_id" json:"apns_key_id,omitempty"`
+	APNSTeamID     string `toml:"apns_team_id" json:"apns_team_id,omitempty"`
+	APNSTopic      string `toml:"apns_topic" json:"apns_topic,omitempty"`
 }
 
 // HarnessConfig holds per-harness binary path and optional upgrade command overrides.
@@ -521,6 +526,12 @@ wss_public_url = ""
 relay_url = ""
 relay_key = ""
 relay_auto_bind = false
+# 可选直连 Apple APNs（iOS 后台通知与灵动岛实时更新，直连/Relay 模式均可用）
+# Optional direct Apple APNs (.p8 ES256 key) for iOS background alerts & Dynamic Island Live Activities:
+# apns_key_path = "~/.skein/AuthKey_XXXXXXXXXX.p8"
+# apns_key_id = "XXXXXXXXXX"
+# apns_team_id = "YYYYYYYYYY"
+# apns_topic = "io.github.xinghe98.skein"
 
 [peer]
 # 多会话协作策略 / Peer collaboration policy: "off" | "ambient_read" | "ask_on_wake" | "auto_collaborate"

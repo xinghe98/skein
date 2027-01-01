@@ -17,48 +17,37 @@ func TestHostBannerSyncProgressPercent(t *testing.T) {
 
 			spec := app.currentTheme()
 			m := app.msgs()
+			wantLabel := "↻ " + m.HostPhaseSyncing()
 
 			cases := []struct {
-				name       string
-				localSeq   uint64
-				targetSeq  uint64
-				wantLabel  string
-				forbidSubs []string
+				name      string
+				localSeq  uint64
+				targetSeq uint64
 			}{
 				{
-					name:       "84_of_112_is_75pct",
-					localSeq:   84,
-					targetSeq:  112,
-					wantLabel:  m.SyncingBadge(75),
-					forbidSubs: []string{"84/112"},
+					name:      "84_of_112_omits_percent_and_ratio",
+					localSeq:  84,
+					targetSeq: 112,
 				},
 				{
-					name:       "999_of_1000_caps_at_99pct",
-					localSeq:   999,
-					targetSeq:  1000,
-					wantLabel:  m.SyncingBadge(99),
-					forbidSubs: []string{"999/1000", "100%"},
+					name:      "999_of_1000_omits_percent_and_ratio",
+					localSeq:  999,
+					targetSeq: 1000,
 				},
 				{
-					name:       "1000_of_1000_is_100pct",
-					localSeq:   1000,
-					targetSeq:  1000,
-					wantLabel:  m.SyncingBadge(100),
-					forbidSubs: []string{"1000/1000"},
+					name:      "1000_of_1000_omits_percent_and_ratio",
+					localSeq:  1000,
+					targetSeq: 1000,
 				},
 				{
-					name:       "0_of_100_is_0pct",
-					localSeq:   0,
-					targetSeq:  100,
-					wantLabel:  m.SyncingBadge(0),
-					forbidSubs: []string{"0/100"},
+					name:      "0_of_100_omits_percent_and_ratio",
+					localSeq:  0,
+					targetSeq: 100,
 				},
 				{
-					name:       "0_of_0_unknown_target_omits_percent_and_ratio",
-					localSeq:   0,
-					targetSeq:  0,
-					wantLabel:  "↻ " + m.HostPhaseSyncing(),
-					forbidSubs: []string{"0/0", "%"},
+					name:      "0_of_0_omits_percent_and_ratio",
+					localSeq:  0,
+					targetSeq: 0,
 				},
 			}
 
@@ -77,13 +66,13 @@ func TestHostBannerSyncProgressPercent(t *testing.T) {
 					}
 
 					gotStatus := app.hostBannerStatus(hs)
-					if gotStatus != tc.wantLabel {
-						t.Fatalf("hostBannerStatus(%d/%d) = %q, want %q", tc.localSeq, tc.targetSeq, gotStatus, tc.wantLabel)
+					if gotStatus != wantLabel {
+						t.Fatalf("hostBannerStatus(%d/%d) = %q, want %q", tc.localSeq, tc.targetSeq, gotStatus, wantLabel)
 					}
 
 					gotBadge, gotColor, gotClickable := app.hostBannerBadge(spec, hs)
-					if gotBadge != tc.wantLabel {
-						t.Fatalf("hostBannerBadge(%d/%d) label = %q, want %q", tc.localSeq, tc.targetSeq, gotBadge, tc.wantLabel)
+					if gotBadge != wantLabel {
+						t.Fatalf("hostBannerBadge(%d/%d) label = %q, want %q", tc.localSeq, tc.targetSeq, gotBadge, wantLabel)
 					}
 					if gotColor != spec.BadgeWarning {
 						t.Fatalf("hostBannerBadge(%d/%d) color = %v, want BadgeWarning %v", tc.localSeq, tc.targetSeq, gotColor, spec.BadgeWarning)
@@ -91,10 +80,8 @@ func TestHostBannerSyncProgressPercent(t *testing.T) {
 					if gotClickable {
 						t.Fatalf("hostBannerBadge(%d/%d) clickable = true, want false", tc.localSeq, tc.targetSeq)
 					}
-					for _, bad := range tc.forbidSubs {
-						if strings.Contains(gotStatus, bad) {
-							t.Fatalf("hostBannerStatus(%d/%d) = %q unexpectedly contains %q", tc.localSeq, tc.targetSeq, gotStatus, bad)
-						}
+					if strings.Contains(gotStatus, "%") || strings.Contains(gotStatus, "/") {
+						t.Fatalf("hostBannerStatus(%d/%d) = %q unexpectedly contains sync progress", tc.localSeq, tc.targetSeq, gotStatus)
 					}
 				})
 			}
@@ -138,16 +125,17 @@ func TestSidebarHostSyncProgressPercent(t *testing.T) {
 			tt := ui.NewTester(app.View, 1380, 900)
 			tt.Frame()
 
-			wantHeaderTitle := "devbox · 75%"
-			wantHeaderLabel := app.msgs().SidebarHostConnectingNamed("devbox") + " · 75%"
-			if !tt.HasText(wantHeaderTitle) {
-				t.Fatalf("collapsed sidebar host switcher missing %q; texts=%v", wantHeaderTitle, tt.Texts())
+			wantHeaderLabel := app.msgs().SidebarHostConnectingNamed("devbox")
+			if !tt.HasText("devbox") {
+				t.Fatalf("collapsed sidebar host switcher missing %q; texts=%v", "devbox", tt.Texts())
 			}
 			if _, ok := tt.AccessByRole(ui.RoleButton, wantHeaderLabel); !ok {
 				t.Fatalf("collapsed sidebar host switcher missing accessible label %q; all=%+v", wantHeaderLabel, tt.AccessAll())
 			}
-			if tt.HasText("84/112") {
-				t.Fatalf("collapsed sidebar host switcher must not display raw sequence ratio 84/112; texts=%v", tt.Texts())
+			for _, txt := range tt.Texts() {
+				if strings.Contains(txt, "75%") || strings.Contains(txt, "84/112") || strings.Contains(txt, "devbox · ") {
+					t.Fatalf("collapsed sidebar host switcher must not display sync progress: %q", txt)
+				}
 			}
 
 			// Expand the sidebar host switcher popover and check the host row detail line.
@@ -155,49 +143,46 @@ func TestSidebarHostSyncProgressPercent(t *testing.T) {
 			app.notifySidebar()
 			tt.Frame()
 
-			wantExpandedPhase := app.localizedPhase(client.PhaseSyncingSeq) + " 75%"
+			wantExpandedPhase := app.localizedPhase(client.PhaseSyncingSeq)
 			if !tt.HasText(wantExpandedPhase) {
 				t.Fatalf("expanded sidebar host row missing %q; texts=%v", wantExpandedPhase, tt.Texts())
 			}
-			if tt.HasText("84/112") {
-				t.Fatalf("expanded sidebar host row must not display raw sequence ratio 84/112; texts=%v", tt.Texts())
+			for _, txt := range tt.Texts() {
+				if strings.Contains(txt, "75%") || strings.Contains(txt, "84/112") {
+					t.Fatalf("expanded sidebar host row must not display sync progress: %q", txt)
+				}
 			}
 
-			// Verify 999/1000 caps at 99% and never renders 999/1000 or 100%.
-			app.hosts[0].SyncLocalSeq = 999
-			app.hosts[0].SyncTargetSeq = 1000
+			// Verify multi-host All Hosts mode stays calm on "All Hosts" even while a host syncs.
+			app.hosts = append(app.hosts, client.HostState{
+				Host: protocol.HostInfo{
+					ID:        "host-live",
+					Name:      "studio",
+					Mode:      protocol.TransportWSS,
+					Address:   "wss://10.0.0.9:49280/ws",
+					Connected: true,
+				},
+				ActiveMode: protocol.TransportWSS,
+				Phase:      client.PhaseLive,
+			})
+			app.projects = append(app.projects, &projectGroup{
+				ID:            "proj-live",
+				HostID:        "host-live",
+				Name:          "BetaRepo",
+				HostCapsule:   "studio",
+				RootPath:      "/repo/beta",
+				DefaultBranch: "main",
+			})
+			app.sidebarHostFilter = ""
 			app.notifySidebar()
 			tt.Frame()
 
-			wantHeaderTitle99 := "devbox · 99%"
-			wantHeaderLabel99 := app.msgs().SidebarHostConnectingNamed("devbox") + " · 99%"
-			wantExpanded99 := app.localizedPhase(client.PhaseSyncingSeq) + " 99%"
-			if !tt.HasText(wantHeaderTitle99) || !tt.HasText(wantExpanded99) {
-				t.Fatalf("sidebar missing 99%% progress (%q / %q); texts=%v", wantHeaderTitle99, wantExpanded99, tt.Texts())
-			}
-			if _, ok := tt.AccessByRole(ui.RoleButton, wantHeaderLabel99); !ok {
-				t.Fatalf("sidebar host switcher missing 99%% accessible label %q; all=%+v", wantHeaderLabel99, tt.AccessAll())
-			}
-			if tt.HasText("999/1000") || tt.HasText("100%") {
-				t.Fatalf("sidebar must not display raw 999/1000 or 100%%; texts=%v", tt.Texts())
-			}
-
-			// Verify 0/0 (unknown target) omits percentage and never renders 0/0.
-			app.hosts[0].SyncLocalSeq = 0
-			app.hosts[0].SyncTargetSeq = 0
-			app.notifySidebar()
-			tt.Frame()
-
-			wantHeaderLabelUnknown := app.msgs().SidebarHostConnectingNamed("devbox")
-			if !tt.HasText("devbox") {
-				t.Fatalf("collapsed sidebar host switcher missing %q when targetSeq=0; texts=%v", "devbox", tt.Texts())
-			}
-			if _, ok := tt.AccessByRole(ui.RoleButton, wantHeaderLabelUnknown); !ok {
-				t.Fatalf("collapsed sidebar host switcher missing accessible label %q when targetSeq=0; all=%+v", wantHeaderLabelUnknown, tt.AccessAll())
+			if !tt.HasText(app.msgs().SidebarHostScopeAll()) {
+				t.Fatalf("all-hosts sidebar trigger must remain %q while syncing; texts=%v", app.msgs().SidebarHostScopeAll(), tt.Texts())
 			}
 			for _, txt := range tt.Texts() {
-				if strings.Contains(txt, "0/0") || strings.Contains(txt, "devbox · ") || strings.Contains(txt, wantHeaderLabelUnknown+" · ") || strings.Contains(txt, app.localizedPhase(client.PhaseSyncingSeq)+" 0%") {
-					t.Fatalf("sidebar rendered unexpected ratio/percent when targetSeq=0: %q", txt)
+				if strings.Contains(txt, "75%") || strings.Contains(txt, "84/112") {
+					t.Fatalf("all-hosts sidebar trigger must not display sync progress: %q", txt)
 				}
 			}
 		})

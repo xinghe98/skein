@@ -275,6 +275,7 @@ type App struct {
 	openProjDraft              *ui.Signal[string]
 	openProjHandle             ui.Element
 	openProjInFlight           bool
+	openProjCloning            bool
 	openProjCancel             context.CancelFunc
 	openProjReqSeq             uint64
 	openProjModalErr           string
@@ -480,6 +481,7 @@ type App struct {
 	hookSessionRunning   map[string]bool
 	hookSessionError     map[string]bool
 	hookHostDisconnected map[string]bool
+	hostFailedToastShown map[string]bool
 	hookSeenApprovals    map[string]string
 	hookSeenApprovalIDs  map[string]bool
 	hookDiffPatches      map[string]string
@@ -847,6 +849,11 @@ type App struct {
 	officeToolchainErr     string
 	officeToolchainHostID  string
 
+	pushStatus        *protocol.PushStatusResult
+	pushStatusLoading bool
+	pushStatusErr     string
+	pushStatusHostID  string
+
 	officeMu      sync.Mutex
 	pendingOffice pendingOfficeBatch
 
@@ -949,6 +956,7 @@ func New(opts Options) *App {
 		autoSummonSeenIDs:          make(map[string]bool),
 		hookBaselinedHosts:         make(map[string]bool),
 		hookPrevHostPhase:          make(map[string]client.ConnectionPhase),
+		hostFailedToastShown:       make(map[string]bool),
 		hydratingHostOps:           make(map[string]int),
 		approvalEscalationTier:     make(map[string]client.EscalationTier),
 		approvalNudged:             make(map[string]bool),

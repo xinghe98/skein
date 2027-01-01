@@ -19,6 +19,7 @@ import (
 
 const (
 	pushDispatchTimeout           = 10 * time.Second
+	planProgressMinPushInterval   = 3 * time.Second
 	liveActivityEndDismissalSec   = 300
 	liveActivityActivityGroupID   = "skein-live-agent"
 	liveActivityAttributesType    = "SkeinAgentActivityAttributes"
@@ -43,33 +44,40 @@ const (
 
 // PushDispatcherConfig configures the daemon's non-blocking remote push dispatcher.
 type PushDispatcherConfig struct {
-	HostID         string
-	HostName       string
-	Store          *store.Store
-	Hub            *EventHub
-	Approvals      *ApprovalQueue
-	SenderProvider func() (transport.RelayPushSender, bool)
-	ShutdownCh     <-chan struct{}
-	WG             *sync.WaitGroup
+	HostID             string
+	HostName           string
+	Store              *store.Store
+	Hub                *EventHub
+	Approvals          *ApprovalQueue
+	SenderProvider     func() (transport.RelayPushSender, bool)
+	DirectAPNSProvider func() (transport.RelayPushSender, bool, string)
+	ShutdownCh         <-chan struct{}
+	WG                 *sync.WaitGroup
+}
+
+type planProgressCount struct {
+	done  int
+	total int
 }
 
 // PushDispatcher listens to EventHub in an isolated background goroutine and
 // dispatches sanitized APNs/FCM alert pushes and iOS Live Activity remote pushes
-// over the active E2EE relay host tunnel.
+// via direct Apple APNs (when configured) and/or the active E2EE relay host tunnel.
 //
 // Security invariant:
 // Relay nodes and APNs/FCM gateways are untrusted. Push payloads MUST NEVER
 // include raw commands, file paths, prompts, assistant output, error messages,
-// or peer message bodies.
+// plan step descriptions, or peer message bodies.
 type PushDispatcher struct {
-	hostID         string
-	hostName       string
-	store          *store.Store
-	hub            *EventHub
-	approvals      *ApprovalQueue
-	senderProvider func() (transport.RelayPushSender, bool)
-	shutdownCh     <-chan struct{}
-	wg             *sync.WaitGroup
+	hostID             string
+	hostName           string
+	store              *store.Store
+	hub                *EventHub
+	approvals          *ApprovalQueue
+	senderProvider     func() (transport.RelayPushSender, bool)
+	directAPNSProvider func() (transport.RelayPushSender, bool, string)
+	shutdownCh         <-chan struct{}
+	wg                 *sync.WaitGroup
 
 	sub   *Subscription
 	unsub func()
@@ -79,6 +87,8 @@ type PushDispatcher struct {
 	unsupportedReason   string
 	lastLiveFingerprint map[string]string
 	liveActivityActive  map[string]bool
+	lastPlanPushAt      map[string]time.Time
+	planProgress        map[string]planProgressCount
 }
 
 // NewPushDispatcher constructs and starts a PushDispatcher subscribed to cfg.Hub.
@@ -90,10 +100,13 @@ func NewPushDispatcher(cfg PushDispatcherConfig) *PushDispatcher {
 		hub:                 cfg.Hub,
 		approvals:           cfg.Approvals,
 		senderProvider:      cfg.SenderProvider,
+		directAPNSProvider:  cfg.DirectAPNSProvider,
 		shutdownCh:          cfg.ShutdownCh,
 		wg:                  cfg.WG,
 		lastLiveFingerprint: make(map[string]string),
 		liveActivityActive:  make(map[string]bool),
+		lastPlanPushAt:      make(map[string]time.Time),
+		planProgress:        make(map[string]planProgressCount),
 	}
 	if d.hub != nil {
 		d.sub, d.unsub = d.hub.Subscribe(nil)
@@ -141,11 +154,17 @@ func (d *PushDispatcher) Status(ctx context.Context) (protocol.PushStatusResult,
 	}
 
 	var (
-		sender    transport.RelayPushSender
-		connected bool
+		relaySender    transport.RelayPushSender
+		relayConnected bool
+		directSender   transport.RelayPushSender
+		directOK       bool
+		directErr      string
 	)
 	if d.senderProvider != nil {
-		sender, connected = d.senderProvider()
+		relaySender, relayConnected = d.senderProvider()
+	}
+	if d.directAPNSProvider != nil {
+		directSender, directOK, directErr = d.directAPNSProvider()
 	}
 
 	d.mu.Lock()
@@ -153,28 +172,44 @@ func (d *PushDispatcher) Status(ctx context.Context) (protocol.PushStatusResult,
 	unsupportedReason := d.unsupportedReason
 	d.mu.Unlock()
 
-	pushSupported := false
-	reason := ""
+	directReady := directOK && directSender != nil
+	relayReady := relayConnected && relaySender != nil && !unsupported
+	pushSupported := directReady || relayReady
+
+	transportLabel := "none"
 	switch {
-	case !connected || sender == nil:
-		pushSupported = false
-		reason = "relay_disconnected"
-	case unsupported:
-		pushSupported = false
-		reason = unsupportedReason
-		if reason == "" {
-			reason = "relay_push_unsupported"
+	case directReady && relayReady:
+		transportLabel = "direct_apns+relay"
+	case directReady:
+		transportLabel = "direct_apns"
+	case relayReady:
+		transportLabel = "relay"
+	}
+
+	reason := ""
+	if !pushSupported {
+		switch {
+		case strings.TrimSpace(directErr) != "":
+			reason = "apns_config_error"
+		case relayConnected && relaySender != nil && unsupported:
+			reason = unsupportedReason
+			if reason == "" {
+				reason = "relay_push_unsupported"
+			}
+		default:
+			reason = "relay_disconnected"
 		}
-	default:
-		pushSupported = true
 	}
 
 	return protocol.PushStatusResult{
-		RelayConnected:    connected && sender != nil,
-		PushSupported:     pushSupported,
-		RegisteredDevices: activeCount,
-		UnsupportedReason: reason,
-		Devices:           records,
+		RelayConnected:       relayConnected && relaySender != nil,
+		PushSupported:        pushSupported,
+		DirectAPNSConfigured: directReady,
+		DirectAPNSError:      strings.TrimSpace(directErr),
+		PushTransport:        transportLabel,
+		RegisteredDevices:    activeCount,
+		UnsupportedReason:    reason,
+		Devices:              records,
 	}, nil
 }
 
@@ -229,18 +264,19 @@ type outboundPushItem struct {
 }
 
 func (d *PushDispatcher) handleEvent(env protocol.EventEnvelope) {
-	if d.store == nil || d.senderProvider == nil {
+	if d.store == nil || (d.senderProvider == nil && d.directAPNSProvider == nil) {
 		return
 	}
 
 	var (
-		wantAlert       bool
-		alertKind       protocol.PushEventKind
-		alertSessionID  string
-		alertBoundary   protocol.ApprovalBoundary
-		wantLiveUpdate  bool
-		liveTerminal    bool
-		triggerApproval *protocol.ApprovalRequest
+		wantAlert          bool
+		alertKind          protocol.PushEventKind
+		alertSessionID     string
+		alertBoundary      protocol.ApprovalBoundary
+		wantLiveUpdate     bool
+		liveTerminal       bool
+		isPlanProgressOnly bool
+		triggerApproval    *protocol.ApprovalRequest
 	)
 
 	switch env.Type {
@@ -293,6 +329,11 @@ func (d *PushDispatcher) handleEvent(env protocol.EventEnvelope) {
 		_ = json.Unmarshal(env.Payload, &payload)
 
 		sid := strings.TrimSpace(env.SessionID)
+		if sid != "" {
+			d.mu.Lock()
+			delete(d.planProgress, sid)
+			d.mu.Unlock()
+		}
 		sr := strings.ToLower(strings.TrimSpace(payload.StopReason))
 		st := strings.ToLower(strings.TrimSpace(payload.Status))
 		isCancelled := payload.Cancelled ||
@@ -320,6 +361,9 @@ func (d *PushDispatcher) handleEvent(env protocol.EventEnvelope) {
 		if sid == "" {
 			return
 		}
+		d.mu.Lock()
+		delete(d.planProgress, sid)
+		d.mu.Unlock()
 		wantAlert = true
 		alertKind = protocol.PushEventError
 		alertSessionID = sid
@@ -348,16 +392,71 @@ func (d *PushDispatcher) handleEvent(env protocol.EventEnvelope) {
 		alertKind = protocol.PushEventPeerAlert
 		alertSessionID = sid
 
-	case protocol.EventTurnStarted, protocol.EventApprovalResolved, protocol.EventSessionUpdated:
+	case protocol.EventTurnStarted:
+		if sid := strings.TrimSpace(env.SessionID); sid != "" {
+			d.mu.Lock()
+			delete(d.planProgress, sid)
+			d.mu.Unlock()
+		}
+		wantLiveUpdate = true
+
+	case protocol.EventApprovalResolved, protocol.EventSessionUpdated:
 		wantLiveUpdate = true
 		liveTerminal = env.Type == protocol.EventSessionUpdated
+
+	case protocol.EventPlanUpdated:
+		sid := strings.TrimSpace(env.SessionID)
+		if sid == "" {
+			return
+		}
+		var payload protocol.PlanUpdatedPayload
+		if err := json.Unmarshal(env.Payload, &payload); err != nil {
+			return
+		}
+		done := 0
+		for _, step := range payload.Steps {
+			st := strings.ToLower(strings.TrimSpace(step.Status))
+			if st == "completed" || st == "done" {
+				done++
+			}
+		}
+		nextCount := planProgressCount{done: done, total: len(payload.Steps)}
+		d.mu.Lock()
+		prevCount, hadPrev := d.planProgress[sid]
+		if nextCount.total == 0 {
+			delete(d.planProgress, sid)
+		} else {
+			d.planProgress[sid] = nextCount
+		}
+		d.mu.Unlock()
+		if hadPrev && prevCount == nextCount {
+			return
+		}
+		if !hadPrev && nextCount.total == 0 {
+			return
+		}
+		wantLiveUpdate = true
+		isPlanProgressOnly = true
 
 	default:
 		return
 	}
 
-	sender, connected := d.senderProvider()
-	if !connected || sender == nil {
+	var (
+		relaySender    transport.RelayPushSender
+		relayConnected bool
+		directSender   transport.RelayPushSender
+		directOK       bool
+	)
+	if d.senderProvider != nil {
+		relaySender, relayConnected = d.senderProvider()
+	}
+	if d.directAPNSProvider != nil {
+		directSender, directOK, _ = d.directAPNSProvider()
+	}
+	hasDirectAPNS := directOK && directSender != nil
+	hasRelay := relayConnected && relaySender != nil
+	if !hasDirectAPNS && !hasRelay {
 		return
 	}
 
@@ -458,8 +557,17 @@ func (d *PushDispatcher) handleEvent(env protocol.EventEnvelope) {
 		}
 		if len(eligibleLA) > 0 {
 			laState := d.computeSanitizedLiveState(ctx, triggerApproval)
-			nowUnix := time.Now().UTC().Unix()
+			nowTime := time.Now().UTC()
+			nowUnix := nowTime.Unix()
 			for _, dev := range eligibleLA {
+				if isPlanProgressOnly {
+					d.mu.Lock()
+					lastPlanAt := d.lastPlanPushAt[dev.DeviceID]
+					d.mu.Unlock()
+					if !lastPlanAt.IsZero() && nowTime.Sub(lastPlanAt) < planProgressMinPushInterval {
+						continue
+					}
+				}
 				item, ok := d.buildLiveActivityItem(dev, laState, nowUnix, liveTerminal)
 				if ok {
 					items = append(items, item)
@@ -472,6 +580,32 @@ func (d *PushDispatcher) handleEvent(env protocol.EventEnvelope) {
 		return
 	}
 
+	var directItems []outboundPushItem
+	var relayItems []outboundPushItem
+	for _, it := range items {
+		if strings.EqualFold(it.notif.Platform, string(protocol.PushPlatformAPNs)) && hasDirectAPNS {
+			directItems = append(directItems, it)
+		} else if hasRelay {
+			relayItems = append(relayItems, it)
+		}
+	}
+
+	if len(directItems) > 0 {
+		d.dispatchBatch(ctx, env.Type, directSender, directItems, false, isPlanProgressOnly)
+	}
+	if len(relayItems) > 0 {
+		d.dispatchBatch(ctx, env.Type, relaySender, relayItems, true, isPlanProgressOnly)
+	}
+}
+
+func (d *PushDispatcher) dispatchBatch(
+	ctx context.Context,
+	eventType protocol.EventType,
+	sender transport.RelayPushSender,
+	items []outboundPushItem,
+	isRelay bool,
+	isPlanProgressOnly bool,
+) {
 	notifications := make([]transport.RelayPushNotification, len(items))
 	for i, it := range items {
 		notifications[i] = it.notif
@@ -479,10 +613,10 @@ func (d *PushDispatcher) handleEvent(env protocol.EventEnvelope) {
 
 	results, unsupported, sendErr := sender.SendPush(ctx, notifications)
 	if sendErr != nil {
-		slog.Debug("push dispatch failed", "event", env.Type, "err", sendErr)
+		slog.Debug("push dispatch failed", "event", eventType, "relay", isRelay, "err", sendErr)
 		return
 	}
-	if unsupported {
+	if isRelay && unsupported {
 		d.mu.Lock()
 		d.unsupported = true
 		d.unsupportedReason = "relay_push_unsupported"
@@ -490,13 +624,19 @@ func (d *PushDispatcher) handleEvent(env protocol.EventEnvelope) {
 		return
 	}
 
+	now := time.Now().UTC()
 	d.mu.Lock()
-	d.unsupported = false
-	d.unsupportedReason = ""
+	if isRelay {
+		d.unsupported = false
+		d.unsupportedReason = ""
+	}
 	for _, it := range items {
 		if it.isLiveActivity {
 			d.lastLiveFingerprint[it.deviceID] = it.liveFingerprint
 			d.liveActivityActive[it.deviceID] = it.liveActive
+			if isPlanProgressOnly {
+				d.lastPlanPushAt[it.deviceID] = now
+			}
 		}
 	}
 	d.mu.Unlock()
@@ -694,6 +834,8 @@ type sanitizedLiveState struct {
 	Title                string
 	Harness              protocol.HarnessKind
 	Status               string
+	PlanDone             int
+	PlanTotal            int
 	PendingApprovalCount int
 	TopApprovalBoundary  string
 	RunningSessionCount  int
@@ -907,6 +1049,14 @@ func (d *PushDispatcher) computeSanitizedLiveState(ctx context.Context, triggerA
 	out.ProjectName = projectNames[primary.ProjectID]
 	out.Title = out.ProjectName // NEVER leak raw session title / prompt to APNs/Relay!
 	out.Harness = primary.Harness
+	if out.Active {
+		d.mu.Lock()
+		if progress, ok := d.planProgress[primary.ID]; ok && progress.total > 0 {
+			out.PlanDone = progress.done
+			out.PlanTotal = progress.total
+		}
+		d.mu.Unlock()
+	}
 	if !primary.UpdatedAt.IsZero() {
 		out.UpdatedAtUnixMs = primary.UpdatedAt.UTC().UnixMilli()
 	}
@@ -965,7 +1115,8 @@ func (d *PushDispatcher) buildLiveActivityItem(
 	}
 
 	// Keys MUST match SkeinAgentActivityAttributes.ContentState camelCase CodingKeys.
-	// Sensitive fields (activeTool, planCurrentStep, topApprovalSummary) are strictly blanked.
+	// Sensitive fields (activeTool, planCurrentStep, topApprovalSummary) are strictly blanked;
+	// only non-sensitive numeric plan progress counters (planDone/planTotal) are included.
 	contentState := map[string]any{
 		"active":               la.Active,
 		"sessionId":            la.SessionID,
@@ -975,8 +1126,8 @@ func (d *PushDispatcher) buildLiveActivityItem(
 		"harness":              string(la.Harness),
 		"status":               la.Status,
 		"activeTool":           "",
-		"planDone":             0,
-		"planTotal":            0,
+		"planDone":             la.PlanDone,
+		"planTotal":            la.PlanTotal,
 		"planCurrentStep":      "",
 		"pendingApprovalCount": la.PendingApprovalCount,
 		"topApprovalBoundary":  la.TopApprovalBoundary,
@@ -1032,8 +1183,9 @@ func (d *PushDispatcher) buildLiveActivityItem(
 
 func buildLiveActivityFingerprint(eventName string, la sanitizedLiveState) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s|%t|%s|%s|%s|%d|%s|%d|%d|%d|%d",
+	fmt.Fprintf(&b, "%s|%t|%s|%s|%s|%d/%d|%d|%s|%d|%d|%d|%d",
 		eventName, la.Active, la.SessionID, la.Status, la.PrimaryPhase,
+		la.PlanDone, la.PlanTotal,
 		la.PendingApprovalCount, la.TopApprovalBoundary, la.RunningSessionCount,
 		la.ActiveCount, la.AttentionCount, la.FailedCount,
 	)

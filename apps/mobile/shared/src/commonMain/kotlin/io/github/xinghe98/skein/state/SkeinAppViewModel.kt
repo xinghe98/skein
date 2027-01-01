@@ -61,6 +61,7 @@ import io.github.xinghe98.skein.protocol.BrowseProjectDirsResult
 import io.github.xinghe98.skein.protocol.ComposerDraft
 import io.github.xinghe98.skein.protocol.ContextAttachment
 import io.github.xinghe98.skein.protocol.EscalationTier
+import io.github.xinghe98.skein.protocol.GitUrlSupport
 import io.github.xinghe98.skein.protocol.PersistedComposerDrafts
 import io.github.xinghe98.skein.protocol.PersistedNewSessionDraft
 import io.github.xinghe98.skein.protocol.decodeComposerDrafts
@@ -719,6 +720,9 @@ data class SkeinUiState(
     val quickPickerOpen: Boolean = false,
     val newSessionProjectPickerOpen: Boolean = false,
     val projectOpenModalVisible: Boolean = false,
+    val projectOpenInFlight: Boolean = false,
+    val projectOpenCloning: Boolean = false,
+    val projectOpenError: UiMessageSpec? = null,
     val preselectedProjectHostId: String = "",
     val projectModalDismissedEmpty: Boolean = false,
     val projectDirBrowser: ProjectDirBrowserState = ProjectDirBrowserState(),
@@ -892,12 +896,7 @@ data class SkeinUiState(
     val syncProgressLabelArg: String
         get() {
             val host = syncingHosts.firstOrNull() ?: return ""
-            val pct = host.syncProgressPercent
-            return if (pct != null) {
-                "${host.host.name} ${pct}%"
-            } else {
-                host.host.name
-            }
+            return host.host.name.trim().ifBlank { host.host.id }
         }
 
     val visibleSessions: List<Session>
@@ -1379,6 +1378,8 @@ class SkeinAppViewModel(
     private var lastUsageRefreshAtMs: Long = 0L
     private var archivedSessionsRequestSeq = 0L
     private var projectBrowseRequestSeq = 0L
+    private var projectOpenRequestSeq = 0L
+    private var projectOpenJob: Job? = null
     private var draftSubmissionSeq = 0L
     private var updateCheckSeq = 0L
     private var updateDownloadSeq = 0L
@@ -2275,6 +2276,9 @@ class SkeinAppViewModel(
                 peekIndex = 0,
                 deferredApprovalIds = emptySet(),
                 escalatedApprovalTiers = emptyMap(),
+                projectOpenInFlight = false,
+                projectOpenCloning = false,
+                projectOpenError = null,
                 projectDirBrowser = ProjectDirBrowserState(),
             )
         }
@@ -3359,7 +3363,6 @@ class SkeinAppViewModel(
                 Triple(cancelled, retryingHostAttemptsMap.toMap(), connectionFailedHostIdSet.toSet())
             }
             prevJob?.cancel()
-            dismissToastByKey(hostRetryToastKey(trimmed))
             dismissToastByKey(hostFailedToastKey(trimmed))
             _uiState.update { cur ->
                 val updatedHosts = cur.hosts.map { hs ->
@@ -3615,7 +3618,6 @@ class SkeinAppViewModel(
                 Triple(cancelled, retryingHostAttemptsMap.toMap(), connectionFailedHostIdSet.toSet())
             }
             prevJob?.cancel()
-            dismissToastByKey(hostRetryToastKey(trimmed))
             dismissToastByKey(hostFailedToastKey(trimmed))
             _uiState.update { cur ->
                 cur.copy(
@@ -4357,6 +4359,7 @@ class SkeinAppViewModel(
             it.copy(
                 newSessionProjectPickerOpen = false,
                 projectOpenModalVisible = true,
+                projectOpenError = null,
                 preselectedProjectHostId = "",
             )
         }
@@ -4367,18 +4370,33 @@ class SkeinAppViewModel(
             it.copy(
                 newSessionProjectPickerOpen = false,
                 projectOpenModalVisible = true,
+                projectOpenError = null,
                 preselectedProjectHostId = hostId.trim(),
             )
         }
     }
 
-    fun closeProjectModal(dismissedEmpty: Boolean = false) {
-        mapLock.withLock {
-            projectBrowseRequestSeq += 1L
+    fun clearProjectOpenError() {
+        _uiState.update {
+            if (it.projectOpenError == null) it else it.copy(projectOpenError = null)
         }
+    }
+
+    fun closeProjectModal(dismissedEmpty: Boolean = false) {
+        val jobToCancel = mapLock.withLock {
+            projectBrowseRequestSeq += 1L
+            projectOpenRequestSeq += 1L
+            val job = projectOpenJob
+            projectOpenJob = null
+            job
+        }
+        jobToCancel?.cancel()
         _uiState.update {
             it.copy(
                 projectOpenModalVisible = false,
+                projectOpenInFlight = false,
+                projectOpenCloning = false,
+                projectOpenError = null,
                 preselectedProjectHostId = "",
                 projectModalDismissedEmpty = dismissedEmpty || it.projectModalDismissedEmpty,
                 projectDirBrowser = ProjectDirBrowserState(),
@@ -4629,12 +4647,48 @@ class SkeinAppViewModel(
     ) {
         val trimmedPath = rootPath.trim()
         if (trimmedPath.isEmpty()) {
-            showToast(UiMessageSpec.StringKeySpec(SkeinStr.project_err_empty_path), SkeinToastTone.WARNING)
+            val emptyErr = UiMessageSpec.StringKeySpec(SkeinStr.project_err_empty_path)
+            _uiState.update { it.copy(projectOpenError = emptyErr) }
+            if (!_uiState.value.projectOpenModalVisible) {
+                showToast(emptyErr, SkeinToastTone.WARNING)
+            }
+            return
+        }
+        if (_uiState.value.projectOpenInFlight) {
             return
         }
         val client = activeClient ?: return
-        vmScope.launch {
-            client.openProjectWithName(hostId, trimmedPath, name.trim()).onSuccess { proj ->
+        val parsedGit = GitUrlSupport.parseGitCloneUrl(trimmedPath)
+        val submitPath = parsedGit?.cloneUrl ?: trimmedPath
+        val isGitUrl = parsedGit != null
+        val reqSeq = mapLock.withLock {
+            projectOpenRequestSeq += 1L
+            projectOpenRequestSeq
+        }
+        _uiState.update {
+            it.copy(
+                projectOpenInFlight = true,
+                projectOpenCloning = isGitUrl,
+                projectOpenError = null,
+            )
+        }
+        val job = vmScope.launch {
+            val result = try {
+                client.openProjectWithName(hostId, submitPath, name.trim())
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                Result.failure(err)
+            }
+            val isLatest = mapLock.withLock {
+                val latest = reqSeq == projectOpenRequestSeq && activeClient === client
+                if (latest) {
+                    projectOpenJob = null
+                }
+                latest
+            }
+            if (!isLatest) return@launch
+            result.onSuccess { proj ->
                 mapLock.withLock {
                     projectBrowseRequestSeq += 1L
                 }
@@ -4659,6 +4713,9 @@ class SkeinAppViewModel(
                     val updatedState = cur.copy(
                         projects = mergedProjects,
                         projectOpenModalVisible = false,
+                        projectOpenInFlight = false,
+                        projectOpenCloning = false,
+                        projectOpenError = null,
                         preselectedProjectHostId = "",
                         projectModalDismissedEmpty = false,
                         projectDirBrowser = ProjectDirBrowserState(),
@@ -4693,9 +4750,51 @@ class SkeinAppViewModel(
                     loadWorkspaceArtifacts(hostId, proj.id, "")
                 }
             }.onFailure { err ->
-                showToast(SkeinErrorLocalizer.fromThrowable(err), SkeinToastTone.DANGER)
+                val localizedErr = localizeOpenProjectError(err, parsedGit?.displayUrl ?: trimmedPath)
+                var modalStillOpen = false
+                _uiState.update { cur ->
+                    modalStillOpen = cur.projectOpenModalVisible
+                    cur.copy(
+                        projectOpenInFlight = false,
+                        projectOpenCloning = false,
+                        projectOpenError = localizedErr,
+                    )
+                }
+                if (!modalStillOpen) {
+                    showToast(localizedErr, SkeinToastTone.DANGER)
+                }
             }
         }
+        mapLock.withLock {
+            if (reqSeq == projectOpenRequestSeq) {
+                projectOpenJob = job
+            }
+        }
+    }
+
+    private fun localizeOpenProjectError(err: Throwable, displayTarget: String): UiMessageSpec {
+        val raw = err.message.orEmpty()
+        if (raw.contains(ProtocolConstants.ERR_GIT_CLONE_FAILED)) {
+            val detail = raw.substringAfter("git clone failed:", missingDelimiterValue = "")
+                .trim()
+                .ifEmpty {
+                    val closeBracket = raw.indexOf(']')
+                    if (raw.startsWith("[") && closeBracket in 1 until raw.length - 1) {
+                        raw.substring(closeBracket + 1).trim()
+                    } else {
+                        ""
+                    }
+                }
+            return if (displayTarget.isNotBlank() && detail.isNotEmpty()) {
+                UiMessageSpec.StringKeySpec(SkeinStr.err_git_clone_failed, listOf(displayTarget, detail))
+            } else {
+                UiMessageSpec.StringKeySpec(SkeinStr.err_git_clone_failed_generic)
+            }
+        }
+        if (raw.contains(ProtocolConstants.ERR_PROJECT_NOT_FOUND) && displayTarget.isNotBlank()) {
+            return UiMessageSpec.StringKeySpec(SkeinStr.err_project_not_found, listOf(displayTarget))
+        }
+        return SkeinErrorLocalizer.fromThrowable(err)
     }
 
     fun loadWorkspaceArtifacts(
@@ -8009,11 +8108,14 @@ class SkeinAppViewModel(
         lastBadgeCount = -1
         pairedHostByConsumedCode = null
         activePairingAttemptCode = null
-        mapLock.withLock {
+        val prevProjectOpenJob = mapLock.withLock {
             usageRefreshInFlight = false
             usageQuotasRequestSeq += 1L
             usageQuotasRefreshInFlight = false
             projectBrowseRequestSeq += 1L
+            projectOpenRequestSeq += 1L
+            val openJob = projectOpenJob
+            projectOpenJob = null
             connectingHostIds.clear()
             hostConnectGen.clear()
             hostDialStartedAtMs.clear()
@@ -8030,7 +8132,9 @@ class SkeinAppViewModel(
             lastPersistedCandidatesByHost.clear()
             lastRegisteredPushSignatureByHost.clear()
             inFlightPushSignatureByHost.clear()
+            openJob
         }
+        prevProjectOpenJob?.cancel()
         _uiState.update {
             it.copy(
                 pushStatusByHost = emptyMap(),
@@ -8065,6 +8169,9 @@ class SkeinAppViewModel(
                 peekIndex = 0,
                 deferredApprovalIds = emptySet(),
                 escalatedApprovalTiers = emptyMap(),
+                projectOpenInFlight = false,
+                projectOpenCloning = false,
+                projectOpenError = null,
                 projectDirBrowser = ProjectDirBrowserState(),
             )
         }
@@ -8403,40 +8510,6 @@ class SkeinAppViewModel(
                 } ?: return@launch
                 _uiState.update { it.copy(retryingHostAttempts = nextRetryMap) }
 
-                val hostLabel = _uiState.value.hosts
-                    .firstOrNull { it.host.id == hostId }
-                    ?.host?.name?.trim().orEmpty()
-                val retryTitle = if (isReconnect) {
-                    if (hostLabel.isNotBlank()) {
-                        UiMessageSpec.StringKeySpec(
-                            SkeinStr.host_reconnect_retrying_named,
-                            listOf(hostLabel, retry, MAX_CONNECT_RETRIES),
-                        )
-                    } else {
-                        UiMessageSpec.StringKeySpec(
-                            SkeinStr.host_reconnect_retrying,
-                            listOf(retry, MAX_CONNECT_RETRIES),
-                        )
-                    }
-                } else {
-                    if (hostLabel.isNotBlank()) {
-                        UiMessageSpec.StringKeySpec(
-                            SkeinStr.host_connect_retrying_named,
-                            listOf(hostLabel, retry, MAX_CONNECT_RETRIES),
-                        )
-                    } else {
-                        UiMessageSpec.StringKeySpec(
-                            SkeinStr.host_connect_retrying,
-                            listOf(retry, MAX_CONNECT_RETRIES),
-                        )
-                    }
-                }
-                showToast(
-                    title = retryTitle,
-                    tone = SkeinToastTone.INFO,
-                    key = hostRetryToastKey(hostId),
-                )
-
                 val waitMs = if (isReconnect && retry == 1) {
                     0L
                 } else {
@@ -8513,7 +8586,6 @@ class SkeinAppViewModel(
                 retryingHostAttemptsMap.toMap() to connectionFailedHostIdSet.toSet()
             }
         } ?: return
-        dismissToastByKey(hostRetryToastKey(hostId))
         dismissToastByKey(hostFailedToastKey(hostId))
         val snapHost = client.state.value.snapshot.hosts.firstOrNull { it.host.id == hostId }
         _uiState.update { cur ->
@@ -8558,7 +8630,6 @@ class SkeinAppViewModel(
                 retryingHostAttemptsMap.toMap() to connectionFailedHostIdSet.toSet()
             }
         } ?: return
-        dismissToastByKey(hostRetryToastKey(hostId))
         val snapHost = client.state.value.snapshot.hosts.firstOrNull { it.host.id == hostId }
         _uiState.update { cur ->
             val reconciled = cur.hosts.map { hs ->
@@ -8605,7 +8676,6 @@ class SkeinAppViewModel(
                 retryingHostAttemptsMap.toMap() to connectionFailedHostIdSet.toSet()
             }
         } ?: return
-        dismissToastByKey(hostRetryToastKey(hostId))
         val snapHost = client.state.value.snapshot.hosts.firstOrNull { it.host.id == hostId }
         val resolvedRpcErr = snapHost?.lastError
             ?: lastRpcErr
@@ -9184,7 +9254,6 @@ class SkeinAppViewModel(
             )
         }
         clearedLiveIds.forEach { hid ->
-            dismissToastByKey(hostRetryToastKey(hid))
             dismissToastByKey(hostFailedToastKey(hid))
         }
         clearedFailedForConnectingIds.forEach { hid ->
@@ -10118,7 +10187,6 @@ class SkeinAppViewModel(
         internal val DEFAULT_CONNECT_RETRY_DELAYS_MS: LongArray =
             longArrayOf(300L, 800L, 1_200L, 1_600L, 2_000L)
 
-        internal fun hostRetryToastKey(hostId: String): String = "host-connect-retry:$hostId"
         internal fun hostFailedToastKey(hostId: String): String = "host-connect-failed:$hostId"
 
         internal fun isSupersededDialCancellation(err: Throwable?): Boolean {

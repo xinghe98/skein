@@ -25,7 +25,7 @@ import (
 
 const (
 	defaultClientName         = "skein-client"
-	defaultClientVersion      = "0.1.47"
+	defaultClientVersion      = "0.1.48"
 	defaultWSSDialTimeout     = 4 * time.Second
 	defaultResumePingTimeout  = 2 * time.Second
 	defaultWSSCandidateStagger = 150 * time.Millisecond
@@ -121,6 +121,11 @@ type PoolOptions struct {
 	OnTokenIssued func(hostID string, accessToken string)
 }
 
+// MaxReconnectFailuresBeforeAlert is the number of consecutive failed automatic
+// reconnect attempts before clients surface a persistent failure toast. Auto-reconnect
+// continues retrying quietly in the background so recovery remains automatic.
+const MaxReconnectFailuresBeforeAlert = 5
+
 var defaultReconnectSchedule = []time.Duration{
 	300 * time.Millisecond,
 	1 * time.Second,
@@ -142,6 +147,7 @@ type hostEntry struct {
 	manualDisconnect       bool
 	immediateNextReconnect bool
 	reconnSeq              uint64
+	reconnFailures         int
 	reconnCancel           context.CancelFunc
 	activeDialID           uint64
 	activeDialCancel       context.CancelFunc
@@ -1191,6 +1197,8 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 	}
 	if !fromAutoReconnect {
 		entry.manualDisconnect = false
+		entry.reconnFailures = 0
+		entry.state.ReconnectFailures = 0
 		p.cancelReconnectLocked(entry)
 	}
 	prevConn := entry.conn
@@ -1615,6 +1623,8 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 			}
 			e.state.SyncLocalSeq = localLastSeq
 			e.state.SyncTargetSeq = localLastSeq
+			e.reconnFailures = 0
+			e.state.ReconnectFailures = 0
 			e.state.LastError = nil
 			p.cancelReorderTimerLocked(e)
 			p.cancelResumeLagTimerLocked(e)
@@ -1731,6 +1741,8 @@ func (p *Pool) connectHost(ctx context.Context, hostID string, fromAutoReconnect
 			}
 			e.state.SyncLocalSeq = localLastSeq
 			e.state.SyncTargetSeq = localLastSeq
+			e.reconnFailures = 0
+			e.state.ReconnectFailures = 0
 			e.state.LastError = nil
 			if canHandoffTailToReorder {
 				p.armReorderTimerLocked(hostID, e, rpcConn)
@@ -2429,6 +2441,8 @@ func (p *Pool) ResumeConnections(ctx context.Context) {
 		switch e.state.Phase {
 		case PhaseDisconnected:
 			if e.conn == nil && !(e.state.LastError != nil && isNonFallbackSecurityError(e.state.LastError)) {
+				e.reconnFailures = 0
+				e.state.ReconnectFailures = 0
 				p.scheduleReconnectLocked(e, hostID, true)
 			}
 		case PhaseConnectingLocal, PhaseConnectingWSS, PhaseConnectingSSH, PhaseFallbackRelay:
@@ -2671,12 +2685,25 @@ func (p *Pool) runAutoReconnect(ctx context.Context, hostID string, seq uint64, 
 			return
 		}
 
-		p.mu.RLock()
+		p.mu.Lock()
 		e2, ok2 := p.hosts[hostID]
 		keepTrying := ok2 && !e2.manualDisconnect && e2.reconnSeq == seq && e2.conn == nil
-		p.mu.RUnlock()
+		var alertState HostState
+		emitAlert := false
+		if keepTrying {
+			e2.reconnFailures++
+			e2.state.ReconnectFailures = e2.reconnFailures
+			if e2.reconnFailures == MaxReconnectFailuresBeforeAlert {
+				alertState = cloneHostState(e2.state)
+				emitAlert = true
+			}
+		}
+		p.mu.Unlock()
 		if !keepTrying {
 			return
+		}
+		if emitAlert {
+			p.emitPhaseAndSubscribers(alertState)
 		}
 	}
 }
@@ -3327,6 +3354,8 @@ func (p *Pool) backfillGap(hostID string, conn *RPCConn) {
 			e.backfilling = false
 			e.state.Phase = PhaseLive
 			e.state.Host.Connected = true
+			e.reconnFailures = 0
+			e.state.ReconnectFailures = 0
 			e.state.LastError = nil
 			e.state.SyncLocalSeq = e.localLastSeq
 			e.state.SyncTargetSeq = e.localLastSeq
@@ -3434,6 +3463,8 @@ func (p *Pool) backfillGap(hostID string, conn *RPCConn) {
 			e.backfilling = false
 			e.state.Phase = PhaseLive
 			e.state.Host.Connected = true
+			e.reconnFailures = 0
+			e.state.ReconnectFailures = 0
 			e.state.LastError = nil
 			e.state.SyncLocalSeq = e.localLastSeq
 			e.state.SyncTargetSeq = e.localLastSeq
@@ -3547,6 +3578,8 @@ func (p *Pool) DisconnectHost(hostID string) error {
 	e.catchupQueue = nil
 	e.state.Phase = PhaseDisconnected
 	e.state.Host.Connected = false
+	e.reconnFailures = 0
+	e.state.ReconnectFailures = 0
 	st := cloneHostState(e.state)
 
 	ptys := make([]*PTYConn, 0, len(e.ptys))

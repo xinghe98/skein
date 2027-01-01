@@ -118,6 +118,9 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 		if u.AgentThoughtChunk.Content.Text != nil {
 			delta := u.AgentThoughtChunk.Content.Text.Text
 			if delta != "" {
+				if s.activeTurn == nil && s.isReplayTailActiveLocked(time.Now()) {
+					break
+				}
 				ts := currentOrUnsolicitedLocked()
 				out = append(out, s.flushActiveMessageLocked(ts, true)...)
 				if ts.activeThoughtID == "" {
@@ -138,6 +141,9 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 
 	case u.AgentMessageChunk != nil:
 		if tb := u.AgentMessageChunk.Content.Text; tb != nil && tb.Text != "" {
+			if s.activeTurn == nil && s.isReplayTailActiveLocked(time.Now()) {
+				break
+			}
 			ts := currentOrUnsolicitedLocked()
 			out = append(out, s.flushActiveThoughtLocked(ts)...)
 			out = append(out, s.appendAgentMessageChunkLocked(ts, turnID, tb.Text)...)
@@ -152,6 +158,14 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 				out = append(out, s.flushActiveMessageLocked(s.activeTurn, true)...)
 			}
 			break
+		}
+		if s.activeTurn == nil {
+			if st, seen := s.seenToolTerminal[toolID]; seen && isTerminalACPStatus(st) {
+				s.armReplayTailLocked(time.Now())
+				break
+			}
+			// A brand-new unseen tool call ends any trailing replay suppression immediately.
+			s.replayTailUntil = time.Time{}
 		}
 		ts := currentOrUnsolicitedLocked()
 		out = append(out, s.flushActiveThoughtLocked(ts)...)
@@ -241,6 +255,10 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 			break
 		}
 		if s.activeTurn == nil {
+			if st, seen := s.seenToolTerminal[toolID]; seen && isTerminalACPStatus(st) {
+				s.armReplayTailLocked(time.Now())
+				break
+			}
 			_ = currentOrUnsolicitedLocked()
 		}
 		tracked := s.ensureTrackedToolLocked(toolID)
@@ -371,6 +389,17 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 			})
 		}
 
+	case u.UserMessageChunk != nil:
+		if s.activeTurn == nil && s.bgWatchCancel != nil {
+			text := ""
+			if tb := u.UserMessageChunk.Content.Text; tb != nil {
+				text = tb.Text
+			}
+			if !isAntigravitySystemWakeupChunk(text) {
+				s.armReplayTailLocked(time.Now())
+			}
+		}
+
 	case u.PlanRemoved != nil:
 		out = append(out, queuedEmit{
 			typ:     protocol.EventPlanUpdated,
@@ -473,8 +502,7 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 			s.hasTurnContextUpdate = true
 		}
 
-	case u.UserMessageChunk != nil,
-		u.CompactionUpdate != nil,
+	case u.CompactionUpdate != nil,
 		u.CompactionSummaryChunk != nil,
 		u.PromptSuggestionsUpdate != nil,
 		u.SessionMessage != nil,

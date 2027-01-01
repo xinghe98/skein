@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -28,10 +29,11 @@ const (
 	MethodAuthRevokeClient  = "auth.revoke_client"
 )
 
-// ProjectOpenParams opens or refreshes a Git workspace repository on skeind.
+// ProjectOpenParams opens or refreshes a local folder, Git repository, or remote Git URL on skeind.
 type ProjectOpenParams struct {
-	Path string `json:"path"`
-	Name string `json:"name,omitempty"`
+	Path     string `json:"path"`
+	RootPath string `json:"root_path,omitempty"`
+	Name     string `json:"name,omitempty"`
 }
 
 // ProjectOpenResult embeds protocol.Project for direct unmarshaling compatibility
@@ -980,7 +982,14 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		if err := decodeParams(rawParams, &params, false); err != nil {
 			return nil, err
 		}
-		return s.store.ListSessions(ctx, params.ProjectID, params.IncludeArchived)
+		sessions, err := s.store.ListSessions(ctx, params.ProjectID, params.IncludeArchived)
+		if err != nil {
+			return nil, err
+		}
+		if s.orch != nil {
+			s.orch.EnrichSessions(sessions)
+		}
+		return sessions, nil
 
 	case protocol.MethodSessionCreate:
 		var params protocol.CreateSessionParams
@@ -994,7 +1003,14 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		if err := decodeParams(rawParams, &params, true); err != nil {
 			return nil, err
 		}
-		return s.store.GetSession(ctx, params.SessionID)
+		sess, err := s.store.GetSession(ctx, params.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		if s.orch != nil {
+			s.orch.EnrichSession(&sess)
+		}
+		return sess, nil
 
 	case protocol.MethodSessionDigest:
 		var params SessionIDParams
@@ -1007,6 +1023,9 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 		}
 		if s.peerPresence != nil {
 			s.peerPresence.EnrichSessionDigest(&digest)
+		}
+		if s.orch != nil {
+			s.orch.EnrichSessionDigest(&digest)
 		}
 		return digest, nil
 
@@ -1555,7 +1574,26 @@ func (s *Server) routeMethod(ctx context.Context, conn *rpcConn, method string, 
 }
 
 func (s *Server) handleProjectOpen(ctx context.Context, params ProjectOpenParams) (ProjectOpenResult, error) {
-	rootPath, defaultBranch, wsKind, err := s.worktreeMgr.DetectWorkspace(ctx, params.Path)
+	rawPath := strings.TrimSpace(params.Path)
+	if rawPath == "" {
+		rawPath = strings.TrimSpace(params.RootPath)
+	}
+	targetPath := rawPath
+	defaultName := ""
+	if urlInfo, isGitURL := protocol.ParseGitCloneURL(rawPath); isGitURL {
+		clonedPath, err := s.resolveOrCloneGitProject(ctx, urlInfo)
+		if err != nil {
+			return ProjectOpenResult{}, err
+		}
+		targetPath = clonedPath
+		defaultName = urlInfo.RepoName
+	} else if strings.HasPrefix(targetPath, "~") {
+		if homePath, err := os.UserHomeDir(); err == nil && strings.TrimSpace(homePath) != "" {
+			targetPath = expandBrowseHomePrefix(targetPath, filepath.Clean(strings.TrimSpace(homePath)))
+		}
+	}
+
+	rootPath, defaultBranch, wsKind, err := s.worktreeMgr.DetectWorkspace(ctx, targetPath)
 	if err != nil {
 		return ProjectOpenResult{}, err
 	}
@@ -1586,6 +1624,9 @@ func (s *Server) handleProjectOpen(ctx context.Context, params ProjectOpenParams
 		createdAt = now
 	}
 	name := strings.TrimSpace(params.Name)
+	if name == "" {
+		name = defaultName
+	}
 	if name == "" {
 		name = filepath.Base(rootPath)
 	}

@@ -25,6 +25,7 @@ type ActiveSubagentItem struct {
 	Ephemeral            bool                 `json:"ephemeral,omitempty"`
 	WaitingApproval      bool                 `json:"waiting_approval,omitempty"`
 	PendingApprovalCount int                  `json:"pending_approval_count,omitempty"`
+	BackgroundWaiting    bool                 `json:"background_waiting,omitempty"`
 	ActivityDetail       string               `json:"activity_detail,omitempty"`
 	StartedAtMs          int64                `json:"started_at_ms,omitempty"`
 	UpdatedAtMs          int64                `json:"updated_at_ms,omitempty"`
@@ -34,6 +35,7 @@ type ActiveSubagentItem struct {
 // ParentActiveSubagentRollup summarizes active subagent state for one parent session.
 type ParentActiveSubagentRollup struct {
 	Count           int
+	BackgroundCount int
 	WaitingApproval bool
 	ApprovalCount   int
 }
@@ -113,6 +115,9 @@ func RollupParentActiveSubagents(activeByParent map[string][]ActiveSubagentItem,
 	}
 	r := ParentActiveSubagentRollup{Count: len(items)}
 	for _, it := range items {
+		if it.BackgroundWaiting {
+			r.BackgroundCount++
+		}
 		if it.WaitingApproval {
 			r.WaitingApproval = true
 			if it.PendingApprovalCount > 0 {
@@ -242,9 +247,11 @@ func resolveActiveSubagentsWithIndex(
 
 	// 2. Active parent timeline subagent entries (handles in-harness subagents with no
 	// child session, plus cross-harness spawns while bootstrapping before SessionCreated arrives).
+	bgWaitingIDs := resolveBackgroundWaitingDispatchedIDs(parentSess, hasParent && !parentRunning, parentSubagentItems)
 	for _, item := range parentSubagentItems {
 		itemTurnActive := isParentTurnActiveForSubagentItem(parentTL, parentRunning, latestTurn, item)
-		if !isTimelineSubagentItemActive(item, itemTurnActive) {
+		isBgWaiting := !itemTurnActive && bgWaitingIDs[strings.TrimSpace(item.ID)]
+		if !isTimelineSubagentItemActive(item, itemTurnActive) && !isBgWaiting {
 			continue
 		}
 		cid := ""
@@ -296,7 +303,9 @@ func resolveActiveSubagentsWithIndex(
 			}
 			// Child session not yet projected (bootstrapping): include by sess key.
 			key := "sess:" + cid
-			byKey[key] = buildActiveSubagentFromActivityItem(key, cid, item)
+			built := buildActiveSubagentFromActivityItem(key, cid, item)
+			built.BackgroundWaiting = isBgWaiting
+			byKey[key] = built
 			continue
 		}
 
@@ -306,7 +315,9 @@ func resolveActiveSubagentsWithIndex(
 			continue
 		}
 		if _, exists := byKey[key]; !exists {
-			byKey[key] = buildActiveSubagentFromActivityItem(key, "", item)
+			built := buildActiveSubagentFromActivityItem(key, "", item)
+			built.BackgroundWaiting = isBgWaiting
+			byKey[key] = built
 		}
 	}
 
@@ -321,6 +332,9 @@ func resolveActiveSubagentsWithIndex(
 		a, b := items[i], items[j]
 		if a.WaitingApproval != b.WaitingApproval {
 			return a.WaitingApproval
+		}
+		if a.BackgroundWaiting != b.BackgroundWaiting {
+			return !a.BackgroundWaiting
 		}
 		if a.UpdatedAtMs != b.UpdatedAtMs {
 			return a.UpdatedAtMs > b.UpdatedAtMs
@@ -585,6 +599,91 @@ func isTimelineSubagentItemActive(item ActivityItem, turnActive bool) bool {
 		}
 	}
 	return turnActive && item.Active && IsActivityStatusActive(item.Status)
+}
+
+// ResolveBackgroundWaitingDispatchedIDs returns the set of ActivityItem IDs for
+// in-harness dispatched subagents that should display as calmly running in the
+// background while the parent turn is idle and the adapter is watching for wakeups.
+// Only items in the latest turn containing dispatched subagents are selected,
+// capped at sess.BackgroundSubagents most-recent entries so stale historical cards
+// from earlier turns never falsely animate.
+func ResolveBackgroundWaitingDispatchedIDs(sess protocol.Session, items []ActivityItem) map[string]bool {
+	return resolveBackgroundWaitingDispatchedIDs(sess, true, items)
+}
+
+func resolveBackgroundWaitingDispatchedIDs(sess protocol.Session, eligible bool, items []ActivityItem) map[string]bool {
+	if !eligible || sess.Archived || sess.Status == protocol.SessionStopped || sess.Status == protocol.SessionError {
+		return nil
+	}
+	limit := sess.BackgroundSubagents
+	if limit <= 0 || len(items) == 0 {
+		return nil
+	}
+
+	type dispCand struct {
+		id     string
+		turnID string
+		seq    uint64
+		idx    int
+	}
+	var cands []dispCand
+	turnMaxSeq := make(map[string]uint64)
+	turnMaxIdx := make(map[string]int)
+	for idx, it := range items {
+		if it.Category != ActivityCategorySubagent || it.Collab == nil {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(it.Collab.Phase)) != "dispatched" {
+			continue
+		}
+		id := strings.TrimSpace(it.ID)
+		if id == "" {
+			continue
+		}
+		tid := strings.TrimSpace(it.TurnID)
+		cands = append(cands, dispCand{id: id, turnID: tid, seq: it.Seq, idx: idx})
+		if it.Seq > turnMaxSeq[tid] {
+			turnMaxSeq[tid] = it.Seq
+		}
+		if idx > turnMaxIdx[tid] {
+			turnMaxIdx[tid] = idx
+		}
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+
+	bestTurn := cands[0].turnID
+	for _, c := range cands[1:] {
+		if c.turnID == bestTurn {
+			continue
+		}
+		cs, bs := turnMaxSeq[c.turnID], turnMaxSeq[bestTurn]
+		if cs > bs || (cs == bs && turnMaxIdx[c.turnID] > turnMaxIdx[bestTurn]) {
+			bestTurn = c.turnID
+		}
+	}
+
+	filtered := cands[:0]
+	for _, c := range cands {
+		if c.turnID == bestTurn {
+			filtered = append(filtered, c)
+		}
+	}
+	sort.Slice(filtered, func(i, j int) bool {
+		if filtered[i].seq != filtered[j].seq {
+			return filtered[i].seq > filtered[j].seq
+		}
+		return filtered[i].idx > filtered[j].idx
+	})
+	if len(filtered) > limit {
+		filtered = filtered[:limit]
+	}
+	out := make(map[string]bool, len(filtered))
+	for _, c := range filtered {
+		out[c.id] = true
+	}
+	return out
 }
 
 func buildActiveSubagentFromActivityItem(key, childSessionID string, item ActivityItem) ActiveSubagentItem {

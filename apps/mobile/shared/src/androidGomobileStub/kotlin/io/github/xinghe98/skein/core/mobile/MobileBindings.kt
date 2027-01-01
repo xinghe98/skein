@@ -530,16 +530,18 @@ class Bridge internal constructor(
         requireConnectedHost(hostID)
         val trimmed = rootPath.trim()
         require(trimmed.isNotEmpty()) { "mobile: rootPath is required" }
-        val existing = projects.values.firstOrNull { it.hostId == hostID && it.rootPath == trimmed }
+        val parsedGit = io.github.xinghe98.skein.protocol.GitUrlSupport.parseGitCloneUrl(trimmed)
+        val resolvedRoot = if (parsedGit != null) "/Users/demo/.skein/repos/${parsedGit.repoName}" else trimmed
+        val existing = projects.values.firstOrNull { it.hostId == hostID && it.rootPath == resolvedRoot }
         if (existing != null) {
             return projectToJson(existing).toString()
         }
-        val name = trimmed.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { "project" }
+        val name = parsedGit?.repoName ?: trimmed.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { "project" }
         val proj = StubProject(
             id = "proj-stub-${idCounter.getAndIncrement()}",
             hostId = hostID,
             name = name,
-            rootPath = trimmed,
+            rootPath = resolvedRoot,
         )
         projects[proj.id] = proj
         notifySnapshotUpdated(true)
@@ -554,18 +556,20 @@ class Bridge internal constructor(
             .ifEmpty { obj["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty() }
         require(rootPath.isNotEmpty()) { "mobile: root_path is required" }
         val customName = obj["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val existing = projects.values.firstOrNull { it.hostId == hostID && it.rootPath == rootPath }
+        val parsedGit = io.github.xinghe98.skein.protocol.GitUrlSupport.parseGitCloneUrl(rootPath)
+        val resolvedRoot = if (parsedGit != null) "/Users/demo/.skein/repos/${parsedGit.repoName}" else rootPath
+        val existing = projects.values.firstOrNull { it.hostId == hostID && it.rootPath == resolvedRoot }
         if (existing != null) {
             return projectToJson(existing).toString()
         }
         val resolvedName = customName.ifEmpty {
-            rootPath.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { "project" }
+            parsedGit?.repoName ?: rootPath.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { "project" }
         }
         val proj = StubProject(
             id = "proj-stub-${idCounter.getAndIncrement()}",
             hostId = hostID,
             name = resolvedName,
-            rootPath = rootPath,
+            rootPath = resolvedRoot,
         )
         projects[proj.id] = proj
         notifySnapshotUpdated(true)

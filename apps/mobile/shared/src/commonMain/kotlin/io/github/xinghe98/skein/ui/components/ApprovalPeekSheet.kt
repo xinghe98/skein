@@ -27,7 +27,6 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -208,8 +207,6 @@ fun ApprovalPeekSheet(
     val workspaceRoot = reqWorktree?.path.orEmpty().ifBlank { projectRoot }
     val boundary = actions.classifyApprovalBoundary(current, workspaceRoot)
     val isSyncing = uiState.isHostSyncingForSession(current.sessionId)
-    val syncingHost = uiState.syncingHosts.firstOrNull()
-    val syncProgress: Float? = syncingHost?.syncProgressFraction
 
     val reqHostId = uiState.resolveHostId(session?.hostId.orEmpty())
     val reqProjectId = session?.projectId.orEmpty()
@@ -439,7 +436,6 @@ fun ApprovalPeekSheet(
                         approval = current,
                         isSyncing = isSyncing,
                         syncProgressLabel = uiState.syncProgressLabelArg,
-                        syncProgress = syncProgress,
                         onSubmit = { answers ->
                             questionDrafts?.remove(current.approvalId)
                             actions.onRespondQuestion(current, answers, false)
@@ -490,33 +486,11 @@ fun ApprovalPeekSheet(
                     ApprovalInlineDetailsWell(approval = current)
 
                     if (isSyncing) {
-                        Column(verticalArrangement = Arrangement.spacedBy(Space1)) {
-                            Text(
-                                text = skeinString(SkeinStr.approvals_syncing_lockout, uiState.syncProgressLabelArg),
-                                color = tokens.statusApproval,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            if (syncProgress != null) {
-                                LinearProgressIndicator(
-                                    progress = { syncProgress },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(4.dp)
-                                        .clip(CircleShape),
-                                    color = tokens.statusApproval,
-                                    trackColor = tokens.hairlineBorder,
-                                )
-                            } else {
-                                LinearProgressIndicator(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(4.dp)
-                                        .clip(CircleShape),
-                                    color = tokens.statusApproval,
-                                    trackColor = tokens.hairlineBorder,
-                                )
-                            }
-                        }
+                        Text(
+                            text = skeinString(SkeinStr.approvals_syncing_lockout, uiState.syncProgressLabelArg),
+                            color = tokens.statusApproval,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
 
                     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {

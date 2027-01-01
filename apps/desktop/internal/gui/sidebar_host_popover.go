@@ -110,9 +110,6 @@ func (app *App) renderSidebarHostHeaderSwitcher(isCompact func() bool) {
 		switch sum.Mode {
 		case client.HostSwitcherModeEmpty:
 			if sum.ActiveConnecting {
-				if sum.SyncPercentKnown {
-					return m.SidebarHostConnecting() + fmt.Sprintf(" · %d%%", sum.SyncPercent)
-				}
 				return m.SidebarHostConnecting()
 			}
 			return "skein"
@@ -121,18 +118,8 @@ func (app *App) renderSidebarHostHeaderSwitcher(isCompact func() bool) {
 			if name == "" {
 				name = "skein"
 			}
-			if sum.ActiveConnecting && sum.SyncPercentKnown {
-				return name + fmt.Sprintf(" · %d%%", sum.SyncPercent)
-			}
 			return name
 		case client.HostSwitcherModeAllHosts:
-			if sum.ActiveConnecting && sum.SyncPercentKnown {
-				connectingName := app.localizedHostSwitcherName(sum.ConnectingName, sum.ConnectingHostID, sum.ConnectingIsLocal)
-				if connectingName == "" {
-					connectingName = m.SidebarHostConnecting()
-				}
-				return connectingName + fmt.Sprintf(" · %d%%", sum.SyncPercent)
-			}
 			return m.SidebarHostScopeAll()
 		default:
 			return "skein"
@@ -148,25 +135,17 @@ func (app *App) renderSidebarHostHeaderSwitcher(isCompact func() bool) {
 		if sum.Mode == client.HostSwitcherModeEmpty {
 			if sum.ActiveConnecting {
 				if connectingName != "" {
-					txt := m.SidebarHostConnectingNamed(connectingName)
-					if sum.SyncPercentKnown {
-						txt += fmt.Sprintf(" · %d%%", sum.SyncPercent)
-					}
-					return txt
+					return m.SidebarHostConnectingNamed(connectingName)
 				}
 				return m.SidebarHostConnecting()
 			}
 			return "skein"
 		}
 		if sum.ActiveConnecting {
-			txt := m.SidebarHostConnecting()
 			if connectingName != "" {
-				txt = m.SidebarHostConnectingNamed(connectingName)
+				return m.SidebarHostConnectingNamed(connectingName)
 			}
-			if sum.SyncPercentKnown {
-				txt += fmt.Sprintf(" · %d%%", sum.SyncPercent)
-			}
-			return txt
+			return m.SidebarHostConnecting()
 		}
 		switch sum.Mode {
 		case client.HostSwitcherModeSingleHost, client.HostSwitcherModeScopedHost:
@@ -770,11 +749,7 @@ func (app *App) renderSidebarHostHeaderSwitcher(isCompact func() bool) {
 														}
 														parts := make([]string, 0, 4)
 														if hasHS {
-															phaseLbl := app.localizedPhase(hs.Phase)
-															if pct, ok := client.SyncProgressPercent(hs.SyncLocalSeq, hs.SyncTargetSeq); hs.Phase == client.PhaseSyncingSeq && ok {
-																phaseLbl = fmt.Sprintf("%s %d%%", phaseLbl, pct)
-															}
-															parts = append(parts, phaseLbl)
+															parts = append(parts, app.localizedPhase(hs.Phase))
 														} else if isEntryLive(e, nil) {
 															parts = append(parts, m.HostPhaseLive())
 														} else {

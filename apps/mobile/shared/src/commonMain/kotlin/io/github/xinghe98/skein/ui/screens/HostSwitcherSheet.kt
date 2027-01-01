@@ -284,19 +284,14 @@ internal fun HostSwitcherSheet(
                             SkeinErrorLocalizer.fromRpcError(rpcError).resolve()
                         } else {
                             val phaseText = if (hostState != null) {
-                                val pct = hostState.syncProgressPercent
-                                if (hostState.isSyncing && pct != null) {
-                                    skeinString(SkeinStr.sync_progress_label, pct)
-                                } else {
-                                    when (hostState.phase) {
-                                        ProtocolConstants.PHASE_LIVE -> skeinString(SkeinStr.phase_live)
-                                        ProtocolConstants.PHASE_SYNCING_SEQ -> skeinString(SkeinStr.phase_syncing_seq)
-                                        ProtocolConstants.PHASE_CONNECTING_WSS -> skeinString(SkeinStr.phase_connecting_wss)
-                                        ProtocolConstants.PHASE_FALLBACK_RELAY -> skeinString(SkeinStr.phase_fallback_relay)
-                                        ProtocolConstants.PHASE_CONNECTING_SSH -> skeinString(SkeinStr.phase_connecting_ssh)
-                                        ProtocolConstants.PHASE_CONNECTING_LOCAL -> skeinString(SkeinStr.phase_connecting_local)
-                                        else -> skeinString(SkeinStr.phase_disconnected)
-                                    }
+                                when (hostState.phase) {
+                                    ProtocolConstants.PHASE_LIVE -> skeinString(SkeinStr.phase_live)
+                                    ProtocolConstants.PHASE_SYNCING_SEQ -> skeinString(SkeinStr.phase_syncing_seq)
+                                    ProtocolConstants.PHASE_CONNECTING_WSS -> skeinString(SkeinStr.phase_connecting_wss)
+                                    ProtocolConstants.PHASE_FALLBACK_RELAY -> skeinString(SkeinStr.phase_fallback_relay)
+                                    ProtocolConstants.PHASE_CONNECTING_SSH -> skeinString(SkeinStr.phase_connecting_ssh)
+                                    ProtocolConstants.PHASE_CONNECTING_LOCAL -> skeinString(SkeinStr.phase_connecting_local)
+                                    else -> skeinString(SkeinStr.phase_disconnected)
                                 }
                             } else if (isConnected) {
                                 skeinString(SkeinStr.phase_live)

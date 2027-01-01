@@ -325,7 +325,7 @@ func TestSidebarAllSixModesSortOrdersCollapseSearchAndEmptyProjects(t *testing.T
 	if _, hasAllHosts := tt.AccessByRole(ui.RoleButton, "All Hosts"); hasAllHosts {
 		t.Fatalf("single-host expanded details popover must not render All Hosts filter button; all=%+v", tt.AccessAll())
 	}
-	for _, want := range []string{"uxbox", "local", "live", "3 projects · 4 threads"} {
+	for _, want := range []string{"uxbox", "local", "Live", "3 projects · 4 threads"} {
 		if !tt.HasText(want) {
 			t.Fatalf("single-host expanded popover missing %q; texts=%v", want, tt.Texts())
 		}
@@ -648,7 +648,7 @@ func TestSidebarHostGroupingOrderAndSmokeTimestamps(t *testing.T) {
 	if !allOption.Checked {
 		t.Fatalf("expected All Hosts option Checked=true by default: %+v", allOption)
 	}
-	for _, want := range []string{"3 projects · 3 threads", "live · 1 project · 1 thread", "disconnected · 1 project · 1 thread"} {
+	for _, want := range []string{"3 projects · 3 threads", "Live · 1 project · 1 thread", "Disconnected · 1 project · 1 thread"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expanded multi-host details popover missing %q; texts=%v", want, tt.Texts())
 		}
@@ -971,7 +971,7 @@ func TestSidebarHostScopeZeroProjectRemoteHostEmptyState(t *testing.T) {
 		t.Fatal("expected host switcher popover open")
 	}
 	requireAccess(t, tt, ui.RoleButton, "All Hosts")
-	if !tt.HasText("live · gpu-node · No projects on this host yet") {
+	if !tt.HasText("Live · gpu-node · No projects on this host yet") {
 		t.Fatalf("expected gpu-node details line inside host switcher popover; texts=%v", tt.Texts())
 	}
 	var gpuButtons []ui.AccessInfo

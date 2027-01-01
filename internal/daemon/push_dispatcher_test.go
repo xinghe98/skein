@@ -3,6 +3,7 @@ package daemon_test
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -800,5 +801,183 @@ func TestPushDispatcherLiveActivityStartTokenDedupAndUnsupportedReset(t *testing
 	}
 	if !stReset.PushSupported || stReset.UnsupportedReason != "" {
 		t.Fatalf("expected OnRelayConnected to reset unsupported state, got %+v", stReset)
+	}
+}
+
+func TestPushDispatcherDirectAPNSWithoutRelayAndPlanProgressSync(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "skein.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	hub := daemon.NewEventHub(64)
+	directSender := newRecordingPushSender()
+	relaySender := newRecordingPushSender()
+	var (
+		cfgMu          sync.Mutex
+		relayConnected bool
+		directErr      string
+	)
+
+	shutdownCh := make(chan struct{})
+	var wg sync.WaitGroup
+	disp := daemon.NewPushDispatcher(daemon.PushDispatcherConfig{
+		HostID:   "host-direct",
+		HostName: "MacStudio",
+		Store:    st,
+		Hub:      hub,
+		SenderProvider: func() (transport.RelayPushSender, bool) {
+			cfgMu.Lock()
+			ok := relayConnected
+			cfgMu.Unlock()
+			if !ok {
+				return nil, false
+			}
+			return relaySender, true
+		},
+		DirectAPNSProvider: func() (transport.RelayPushSender, bool, string) {
+			cfgMu.Lock()
+			errMsg := directErr
+			cfgMu.Unlock()
+			if errMsg != "" {
+				return nil, false, errMsg
+			}
+			return directSender, true, ""
+		},
+		ShutdownCh: shutdownCh,
+		WG:         &wg,
+	})
+	defer func() {
+		close(shutdownCh)
+		wg.Wait()
+	}()
+
+	_, sess, _ := seedPushProjectAndSessions(t, ctx, st)
+
+	if _, err := st.UpsertPushDevice(ctx, "client-ios", protocol.RegisterPushDeviceParams{
+		DeviceID:          "dev-ios-direct",
+		Platform:          protocol.PushPlatformAPNs,
+		Token:             "apns-alert-direct-1",
+		LiveActivityToken: "apns-la-direct-1",
+		Environment:       protocol.PushEnvProduction,
+		Topic:             "io.github.xinghe98.skein",
+		Locale:            "zh-CN",
+	}); err != nil {
+		t.Fatalf("UpsertPushDevice ios: %v", err)
+	}
+	if _, err := st.UpsertPushDevice(ctx, "client-android", protocol.RegisterPushDeviceParams{
+		DeviceID: "dev-android-1",
+		Platform: protocol.PushPlatformFCM,
+		Token:    "fcm-alert-1",
+		Locale:   "en-US",
+	}); err != nil {
+		t.Fatalf("UpsertPushDevice android: %v", err)
+	}
+
+	// 1. With Direct APNs enabled and NO relay connected, PushStatus MUST report PushSupported=true, PushTransport="direct_apns".
+	status, err := disp.Status(ctx)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if !status.PushSupported || !status.DirectAPNSConfigured || status.RelayConnected || status.PushTransport != "direct_apns" || status.UnsupportedReason != "" {
+		t.Fatalf("unexpected direct-only status: %+v", status)
+	}
+
+	// 2. Turn start -> Live Activity update via direct APNs even with relay disconnected.
+	startEnv, err := st.AppendEvent(ctx, sess.ID, "t1", protocol.EventTurnStarted, protocol.TurnStartedPayload{
+		TurnID: "t1", Prompt: "SECRET_PROMPT_BODY",
+	})
+	if err != nil {
+		t.Fatalf("AppendEvent TurnStarted: %v", err)
+	}
+	hub.Publish(startEnv)
+
+	gotStart := directSender.waitForCount(t, 1, 3*time.Second)
+	if gotStart[0].PushType != "liveactivity" || gotStart[0].Token != "apns-la-direct-1" {
+		t.Fatalf("unexpected start push: %+v", gotStart[0])
+	}
+
+	// 3. Plan update -> non-sensitive numeric planDone/planTotal pushed via Live Activity, zero step text leaked!
+	planEnv, err := st.AppendEvent(ctx, sess.ID, "t1", protocol.EventPlanUpdated, protocol.PlanUpdatedPayload{
+		Steps: []protocol.PlanStep{
+			{ID: "1", Title: "SECRET_PLAN_STEP_ONE", Status: "completed"},
+			{ID: "2", Title: "SECRET_PLAN_STEP_TWO", Status: "in_progress"},
+			{ID: "3", Title: "SECRET_PLAN_STEP_THREE", Status: "pending"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("AppendEvent PlanUpdated: %v", err)
+	}
+	hub.Publish(planEnv)
+
+	gotPlan := directSender.waitForCount(t, 2, 3*time.Second)
+	planNotif := gotPlan[1]
+	rawPlan, _ := json.Marshal(planNotif)
+	if strings.Contains(string(rawPlan), "SECRET_PLAN_STEP") || strings.Contains(string(rawPlan), "SECRET_DIRECT_TITLE") {
+		t.Fatalf("sensitive plan step or title leaked in APNs Live Activity payload: %s", string(rawPlan))
+	}
+	apsPlan := planNotif.Payload["aps"].(map[string]any)
+	csPlan := apsPlan["content-state"].(map[string]any)
+	if csPlan["planDone"] != 1 || csPlan["planTotal"] != 3 || csPlan["planCurrentStep"] != "" {
+		t.Fatalf("expected planDone=1 planTotal=3 planCurrentStep='', got %+v", csPlan)
+	}
+
+	// 4. Enable relay too -> APNs routes to directSender, FCM routes to relaySender, PushTransport="direct_apns+relay".
+	cfgMu.Lock()
+	relayConnected = true
+	cfgMu.Unlock()
+	statusBoth, err := disp.Status(ctx)
+	if err != nil {
+		t.Fatalf("Status both: %v", err)
+	}
+	if !statusBoth.PushSupported || !statusBoth.DirectAPNSConfigured || !statusBoth.RelayConnected || statusBoth.PushTransport != "direct_apns+relay" {
+		t.Fatalf("unexpected direct+relay status: %+v", statusBoth)
+	}
+
+	doneEnv, err := st.AppendEvent(ctx, sess.ID, "t1", protocol.EventTurnCompleted, protocol.TurnCompletedPayload{
+		TurnID: "t1", StopReason: "end_turn",
+	})
+	if err != nil {
+		t.Fatalf("AppendEvent TurnCompleted: %v", err)
+	}
+	hub.Publish(doneEnv)
+
+	// Direct APNs receives 2 new items (alert + liveactivity end) -> total 4.
+	gotDirectDone := directSender.waitForCount(t, 4, 3*time.Second)
+	var sawAlertDone, sawLAEnd bool
+	for _, n := range gotDirectDone[2:] {
+		if n.PushType == "alert" && n.Token == "apns-alert-direct-1" {
+			sawAlertDone = true
+		}
+		if n.PushType == "liveactivity" && n.Token == "apns-la-direct-1" {
+			apsEnd := n.Payload["aps"].(map[string]any)
+			if apsEnd["event"] == "end" {
+				sawLAEnd = true
+			}
+		}
+	}
+	if !sawAlertDone || !sawLAEnd {
+		t.Fatalf("expected direct APNs done alert + LA end, got %+v", gotDirectDone[2:])
+	}
+
+	// Relay receives ONLY the FCM notification (not APNs).
+	gotRelayDone := relaySender.waitForCount(t, 1, 3*time.Second)
+	if gotRelayDone[0].Platform != "fcm" || gotRelayDone[0].Token != "fcm-alert-1" {
+		t.Fatalf("expected relay to receive only FCM alert, got %+v", gotRelayDone)
+	}
+
+	// 5. Invalid APNs config without relay reports apns_config_error + DirectAPNSError.
+	cfgMu.Lock()
+	relayConnected = false
+	directErr = "apns: key_id is required"
+	cfgMu.Unlock()
+	statusErr, err := disp.Status(ctx)
+	if err != nil {
+		t.Fatalf("Status err: %v", err)
+	}
+	if statusErr.PushSupported || statusErr.DirectAPNSConfigured || statusErr.UnsupportedReason != "apns_config_error" || statusErr.DirectAPNSError != "apns: key_id is required" {
+		t.Fatalf("unexpected APNs config error status: %+v", statusErr)
 	}
 }

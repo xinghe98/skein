@@ -77,6 +77,9 @@ const (
 	// refreshModelsRPCTimeout exceeds Antigravity's 90s ACP model discovery timeout plus
 	// driver probe and network RTT headroom so live catalog refreshes never abort prematurely.
 	refreshModelsRPCTimeout = 100 * time.Second
+	// openGitProjectRPCTimeout accommodates cloning a remote Git repository on the target host
+	// when project.open receives a remote Git URL instead of a local filesystem path.
+	openGitProjectRPCTimeout = 180 * time.Second
 )
 
 // EventListener receives canonical event envelopes and connection state changes
@@ -566,11 +569,15 @@ func (b *Bridge) ListProjectsJSON(hostID string) (_ string, err error) {
 	return marshalJSONString(list)
 }
 
-// OpenProjectJSON opens or registers a repository root path on hostID and returns
-// the serialized protocol.Project JSON.
+// OpenProjectJSON opens or registers a repository root path or remote Git URL on hostID
+// and returns the serialized protocol.Project JSON.
 func (b *Bridge) OpenProjectJSON(hostID, rootPath string) (_ string, err error) {
 	defer recoverErr(&err, "Bridge.OpenProjectJSON")
-	ctx, cancel := b.rpcContext()
+	timeout := defaultMobileRPCTimeout
+	if protocol.IsGitCloneURL(rootPath) {
+		timeout = openGitProjectRPCTimeout
+	}
+	ctx, cancel := b.rpcContextWithTimeout(timeout)
 	defer cancel()
 	proj, err := b.pool.OpenProject(ctx, hostID, rootPath, "")
 	if err != nil {
@@ -595,7 +602,11 @@ func (b *Bridge) OpenProjectParamsJSON(hostID, paramsJSON string) (_ string, err
 	if strings.TrimSpace(rootPath) == "" {
 		rootPath = p.Path
 	}
-	ctx, cancel := b.rpcContext()
+	timeout := defaultMobileRPCTimeout
+	if protocol.IsGitCloneURL(rootPath) {
+		timeout = openGitProjectRPCTimeout
+	}
+	ctx, cancel := b.rpcContextWithTimeout(timeout)
 	defer cancel()
 	proj, err := b.pool.OpenProject(ctx, hostID, rootPath, p.Name)
 	if err != nil {

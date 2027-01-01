@@ -347,6 +347,41 @@ func (app *App) dismissToast(id uint64) {
 	app.notifyOverlay()
 }
 
+func (app *App) dismissToastByKey(key string) {
+	trimmed := strings.TrimSpace(key)
+	if trimmed == "" {
+		return
+	}
+	app.toasts.mu.Lock()
+	idx := -1
+	for i, e := range app.toasts.entries {
+		if e.Spec.Key == trimmed {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		app.toasts.mu.Unlock()
+		return
+	}
+	e := app.toasts.entries[idx]
+	if e.Timer != nil {
+		e.Timer.Stop()
+		e.Timer = nil
+	}
+	e.TimerGen++
+	app.toasts.entries = append(app.toasts.entries[:idx], app.toasts.entries[idx+1:]...)
+	if len(app.toasts.entries) == 0 {
+		app.toasts.hovered = false
+	}
+	latestTitle, latestIsErr := latestToastMirrorLocked(app.toasts.entries)
+	app.toasts.mu.Unlock()
+
+	app.toastText = latestTitle
+	app.toastIsError = latestIsErr
+	app.notifyOverlay()
+}
+
 func (app *App) clearToast() {
 	app.toasts.mu.Lock()
 	for _, e := range app.toasts.entries {

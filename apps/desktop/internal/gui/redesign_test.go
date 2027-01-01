@@ -158,9 +158,9 @@ func TestOpenProjectModalDirectoryPickerCancelInvalidAndRemoteHostGuard(t *testi
 	}
 
 	// 1. Cancel directory picker ("", nil) -> modal stays open, draft preserved, NO error banner.
-	if err := tt.Click("Enter folder or Git repository path"); err != nil {
+	if err := tt.Click("Enter folder or Git repository path or URL"); err != nil {
 		// Focus manual path input by label
-		if err2 := tt.Click("Or enter folder or repository path"); err2 != nil {
+		if err2 := tt.Click("Or enter folder or repository path / Git URL"); err2 != nil {
 			t.Fatalf("focus manual path input: %v / %v", err, err2)
 		}
 	}
@@ -212,7 +212,7 @@ func TestOpenProjectModalDirectoryPickerCancelInvalidAndRemoteHostGuard(t *testi
 	}
 
 	// 3. Remote host disables Browse Local Folder button.
-	if err := tt.Click("Or enter folder or repository path"); err != nil {
+	if err := tt.Click("Or enter folder or repository path / Git URL"); err != nil {
 		t.Fatalf("focus manual input: %v", err)
 	}
 	tt.Type(string([]rune{'\x00'})) // no-op safety; select & replace via direct clear

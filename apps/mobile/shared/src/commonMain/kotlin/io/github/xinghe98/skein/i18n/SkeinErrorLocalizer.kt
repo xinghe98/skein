@@ -57,6 +57,8 @@ object SkeinErrorLocalizer {
                 "routeId" to error.argString("routeId").ifBlank { error.argString("route_id") },
                 "sessionId" to error.argString("sessionId").ifBlank { error.argString("session_id") },
                 "projectId" to error.argString("projectId").ifBlank { error.argString("project_id") },
+                "url" to error.argString("url"),
+                "reason" to error.argString("reason"),
                 "worktreeId" to error.argString("worktreeId").ifBlank { error.argString("worktree_id") },
                 "branch" to error.argString("branch").ifBlank { error.argString("source_branch") },
                 "path" to error.argString("path"),
@@ -117,8 +119,24 @@ object SkeinErrorLocalizer {
             ProtocolConstants.ERR_PROJECT_NOT_FOUND ->
                 UiMessageSpec.StringKeySpec(
                     SkeinStr.err_project_not_found,
-                    listOf(args["projectId"].orEmpty().ifBlank { "?" }),
+                    listOf(args["projectId"].orEmpty().ifBlank { args["path"].orEmpty().ifBlank { "?" } }),
                 )
+            ProtocolConstants.ERR_GIT_CLONE_FAILED -> {
+                val url = args["url"].orEmpty().trim()
+                val reason = args["reason"].orEmpty().trim().ifEmpty {
+                    extractGitCloneDetail(fallbackMessage)
+                }
+                if (url.isNotEmpty() && reason.isNotEmpty()) {
+                    UiMessageSpec.StringKeySpec(SkeinStr.err_git_clone_failed, listOf(url, reason))
+                } else if (reason.isNotEmpty() && url.isEmpty()) {
+                    UiMessageSpec.StringKeySpec(
+                        SkeinStr.err_git_clone_failed,
+                        listOf("Git", reason),
+                    )
+                } else {
+                    UiMessageSpec.StringKeySpec(SkeinStr.err_git_clone_failed_generic)
+                }
+            }
             ProtocolConstants.ERR_WORKTREE_NOT_FOUND ->
                 UiMessageSpec.StringKeySpec(
                     SkeinStr.err_worktree_not_found,
@@ -226,6 +244,21 @@ object SkeinErrorLocalizer {
         }
     }
 
+    private fun extractGitCloneDetail(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val marker = "git clone failed:"
+        val idx = trimmed.indexOf(marker, ignoreCase = true)
+        if (idx >= 0) {
+            return trimmed.substring(idx + marker.length).trim()
+        }
+        val bracketIdx = trimmed.indexOf(']')
+        if (trimmed.startsWith("[") && bracketIdx in 1 until trimmed.length - 1) {
+            return trimmed.substring(bracketIdx + 1).trim()
+        }
+        return ""
+    }
+
     private val KNOWN_CODES = listOf(
         ProtocolConstants.ERR_CERT_FINGERPRINT_MISMATCH,
         ProtocolConstants.ERR_RELAY_E2EE_AUTH_FAILED,
@@ -235,6 +268,7 @@ object SkeinErrorLocalizer {
         ProtocolConstants.ERR_RELAY_UNREACHABLE,
         ProtocolConstants.ERR_RELAY_ROUTE_NOT_FOUND,
         ProtocolConstants.ERR_PROJECT_NOT_FOUND,
+        ProtocolConstants.ERR_GIT_CLONE_FAILED,
         ProtocolConstants.ERR_WORKTREE_NOT_FOUND,
         ProtocolConstants.ERR_WORKTREE_CONFLICT,
         ProtocolConstants.ERR_WORKTREE_DIRTY,

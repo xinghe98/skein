@@ -40,10 +40,11 @@ type HostState struct {
 	Host            protocol.HostInfo              `json:"host"`
 	ActiveMode      protocol.TransportMode         `json:"active_mode"`
 	Phase           ConnectionPhase                `json:"phase"`
-	Hydrating       bool                           `json:"hydrating,omitempty"`
-	SyncLocalSeq    uint64                         `json:"sync_local_seq"`
-	SyncTargetSeq   uint64                         `json:"sync_target_seq"`
-	LastError       *protocol.RPCError             `json:"last_error,omitempty"`
+	Hydrating         bool                           `json:"hydrating,omitempty"`
+	SyncLocalSeq      uint64                         `json:"sync_local_seq"`
+	SyncTargetSeq     uint64                         `json:"sync_target_seq"`
+	ReconnectFailures int                            `json:"reconnect_failures,omitempty"`
+	LastError         *protocol.RPCError             `json:"last_error,omitempty"`
 	Harnesses       []protocol.HarnessInfo         `json:"harnesses,omitempty"`
 	HarnessUpgrades []protocol.HarnessUpgradeState `json:"harness_upgrades,omitempty"`
 	Roles           []protocol.ResolvedModelRole   `json:"roles,omitempty"`
@@ -3556,6 +3557,25 @@ func (ps *projectionStore) applyEventWithFPAndMode(hostID string, ev protocol.Ev
 		}
 		ps.setPeerOverlaps(projID, p.Overlaps)
 
+	case protocol.EventSessionBackgroundUpdated:
+		var p protocol.SessionBackgroundPayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			return
+		}
+		if sid == "" {
+			return
+		}
+		subagents := max(0, p.BackgroundSubagents)
+		tools := max(0, p.BackgroundTools)
+		if sess, ok := ps.sessions[sid]; ok {
+			if sess.BackgroundSubagents != subagents || sess.BackgroundTools != tools {
+				sess.BackgroundSubagents = subagents
+				sess.BackgroundTools = tools
+				ps.sessions[sid] = sess
+				ps.bumpSessionRev(sid)
+			}
+		}
+
 	case protocol.EventPeerPolicyUpdated:
 		var p protocol.PeerPolicyUpdatedPayload
 		if err := json.Unmarshal(ev.Payload, &p); err != nil {
@@ -5212,6 +5232,13 @@ func mergeSessionUpdate(existing, incoming protocol.Session) protocol.Session {
 	}
 	if incoming.Status != "" {
 		merged.Status = incoming.Status
+	}
+	if incoming.Status == protocol.SessionStopped || incoming.Status == protocol.SessionError {
+		merged.BackgroundSubagents = 0
+		merged.BackgroundTools = 0
+	} else if incoming.BackgroundSubagents > 0 || incoming.BackgroundTools > 0 {
+		merged.BackgroundSubagents = incoming.BackgroundSubagents
+		merged.BackgroundTools = incoming.BackgroundTools
 	}
 	if incoming.Capabilities != (protocol.Capabilities{}) {
 		merged.Capabilities = incoming.Capabilities

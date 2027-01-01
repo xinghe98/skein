@@ -72,6 +72,10 @@ wss_public_url = "wss://home.example.net:49280/ws"
 relay_url = "https://relay.example.net"
 relay_key = "test-reg-key"
 relay_auto_bind = true
+apns_key_path = "~/.skein/AuthKey_ABC1234567.p8"
+apns_key_id = "ABC1234567"
+apns_team_id = "TEAM123456"
+apns_topic = "io.github.xinghe98.skein"
 
 [harnesses.agy]
 binary = "/usr/local/bin/agy"
@@ -90,8 +94,12 @@ binary = "/usr/local/bin/agy"
 	if snap1.Config.Daemon.RelayURL != "https://relay.example.net" ||
 		snap1.Config.Daemon.RelayKey != "test-reg-key" ||
 		!snap1.Config.Daemon.RelayAutoBind ||
-		snap1.Config.Daemon.WSSPublicURL != "wss://home.example.net:49280/ws" {
-		t.Fatalf("unexpected daemon relay/wss config: %+v", snap1.Config.Daemon)
+		snap1.Config.Daemon.WSSPublicURL != "wss://home.example.net:49280/ws" ||
+		snap1.Config.Daemon.APNSKeyPath != "~/.skein/AuthKey_ABC1234567.p8" ||
+		snap1.Config.Daemon.APNSKeyID != "ABC1234567" ||
+		snap1.Config.Daemon.APNSTeamID != "TEAM123456" ||
+		snap1.Config.Daemon.APNSTopic != "io.github.xinghe98.skein" {
+		t.Fatalf("unexpected daemon relay/wss/apns config: %+v", snap1.Config.Daemon)
 	}
 	if callbackCalls != 1 || len(callbackDiags) != 0 {
 		t.Fatalf("expected clean OnDiagnostics callback, calls=%d diags=%+v", callbackCalls, callbackDiags)

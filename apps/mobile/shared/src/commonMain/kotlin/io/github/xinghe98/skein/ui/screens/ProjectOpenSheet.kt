@@ -44,6 +44,7 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -72,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.xinghe98.skein.i18n.SkeinStr
+import io.github.xinghe98.skein.i18n.resolve
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.platform.platformInteractiveSwipeBackEnabled
 import io.github.xinghe98.skein.ui.components.IosSwipeBackDismissBox
@@ -190,6 +192,9 @@ fun ProjectOpenSheet(
     }
 
     val selectedHost = sortedHosts.firstOrNull { it.host.id == selectedHostId }
+    val isOpening = uiState.projectOpenInFlight
+    val isCloning = uiState.projectOpenCloning
+    val openError = uiState.projectOpenError
     val canSubmitProject = selectedHost != null && !uiState.isHostConnectionLocked(selectedHost.host.id)
 
     val hostNames = remember(uiState.hosts) {
@@ -259,6 +264,7 @@ fun ProjectOpenSheet(
                                 onSelectPath = { chosen ->
                                     rootPath = chosen
                                     showEmptyPathError = false
+                                    actions.onClearProjectOpenError()
                                     actions.onCloseProjectDirBrowser()
                                 },
                                 onBackToForm = { actions.onCloseProjectDirBrowser() },
@@ -364,11 +370,12 @@ fun ProjectOpenSheet(
                                             shape = shape,
                                             selected = selected,
                                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                            onClick = if (!isHostLocked) {
+                                            onClick = if (!isHostLocked && !isOpening) {
                                                 {
                                                     if (selectedHostId != hs.host.id && browser.visible) {
                                                         actions.onCloseProjectDirBrowser()
                                                     }
+                                                    actions.onClearProjectOpenError()
                                                     selectedHostId = hs.host.id
                                                 }
                                             } else {
@@ -448,7 +455,7 @@ fun ProjectOpenSheet(
                                         SkeinSegmentedRow(
                                             shape = shape,
                                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                            onClick = if (!isProjHostLocked) {
+                                            onClick = if (!isProjHostLocked && !isOpening) {
                                                 {
                                                     actions.onCloseProjectModal(false)
                                                     actions.onStartDraftSession(proj.hostId, proj.id, "")
@@ -534,18 +541,22 @@ fun ProjectOpenSheet(
                                             if (showEmptyPathError && it.isNotBlank()) {
                                                 showEmptyPathError = false
                                             }
+                                            if (openError != null) {
+                                                actions.onClearProjectOpenError()
+                                            }
                                         },
                                         placeholder = skeinString(SkeinStr.project_path_placeholder),
                                         textStyle = SkeinTypographyTokens.monoMedium.copy(color = colors.text),
                                         placeholderStyle = SkeinTypographyTokens.monoMedium.copy(color = colors.textMuted),
-                                        isError = showEmptyPathError,
+                                        isError = showEmptyPathError || openError != null,
+                                        enabled = !isOpening,
                                         modifier = Modifier.weight(1f),
                                     )
                                     OutlinedButton(
                                         onClick = {
                                             actions.onOpenProjectDirBrowser(selectedHostId, rootPath.trim())
                                         },
-                                        enabled = canSubmitProject,
+                                        enabled = canSubmitProject && !isOpening,
                                         modifier = Modifier.heightIn(min = 44.dp),
                                         shape = RoundedCornerShape(10.dp),
                                         border = BorderStroke(0.5.dp, tokens.hairlineBorder),
@@ -593,10 +604,54 @@ fun ProjectOpenSheet(
                                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
                                     placeholderStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textMuted),
                                     isError = false,
+                                    enabled = !isOpening,
                                 )
                             }
 
+                            // Inline Error Banner (rendered inside Dialog above scrim so failures are always visible)
+                            if (openError != null && !showEmptyPathError) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = tokens.statusFailed.copy(alpha = 0.10f),
+                                    border = BorderStroke(0.5.dp, tokens.statusFailed.copy(alpha = 0.55f)),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ErrorOutline,
+                                            contentDescription = null,
+                                            tint = tokens.statusFailed,
+                                            modifier = Modifier
+                                                .padding(top = 1.dp)
+                                                .size(16.dp),
+                                        )
+                                        Text(
+                                            text = openError.resolve(),
+                                            color = tokens.statusFailed,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                            }
+
                             // iOS Action Buttons (RoundedCornerShape(10.dp), height = 44.dp)
+                            val submitButtonColors = if (isOpening) {
+                                ButtonDefaults.buttonColors(
+                                    containerColor = tokens.primaryBtnBg,
+                                    contentColor = tokens.primaryBtnText,
+                                    disabledContainerColor = tokens.primaryBtnBg,
+                                    disabledContentColor = tokens.primaryBtnText,
+                                )
+                            } else {
+                                skeinPrimaryButtonColors()
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -623,6 +678,7 @@ fun ProjectOpenSheet(
                                 }
                                 Button(
                                     onClick = {
+                                        if (isOpening) return@Button
                                         val trimmedPath = rootPath.trim()
                                         if (trimmedPath.isEmpty()) {
                                             showEmptyPathError = true
@@ -636,22 +692,49 @@ fun ProjectOpenSheet(
                                             )
                                         }
                                     },
-                                    enabled = canSubmitProject,
+                                    enabled = canSubmitProject && !isOpening,
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(44.dp),
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 16.dp),
-                                    colors = skeinPrimaryButtonColors(),
+                                    colors = submitButtonColors,
                                 ) {
-                                    Text(
-                                        text = skeinString(SkeinStr.project_open_btn),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    if (isOpening) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = tokens.primaryBtnText,
+                                            )
+                                            Text(
+                                                text = skeinString(
+                                                    if (isCloning) {
+                                                        SkeinStr.project_cloning_btn
+                                                    } else {
+                                                        SkeinStr.project_opening_btn
+                                                    },
+                                                ),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    } else {
+                                        Text(
+                                            text = skeinString(SkeinStr.project_open_btn),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
 
@@ -1302,13 +1385,16 @@ private fun SkeinTonalTextField(
     placeholderStyle: TextStyle,
     isError: Boolean,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     leadingIcon: (@Composable () -> Unit)? = null,
     trailingIcon: (@Composable () -> Unit)? = null,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.65f),
         shape = RoundedCornerShape(10.dp),
         color = colors.surfaceInset,
         border = BorderStroke(
@@ -1344,6 +1430,7 @@ private fun SkeinTonalTextField(
                 BasicTextField(
                     value = value,
                     onValueChange = onValueChange,
+                    enabled = enabled,
                     singleLine = true,
                     textStyle = textStyle,
                     cursorBrush = SolidColor(colors.activeControlTint),

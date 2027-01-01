@@ -217,6 +217,19 @@ fun isCollabLive(item: ActivityItem, turnActive: Boolean): Boolean {
 }
 
 /**
+ * Returns true when an idle `dispatched` colleague card is tracked as running in the
+ * background by the adapter while awaiting its completion wakeup.
+ */
+internal fun isCollabBackgroundWaiting(
+    item: ActivityItem,
+    live: Boolean,
+    bgWaitingIds: Set<String>,
+): Boolean =
+    !live &&
+        resolveCollabPhase(item) == ProtocolConstants.COLLAB_PHASE_DISPATCHED &&
+        item.id.trim() in bgWaitingIds
+
+/**
  * Resolves a human colleague display name, never exposing raw tool identifiers
  * such as `"invoke_subagent"` or `"Run invoke_subagent"`.
  */
@@ -342,6 +355,7 @@ internal fun resolveCollabPhaseLabel(
     phase: String,
     live: Boolean,
     localeTag: String,
+    bgWaiting: Boolean = false,
 ): String = when {
     phase == ProtocolConstants.COLLAB_PHASE_PENDING ->
         SkeinStringCatalog.resolve(localeTag, SkeinStr.collab_phase_pending)
@@ -351,6 +365,8 @@ internal fun resolveCollabPhaseLabel(
         SkeinStringCatalog.resolve(localeTag, SkeinStr.collab_phase_reported)
     live ->
         SkeinStringCatalog.resolve(localeTag, SkeinStr.collab_phase_working)
+    bgWaiting ->
+        SkeinStringCatalog.resolve(localeTag, SkeinStr.collab_phase_background)
     phase == ProtocolConstants.COLLAB_PHASE_DISPATCHED ->
         SkeinStringCatalog.resolve(localeTag, SkeinStr.collab_phase_dispatched)
     else ->
@@ -412,6 +428,7 @@ fun formatCollabHumanTranscript(
     localeTag: String,
     turnActive: Boolean,
     fallbackOrdinal: Int,
+    bgWaiting: Boolean = false,
 ): String {
     val collab = item.collab
     val leadName = SkeinStringCatalog.resolve(localeTag, SkeinStr.collab_lead_name)
@@ -501,6 +518,13 @@ fun formatCollabHumanTranscript(
                 if (t.isNotEmpty()) append("\n· ").append(t)
             }
         }
+        bgWaiting && phase == ProtocolConstants.COLLAB_PHASE_DISPATCHED -> buildString {
+            append(SkeinStringCatalog.resolve(localeTag, SkeinStr.collab_background_presence))
+            for (upd in collab?.updates.orEmpty()) {
+                val t = upd.text.trim()
+                if (t.isNotEmpty()) append("\n· ").append(t)
+            }
+        }
         phase == ProtocolConstants.COLLAB_PHASE_DISPATCHED -> buildString {
             append(SkeinStringCatalog.resolve(localeTag, SkeinStr.collab_dispatched_presence))
             for (upd in collab?.updates.orEmpty()) {
@@ -545,11 +569,13 @@ private fun phaseSemanticColor(
     tone: Color,
     colors: SkeinColors,
     tokens: SkeinSurfaceTokens,
+    bgWaiting: Boolean = false,
 ): Color = when {
     phase == ProtocolConstants.COLLAB_PHASE_FAILED -> tokens.statusFailed
     phase == ProtocolConstants.COLLAB_PHASE_REPORTED -> tokens.statusDone
     phase == ProtocolConstants.COLLAB_PHASE_PENDING -> tokens.statusApproval
     live -> tone
+    bgWaiting -> tokens.statusWorking
     phase == ProtocolConstants.COLLAB_PHASE_DISPATCHED -> colors.textMuted
     else -> tone
 }
@@ -568,6 +594,7 @@ internal fun SubagentCollabSection(
     turnActive: Boolean,
     onToggleItem: (String) -> Unit,
     modifier: Modifier = Modifier,
+    bgWaitingIds: Set<String> = emptySet(),
     linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
     onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
@@ -627,6 +654,7 @@ internal fun SubagentCollabSection(
                     expandedItemIds = expandedItemIds,
                     turnActive = turnActive,
                     onToggleItem = onToggleItem,
+                    bgWaitingIds = bgWaitingIds,
                     linkContext = linkContext,
                     onLinkClick = onLinkClick,
                     onLoadWorkspaceImage = onLoadWorkspaceImage,
@@ -696,6 +724,7 @@ private fun CollabCardRowWithDrawer(
     expandedItemIds: Map<String, Boolean>,
     turnActive: Boolean,
     onToggleItem: (String) -> Unit,
+    bgWaitingIds: Set<String> = emptySet(),
     linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
     onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
@@ -746,6 +775,7 @@ private fun CollabCardRowWithDrawer(
                                 onToggleItem = onToggleItem,
                             )
                         },
+                        bgWaitingIds = bgWaitingIds,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight(),
@@ -768,6 +798,7 @@ private fun CollabCardRowWithDrawer(
                         onToggleItem = onToggleItem,
                     )
                 },
+                bgWaitingIds = bgWaitingIds,
             )
         }
 
@@ -807,6 +838,7 @@ private fun CollabCardRowWithDrawer(
                         item = target,
                         fallbackOrdinal = targetOrdinal,
                         turnActive = turnActive,
+                        bgWaitingIds = bgWaitingIds,
                         linkContext = linkContext,
                         onLinkClick = onLinkClick,
                         onLoadWorkspaceImage = onLoadWorkspaceImage,
@@ -832,6 +864,7 @@ internal fun ColleagueExpandedDrawerItem(
     expanded: Boolean,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
+    bgWaitingIds: Set<String> = emptySet(),
     linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
     onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
@@ -851,6 +884,7 @@ internal fun ColleagueExpandedDrawerItem(
             turnActive = turnActive,
             selected = expanded,
             onClick = onToggle,
+            bgWaitingIds = bgWaitingIds,
         )
         AnimatedVisibility(
             visible = expanded,
@@ -861,6 +895,7 @@ internal fun ColleagueExpandedDrawerItem(
                 item = item,
                 fallbackOrdinal = fallbackOrdinal,
                 turnActive = turnActive,
+                bgWaitingIds = bgWaitingIds,
                 linkContext = linkContext,
                 onLinkClick = onLinkClick,
                 onLoadWorkspaceImage = onLoadWorkspaceImage,
@@ -880,6 +915,7 @@ private fun ColleagueCompactCard(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    bgWaitingIds: Set<String> = emptySet(),
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -890,6 +926,7 @@ private fun ColleagueCompactCard(
     val tone = tokens.colleagueTone(item.collab?.toneIndex ?: (fallbackOrdinal - 1))
     val phase = resolveCollabPhase(item)
     val live = isCollabLive(item, turnActive)
+    val bgWaiting = isCollabBackgroundWaiting(item, live, bgWaitingIds)
     val monogram = remember(item.collab?.monogram, item.collab?.ordinal, fallbackOrdinal) {
         resolveCollabMonogram(item, fallbackOrdinal)
     }
@@ -902,10 +939,10 @@ private fun ColleagueCompactCard(
     val metaTags = remember(item.collab, localeTag) {
         resolveCollabMetaTags(item.collab, localeTag)
     }
-    val phaseLabel = remember(phase, live, localeTag) {
-        resolveCollabPhaseLabel(phase, live, localeTag)
+    val phaseLabel = remember(phase, live, bgWaiting, localeTag) {
+        resolveCollabPhaseLabel(phase, live, localeTag, bgWaiting)
     }
-    val phaseColor = phaseSemanticColor(phase, live, tone, colors, tokens)
+    val phaseColor = phaseSemanticColor(phase, live, tone, colors, tokens, bgWaiting)
     val durationLabel = remember(item.durationMs) { formatActivityDuration(item.durationMs) }
     val collabHarness = item.collab?.harness?.trim().orEmpty()
     val configSummary = remember(item.collab) { formatCollabConfigMeta(item.collab) }
@@ -997,6 +1034,7 @@ private fun ColleagueCompactCard(
                     live = live,
                     size = 28.dp,
                     settleKey = item.id,
+                    bgWaiting = bgWaiting,
                 )
                 Spacer(modifier = Modifier.weight(1f))
                 Text(
@@ -1079,6 +1117,7 @@ private fun ColleagueWideCard(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    bgWaitingIds: Set<String> = emptySet(),
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -1089,6 +1128,7 @@ private fun ColleagueWideCard(
     val tone = tokens.colleagueTone(item.collab?.toneIndex ?: (fallbackOrdinal - 1))
     val phase = resolveCollabPhase(item)
     val live = isCollabLive(item, turnActive)
+    val bgWaiting = isCollabBackgroundWaiting(item, live, bgWaitingIds)
     val monogram = remember(item.collab?.monogram, item.collab?.ordinal, fallbackOrdinal) {
         resolveCollabMonogram(item, fallbackOrdinal)
     }
@@ -1101,10 +1141,10 @@ private fun ColleagueWideCard(
     val metaTags = remember(item.collab, localeTag) {
         resolveCollabMetaTags(item.collab, localeTag)
     }
-    val phaseLabel = remember(phase, live, localeTag) {
-        resolveCollabPhaseLabel(phase, live, localeTag)
+    val phaseLabel = remember(phase, live, bgWaiting, localeTag) {
+        resolveCollabPhaseLabel(phase, live, localeTag, bgWaiting)
     }
-    val phaseColor = phaseSemanticColor(phase, live, tone, colors, tokens)
+    val phaseColor = phaseSemanticColor(phase, live, tone, colors, tokens, bgWaiting)
     val durationLabel = remember(item.durationMs) { formatActivityDuration(item.durationMs) }
     val chevronDeg = SkeinMotion.rememberChevronRotation(
         expanded = selected,
@@ -1181,6 +1221,7 @@ private fun ColleagueWideCard(
                 live = live,
                 size = 30.dp,
                 settleKey = item.id,
+                bgWaiting = bgWaiting,
             )
 
             Column(
@@ -1284,6 +1325,7 @@ private fun ColleagueWideCard(
 /**
  * Monogram avatar encircled by a live or settled semantic presence ring:
  * - Live (`working` or `dispatched && turnActive`): faint track + orbiting 110° arc (static under Reduced Motion)
+ * - Background-waiting (`!live && dispatched && bgWaiting`): softer, slower 72° arc using `tokens.statusWorking` (static under Reduced Motion)
  * - Settled `dispatched`: static dashed ring
  * - `reported`: solid done ring with tiny corner check pip
  * - `failed`: solid failed ring
@@ -1297,6 +1339,7 @@ private fun ColleagueAvatarRing(
     live: Boolean,
     size: Dp,
     settleKey: String = "",
+    bgWaiting: Boolean = false,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -1332,18 +1375,19 @@ private fun ColleagueAvatarRing(
 
     val animationsActive = LocalSkeinAnimationsActive.current
     val orbitAngle = remember { mutableFloatStateOf(-55f) }
-    LaunchedEffect(live, reducedMotion, animationsActive) {
-        if (!live || reducedMotion) {
+    LaunchedEffect(live, bgWaiting, reducedMotion, animationsActive) {
+        if ((!live && !bgWaiting) || reducedMotion) {
             orbitAngle.floatValue = -55f
             return@LaunchedEffect
         }
         if (!animationsActive) {
             return@LaunchedEffect
         }
+        val cycleMs = if (live) 1600L else 4200L
         val start = TimeSource.Monotonic.markNow()
         while (isActive) {
             val elapsedMs = start.elapsedNow().inWholeMilliseconds
-            orbitAngle.floatValue = ((elapsedMs % 1600L) / 1600f) * 360f
+            orbitAngle.floatValue = ((elapsedMs % cycleMs) / cycleMs.toFloat()) * 360f
             delay(SkeinMotion.ThinkingFrameIntervalMs)
         }
     }
@@ -1490,6 +1534,25 @@ private fun ColleagueAvatarRing(
                     )
                 }
 
+                bgWaiting -> {
+                    val bgColor = tokens.statusWorking
+                    drawCircle(
+                        color = bgColor.copy(alpha = 0.16f),
+                        radius = outerR,
+                        center = Offset(cx, cy),
+                        style = Stroke(width = strokePx * 0.92f),
+                    )
+                    drawArc(
+                        color = bgColor.copy(alpha = 0.62f),
+                        startAngle = orbitAngle.floatValue,
+                        sweepAngle = 72f,
+                        useCenter = false,
+                        topLeft = Offset(cx - outerR, cy - outerR),
+                        size = Size(outerR * 2f, outerR * 2f),
+                        style = Stroke(width = strokePx * 0.92f, cap = StrokeCap.Round),
+                    )
+                }
+
                 phase == ProtocolConstants.COLLAB_PHASE_DISPATCHED -> {
                     drawCircle(
                         color = tone.copy(alpha = 0.65f),
@@ -1525,6 +1588,65 @@ private fun ColleagueAvatarRing(
             lineHeight = 11.sp,
             maxLines = 1,
             softWrap = false,
+        )
+    }
+}
+
+/**
+ * Calm, slower presence ring for background-waiting subagents and tools.
+ * Uses a soft 72° orbiting arc (4200ms cycle) and respects reduced motion.
+ */
+@Composable
+internal fun CalmBackgroundPresenceRing(
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 15.dp,
+    strokeWidth: Dp = 1.5.dp,
+) {
+    val reducedMotion = rememberReducedMotion()
+    val animationsActive = LocalSkeinAnimationsActive.current
+    val orbitAngle = remember { mutableFloatStateOf(-55f) }
+    LaunchedEffect(reducedMotion, animationsActive) {
+        if (reducedMotion) {
+            orbitAngle.floatValue = -55f
+            return@LaunchedEffect
+        }
+        if (!animationsActive) {
+            return@LaunchedEffect
+        }
+        val cycleMs = 4200L
+        val start = TimeSource.Monotonic.markNow()
+        while (isActive) {
+            val elapsedMs = start.elapsedNow().inWholeMilliseconds
+            orbitAngle.floatValue = ((elapsedMs % cycleMs) / cycleMs.toFloat()) * 360f
+            delay(SkeinMotion.ThinkingFrameIntervalMs)
+        }
+    }
+    Canvas(
+        modifier = modifier
+            .size(size)
+            .clearAndSetSemantics {},
+    ) {
+        val minDim = min(this.size.width, this.size.height)
+        if (minDim <= 2f) return@Canvas
+        val cx = this.size.width * 0.5f
+        val cy = this.size.height * 0.5f
+        val strokePx = strokeWidth.toPx()
+        val outerR = (minDim - strokePx) * 0.5f
+        drawCircle(
+            color = color.copy(alpha = 0.22f),
+            radius = outerR,
+            center = Offset(cx, cy),
+            style = Stroke(width = strokePx),
+        )
+        drawArc(
+            color = color.copy(alpha = 0.72f),
+            startAngle = orbitAngle.floatValue,
+            sweepAngle = 72f,
+            useCenter = false,
+            topLeft = Offset(cx - outerR, cy - outerR),
+            size = Size(outerR * 2f, outerR * 2f),
+            style = Stroke(width = strokePx, cap = StrokeCap.Round),
         )
     }
 }
@@ -1660,6 +1782,7 @@ internal fun ColleagueLedgerDrawer(
     fallbackOrdinal: Int,
     turnActive: Boolean,
     modifier: Modifier = Modifier,
+    bgWaitingIds: Set<String> = emptySet(),
     linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
     onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
@@ -1677,6 +1800,7 @@ internal fun ColleagueLedgerDrawer(
     val tone = tokens.colleagueTone(collab?.toneIndex ?: (fallbackOrdinal - 1))
     val phase = resolveCollabPhase(item)
     val live = isCollabLive(item, turnActive)
+    val bgWaiting = isCollabBackgroundWaiting(item, live, bgWaitingIds)
     val monogram = remember(collab?.monogram, collab?.ordinal, fallbackOrdinal) {
         resolveCollabMonogram(item, fallbackOrdinal)
     }
@@ -1690,10 +1814,10 @@ internal fun ColleagueLedgerDrawer(
         resolveCollabMetaTags(collab, localeTag)
     }
     val durationLabel = remember(item.durationMs) { formatActivityDuration(item.durationMs) }
-    val phaseLabel = remember(phase, live, localeTag) {
-        resolveCollabPhaseLabel(phase, live, localeTag)
+    val phaseLabel = remember(phase, live, bgWaiting, localeTag) {
+        resolveCollabPhaseLabel(phase, live, localeTag, bgWaiting)
     }
-    val phaseColor = phaseSemanticColor(phase, live, tone, colors, tokens)
+    val phaseColor = phaseSemanticColor(phase, live, tone, colors, tokens, bgWaiting)
     val statusVerb = remember(phase, localeTag) {
         resolveCollabStatusVerb(phase, localeTag)
     }
@@ -1704,8 +1828,8 @@ internal fun ColleagueLedgerDrawer(
     }
     val dividerColor = colors.text.copy(alpha = if (colors.isDark) 0.08f else 0.09f)
 
-    val transcriptText = remember(item, localeTag, turnActive, fallbackOrdinal) {
-        formatCollabHumanTranscript(item, localeTag, turnActive, fallbackOrdinal)
+    val transcriptText = remember(item, localeTag, turnActive, fallbackOrdinal, bgWaiting) {
+        formatCollabHumanTranscript(item, localeTag, turnActive, fallbackOrdinal, bgWaiting)
     }
     var copiedTranscript by remember(item.id) { mutableStateOf(false) }
     LaunchedEffect(copiedTranscript) {
@@ -2302,6 +2426,28 @@ internal fun ColleagueLedgerDrawer(
                                     )
                                     Text(
                                         text = skeinString(SkeinStr.collab_working_presence),
+                                        color = colors.textMuted,
+                                        style = SkeinChatTypography.activitySubtitle,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                if (updates.isNotEmpty()) {
+                                    CollabProgressUpdatesList(updates = updates.map { it.text })
+                                }
+                            }
+
+                            bgWaiting -> {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+                                ) {
+                                    CalmBackgroundPresenceRing(
+                                        color = tokens.statusWorking,
+                                        size = 15.dp,
+                                    )
+                                    Text(
+                                        text = skeinString(SkeinStr.collab_background_presence),
                                         color = colors.textMuted,
                                         style = SkeinChatTypography.activitySubtitle,
                                         modifier = Modifier.weight(1f),

@@ -26,6 +26,7 @@ data class ActiveSubagentItem(
     val ephemeral: Boolean = false,
     @SerialName("waiting_approval") val waitingApproval: Boolean = false,
     @SerialName("pending_approval_count") val pendingApprovalCount: Int = 0,
+    @SerialName("background_waiting") val backgroundWaiting: Boolean = false,
     @SerialName("activity_detail") val activityDetail: String = "",
     @SerialName("started_at_ms") val startedAtMs: Long = 0L,
     @SerialName("updated_at_ms") val updatedAtMs: Long = 0L,
@@ -38,6 +39,7 @@ data class ActiveSubagentItem(
  */
 data class ParentActiveSubagentRollup(
     val count: Int = 0,
+    val backgroundCount: Int = 0,
     val waitingApproval: Boolean = false,
     val approvalCount: Int = 0,
 )
@@ -226,9 +228,13 @@ fun rollupParentActiveSubagents(
 ): ParentActiveSubagentRollup {
     val items = activeByParent[parentId.trim()].orEmpty()
     if (items.isEmpty()) return ParentActiveSubagentRollup()
+    var backgroundCount = 0
     var waitingApproval = false
     var approvalCount = 0
     for (it in items) {
+        if (it.backgroundWaiting) {
+            backgroundCount++
+        }
         if (it.waitingApproval) {
             waitingApproval = true
             approvalCount += if (it.pendingApprovalCount > 0) it.pendingApprovalCount else 1
@@ -236,6 +242,7 @@ fun rollupParentActiveSubagents(
     }
     return ParentActiveSubagentRollup(
         count = items.size,
+        backgroundCount = backgroundCount,
         waitingApproval = waitingApproval,
         approvalCount = approvalCount,
     )
@@ -350,9 +357,15 @@ private fun resolveActiveSubagentsWithIndex(
 
     // 2. Active parent timeline subagent entries (handles pure in-harness subagents with no
     // daemon child session, plus bootstrapping cross-harness spawns before session.created arrives).
+    val bgWaitingIds = resolveBackgroundWaitingDispatchedIds(
+        session = parentSess ?: Session(),
+        eligible = parentSess != null && !parentRunning,
+        items = parentSubagentItems,
+    )
     for (item in parentSubagentItems) {
         val itemTurnActive = isParentTurnActiveForSubagentItem(parentTL, parentRunning, latestTurn, item)
-        if (!isTimelineSubagentItemActive(item, itemTurnActive)) continue
+        val isBgWaiting = !itemTurnActive && item.id.trim() in bgWaitingIds
+        if (!isTimelineSubagentItemActive(item, itemTurnActive) && !isBgWaiting) continue
         val cid = item.collab?.childSessionId?.trim().orEmpty()
         if (cid.isNotEmpty()) {
             if ("sess:$cid" in byKey) continue
@@ -403,7 +416,9 @@ private fun resolveActiveSubagentsWithIndex(
             }
             // Child session not yet projected (bootstrapping): include by sess key.
             val key = "sess:$cid"
-            byKey[key] = buildActiveSubagentFromActivityItem(key, cid, item)
+            byKey[key] = buildActiveSubagentFromActivityItem(key, cid, item).copy(
+                backgroundWaiting = isBgWaiting,
+            )
             continue
         }
 
@@ -412,13 +427,16 @@ private fun resolveActiveSubagentsWithIndex(
         if (cleanItemId.isEmpty()) continue
         val key = "item:$cleanItemId"
         if (key !in byKey) {
-            byKey[key] = buildActiveSubagentFromActivityItem(key, "", item)
+            byKey[key] = buildActiveSubagentFromActivityItem(key, "", item).copy(
+                backgroundWaiting = isBgWaiting,
+            )
         }
     }
 
     if (byKey.isEmpty()) return emptyList()
     return byKey.values.sortedWith(
         compareByDescending<ActiveSubagentItem> { it.waitingApproval }
+            .thenBy { it.backgroundWaiting }
             .thenByDescending { it.updatedAtMs }
             .thenByDescending { it.startedAtMs }
             .thenBy { it.id },
@@ -665,6 +683,88 @@ private fun isTimelineSubagentItemActive(item: ActivityItem, turnActive: Boolean
         }
     }
     return turnActive && item.active && ActivitySummaryFallback.isStatusActive(item.status)
+}
+
+/**
+ * Returns the set of [ActivityItem.id]s for in-harness dispatched subagents that should
+ * display as calmly running in the background while the parent turn is idle and the adapter
+ * is watching for wakeups. Mirrors Go `client.ResolveBackgroundWaitingDispatchedIDs`:
+ * only items in the latest turn containing dispatched subagents are selected, capped at
+ * `session.backgroundSubagents` most-recent entries by `seq` desc then index desc.
+ */
+fun resolveBackgroundWaitingDispatchedIds(
+    session: Session,
+    items: List<ActivityItem>,
+): Set<String> = resolveBackgroundWaitingDispatchedIds(
+    session = session,
+    eligible = true,
+    items = items,
+)
+
+private data class DispatchedCandidate(
+    val id: String,
+    val turnId: String,
+    val seq: Long,
+    val idx: Int,
+)
+
+private fun resolveBackgroundWaitingDispatchedIds(
+    session: Session,
+    eligible: Boolean,
+    items: List<ActivityItem>,
+): Set<String> {
+    val normStatus = session.status.trim().lowercase()
+    if (!eligible ||
+        session.archived ||
+        normStatus == ProtocolConstants.SESSION_STOPPED ||
+        normStatus == ProtocolConstants.SESSION_ERROR
+    ) {
+        return emptySet()
+    }
+    val limit = session.backgroundSubagents
+    if (limit <= 0 || items.isEmpty()) return emptySet()
+
+    val cands = ArrayList<DispatchedCandidate>()
+    val turnMaxSeq = HashMap<String, Long>()
+    val turnMaxIdx = HashMap<String, Int>()
+    for ((idx, it) in items.withIndex()) {
+        if (it.category != ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT || it.collab == null) {
+            continue
+        }
+        if (it.collab.phase.trim().lowercase() != ProtocolConstants.COLLAB_PHASE_DISPATCHED) {
+            continue
+        }
+        val id = it.id.trim()
+        if (id.isEmpty()) continue
+        val tid = it.turnId.trim()
+        cands.add(DispatchedCandidate(id = id, turnId = tid, seq = it.seq, idx = idx))
+        if (it.seq > (turnMaxSeq[tid] ?: 0L)) {
+            turnMaxSeq[tid] = it.seq
+        }
+        if (idx > (turnMaxIdx[tid] ?: 0)) {
+            turnMaxIdx[tid] = idx
+        }
+    }
+    if (cands.isEmpty()) return emptySet()
+
+    var bestTurn = cands[0].turnId
+    for (i in 1 until cands.size) {
+        val c = cands[i]
+        if (c.turnId == bestTurn) continue
+        val cs = turnMaxSeq[c.turnId] ?: 0L
+        val bs = turnMaxSeq[bestTurn] ?: 0L
+        if (cs > bs || (cs == bs && (turnMaxIdx[c.turnId] ?: 0) > (turnMaxIdx[bestTurn] ?: 0))) {
+            bestTurn = c.turnId
+        }
+    }
+
+    return cands
+        .asSequence()
+        .filter { it.turnId == bestTurn }
+        .sortedWith(compareByDescending<DispatchedCandidate> { it.seq }.thenByDescending { it.idx })
+        .take(limit)
+        .map { it.id }
+        .toSet()
 }
 
 private fun buildActiveSubagentFromActivityItem(

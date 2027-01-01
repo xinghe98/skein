@@ -33,6 +33,7 @@ import (
 	"github.com/xinghe98/skein/internal/pricing"
 	"github.com/xinghe98/skein/internal/store"
 	"github.com/xinghe98/skein/internal/transport"
+	"github.com/xinghe98/skein/internal/transport/apns"
 	"github.com/xinghe98/skein/internal/worktree"
 	"github.com/xinghe98/skein/pkg/protocol"
 )
@@ -60,6 +61,12 @@ type Config struct {
 	RelayAutoBind       bool
 	RelayProvider       transport.RelayProvider
 	PushSender          transport.RelayPushSender
+	DirectAPNSSender    transport.RelayPushSender
+	APNSKeyPath         string
+	APNSKeyPEM          string
+	APNSKeyID           string
+	APNSTeamID          string
+	APNSTopic           string
 	WriteEndpoint       bool
 	Store              *store.Store
 	Drivers            []adapter.Driver
@@ -116,6 +123,9 @@ type Server struct {
 	folderBaselines    map[string]bool
 	folderBaseInFlight map[string]chan struct{}
 
+	gitCloneMu       sync.Mutex
+	gitCloneInFlight map[string]chan struct{}
+
 	toolchainMu       sync.Mutex
 	toolchainCache    protocol.OfficeToolchainReport
 	toolchainCachedAt time.Time
@@ -131,6 +141,8 @@ type Server struct {
 	relayMu            sync.RWMutex
 	relayListener      *transport.RelayHostListener
 	pushSenderOverride transport.RelayPushSender
+	directAPNSSender   transport.RelayPushSender
+	directAPNSError    string
 
 	wssStartMu   sync.Mutex
 	shuttingDown bool
@@ -189,7 +201,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	version := strings.TrimSpace(cfg.DaemonVersion)
 	if version == "" {
-		version = "0.1.47-wave2"
+		version = "0.1.48-wave2"
 	}
 
 	localToken := strings.TrimSpace(cfg.LocalToken)
@@ -329,6 +341,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		relayAutoBind:      cfg.RelayAutoBind,
 		relayProvider:      cfg.RelayProvider,
 		pushSenderOverride: cfg.PushSender,
+		directAPNSSender:   cfg.DirectAPNSSender,
 		conns:              make(map[*rpcConn]struct{}),
 		shutdownCh:         make(chan struct{}),
 		shutdownDone:       make(chan struct{}),
@@ -392,16 +405,36 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		srv.closePeerConnsForSession(sessionID)
 		srv.peerCoord.ClearSessionState(sessionID)
 	})
+	if srv.directAPNSSender == nil {
+		apnsCfg := apns.Config{
+			KeyPath:      strings.TrimSpace(cfg.APNSKeyPath),
+			KeyPEM:       strings.TrimSpace(cfg.APNSKeyPEM),
+			KeyID:        strings.TrimSpace(cfg.APNSKeyID),
+			TeamID:       strings.TrimSpace(cfg.APNSTeamID),
+			DefaultTopic: strings.TrimSpace(cfg.APNSTopic),
+		}
+		if apnsCfg.HasAnyConfig() {
+			apnsClient, apnsErr := apns.NewClient(apnsCfg)
+			if apnsErr != nil {
+				srv.directAPNSError = apnsErr.Error()
+				slog.Warn("skeind direct APNs configuration invalid; falling back to relay push when available", "err", apnsErr)
+			} else {
+				srv.directAPNSSender = apnsClient
+			}
+		}
+	}
+
 	srv.projectIcons = newProjectIconManager(st, srv.broadcastProjectUpdated, srv.shutdownCh, &srv.bgWG)
 	srv.pushDispatcher = NewPushDispatcher(PushDispatcherConfig{
-		HostID:         hostID,
-		HostName:       hostName,
-		Store:          st,
-		Hub:            hub,
-		Approvals:      approvals,
-		SenderProvider: srv.activePushSender,
-		ShutdownCh:     srv.shutdownCh,
-		WG:             &srv.bgWG,
+		HostID:             hostID,
+		HostName:           hostName,
+		Store:              st,
+		Hub:                hub,
+		Approvals:          approvals,
+		SenderProvider:     srv.activePushSender,
+		DirectAPNSProvider: srv.activeDirectAPNSSender,
+		ShutdownCh:         srv.shutdownCh,
+		WG:                 &srv.bgWG,
 	})
 	orch.SetOnHarnessesUpdated(srv.broadcastHarnessesUpdated)
 	orch.SetOnUsageQuotasUpdated(srv.broadcastUsageQuotasUpdated)
@@ -892,6 +925,30 @@ func (s *Server) SetPushSender(sender transport.RelayPushSender) {
 	if s.pushDispatcher != nil {
 		s.pushDispatcher.OnRelayConnected()
 	}
+}
+
+// SetDirectAPNSSender configures an optional direct APNs sender override (primarily for tests).
+func (s *Server) SetDirectAPNSSender(sender transport.RelayPushSender, errMsg string) {
+	s.relayMu.Lock()
+	s.directAPNSSender = sender
+	s.directAPNSError = strings.TrimSpace(errMsg)
+	s.relayMu.Unlock()
+}
+
+// DirectAPNSConfigured reports whether direct Apple APNs push delivery is ready.
+func (s *Server) DirectAPNSConfigured() bool {
+	s.relayMu.RLock()
+	ok := s.directAPNSSender != nil
+	s.relayMu.RUnlock()
+	return ok
+}
+
+func (s *Server) activeDirectAPNSSender() (transport.RelayPushSender, bool, string) {
+	s.relayMu.RLock()
+	sender := s.directAPNSSender
+	errMsg := s.directAPNSError
+	s.relayMu.RUnlock()
+	return sender, sender != nil, errMsg
 }
 
 func (s *Server) activePushSender() (transport.RelayPushSender, bool) {

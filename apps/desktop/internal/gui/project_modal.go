@@ -102,6 +102,7 @@ func (app *App) openProjectModal(auto bool) {
 	app.resetRemoteDirectoryBrowser()
 	ensureBool(&app.projectModalOpen).Set(true)
 	app.openProjModalErr = ""
+	app.openProjCloning = false
 	app.openProjFocusPending = true
 	app.openProjTargetHostID = app.defaultProjectTargetHostID()
 	app.vim.SetMode(vim.ModeOverlay)
@@ -130,6 +131,7 @@ func (app *App) cancelOpenProjectInFlight() {
 		app.openProjCancel = nil
 	}
 	app.openProjInFlight = false
+	app.openProjCloning = false
 	app.pendingOpenProjDone = false
 	app.pendingOpenProjSucceeded = false
 	app.pendingOpenProjClearDraft = false
@@ -334,6 +336,25 @@ func (app *App) triggerBrowseLocalDirectory() {
 	}()
 }
 
+func expandLocalHomePath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || !strings.HasPrefix(trimmed, "~") {
+		return trimmed
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return trimmed
+	}
+	home = filepath.Clean(strings.TrimSpace(home))
+	if trimmed == "~" {
+		return home
+	}
+	if strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) {
+		return filepath.Join(home, trimmed[2:])
+	}
+	return trimmed
+}
+
 func (app *App) submitOpenProject(rawPath string) {
 	m := app.msgs()
 	trimmed := strings.TrimSpace(rawPath)
@@ -348,9 +369,12 @@ func (app *App) submitOpenProject(rawPath string) {
 
 	targetHost := app.selectedProjectTargetHost()
 	localTarget := isLocalHostState(targetHost)
+	urlInfo, isGitURL := protocol.ParseGitCloneURL(trimmed)
 	targetPath := trimmed
-	if localTarget {
-		targetPath = filepath.Clean(trimmed)
+	if isGitURL {
+		targetPath = urlInfo.CloneURL
+	} else if localTarget {
+		targetPath = filepath.Clean(expandLocalHomePath(trimmed))
 		info, err := os.Stat(targetPath)
 		if err != nil || !info.IsDir() {
 			app.openProjModalErr = m.ProjectErrNotDir(targetPath)
@@ -368,17 +392,27 @@ func (app *App) submitOpenProject(rawPath string) {
 			app.notifyOverlay()
 			return
 		}
-		name := filepath.Base(targetPath)
-		if name == "" || name == "." || name == string(filepath.Separator) {
-			name = targetPath
+		name := ""
+		if isGitURL {
+			name = urlInfo.RepoName
+		} else {
+			name = filepath.Base(targetPath)
+			if name == "" || name == "." || name == string(filepath.Separator) {
+				name = targetPath
+			}
 		}
-		ctx, cancel := context.WithTimeout(app.bgCtx, 15*time.Second)
+		openTimeout := 15 * time.Second
+		if isGitURL {
+			openTimeout = 180 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(app.bgCtx, openTimeout)
 		app.poolMu.Lock()
 		app.openProjReqSeq++
 		reqSeq := app.openProjReqSeq
 		app.openProjCancel = cancel
 		app.pendingOpenProjHostID = ""
 		app.openProjInFlight = true
+		app.openProjCloning = isGitURL
 		app.poolMu.Unlock()
 		app.notifyOverlay()
 		app.bgWG.Add(1)
@@ -416,18 +450,23 @@ func (app *App) submitOpenProject(rawPath string) {
 		return
 	}
 
-	// Headless / offline mode without a live daemon pool: accept both Git repositories
+	// Headless / offline mode without a live daemon pool: accept Git URLs, Git repositories,
 	// and plain folders (auto-detecting WorkspaceKind).
 	wsKind := protocol.WorkspaceKindFolder
 	defaultBranch := ""
-	if !localTarget || hasGitDirectoryInAncestors(targetPath) {
+	if isGitURL || !localTarget || hasGitDirectoryInAncestors(targetPath) {
 		wsKind = protocol.WorkspaceKindGit
 		defaultBranch = "main"
 	}
 
-	name := filepath.Base(targetPath)
-	if name == "" || name == "." || name == string(filepath.Separator) {
-		name = targetPath
+	name := ""
+	if isGitURL {
+		name = urlInfo.RepoName
+	} else {
+		name = filepath.Base(targetPath)
+		if name == "" || name == "." || name == string(filepath.Separator) {
+			name = targetPath
+		}
 	}
 	app.nextMsgID++
 	capsule := formatHostCapsule(targetHost)
@@ -495,12 +534,21 @@ func (app *App) localizeOpenProjectError(err error) string {
 	}
 	var rpcErr *protocol.RPCError
 	if errors.As(err, &rpcErr) && rpcErr != nil {
-		if rpcErr.ErrorCode == protocol.ErrProjectNotFound ||
-			strings.Contains(strings.ToLower(rpcErr.Message), "git repository") {
+		if rpcErr.ErrorCode == protocol.ErrGitCloneFailed {
+			return app.localizeRPCError(err)
+		}
+		if rpcErr.ErrorCode == protocol.ErrProjectNotFound {
+			if p := extractRPCStringArg(rpcErr.Args, "path"); p != "" &&
+				!strings.Contains(strings.ToLower(rpcErr.Message), "not inside a git repository") {
+				return app.msgs().ProjectErrNotDir(p)
+			}
+			return app.msgs().ProjectErrNotGitRepo()
+		}
+		if strings.Contains(strings.ToLower(rpcErr.Message), "not inside a git repository") {
 			return app.msgs().ProjectErrNotGitRepo()
 		}
 	}
-	if strings.Contains(strings.ToLower(err.Error()), "git repository") {
+	if strings.Contains(strings.ToLower(err.Error()), "not inside a git repository") {
 		return app.msgs().ProjectErrNotGitRepo()
 	}
 	return app.localizeRPCError(err)
@@ -1777,27 +1825,131 @@ func (app *App) renderOpenProjectModal(_ ThemeSpec) {
 									app.closeOpenProjectModal(true)
 								}
 							})
-						ui.PrimaryButton(func() string {
+						submitLabelFn := func() string {
 							app.overlayRev.Get()
 							app.shellRev.Get()
 							if app.openProjInFlight {
+								if app.openProjCloning {
+									return app.msgs().ProjectCloningBtn()
+								}
 								return app.msgs().ProjectOpeningBtn()
 							}
 							return app.msgs().EmptyWorkspaceOpenProject()
-						}).Key("btn-project-modal-submit").
-							Disabled(func() bool {
-								app.overlayRev.Get()
-								app.shellRev.Get()
-								targetHost := app.selectedProjectTargetHost()
-								return strings.TrimSpace(draftSig.Get()) == "" || isBusy() || app.isHostConnectingOrSyncing(targetHost.Host.ID)
-							}).
-							Style(s.Padding(6, 16)).
+						}
+						submitDisabledFn := func() bool {
+							app.overlayRev.Get()
+							app.shellRev.Get()
+							targetHost := app.selectedProjectTargetHost()
+							return strings.TrimSpace(draftSig.Get()) == "" || isBusy() || app.isHostConnectingOrSyncing(targetHost.Host.ID)
+						}
+						submitBtn := ui.ButtonBase().Key("btn-project-modal-submit").
+							Group().
+							Role(ui.RoleButton).
+							Label(submitLabelFn).
+							Disabled(submitDisabledFn).
+							Style(
+								s.Padding(6, 16),
+								s.Radius(RadiusLG),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.Gap(SpaceTight),
+								s.NoShrink(true),
+								transitionInteractiveColors().attr(),
+								s.Dynamic(func() s.Attr {
+									app.overlayRev.Get()
+									app.shellRev.Get()
+									app.themeRev.Get()
+									spec := app.currentTheme()
+									if app.openProjInFlight {
+										return s.Of(
+											s.Background(spec.Tokens.PrimaryBtnBg),
+											s.Cursor(s.CursorDefault),
+											s.Opacity(1),
+										)
+									}
+									if submitDisabledFn() {
+										return s.Of(
+											s.Background(spec.Tokens.SecondaryBtnBg),
+											s.Cursor(s.CursorDefault),
+											s.Opacity(0.55),
+										)
+									}
+									return s.Of(
+										s.Background(spec.Tokens.PrimaryBtnBg),
+										s.Hover(s.Background(spec.Tokens.PrimaryBtnHoverBg)),
+										s.Pressed(s.Background(spec.Tokens.PrimaryBtnActiveBg)),
+										s.Cursor(s.CursorPointer),
+										s.Opacity(1),
+									)
+								}),
+							).
 							OnClick(func() {
 								targetHost := app.selectedProjectTargetHost()
 								if strings.TrimSpace(draftSig.Peek()) != "" && !isBusy() && !app.isHostConnectingOrSyncing(targetHost.Host.ID) {
 									app.submitOpenProject(draftSig.Peek())
 								}
 							})
+						submitBtn.Children(func() {
+							c := ui.Current()
+							type submitBtnStateKey struct {
+								inFlight     bool
+								cloning      bool
+								disabled     bool
+								animate      bool
+								reduceMotion bool
+								themeRev     uint64
+								shellRev     uint64
+							}
+							ui.DynamicOn(func() submitBtnStateKey {
+								app.overlayRev.Get()
+								shellRev := app.shellRev.Get()
+								themeRev := app.themeRev.Get()
+								return submitBtnStateKey{
+									inFlight:     app.openProjInFlight,
+									cloning:      app.openProjCloning,
+									disabled:     submitDisabledFn(),
+									animate:      app.shouldAnimateThinkingIn(c),
+									reduceMotion: c != nil && c.Preferences().ReduceMotion,
+									themeRev:     themeRev,
+									shellRev:     shellRev,
+								}
+							}, func(k submitBtnStateKey) {
+								spec := app.currentTheme()
+								m := app.msgs()
+								if k.inFlight {
+									lbl := m.ProjectOpeningBtn()
+									if k.cloning {
+										lbl = m.ProjectCloningBtn()
+									}
+									renderInlineSpinnerBox(
+										"project-open-submit-spinner",
+										14,
+										spec.Tokens.PrimaryBtnText,
+										spec.Tokens.PrimaryBtnText,
+										lbl,
+										k.animate,
+										k.reduceMotion,
+									)
+									ui.Text(lbl).Style(
+										s.FontSize(13),
+										s.FontWeight(s.Semibold),
+										s.SingleLine(true),
+										s.TextColor(spec.Tokens.PrimaryBtnText),
+									)
+									return
+								}
+								fg := spec.Tokens.PrimaryBtnText
+								if k.disabled {
+									fg = spec.UI.TextMuted
+								}
+								ui.Text(m.EmptyWorkspaceOpenProject()).Style(
+									s.FontSize(13),
+									s.FontWeight(s.Semibold),
+									s.SingleLine(true),
+									s.TextColor(fg),
+								)
+							})
+						})
 					})
 				})
 		})

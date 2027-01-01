@@ -309,6 +309,7 @@ object ProtocolConstants {
     // Event types (pkg/protocol/events.go)
     const val EVENT_SESSION_CREATED = "session.created"
     const val EVENT_SESSION_UPDATED = "session.updated"
+    const val EVENT_SESSION_BACKGROUND_UPDATED = "session.background_updated"
     const val EVENT_SESSION_DELETED = "session.deleted"
     const val EVENT_TURN_STARTED = "turn.started"
     const val EVENT_TURN_STEERED = "turn.steered"
@@ -346,6 +347,7 @@ object ProtocolConstants {
     const val ERR_RELAY_ROUTE_NOT_FOUND = "ERR_RELAY_ROUTE_NOT_FOUND"
     const val ERR_RELAY_E2EE_AUTH_FAILED = "ERR_RELAY_E2EE_AUTH_FAILED"
     const val ERR_PROJECT_NOT_FOUND = "ERR_PROJECT_NOT_FOUND"
+    const val ERR_GIT_CLONE_FAILED = "ERR_GIT_CLONE_FAILED"
     const val ERR_WORKTREE_NOT_FOUND = "ERR_WORKTREE_NOT_FOUND"
     const val ERR_WORKTREE_CONFLICT = "ERR_WORKTREE_CONFLICT"
     const val ERR_WORKTREE_DIRTY = "ERR_WORKTREE_DIRTY"
@@ -1066,7 +1068,12 @@ data class Session(
     @SerialName("last_turn_harness") val lastTurnHarness: String = "",
     @SerialName("used_harnesses") val usedHarnesses: List<String> = emptyList(),
     @SerialName("last_completed_at") val lastCompletedAt: String? = null,
+    @SerialName("background_subagents") val backgroundSubagents: Int = 0,
+    @SerialName("background_tools") val backgroundTools: Int = 0,
 )
+
+fun Session.hasBackgroundActivity(): Boolean =
+    backgroundSubagents > 0 || backgroundTools > 0
 
 @Serializable
 data class SessionDigest(
@@ -1087,6 +1094,8 @@ data class SessionDigest(
     @SerialName("last_turn_harness") val lastTurnHarness: String = "",
     @SerialName("used_harnesses") val usedHarnesses: List<String> = emptyList(),
     @SerialName("last_completed_at") val lastCompletedAt: String? = null,
+    @SerialName("background_subagents") val backgroundSubagents: Int = 0,
+    @SerialName("background_tools") val backgroundTools: Int = 0,
 )
 
 @Serializable
@@ -2724,6 +2733,9 @@ data class PushDeviceRecordDto(
 data class PushStatusResultDto(
     @SerialName("relay_connected") val relayConnected: Boolean = false,
     @SerialName("push_supported") val pushSupported: Boolean = false,
+    @SerialName("direct_apns_configured") val directApnsConfigured: Boolean = false,
+    @SerialName("direct_apns_error") val directApnsError: String = "",
+    @SerialName("push_transport") val pushTransport: String = "",
     @SerialName("registered_devices") val registeredDevices: Int = 0,
     @SerialName("unsupported_reason") val unsupportedReason: String = "",
     val devices: List<PushDeviceRecordDto> = emptyList(),

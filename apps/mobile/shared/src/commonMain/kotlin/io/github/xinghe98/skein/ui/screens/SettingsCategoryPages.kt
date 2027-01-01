@@ -498,13 +498,33 @@ private fun LazyListScope.notificationsCategoryItems(
         }
         val livePushStatuses = liveHosts.mapNotNull { uiState.pushStatusByHost[it.host.id] }
         val anyPushSupported = livePushStatuses.any { it.pushSupported }
+        val anyDirectApns = livePushStatuses.any { it.directApnsConfigured }
         val anyRegistered = livePushStatuses.any { it.registeredDevices > 0 }
+        val totalRegisteredDevices = livePushStatuses.sumOf { it.registeredDevices }
         val anyExplicitlyUnsupported = livePushStatuses.isNotEmpty() &&
             livePushStatuses.none { it.pushSupported }
         val unsupportedReason = livePushStatuses
             .firstOrNull { it.unsupportedReason.isNotBlank() }
             ?.unsupportedReason
             .orEmpty()
+        val directApnsError = livePushStatuses
+            .firstOrNull { it.directApnsError.isNotBlank() }
+            ?.directApnsError
+            .orEmpty()
+        val activeTransport = livePushStatuses
+            .firstOrNull { it.pushTransport.isNotBlank() && it.pushTransport != "none" }
+            ?.pushTransport
+            ?: if (anyDirectApns) "direct_apns" else if (anyPushSupported) "relay" else "none"
+        val latestDeviceError = livePushStatuses
+            .asSequence()
+            .flatMap { it.devices.asSequence() }
+            .firstOrNull { it.lastError.isNotBlank() }
+            ?.lastError
+            .orEmpty()
+        val allDevices = livePushStatuses.flatMap { it.devices }
+        val hasAlertToken = uiState.pushTokens.alertToken.isNotBlank() || allDevices.any { it.hasAlertToken }
+        val hasLiveToken = uiState.pushTokens.liveActivityToken.isNotBlank() || allDevices.any { it.hasLiveActivityToken }
+        val hasStartToken = uiState.pushTokens.liveActivityStartToken.isNotBlank() || allDevices.any { it.hasLiveActivityStartToken }
 
         SkeinSegmentedGroup(count = 1, outerRadius = 16.dp) { _, shape ->
             SkeinSegmentedRow(shape = shape) {
@@ -713,9 +733,10 @@ private fun LazyListScope.notificationsCategoryItems(
                                 val pushDotColor by animateColorAsState(
                                     targetValue = when {
                                         liveHosts.isEmpty() -> colors.textMuted
+                                        directApnsError.isNotBlank() || latestDeviceError.isNotBlank() -> colors.badgeDeletion
                                         anyExplicitlyUnsupported -> tokens.statusApproval
                                         !uiState.pushTokens.hasAnyToken && !anyRegistered -> tokens.statusApproval
-                                        anyPushSupported || anyRegistered -> colors.badgeSuccess
+                                        anyPushSupported -> colors.badgeSuccess
                                         else -> tokens.statusApproval
                                     },
                                     animationSpec = SkeinMotion.fastEffectsSpec(reducedMotion),
@@ -724,11 +745,15 @@ private fun LazyListScope.notificationsCategoryItems(
                                 val pushStatusLabel = when {
                                     liveHosts.isEmpty() ->
                                         skeinString(SkeinStr.settings_notif_push_status_offline)
+                                    directApnsError.isNotBlank() || latestDeviceError.isNotBlank() ->
+                                        skeinString(SkeinStr.settings_notif_push_status_error)
                                     anyExplicitlyUnsupported ->
                                         skeinString(SkeinStr.settings_notif_push_status_unsupported)
                                     !uiState.pushTokens.hasAnyToken && !anyRegistered ->
                                         skeinString(SkeinStr.settings_notif_push_status_waiting_token)
-                                    anyPushSupported || anyRegistered ->
+                                    anyDirectApns ->
+                                        skeinString(SkeinStr.settings_notif_push_status_ready_direct)
+                                    anyPushSupported ->
                                         skeinString(SkeinStr.settings_notif_push_status_ready)
                                     else ->
                                         skeinString(SkeinStr.settings_notif_push_status_waiting_token)
@@ -776,11 +801,47 @@ private fun LazyListScope.notificationsCategoryItems(
                                         )
                                     }
                                 }
-                                if (anyExplicitlyUnsupported && unsupportedReason.isNotBlank()) {
+                                if (livePushStatuses.isNotEmpty()) {
                                     Text(
-                                        text = unsupportedReason,
+                                        text = skeinString(
+                                            SkeinStr.settings_notif_push_diag_devices,
+                                            totalRegisteredDevices,
+                                            activeTransport,
+                                        ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.textMuted,
+                                    )
+                                    Text(
+                                        text = skeinString(
+                                            SkeinStr.settings_notif_push_diag_tokens,
+                                            if (hasAlertToken) "✓" else "–",
+                                            if (hasLiveToken) "✓" else "–",
+                                            if (hasStartToken) "✓" else "–",
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textMuted,
+                                    )
+                                }
+                                if (anyExplicitlyUnsupported) {
+                                    val localizedReason = when (unsupportedReason) {
+                                        "apns_config_error" -> skeinString(SkeinStr.settings_notif_push_reason_apns_config)
+                                        "relay_push_unsupported" -> skeinString(SkeinStr.settings_notif_push_reason_relay_unsupported)
+                                        "relay_disconnected", "" -> skeinString(SkeinStr.settings_notif_push_reason_no_transport)
+                                        else -> unsupportedReason
+                                    }
+                                    Text(
+                                        text = localizedReason,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textMuted,
+                                        modifier = Modifier.padding(bottom = 2.dp),
+                                    )
+                                }
+                                val surfaceErr = directApnsError.ifBlank { latestDeviceError }
+                                if (surfaceErr.isNotBlank()) {
+                                    Text(
+                                        text = skeinString(SkeinStr.settings_notif_push_diag_last_error, surfaceErr),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.badgeDeletion,
                                         modifier = Modifier.padding(bottom = 4.dp),
                                     )
                                 }

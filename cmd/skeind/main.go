@@ -27,7 +27,7 @@ import (
 	"github.com/xinghe98/skein/pkg/protocol"
 )
 
-const daemonVersion = "0.1.47-wave2"
+const daemonVersion = "0.1.48-wave2"
 
 type runOptions struct {
 	HomeDir      string
@@ -38,6 +38,10 @@ type runOptions struct {
 	RelayKey     string
 	UpdatesDir   string
 	UpdatesURL   string
+	APNSKeyPath  string
+	APNSKeyID    string
+	APNSTeamID   string
+	APNSTopic    string
 	ShowVersion  bool
 }
 
@@ -93,6 +97,10 @@ func parseFlags(args []string, errOut io.Writer) (runOptions, error) {
 	fs.StringVar(&opts.RelayKey, "relay-key", "", "optional relay registration key or JWT (falls back to SKEIN_RELAY_KEY env or daemon.relay_key)")
 	fs.StringVar(&opts.UpdatesDir, "updates-dir", "", "optional self-hosted app update directory (falls back to SKEIN_UPDATES_DIR env, daemon.updates_dir, or <home>/updates)")
 	fs.StringVar(&opts.UpdatesURL, "updates-url", "", "optional self-hosted LAN/HTTPS OTA portal URL serving version.json (falls back to SKEIN_UPDATES_URL env or daemon.updates_url)")
+	fs.StringVar(&opts.APNSKeyPath, "apns-key-path", "", "optional Apple APNs .p8 private key path for direct iOS push & Live Activity updates (falls back to SKEIN_APNS_KEY_PATH env or daemon.apns_key_path)")
+	fs.StringVar(&opts.APNSKeyID, "apns-key-id", "", "optional 10-char Apple APNs Key ID (falls back to SKEIN_APNS_KEY_ID env or daemon.apns_key_id)")
+	fs.StringVar(&opts.APNSTeamID, "apns-team-id", "", "optional 10-char Apple Developer Team ID (falls back to SKEIN_APNS_TEAM_ID env or daemon.apns_team_id)")
+	fs.StringVar(&opts.APNSTopic, "apns-topic", "", "optional default Apple APNs bundle topic (falls back to SKEIN_APNS_TOPIC env or daemon.apns_topic)")
 	fs.BoolVar(&opts.ShowVersion, "version", false, "print skeind version and exit")
 	if err := fs.Parse(args); err != nil {
 		return runOptions{}, err
@@ -166,6 +174,12 @@ func run(ctx context.Context, opts runOptions) error {
 	updatesDir := resolveUpdatesDir(opts.UpdatesDir, os.Getenv("SKEIN_UPDATES_DIR"), cfg.Daemon.UpdatesDir, snap.HomeDir)
 	updatesURL, updatesURLPinned := resolveUpdatesURL(opts.UpdatesURL, os.Getenv("SKEIN_UPDATES_URL"), cfg.Daemon.UpdatesURL)
 
+	apnsKeyPath := firstNonEmpty(opts.APNSKeyPath, os.Getenv("SKEIN_APNS_KEY_PATH"), cfg.Daemon.APNSKeyPath)
+	apnsKeyPEM := strings.TrimSpace(os.Getenv("SKEIN_APNS_KEY_PEM"))
+	apnsKeyID := firstNonEmpty(opts.APNSKeyID, os.Getenv("SKEIN_APNS_KEY_ID"), cfg.Daemon.APNSKeyID)
+	apnsTeamID := firstNonEmpty(opts.APNSTeamID, os.Getenv("SKEIN_APNS_TEAM_ID"), cfg.Daemon.APNSTeamID)
+	apnsTopic := firstNonEmpty(opts.APNSTopic, os.Getenv("SKEIN_APNS_TOPIC"), cfg.Daemon.APNSTopic)
+
 	srv, err := daemon.NewServer(ctx, daemon.Config{
 		HomeDir:          snap.HomeDir,
 		HostID:           "local",
@@ -178,6 +192,11 @@ func run(ctx context.Context, opts runOptions) error {
 		RelayURL:         relayURL,
 		RelayKey:         relayKey,
 		RelayAutoBind:    relayAutoBind,
+		APNSKeyPath:      apnsKeyPath,
+		APNSKeyPEM:       apnsKeyPEM,
+		APNSKeyID:        apnsKeyID,
+		APNSTeamID:       apnsTeamID,
+		APNSTopic:        apnsTopic,
 		UpdatesDir:       updatesDir,
 		UpdatesURL:       updatesURL,
 		UpdatesURLPinned: updatesURLPinned,
@@ -207,6 +226,7 @@ func run(ctx context.Context, opts runOptions) error {
 		"updates_dir", srv.UpdatesDir(),
 		"updates_url", srv.UpdatesURL(),
 		"relay_auto_bind", relayAutoBind,
+		"direct_apns", srv.DirectAPNSConfigured(),
 		"version", daemonVersion,
 		"schema", protocol.SchemaVersion,
 		"zero_telemetry", true,
@@ -221,6 +241,15 @@ func run(ctx context.Context, opts runOptions) error {
 		<-srv.ShutdownDone()
 		return nil
 	}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 func resolveUpdatesDir(flagDir, envDir, cfgDir, homeDir string) string {

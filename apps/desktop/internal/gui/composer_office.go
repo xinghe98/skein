@@ -115,6 +115,7 @@ type pendingOfficeBatch struct {
 	memoriesList      []pendingMemoriesListOutcome
 	memoryMutate      []pendingMemoryMutateOutcome
 	toolchain         *pendingToolchainOutcome
+	pushStatus        *pendingPushStatusOutcome
 	remoteFileActions []pendingRemoteFileActionOutcome
 }
 
@@ -265,6 +266,16 @@ func (app *App) drainPendingOfficeResults() {
 		app.officeToolchainHostID = batch.toolchain.hostID
 		if batch.toolchain.err == "" {
 			app.officeToolchain = batch.toolchain.report
+		}
+		settingsChanged = true
+	}
+
+	if batch.pushStatus != nil {
+		app.pushStatusLoading = false
+		app.pushStatusErr = batch.pushStatus.err
+		app.pushStatusHostID = batch.pushStatus.hostID
+		if batch.pushStatus.err == "" {
+			app.pushStatus = batch.pushStatus.status
 		}
 		settingsChanged = true
 	}

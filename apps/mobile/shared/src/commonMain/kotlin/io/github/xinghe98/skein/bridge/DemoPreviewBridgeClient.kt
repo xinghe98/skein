@@ -22,6 +22,7 @@ import io.github.xinghe98.skein.protocol.DiffFileStat
 import io.github.xinghe98.skein.protocol.DiffUpdatedPayload
 import io.github.xinghe98.skein.protocol.FileLocation
 import io.github.xinghe98.skein.protocol.FileOverlap
+import io.github.xinghe98.skein.protocol.GitUrlSupport
 import io.github.xinghe98.skein.protocol.HarnessInfo
 import io.github.xinghe98.skein.protocol.HarnessUpgradeResult
 import io.github.xinghe98.skein.protocol.HarnessUpgradeState
@@ -638,18 +639,21 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
     override suspend fun openProject(hostId: String, rootPath: String): Result<Project> = runCatching {
         val trimmed = rootPath.trim()
         require(trimmed.isNotEmpty()) { "rootPath is required" }
+        val parsedGit = GitUrlSupport.parseGitCloneUrl(trimmed)
+        val resolvedRoot = if (parsedGit != null) "/Users/demo/.skein/repos/${parsedGit.repoName}" else trimmed
         val existing = _state.value.snapshot.projects.firstOrNull {
-            it.hostId == hostId && it.rootPath == trimmed
+            it.hostId == hostId && it.rootPath == resolvedRoot
         }
         if (existing != null) return@runCatching existing
         val now = currentIsoTimestamp()
-        val name = trimmed.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { "project" }
+        val name = parsedGit?.repoName ?: trimmed.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { "project" }
         val project = Project(
             id = "proj-demo-${randomUuidString().take(8)}",
             hostId = hostId,
             name = name,
-            rootPath = trimmed,
+            rootPath = resolvedRoot,
             defaultBranch = "main",
+            workspaceKind = ProtocolConstants.WORKSPACE_KIND_GIT,
             sortOrder = 1,
             createdAt = now,
             updatedAt = now,
@@ -1783,20 +1787,23 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
     ): Result<Project> = runCatching {
         val trimmed = rootPath.trim()
         require(trimmed.isNotEmpty()) { "rootPath is required" }
+        val parsedGit = GitUrlSupport.parseGitCloneUrl(trimmed)
+        val resolvedRoot = if (parsedGit != null) "/Users/demo/.skein/repos/${parsedGit.repoName}" else trimmed
         val existing = _state.value.snapshot.projects.firstOrNull {
-            it.hostId == hostId && it.rootPath == trimmed
+            it.hostId == hostId && it.rootPath == resolvedRoot
         }
         if (existing != null) return@runCatching existing
         val now = currentIsoTimestamp()
         val resolvedName = name.trim().ifEmpty {
-            trimmed.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { "project" }
+            parsedGit?.repoName ?: trimmed.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { "project" }
         }
         val project = Project(
             id = "proj-demo-${randomUuidString().take(8)}",
             hostId = hostId,
             name = resolvedName,
-            rootPath = trimmed,
+            rootPath = resolvedRoot,
             defaultBranch = "main",
+            workspaceKind = ProtocolConstants.WORKSPACE_KIND_GIT,
             sortOrder = 1,
             createdAt = now,
             updatedAt = now,
@@ -1805,7 +1812,7 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
             id = "wt-main-${project.id.takeLast(6)}",
             projectId = project.id,
             name = "main",
-            path = trimmed,
+            path = resolvedRoot,
             branch = "main",
             baseBranch = "main",
             isMain = true,

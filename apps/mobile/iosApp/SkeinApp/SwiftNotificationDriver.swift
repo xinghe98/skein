@@ -20,12 +20,48 @@ import SkeinShared
 
 // MARK: - Shared APNs Metadata Helpers
 
+private enum ApnsEnvironmentResolver {
+    static let resolvedEnvironment: String = detectFromProvisioningProfile() ?? compileTimeFallback()
+
+    private static func compileTimeFallback() -> String {
+        #if DEBUG
+        return "sandbox"
+        #else
+        return "production"
+        #endif
+    }
+
+    /// Reads `Entitlements.aps-environment` from `embedded.mobileprovision` when present
+    /// (Xcode direct device installs, Ad-Hoc, Enterprise) so Release builds signed with a
+    /// Development profile still report `"sandbox"` instead of mismatching APNs gateways.
+    /// App Store / TestFlight builds strip `embedded.mobileprovision` and cleanly fall back
+    /// to `"production"`.
+    private static func detectFromProvisioningProfile() -> String? {
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let rawData = try? Data(contentsOf: url),
+              let startRange = rawData.range(of: Data("<plist".utf8)),
+              let endRange = rawData.range(of: Data("</plist>".utf8), in: startRange.lowerBound..<rawData.endIndex) else {
+            return nil
+        }
+        let plistData = rawData.subdata(in: startRange.lowerBound..<endRange.upperBound)
+        guard let plist = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any],
+              let entitlements = plist["Entitlements"] as? [String: Any],
+              let rawEnv = entitlements["aps-environment"] as? String else {
+            return nil
+        }
+        switch rawEnv.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "development":
+            return "sandbox"
+        case "production":
+            return "production"
+        default:
+            return nil
+        }
+    }
+}
+
 internal func currentApnsEnvironment() -> String {
-    #if DEBUG
-    return "sandbox"
-    #else
-    return "production"
-    #endif
+    ApnsEnvironmentResolver.resolvedEnvironment
 }
 
 internal func currentBundleTopic() -> String {
@@ -614,22 +650,9 @@ public final class SkeinAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        #if canImport(UserNotifications)
-        UNUserNotificationCenter.current().getNotificationSettings { settings in
-            let authorized: Bool
-            switch settings.authorizationStatus {
-            case .authorized, .provisional, .ephemeral:
-                authorized = true
-            default:
-                authorized = false
-            }
-            if authorized {
-                Task { @MainActor in
-                    UIApplication.shared.registerForRemoteNotifications()
-                }
-            }
-        }
-        #endif
+        // Register unconditionally for APNs device token at launch (this never prompts the
+        // user; notification alert permission is requested separately via UNUserNotificationCenter).
+        application.registerForRemoteNotifications()
         return true
     }
 

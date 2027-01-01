@@ -1368,74 +1368,98 @@ func (msgs Messages) TablinePrefix(index int, title string) string {
 	return Catalog.Format(msgs.locale, "tablinePrefix", map[string]any{"index": index, "title": title})
 }
 
-// HostPhaseLive says "live"
+// HostPhaseLive says "Live"
 // in the language the app shows.
 func HostPhaseLive() string { return In(i18n.Locale()).HostPhaseLive() }
 
-// HostPhaseLive says "live"
+// HostPhaseLive says "Live"
 // in the language of msgs.
 func (msgs Messages) HostPhaseLive() string {
 	return Catalog.Format(msgs.locale, "hostPhaseLive", nil)
 }
 
-// HostPhaseSyncing says "syncing_seq"
+// HostPhaseSyncing says "Syncing"
 // in the language the app shows.
 func HostPhaseSyncing() string { return In(i18n.Locale()).HostPhaseSyncing() }
 
-// HostPhaseSyncing says "syncing_seq"
+// HostPhaseSyncing says "Syncing"
 // in the language of msgs.
 func (msgs Messages) HostPhaseSyncing() string {
 	return Catalog.Format(msgs.locale, "hostPhaseSyncing", nil)
 }
 
-// HostPhaseConnectingWSS says "connecting_wss"
+// HostPhaseConnectingWSS says "Connecting WSS"
 // in the language the app shows.
 func HostPhaseConnectingWSS() string { return In(i18n.Locale()).HostPhaseConnectingWSS() }
 
-// HostPhaseConnectingWSS says "connecting_wss"
+// HostPhaseConnectingWSS says "Connecting WSS"
 // in the language of msgs.
 func (msgs Messages) HostPhaseConnectingWSS() string {
 	return Catalog.Format(msgs.locale, "hostPhaseConnectingWSS", nil)
 }
 
-// HostPhaseFallbackRelay says "fallback_relay"
+// HostPhaseFallbackRelay says "Relay Fallback"
 // in the language the app shows.
 func HostPhaseFallbackRelay() string { return In(i18n.Locale()).HostPhaseFallbackRelay() }
 
-// HostPhaseFallbackRelay says "fallback_relay"
+// HostPhaseFallbackRelay says "Relay Fallback"
 // in the language of msgs.
 func (msgs Messages) HostPhaseFallbackRelay() string {
 	return Catalog.Format(msgs.locale, "hostPhaseFallbackRelay", nil)
 }
 
-// HostPhaseConnectingSSH says "connecting_ssh"
+// HostPhaseConnectingSSH says "Connecting SSH"
 // in the language the app shows.
 func HostPhaseConnectingSSH() string { return In(i18n.Locale()).HostPhaseConnectingSSH() }
 
-// HostPhaseConnectingSSH says "connecting_ssh"
+// HostPhaseConnectingSSH says "Connecting SSH"
 // in the language of msgs.
 func (msgs Messages) HostPhaseConnectingSSH() string {
 	return Catalog.Format(msgs.locale, "hostPhaseConnectingSSH", nil)
 }
 
-// HostPhaseConnectingLocal says "connecting_local"
+// HostPhaseConnectingLocal says "Connecting Local"
 // in the language the app shows.
 func HostPhaseConnectingLocal() string { return In(i18n.Locale()).HostPhaseConnectingLocal() }
 
-// HostPhaseConnectingLocal says "connecting_local"
+// HostPhaseConnectingLocal says "Connecting Local"
 // in the language of msgs.
 func (msgs Messages) HostPhaseConnectingLocal() string {
 	return Catalog.Format(msgs.locale, "hostPhaseConnectingLocal", nil)
 }
 
-// HostPhaseDisconnected says "disconnected"
+// HostPhaseDisconnected says "Disconnected"
 // in the language the app shows.
 func HostPhaseDisconnected() string { return In(i18n.Locale()).HostPhaseDisconnected() }
 
-// HostPhaseDisconnected says "disconnected"
+// HostPhaseDisconnected says "Disconnected"
 // in the language of msgs.
 func (msgs Messages) HostPhaseDisconnected() string {
 	return Catalog.Format(msgs.locale, "hostPhaseDisconnected", nil)
+}
+
+// HostConnectFailedRetries says "Connection failed after {count} retries"
+// in the language the app shows.
+func HostConnectFailedRetries(count int) string {
+	return In(i18n.Locale()).HostConnectFailedRetries(count)
+}
+
+// HostConnectFailedRetries says "Connection failed after {count} retries"
+// in the language of msgs.
+func (msgs Messages) HostConnectFailedRetries(count int) string {
+	return Catalog.Format(msgs.locale, "hostConnectFailedRetries", map[string]any{"count": count})
+}
+
+// HostConnectFailedRetriesNamed says "Failed to connect to {host} after {count} retries"
+// in the language the app shows.
+func HostConnectFailedRetriesNamed(host string, count int) string {
+	return In(i18n.Locale()).HostConnectFailedRetriesNamed(host, count)
+}
+
+// HostConnectFailedRetriesNamed says "Failed to connect to {host} after {count} retries"
+// in the language of msgs.
+func (msgs Messages) HostConnectFailedRetriesNamed(host string, count int) string {
+	return Catalog.Format(msgs.locale, "hostConnectFailedRetriesNamed", map[string]any{"host": host, "count": count})
 }
 
 // CutLabel says "Cut"
@@ -2620,6 +2644,16 @@ func ProjectOpeningBtn() string { return In(i18n.Locale()).ProjectOpeningBtn() }
 // in the language of msgs.
 func (msgs Messages) ProjectOpeningBtn() string {
 	return Catalog.Format(msgs.locale, "projectOpeningBtn", nil)
+}
+
+// ProjectCloningBtn says "Cloning…"
+// in the language the app shows.
+func ProjectCloningBtn() string { return In(i18n.Locale()).ProjectCloningBtn() }
+
+// ProjectCloningBtn says "Cloning…"
+// in the language of msgs.
+func (msgs Messages) ProjectCloningBtn() string {
+	return Catalog.Format(msgs.locale, "projectCloningBtn", nil)
 }
 
 // EmptyLandingTitle says "No project open"
@@ -5998,6 +6032,30 @@ func ErrWorktreeNotFound(worktreeId string) string {
 // in the language of msgs.
 func (msgs Messages) ErrWorktreeNotFound(worktreeId string) string {
 	return Catalog.Format(msgs.locale, "errWorktreeNotFound", map[string]any{"worktreeId": worktreeId})
+}
+
+// ErrGitCloneFailed says "Failed to clone Git repository ({url}): {reason}"
+// in the language the app shows.
+func ErrGitCloneFailed(url, reason string) string {
+	return In(i18n.Locale()).ErrGitCloneFailed(url, reason)
+}
+
+// ErrGitCloneFailed says "Failed to clone Git repository ({url}): {reason}"
+// in the language of msgs.
+func (msgs Messages) ErrGitCloneFailed(url, reason string) string {
+	return Catalog.Format(msgs.locale, "errGitCloneFailed", map[string]any{"url": url, "reason": reason})
+}
+
+// ErrGitCloneFailedGeneric says "Failed to clone Git repository: {url}"
+// in the language the app shows.
+func ErrGitCloneFailedGeneric(url string) string {
+	return In(i18n.Locale()).ErrGitCloneFailedGeneric(url)
+}
+
+// ErrGitCloneFailedGeneric says "Failed to clone Git repository: {url}"
+// in the language of msgs.
+func (msgs Messages) ErrGitCloneFailedGeneric(url string) string {
+	return Catalog.Format(msgs.locale, "errGitCloneFailedGeneric", map[string]any{"url": url})
 }
 
 // ComposerAccessLabel says "Access"
@@ -13624,6 +13682,16 @@ func (msgs Messages) CollabPhaseDispatched() string {
 	return Catalog.Format(msgs.locale, "collabPhaseDispatched", nil)
 }
 
+// CollabPhaseBackground says "In background"
+// in the language the app shows.
+func CollabPhaseBackground() string { return In(i18n.Locale()).CollabPhaseBackground() }
+
+// CollabPhaseBackground says "In background"
+// in the language of msgs.
+func (msgs Messages) CollabPhaseBackground() string {
+	return Catalog.Format(msgs.locale, "collabPhaseBackground", nil)
+}
+
 // CollabPhaseWorking says "Working"
 // in the language the app shows.
 func CollabPhaseWorking() string { return In(i18n.Locale()).CollabPhaseWorking() }
@@ -13662,6 +13730,16 @@ func CollabWorkingPresence() string { return In(i18n.Locale()).CollabWorkingPres
 // in the language of msgs.
 func (msgs Messages) CollabWorkingPresence() string {
 	return Catalog.Format(msgs.locale, "collabWorkingPresence", nil)
+}
+
+// CollabBackgroundPresence says "Running in the background and will report back when finished"
+// in the language the app shows.
+func CollabBackgroundPresence() string { return In(i18n.Locale()).CollabBackgroundPresence() }
+
+// CollabBackgroundPresence says "Running in the background and will report back when finished"
+// in the language of msgs.
+func (msgs Messages) CollabBackgroundPresence() string {
+	return Catalog.Format(msgs.locale, "collabBackgroundPresence", nil)
 }
 
 // CollabDispatchedPresence says "Handed off to work independently"
@@ -15414,6 +15492,60 @@ func (msgs Messages) SubagentTrayRunningMany(count int, title string) string {
 	return Catalog.Format(msgs.locale, "subagentTrayRunningMany", map[string]any{"count": count, "title": title})
 }
 
+// SubagentTrayBackgroundSingle says "Colleague in background · {title}"
+// in the language the app shows.
+func SubagentTrayBackgroundSingle(title string) string {
+	return In(i18n.Locale()).SubagentTrayBackgroundSingle(title)
+}
+
+// SubagentTrayBackgroundSingle says "Colleague in background · {title}"
+// in the language of msgs.
+func (msgs Messages) SubagentTrayBackgroundSingle(title string) string {
+	return Catalog.Format(msgs.locale, "subagentTrayBackgroundSingle", map[string]any{"title": title})
+}
+
+// SubagentTrayBackgroundMany says "{count} colleagues in background · {title}"
+// in the language the app shows.
+func SubagentTrayBackgroundMany(count int, title string) string {
+	return In(i18n.Locale()).SubagentTrayBackgroundMany(count, title)
+}
+
+// SubagentTrayBackgroundMany says "{count} colleagues in background · {title}"
+// in the language of msgs.
+func (msgs Messages) SubagentTrayBackgroundMany(count int, title string) string {
+	return Catalog.Format(msgs.locale, "subagentTrayBackgroundMany", map[string]any{"count": count, "title": title})
+}
+
+// BgToolsTraySingle says "Background task running · will report back"
+// in the language the app shows.
+func BgToolsTraySingle() string { return In(i18n.Locale()).BgToolsTraySingle() }
+
+// BgToolsTraySingle says "Background task running · will report back"
+// in the language of msgs.
+func (msgs Messages) BgToolsTraySingle() string {
+	return Catalog.Format(msgs.locale, "bgToolsTraySingle", nil)
+}
+
+// BgToolsTrayMany says "{count} background tasks running · will report back"
+// in the language the app shows.
+func BgToolsTrayMany(count int) string { return In(i18n.Locale()).BgToolsTrayMany(count) }
+
+// BgToolsTrayMany says "{count} background tasks running · will report back"
+// in the language of msgs.
+func (msgs Messages) BgToolsTrayMany(count int) string {
+	return Catalog.Format(msgs.locale, "bgToolsTrayMany", map[string]any{"count": count})
+}
+
+// BgTrayStopWaiting says "Stop waiting"
+// in the language the app shows.
+func BgTrayStopWaiting() string { return In(i18n.Locale()).BgTrayStopWaiting() }
+
+// BgTrayStopWaiting says "Stop waiting"
+// in the language of msgs.
+func (msgs Messages) BgTrayStopWaiting() string {
+	return Catalog.Format(msgs.locale, "bgTrayStopWaiting", nil)
+}
+
 // SubagentTrayApprovalSingle says "Colleague needs approval · {title}"
 // in the language the app shows.
 func SubagentTrayApprovalSingle(title string) string {
@@ -15500,6 +15632,16 @@ func SidebarSubagentRunningBadge(count int) string {
 // in the language of msgs.
 func (msgs Messages) SidebarSubagentRunningBadge(count int) string {
 	return Catalog.Format(msgs.locale, "sidebarSubagentRunningBadge", map[string]any{"count": count})
+}
+
+// SidebarBackgroundBadge says "Background"
+// in the language the app shows.
+func SidebarBackgroundBadge() string { return In(i18n.Locale()).SidebarBackgroundBadge() }
+
+// SidebarBackgroundBadge says "Background"
+// in the language of msgs.
+func (msgs Messages) SidebarBackgroundBadge() string {
+	return Catalog.Format(msgs.locale, "sidebarBackgroundBadge", nil)
 }
 
 // ErrQuotaExhausted says "Model usage quota exhausted. Switch to another model or harness to continue."
@@ -16894,4 +17036,144 @@ func MarkdownTableCollapse() string { return In(i18n.Locale()).MarkdownTableColl
 // in the language of msgs.
 func (msgs Messages) MarkdownTableCollapse() string {
 	return Catalog.Format(msgs.locale, "markdownTableCollapse", nil)
+}
+
+// SettingsSecMobilePush says "Mobile Offline Push & Dynamic Island"
+// in the language the app shows.
+func SettingsSecMobilePush() string { return In(i18n.Locale()).SettingsSecMobilePush() }
+
+// SettingsSecMobilePush says "Mobile Offline Push & Dynamic Island"
+// in the language of msgs.
+func (msgs Messages) SettingsSecMobilePush() string {
+	return Catalog.Format(msgs.locale, "settingsSecMobilePush", nil)
+}
+
+// SettingsMobilePushRefresh says "Refresh Status"
+// in the language the app shows.
+func SettingsMobilePushRefresh() string { return In(i18n.Locale()).SettingsMobilePushRefresh() }
+
+// SettingsMobilePushRefresh says "Refresh Status"
+// in the language of msgs.
+func (msgs Messages) SettingsMobilePushRefresh() string {
+	return Catalog.Format(msgs.locale, "settingsMobilePushRefresh", nil)
+}
+
+// SettingsMobilePushChecking says "Checking host push status…"
+// in the language the app shows.
+func SettingsMobilePushChecking() string { return In(i18n.Locale()).SettingsMobilePushChecking() }
+
+// SettingsMobilePushChecking says "Checking host push status…"
+// in the language of msgs.
+func (msgs Messages) SettingsMobilePushChecking() string {
+	return Catalog.Format(msgs.locale, "settingsMobilePushChecking", nil)
+}
+
+// SettingsMobilePushOffline says "Connect a host to inspect direct APNs and relay push status."
+// in the language the app shows.
+func SettingsMobilePushOffline() string { return In(i18n.Locale()).SettingsMobilePushOffline() }
+
+// SettingsMobilePushOffline says "Connect a host to inspect direct APNs and relay push status."
+// in the language of msgs.
+func (msgs Messages) SettingsMobilePushOffline() string {
+	return Catalog.Format(msgs.locale, "settingsMobilePushOffline", nil)
+}
+
+// SettingsMobilePushReadyDirect says "Direct APNs ready"
+// in the language the app shows.
+func SettingsMobilePushReadyDirect() string { return In(i18n.Locale()).SettingsMobilePushReadyDirect() }
+
+// SettingsMobilePushReadyDirect says "Direct APNs ready"
+// in the language of msgs.
+func (msgs Messages) SettingsMobilePushReadyDirect() string {
+	return Catalog.Format(msgs.locale, "settingsMobilePushReadyDirect", nil)
+}
+
+// SettingsMobilePushReady says "Push ready"
+// in the language the app shows.
+func SettingsMobilePushReady() string { return In(i18n.Locale()).SettingsMobilePushReady() }
+
+// SettingsMobilePushReady says "Push ready"
+// in the language of msgs.
+func (msgs Messages) SettingsMobilePushReady() string {
+	return Catalog.Format(msgs.locale, "settingsMobilePushReady", nil)
+}
+
+// SettingsMobilePushUnavailable says "Push unavailable"
+// in the language the app shows.
+func SettingsMobilePushUnavailable() string { return In(i18n.Locale()).SettingsMobilePushUnavailable() }
+
+// SettingsMobilePushUnavailable says "Push unavailable"
+// in the language of msgs.
+func (msgs Messages) SettingsMobilePushUnavailable() string {
+	return Catalog.Format(msgs.locale, "settingsMobilePushUnavailable", nil)
+}
+
+// SettingsMobilePushError says "Push config or delivery error"
+// in the language the app shows.
+func SettingsMobilePushError() string { return In(i18n.Locale()).SettingsMobilePushError() }
+
+// SettingsMobilePushError says "Push config or delivery error"
+// in the language of msgs.
+func (msgs Messages) SettingsMobilePushError() string {
+	return Catalog.Format(msgs.locale, "settingsMobilePushError", nil)
+}
+
+// SettingsMobilePushSummary says "{count} registered mobile device(s) · Transport: {transport}"
+// in the language the app shows.
+func SettingsMobilePushSummary(count int, transport string) string {
+	return In(i18n.Locale()).SettingsMobilePushSummary(count, transport)
+}
+
+// SettingsMobilePushSummary says "{count} registered mobile device(s) · Transport: {transport}"
+// in the language of msgs.
+func (msgs Messages) SettingsMobilePushSummary(count int, transport string) string {
+	return Catalog.Format(msgs.locale, "settingsMobilePushSummary", map[string]any{"count": count, "transport": transport})
+}
+
+// SettingsMobilePushReasonApnsConfig says "Host direct APNs config is invalid. Check .p8 key path, Key ID, and Team ID in ~/.skein/config.toml."
+// in the language the app shows.
+func SettingsMobilePushReasonApnsConfig() string {
+	return In(i18n.Locale()).SettingsMobilePushReasonApnsConfig()
+}
+
+// SettingsMobilePushReasonApnsConfig says "Host direct APNs config is invalid. Check .p8 key path, Key ID, and Team ID in ~/.skein/config.toml."
+// in the language of msgs.
+func (msgs Messages) SettingsMobilePushReasonApnsConfig() string {
+	return Catalog.Format(msgs.locale, "settingsMobilePushReasonApnsConfig", nil)
+}
+
+// SettingsMobilePushReasonNoTransport says "Host has neither direct APNs configured nor a push-capable relay connected; iOS cannot update Dynamic Island or deliver background alerts while suspended."
+// in the language the app shows.
+func SettingsMobilePushReasonNoTransport() string {
+	return In(i18n.Locale()).SettingsMobilePushReasonNoTransport()
+}
+
+// SettingsMobilePushReasonNoTransport says "Host has neither direct APNs configured nor a push-capable relay connected; iOS cannot update Dynamic Island or deliver background alerts while suspended."
+// in the language of msgs.
+func (msgs Messages) SettingsMobilePushReasonNoTransport() string {
+	return Catalog.Format(msgs.locale, "settingsMobilePushReasonNoTransport", nil)
+}
+
+// SettingsMobilePushReasonRelayUnsupported says "The connected relay does not support push forwarding and direct APNs is not configured on the host."
+// in the language the app shows.
+func SettingsMobilePushReasonRelayUnsupported() string {
+	return In(i18n.Locale()).SettingsMobilePushReasonRelayUnsupported()
+}
+
+// SettingsMobilePushReasonRelayUnsupported says "The connected relay does not support push forwarding and direct APNs is not configured on the host."
+// in the language of msgs.
+func (msgs Messages) SettingsMobilePushReasonRelayUnsupported() string {
+	return Catalog.Format(msgs.locale, "settingsMobilePushReasonRelayUnsupported", nil)
+}
+
+// SettingsMobilePushLastError says "Last error: {err}"
+// in the language the app shows.
+func SettingsMobilePushLastError(err string) string {
+	return In(i18n.Locale()).SettingsMobilePushLastError(err)
+}
+
+// SettingsMobilePushLastError says "Last error: {err}"
+// in the language of msgs.
+func (msgs Messages) SettingsMobilePushLastError(err string) string {
+	return Catalog.Format(msgs.locale, "settingsMobilePushLastError", map[string]any{"err": err})
 }

@@ -3340,7 +3340,7 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 								app.sidebarRev.Get()
 								app.shellRev.Get()
 								ensureString(&app.activeThreadIDSig).Get()
-								return len(app.activeSubagentsForThread(app.activeThread())) > 0
+								return app.shouldShowSubagentTray(app.activeThread())
 							}, func() {
 								app.renderActiveSubagentsTray(app.currentTheme(), app.activeThread(), ControlTrayWidth(composerMaxW, 1))
 							})

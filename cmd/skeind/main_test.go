@@ -43,6 +43,10 @@ func TestSkeindFlagsAndVersion(t *testing.T) {
 		"-relay-url", "https://relay.example.net",
 		"-relay-key", "reg-secret-123",
 		"-updates-dir", "/tmp/skein-updates",
+		"-apns-key-path", "/tmp/AuthKey_TEST123456.p8",
+		"-apns-key-id", "TEST123456",
+		"-apns-team-id", "TEAM987654",
+		"-apns-topic", "io.github.xinghe98.skein",
 		"-version",
 	}, &errBuf)
 	if err != nil {
@@ -55,6 +59,10 @@ func TestSkeindFlagsAndVersion(t *testing.T) {
 		opts.RelayURL != "https://relay.example.net" ||
 		opts.RelayKey != "reg-secret-123" ||
 		opts.UpdatesDir != "/tmp/skein-updates" ||
+		opts.APNSKeyPath != "/tmp/AuthKey_TEST123456.p8" ||
+		opts.APNSKeyID != "TEST123456" ||
+		opts.APNSTeamID != "TEAM987654" ||
+		opts.APNSTopic != "io.github.xinghe98.skein" ||
 		!opts.ShowVersion {
 		t.Fatalf("unexpected parsed options: %+v", opts)
 	}

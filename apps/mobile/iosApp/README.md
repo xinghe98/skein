@@ -65,10 +65,10 @@ Thin native SwiftUI iOS host application and ActivityKit Widget Extension powere
 
 ## Push Notifications (APNs) & Live Activity Push-to-Start
 
-- `SkeinApp/Info.plist` enables `UIBackgroundModes` with `remote-notification` so APNs wakeups can refresh host tunnels cleanly.
+- `SkeinApp/Info.plist` enables `UIBackgroundModes` with `remote-notification` and `NSSupportsLiveActivitiesFrequentUpdates = true` so background Dynamic Island updates and APNs wakeups stay timely.
 - `SkeinApp/Skein.entitlements` (wired via `CODE_SIGN_ENTITLEMENTS` in `project.yml`) declares `aps-environment` (`development`, which Xcode overrides to `production` automatically on App Store/Ad-Hoc distribution signing) and `com.apple.developer.usernotifications.time-sensitive` (`true`) so Time Sensitive approval and error alerts are not silently downgraded on iOS 15+.
-- To enable remote APNs alerts and iOS 17.2+ Live Activity Push-to-Start on a signed device build:
-  1. Open the generated `Skein.xcodeproj` in Xcode, select the **Skein** target, and ensure signing is configured with your Apple Developer team and matching Provisioning Profile covering Push Notifications and Time Sensitive Notifications.
-  2. Ensure the signing team and bundle identifier (`io.github.xinghe98.skein` by default) match your APNs `.p8` key configuration on your self-hosted relay.
-  3. Debug builds automatically register tokens under the `sandbox` APNs environment, while Release builds register under `production`.
+- `SwiftNotificationDriver.swift` automatically inspects `embedded.mobileprovision`'s `aps-environment` entitlement (falling back to `#if DEBUG` when stripped on TestFlight/App Store builds), so Xcode direct Release installs signed with a Development profile still register under `sandbox` instead of hitting `BadDeviceToken`.
+- To enable real-time background APNs alerts and iOS 17.2+ Live Activity updates on a signed device build:
+  1. Open the generated `Skein.xcodeproj` in Xcode (or build via `scripts/publish-ios-testflight.sh`), ensuring Push Notifications and Time Sensitive Notifications are enabled for your bundle identifier (`io.github.xinghe98.skein`).
+  2. Configure direct Apple APNs on your `skeind` host in `~/.skein/config.toml` (`[daemon]` `apns_key_path`, `apns_key_id`, `apns_team_id`, optional `apns_topic`) — works over direct LAN/Tailscale/WireGuard **without** requiring a push-capable relay (or configure APNs on your self-hosted relay as fallback).
 - Local simulator or unsigned builds without Push Notifications provisioning continue working cleanly: `SwiftLiveActivityDriver` automatically falls back from `pushType: .token` to local ActivityKit (`pushType: nil`), and APNs registration errors are logged non-fatally.

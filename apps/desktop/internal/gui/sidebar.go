@@ -1959,7 +1959,10 @@ type threadRowContentKey struct {
 	status                protocol.SessionStatus
 	running               bool
 	activeSubagentCount   int
+	subagentBgCount       int
 	subagentNeedsApproval bool
+	bgSubagents           int
+	bgTools               int
 	hasPendingAppr        bool
 	apprIsQuestion     bool
 	apprSummary        string
@@ -2167,7 +2170,10 @@ func (app *App) renderThreadRowByID(
 				status:                th.Status,
 				running:               app.isThreadRunning(th),
 				activeSubagentCount:   subRollup.Count,
+				subagentBgCount:       subRollup.BackgroundCount,
 				subagentNeedsApproval: subRollup.WaitingApproval,
+				bgSubagents:           th.BackgroundSubagents,
+				bgTools:               th.BackgroundTools,
 				hasPendingAppr:        th.PendingApproval != nil,
 				apprIsQuestion:     isQuestionApproval(th.PendingApproval),
 				apprSummary:        apprSummary,
@@ -2700,10 +2706,24 @@ func (app *App) renderThreadLine1Status(
 			workingCol = spec.UI.Accent
 		}
 		thID := th.ID
+		subs := app.activeSubagentsForThread(th)
+		bgOnly := allSubagentsBackgroundOnly(subs) || (rollup.Count > 0 && rollup.BackgroundCount == rollup.Count)
+		loaderCol := workingCol
+		textCol := workingCol
+		if bgOnly {
+			loaderCol = workingCol.Alpha(0.65)
+			textCol = s.Palette.TextMuted
+		}
 		badgeText := m.SidebarSubagentRunningBadge(rollup.Count)
 		tip := badgeText
-		if subs := app.activeSubagentsForThread(th); len(subs) > 0 {
-			if len(subs) == 1 {
+		if len(subs) > 0 {
+			if bgOnly {
+				if len(subs) == 1 {
+					tip = m.SubagentTrayBackgroundSingle(subs[0].Title)
+				} else {
+					tip = m.SubagentTrayBackgroundMany(len(subs), subs[0].Title)
+				}
+			} else if len(subs) == 1 {
 				tip = m.SubagentTrayRunningSingle(subs[0].Title)
 			} else {
 				tip = m.SubagentTrayRunningMany(len(subs), subs[0].Title)
@@ -2727,7 +2747,7 @@ func (app *App) renderThreadLine1Status(
 					Draw(func(p *ui.Painter, r ui.Rect) {
 						cur := app.threadByID(thID)
 						liveAnim := animate && cur != nil && app.parentSubagentRollup(cur).Count > 0
-						drawBootSpinnerLoader(p, r, workingCol, workingCol, liveAnim, reduceMotion)
+						drawBootSpinnerLoader(p, r, loaderCol, loaderCol, liveAnim, reduceMotion)
 					})
 				ui.Text(badgeText).
 					Style(
@@ -2735,7 +2755,7 @@ func (app *App) renderThreadLine1Status(
 						s.FontWeight(GeneratedMetrics().Typography.VFWeightMedium),
 						s.SingleLine(true),
 						s.NoShrink(true),
-						s.TextColor(workingCol),
+						s.TextColor(textCol),
 					)
 				if strings.TrimSpace(activeElapsed) != "" {
 					ui.Text(activeElapsed).
@@ -2752,17 +2772,63 @@ func (app *App) renderThreadLine1Status(
 			})
 	case client.SidebarTrailingSleeping:
 		statusText("☾ "+m.SidebarBadgeSleeping(), m.SidebarBadgeSleeping(), s.Palette.TextMuted)
-	case client.SidebarTrailingUnreadDone:
-		doneCol := spec.Tokens.StatusDone
-		doneTip := m.SidebarBadgeDone()
-		ui.Box().Key("thread-done-circle-"+th.ID).
-			AccessHidden(true).
-			Tooltip(doneTip).
-			Style(s.Width(15), s.Height(15), s.NoShrink(true)).
-			Draw(func(p *ui.Painter, r ui.Rect) {
-				drawSidebarDoneCheckCircle(p, r, doneCol)
-			})
-	case client.SidebarTrailingCompletedAge:
+	case client.SidebarTrailingUnreadDone, client.SidebarTrailingCompletedAge:
+		if threadHasBackgroundActivity(th) {
+			workingCol := spec.Tokens.StatusWorking
+			if workingCol.A == 0 && spec.UI != nil {
+				workingCol = spec.UI.Accent
+			}
+			loaderCol := workingCol.Alpha(0.65)
+			thID := th.ID
+			badgeText := m.SidebarBackgroundBadge()
+			tip := formatBackgroundToolsTraySummary(m, th.BackgroundTools)
+			if th.BackgroundSubagents > 0 {
+				badgeText = m.SidebarSubagentRunningBadge(th.BackgroundSubagents)
+				tip = badgeText
+			}
+			ui.Row().Key("sidebar-bg-badge-"+thID).
+				Tooltip(tip).
+				Style(
+					s.Align(s.Center),
+					s.Gap(Space1),
+					s.NoShrink(true),
+				).
+				Children(func() {
+					ui.Box().Key("sidebar-bg-loader-"+thID).
+						AccessHidden(true).
+						Style(
+							s.Width(sidebarWorkingLoaderSize),
+							s.Height(sidebarWorkingLoaderSize),
+							s.NoShrink(true),
+						).
+						Draw(func(p *ui.Painter, r ui.Rect) {
+							cur := app.threadByID(thID)
+							liveAnim := animate && cur != nil && threadHasBackgroundActivity(cur)
+							drawBootSpinnerLoader(p, r, loaderCol, loaderCol, liveAnim, reduceMotion)
+						})
+					ui.Text(badgeText).
+						Style(
+							s.FontSize(sidebarStatusFontSize),
+							s.FontWeight(GeneratedMetrics().Typography.VFWeightMedium),
+							s.SingleLine(true),
+							s.NoShrink(true),
+							s.TextColor(s.Palette.TextMuted),
+						)
+				})
+			break
+		}
+		if trailingKind == client.SidebarTrailingUnreadDone {
+			doneCol := spec.Tokens.StatusDone
+			doneTip := m.SidebarBadgeDone()
+			ui.Box().Key("thread-done-circle-"+th.ID).
+				AccessHidden(true).
+				Tooltip(doneTip).
+				Style(s.Width(15), s.Height(15), s.NoShrink(true)).
+				Draw(func(p *ui.Painter, r ui.Rect) {
+					drawSidebarDoneCheckCircle(p, r, doneCol)
+				})
+			break
+		}
 		if strings.TrimSpace(completedAge) != "" {
 			el := ui.Text(completedAge).
 				Key("thread-completed-age-"+th.ID).

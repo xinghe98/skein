@@ -89,9 +89,11 @@ type threadItem struct {
 	PeerPresence        *protocol.PeerPresence
 	// TimelineToolActive caches client.SessionTimelineHasOpenToolStep for the
 	// last projected timeline; incremental syncs that omit the timeline keep it.
-	TimelineToolActive bool
-	ContextUsage       *client.ContextWindowUsage
-	Messages           []*timelineMessage
+	TimelineToolActive  bool
+	BackgroundSubagents int
+	BackgroundTools     int
+	ContextUsage        *client.ContextWindowUsage
+	Messages            []*timelineMessage
 }
 
 func (th *threadItem) effectiveLastTurnHarness() protocol.HarnessKind {

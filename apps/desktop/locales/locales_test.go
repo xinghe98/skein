@@ -940,6 +940,15 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := en.ProjectModalTitle(); got != "Open Project or Folder" || zh.ProjectModalTitle() != "打开项目或文件夹" {
 		t.Fatalf("ProjectModalTitle unexpected: en=%q zh=%q", en.ProjectModalTitle(), zh.ProjectModalTitle())
 	}
+	if got := en.ProjectCloningBtn(); got != "Cloning…" || zh.ProjectCloningBtn() != "正在克隆…" {
+		t.Fatalf("ProjectCloningBtn unexpected: en=%q zh=%q", en.ProjectCloningBtn(), zh.ProjectCloningBtn())
+	}
+	if got := en.ErrGitCloneFailed("https://github.com/org/repo.git", "auth failed"); !strings.Contains(got, "https://github.com/org/repo.git") || !strings.Contains(got, "auth failed") {
+		t.Fatalf("en ErrGitCloneFailed unexpected: %q", got)
+	}
+	if got := zh.ErrGitCloneFailed("https://github.com/org/repo.git", "auth failed"); !strings.Contains(got, "克隆 Git 仓库失败") || !strings.Contains(got, "auth failed") {
+		t.Fatalf("zh ErrGitCloneFailed unexpected: %q", got)
+	}
 	if got := en.RightTabArtifacts(); got != "Artifacts" || zh.RightTabArtifacts() != "产物" {
 		t.Fatalf("RightTabArtifacts unexpected: en=%q zh=%q", en.RightTabArtifacts(), zh.RightTabArtifacts())
 	}

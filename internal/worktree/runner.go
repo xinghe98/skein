@@ -66,18 +66,18 @@ func (m *Manager) gitBin() (string, error) {
 
 func gitCommandEnv() []string {
 	base := os.Environ()
-	env := make([]string, 0, len(base)+2)
+	env := make([]string, 0, len(base)+3)
 	for _, kv := range base {
 		key, _, ok := strings.Cut(kv, "=")
 		if !ok {
 			continue
 		}
-		if strings.EqualFold(key, "LC_ALL") || strings.EqualFold(key, "GIT_TERMINAL_PROMPT") {
+		if strings.EqualFold(key, "LC_ALL") || strings.EqualFold(key, "GIT_TERMINAL_PROMPT") || strings.EqualFold(key, "SSH_ASKPASS_REQUIRE") {
 			continue
 		}
 		env = append(env, kv)
 	}
-	env = append(env, "LC_ALL=C", "GIT_TERMINAL_PROMPT=0")
+	env = append(env, "LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "SSH_ASKPASS_REQUIRE=never")
 	return env
 }
 

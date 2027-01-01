@@ -52,6 +52,7 @@ const (
 	ErrRelayRouteNotFound      ErrorCode = "ERR_RELAY_ROUTE_NOT_FOUND"
 	ErrRelayE2EEAuthFailed     ErrorCode = "ERR_RELAY_E2EE_AUTH_FAILED"
 	ErrProjectNotFound         ErrorCode = "ERR_PROJECT_NOT_FOUND"
+	ErrGitCloneFailed          ErrorCode = "ERR_GIT_CLONE_FAILED"
 	ErrWorktreeNotFound        ErrorCode = "ERR_WORKTREE_NOT_FOUND"
 	ErrWorktreeConflict        ErrorCode = "ERR_WORKTREE_CONFLICT"
 	ErrWorktreeDirty           ErrorCode = "ERR_WORKTREE_DIRTY"

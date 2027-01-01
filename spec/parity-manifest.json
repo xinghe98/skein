@@ -110,10 +110,12 @@
     },
     {
       "id": "system_notifications_and_remote_push",
-      "summary": "Cross-platform event notifications (approval/input/done/error/peer_alert/security) with per-event toggles, muted-session filtering, per-host hydration baseline, desktop OS toasts, Android high-priority multi-channel alerts, iOS UNUserNotificationCenter + APNs + Live Activity Push-to-Start, and sanitized E2EE Relay remote push dispatch",
+      "summary": "Cross-platform event notifications (approval/input/done/error/peer_alert/security) with per-event toggles, muted-session filtering, per-host hydration baseline, desktop OS toasts, Android high-priority multi-channel alerts, iOS UNUserNotificationCenter + APNs + frequent Live Activity Push-to-Start, sanitized direct Apple APNs (.p8 ES256 HTTP/2) & E2EE Relay remote push dispatch with numeric plan progress sync, and synced Desktop/Mobile push diagnostics",
       "shared_go": [
         "pkg/protocol/push.go",
         "internal/config/config.go",
+        "internal/transport/apns/apns.go",
+        "internal/transport/apns/apns_test.go",
         "internal/transport/relay_e2ee.go",
         "internal/store/migrations/010_push_devices.sql",
         "internal/store/push_devices.go",
@@ -129,6 +131,7 @@
         "apps/desktop/internal/gui/desktop_notify_other.go",
         "apps/desktop/internal/gui/desktop_notify_test.go",
         "apps/desktop/internal/gui/settings.go",
+        "apps/desktop/internal/gui/settings_push.go",
         "apps/desktop/internal/gui/config_bridge.go",
         "apps/desktop/internal/gui/pool_bridge.go"
       ],
@@ -177,9 +180,15 @@
         "internal/store/store.go",
         "internal/daemon/locale.go",
         "internal/daemon/session_title.go",
+        "pkg/protocol/git_url.go",
+        "pkg/protocol/git_url_test.go",
+        "internal/worktree/clone.go",
+        "internal/worktree/clone_test.go",
         "internal/daemon/project_browse.go",
         "internal/daemon/project_browse_windows.go",
         "internal/daemon/project_browse_other.go",
+        "internal/daemon/project_clone.go",
+        "internal/daemon/project_clone_test.go",
         "internal/client/presenter.go",
         "internal/client/attention_policy.go",
         "internal/client/attention_policy_test.go",
@@ -217,6 +226,7 @@
       ],
       "mobile": [
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/SidebarGroupingFallback.kt",
+        "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/GitUrlSupport.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/protocol/AttentionPolicy.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/AttentionParityTest.kt",
         "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/SkeinAppScaffold.kt",
@@ -235,6 +245,7 @@
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/NewSessionProjectPickerParityTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ArchivedSessionsTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/ProjectDirBrowserParityTest.kt",
+        "apps/mobile/shared/src/commonTest/kotlin/io/github/xinghe98/skein/ProjectOpenGitUrlParityTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/UxParityRegressionTest.kt"
       ]
     },

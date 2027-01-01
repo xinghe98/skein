@@ -213,6 +213,27 @@ export SKEIN_RELAY_KEY="<optional-registration-key-or-jwt>"
 - Each client connection over `/__skein_e2e__` executes an authenticated ephemeral-static X25519 handshake (`ECDH(ClientEph, HostEph) || ECDH(ClientEph, HostStatic)` -> `HKDF-SHA256`), then encrypts every RPC/PTY frame using **ChaCha20-Poly1305** with a 12-byte directional nonce.
 - The `yetone/alma-relay` instance forwards only opaque AEAD ciphertext frames and has **zero access** to session transcripts, bearer tokens, or private keys.
 
+### Direct Apple APNs for iOS Background Alerts & Real-Time Dynamic Island
+
+Because iOS suspends background sockets seconds after leaving the app, real-time Dynamic Island updates and background completion/approval alerts require APNs delivery. `skeind` supports **direct HTTP/2 Apple APNs** using your own Apple Developer `.p8` Auth Key—working seamlessly over direct LAN / Tailscale / WireGuard **without** needing a push-capable relay (when direct APNs is not configured, `skeind` automatically falls back to relay push if available):
+
+```toml
+# ~/.skein/config.toml on the host running skeind
+[daemon]
+apns_key_path = "~/.skein/AuthKey_XXXXXXXXXX.p8"
+apns_key_id = "XXXXXXXXXX"
+apns_team_id = "YYYYYYYYYY"
+apns_topic = "io.github.xinghe98.skein"
+```
+
+Equivalent flags / environment variables:
+- `-apns-key-path` / `SKEIN_APNS_KEY_PATH` (or inline PEM via `SKEIN_APNS_KEY_PEM`)
+- `-apns-key-id` / `SKEIN_APNS_KEY_ID`
+- `-apns-team-id` / `SKEIN_APNS_TEAM_ID`
+- `-apns-topic` / `SKEIN_APNS_TOPIC`
+
+Privacy invariant: APNs payloads stay strictly sanitized (host/project label, lifecycle phase, risk boundary, and numeric plan progress `done/total` only; prompts, session titles, commands, plan step text, and assistant output are never sent to Apple APNs).
+
 ---
 
 ## 7. Zero-Config QR Pairing, 5:00 TTL & Device Management

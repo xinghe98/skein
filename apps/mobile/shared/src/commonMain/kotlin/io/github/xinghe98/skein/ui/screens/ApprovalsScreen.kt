@@ -33,7 +33,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.GppGood
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -114,9 +113,6 @@ fun ApprovalsScreen(
     val projectsById = remember(uiState.projects) { uiState.projects.associateBy { it.id } }
     var activePreview by remember { mutableStateOf<ApprovalArtifactPreviewTarget?>(null) }
 
-    val syncingHost = uiState.syncingHosts.firstOrNull()
-    val syncProgress: Float? = syncingHost?.syncProgressFraction
-
     val listState = rememberLazyListState()
     val isAppLocked = uiState.isAppConnectionLocked
     val approvalKeys = remember(uiState.approvals) {
@@ -187,28 +183,6 @@ fun ApprovalsScreen(
                             contentColor = tokens.statusApproval,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        if (syncProgress != null) {
-                            LinearProgressIndicator(
-                                progress = { syncProgress },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 8.dp)
-                                    .height(4.dp)
-                                    .clip(CircleShape),
-                                color = tokens.statusApproval,
-                                trackColor = tokens.sliderTrackBg,
-                            )
-                        } else {
-                            LinearProgressIndicator(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 8.dp)
-                                    .height(4.dp)
-                                    .clip(CircleShape),
-                                color = tokens.statusApproval,
-                                trackColor = tokens.sliderTrackBg,
-                            )
-                        }
                     }
                 }
             }
@@ -372,7 +346,6 @@ fun ApprovalsScreen(
                                         approval = req,
                                         isSyncing = uiState.isAnyHostSyncing,
                                         syncProgressLabel = uiState.syncProgressLabelArg,
-                                        syncProgress = syncProgress,
                                         onSubmit = { answers -> actions.onRespondQuestion(req, answers, false) },
                                         onCancel = { actions.onRespondQuestion(req, emptyList(), true) },
                                         modifier = Modifier.fillMaxWidth(),

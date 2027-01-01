@@ -1732,15 +1732,14 @@ class SkeinAppViewModelTest {
                 vm.uiState.value.hosts.first { it.host.id == sshHost.id }.phase,
             )
 
-            // Initial SSH failure triggers retry 1/5 (toast only, phase stays connecting, no red error yet)
+            // Initial SSH failure triggers silent retry 1/5 (no toast, phase stays connecting, no red error yet)
             sshConnectGate.complete(Result.failure(IllegalStateException("ERR_RELAY_UNREACHABLE")))
             assertEquals(
                 ProtocolConstants.PHASE_CONNECTING_SSH,
                 vm.uiState.value.hosts.first { it.host.id == sshHost.id }.phase,
             )
             assertEquals(1, vm.uiState.value.retryingHostAttempts[sshHost.id])
-            assertTrue(vm.uiState.value.toasts.any { it.tone == SkeinToastTone.INFO && it.key == SkeinAppViewModel.hostRetryToastKey(sshHost.id) })
-            assertTrue(vm.uiState.value.toasts.none { it.tone == SkeinToastTone.DANGER })
+            assertTrue(vm.uiState.value.toasts.isEmpty())
             assertFalse(vm.uiState.value.isHostConnectionLocked(sshHost.id))
 
             // Advancing through all 5 retries reconciles SSH host to DISCONNECTED and locks only the failed host
@@ -2079,37 +2078,30 @@ class SkeinAppViewModelTest {
             )
 
             vm.connectHost(host.id)
-            // Initial attempt failed -> now waiting for retry 1/5
+            // Initial attempt failed -> now waiting for retry 1/5 silently (no toast)
             assertEquals(1, attempts)
             assertEquals(1, vm.uiState.value.retryingHostAttempts[host.id])
             assertFalse(vm.uiState.value.isAppConnectionLocked)
             assertNull(vm.uiState.value.hosts.first().lastError)
-            assertTrue(vm.uiState.value.toasts.none { it.tone == SkeinToastTone.DANGER })
-            val retryToast1 = vm.uiState.value.toasts.firstOrNull { it.key == SkeinAppViewModel.hostRetryToastKey(host.id) }
-            assertNotNull(retryToast1)
-            assertEquals(SkeinToastTone.INFO, retryToast1!!.tone)
-            assertEquals(SkeinStr.host_connect_retrying_named, (retryToast1.title as? UiMessageSpec.StringKeySpec)?.key)
-            assertEquals(listOf("flaky-box", 1, 5), (retryToast1.title as? UiMessageSpec.StringKeySpec)?.formatArgs)
+            assertTrue(vm.uiState.value.toasts.isEmpty())
 
-            // Retry 1 fails -> updates same toast in-place to 2/5
+            // Retry 1 fails -> advances silently to 2/5
             advanceTimeBy(100L)
             runCurrent()
             assertEquals(2, attempts)
             assertEquals(2, vm.uiState.value.retryingHostAttempts[host.id])
             assertFalse(vm.uiState.value.isAppConnectionLocked)
-            val retryToast2 = vm.uiState.value.toasts.firstOrNull { it.key == SkeinAppViewModel.hostRetryToastKey(host.id) }
-            assertNotNull(retryToast2)
-            assertEquals(retryToast1.id, retryToast2!!.id)
-            assertEquals(listOf("flaky-box", 2, 5), (retryToast2.title as? UiMessageSpec.StringKeySpec)?.formatArgs)
+            assertTrue(vm.uiState.value.toasts.isEmpty())
 
-            // Retry 2 fails -> updates same toast in-place to 3/5
+            // Retry 2 fails -> advances silently to 3/5
             advanceTimeBy(100L)
             runCurrent()
             assertEquals(3, attempts)
             assertEquals(3, vm.uiState.value.retryingHostAttempts[host.id])
             assertFalse(vm.uiState.value.isAppConnectionLocked)
+            assertTrue(vm.uiState.value.toasts.isEmpty())
 
-            // Retry 3 succeeds -> dismisses retry toast, never locks UI, never emits DANGER toast
+            // Retry 3 succeeds -> clears retry tracking, never locks UI, never emits any toast
             advanceTimeBy(100L)
             runCurrent()
             assertEquals(4, attempts)
@@ -2117,8 +2109,7 @@ class SkeinAppViewModelTest {
             assertFalse(vm.uiState.value.isAppConnectionLocked)
             assertTrue(vm.uiState.value.retryingHostAttempts.isEmpty())
             assertTrue(vm.uiState.value.connectionFailedHostIds.isEmpty())
-            assertTrue(vm.uiState.value.toasts.none { it.key == SkeinAppViewModel.hostRetryToastKey(host.id) })
-            assertTrue(vm.uiState.value.toasts.none { it.tone == SkeinToastTone.DANGER })
+            assertTrue(vm.uiState.value.toasts.isEmpty())
 
             vm.close()
         }
@@ -2161,16 +2152,13 @@ class SkeinAppViewModelTest {
             )
 
             vm.connectHost(host.id)
-            // Verify retries 1..5 keep UI unlocked and show only INFO retry toast
+            // Verify retries 1..5 keep UI unlocked and show NO toast
             for (expectedRetry in 1..5) {
                 assertEquals(expectedRetry, attempts)
                 assertEquals(expectedRetry, vm.uiState.value.retryingHostAttempts[host.id])
                 assertFalse("UI must remain unlocked during retry $expectedRetry/5", vm.uiState.value.isAppConnectionLocked)
                 assertFalse(vm.uiState.value.isHostConnectionLocked(host.id))
-                assertTrue("No DANGER error toast before 5 retries fail", vm.uiState.value.toasts.none { it.tone == SkeinToastTone.DANGER })
-                val retryToast = vm.uiState.value.toasts.firstOrNull { it.key == SkeinAppViewModel.hostRetryToastKey(host.id) }
-                assertNotNull(retryToast)
-                assertEquals(listOf("offline-box", expectedRetry, 5), (retryToast!!.title as? UiMessageSpec.StringKeySpec)?.formatArgs)
+                assertTrue("No toast before 5 retries fail", vm.uiState.value.toasts.isEmpty())
                 advanceTimeBy(100L)
                 runCurrent()
             }
@@ -2186,7 +2174,7 @@ class SkeinAppViewModelTest {
             assertEquals(ProtocolConstants.PHASE_DISCONNECTED, vm.uiState.value.hosts.first().phase)
             assertNotNull(vm.uiState.value.hosts.first().lastError)
 
-            assertTrue(vm.uiState.value.toasts.none { it.key == SkeinAppViewModel.hostRetryToastKey(host.id) })
+            assertEquals(1, vm.uiState.value.toasts.size)
             val failToast = vm.uiState.value.toasts.firstOrNull { it.key == SkeinAppViewModel.hostFailedToastKey(host.id) }
             assertNotNull(failToast)
             assertEquals(SkeinToastTone.DANGER, failToast!!.tone)
@@ -2206,7 +2194,7 @@ class SkeinAppViewModelTest {
         }
 
     @Test
-    fun `unexpected disconnect while live auto-retries 5 times with reconnect toast before locking or notifying`() =
+    fun `unexpected disconnect while live auto-retries 5 times silently before locking or notifying`() =
         runTest(UnconfinedTestDispatcher()) {
             val host = HostInfo(
                 id = "host-live-drop",
@@ -2272,22 +2260,18 @@ class SkeinAppViewModelTest {
                 )
             }
 
-            // Immediately enters retry 1/5 with reconnect toast; UI NOT locked, no DANGER toast, no notification yet
+            // Immediately enters retry 1/5 silently; UI NOT locked, no toast, no notification yet
             assertEquals(1, reconnectCalls)
             assertFalse(vm.uiState.value.isAppConnectionLocked)
             assertTrue(sentNotifs.isEmpty())
-            assertTrue(vm.uiState.value.toasts.none { it.tone == SkeinToastTone.DANGER })
-            val reconnToast = vm.uiState.value.toasts.firstOrNull { it.key == SkeinAppViewModel.hostRetryToastKey(host.id) }
-            assertNotNull(reconnToast)
-            assertEquals(SkeinStr.host_reconnect_retrying_named, (reconnToast!!.title as? UiMessageSpec.StringKeySpec)?.key)
-            assertEquals(listOf("work-mac", 1, 5), (reconnToast.title as? UiMessageSpec.StringKeySpec)?.formatArgs)
+            assertTrue(vm.uiState.value.toasts.isEmpty())
 
-            // Fail retries 1..4 -> UI remains unlocked, no DANGER toast, no host-disconnected notification yet
+            // Fail retries 1..4 -> UI remains unlocked, no toast, no host-disconnected notification yet
             for (i in 0 until 4) {
                 reconnectGates[i].complete(Result.failure(IllegalStateException("ERR_RELAY_UNREACHABLE")))
                 assertFalse(vm.uiState.value.isAppConnectionLocked)
                 assertTrue(sentNotifs.isEmpty())
-                assertTrue(vm.uiState.value.toasts.none { it.tone == SkeinToastTone.DANGER })
+                assertTrue(vm.uiState.value.toasts.isEmpty())
                 advanceTimeBy(100L)
                 runCurrent()
                 assertEquals(i + 2, reconnectCalls)
@@ -2299,7 +2283,7 @@ class SkeinAppViewModelTest {
             assertEquals(5, reconnectCalls)
             assertTrue(vm.uiState.value.isAppConnectionLocked)
             assertTrue(vm.uiState.value.isHostConnectionLocked(host.id))
-            assertTrue(vm.uiState.value.toasts.none { it.key == SkeinAppViewModel.hostRetryToastKey(host.id) })
+            assertEquals(1, vm.uiState.value.toasts.size)
             assertTrue(vm.uiState.value.toasts.any { it.tone == SkeinToastTone.DANGER && it.key == SkeinAppViewModel.hostFailedToastKey(host.id) })
             assertEquals(1, sentNotifs.size)
             assertEquals(host.id, sentNotifs.first().hostId)
@@ -2349,7 +2333,7 @@ class SkeinAppViewModelTest {
             assertEquals(1, attempts)
             assertTrue(vm.uiState.value.retryingHostAttempts.isEmpty())
             assertFalse(vm.uiState.value.isAppConnectionLocked)
-            assertTrue(vm.uiState.value.toasts.none { it.key == SkeinAppViewModel.hostRetryToastKey(host.id) })
+            assertTrue(vm.uiState.value.toasts.isEmpty())
 
             vm.close()
         }
@@ -3184,7 +3168,7 @@ class SkeinAppViewModelTest {
     }
 
     @Test
-    fun `syncProgressLabelArg formats percentage instead of raw seq counts and sync_progress_label resolves both locales`() =
+    fun `syncProgressLabelArg omits sync percentage and raw seq counts while preserving host name`() =
         runTest(UnconfinedTestDispatcher()) {
             val syncingHost = HostState(
                 host = HostInfo(
@@ -3211,7 +3195,8 @@ class SkeinAppViewModelTest {
                 scope = this,
             )
 
-            assertEquals("lab 20%", vm.uiState.value.syncProgressLabelArg)
+            assertEquals("lab", vm.uiState.value.syncProgressLabelArg)
+            assertFalse(vm.uiState.value.syncProgressLabelArg.contains("%"))
             assertFalse(vm.uiState.value.syncProgressLabelArg.contains("10/50"))
 
             client.updateState { cur ->
@@ -3231,9 +3216,6 @@ class SkeinAppViewModelTest {
                 )
             }
             assertEquals("", vm.uiState.value.syncProgressLabelArg)
-
-            assertEquals("正在同步 75%", SkeinStringCatalog.resolve("zh-CN", SkeinStr.sync_progress_label, 75))
-            assertEquals("Syncing 75%", SkeinStringCatalog.resolve("en-US", SkeinStr.sync_progress_label, 75))
 
             vm.close()
         }

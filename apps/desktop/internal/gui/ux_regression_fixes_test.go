@@ -305,12 +305,15 @@ func TestComposerCJKAndUnclosedQuotedAutocompleteAcceptance(t *testing.T) {
 
 // uxOpenMockServer is a minimal JSON-RPC transport mock for project.open tests.
 type uxOpenMockServer struct {
-	mu          sync.Mutex
-	hostID      string
-	seq         int
-	projects    []protocol.Project
-	openGate    chan struct{}
-	openStarted chan struct{}
+	mu           sync.Mutex
+	hostID       string
+	seq          int
+	projects     []protocol.Project
+	openGate     chan struct{}
+	openStarted  chan struct{}
+	openErr      *protocol.RPCError
+	lastOpenPath string
+	lastOpenName string
 }
 
 func newUxOpenMockServer(hostID string) *uxOpenMockServer {
@@ -369,6 +372,10 @@ func (s *uxOpenMockServer) serve(st *uxTestStream) {
 		resp, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": res})
 		_ = st.WriteFrame(context.Background(), resp)
 	}
+	sendErr := func(id json.RawMessage, rpcErr *protocol.RPCError) {
+		resp, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "error": rpcErr})
+		_ = st.WriteFrame(context.Background(), resp)
+	}
 
 	for {
 		raw, err := st.ReadFrame(context.Background())
@@ -419,12 +426,16 @@ func (s *uxOpenMockServer) serve(st *uxTestStream) {
 				root = strings.TrimSpace(p.Path)
 			}
 			s.mu.Lock()
+			s.lastOpenPath = root
+			s.lastOpenName = p.Name
+			openErr := s.openErr
 			s.seq++
 			proj := protocol.Project{
-				ID:       fmt.Sprintf("proj-ux-opened-%d", s.seq),
-				HostID:   s.hostID,
-				Name:     p.Name,
-				RootPath: root,
+				ID:            fmt.Sprintf("proj-ux-opened-%d", s.seq),
+				HostID:        s.hostID,
+				Name:          p.Name,
+				RootPath:      root,
+				WorkspaceKind: protocol.WorkspaceKindGit,
 			}
 			gate := s.openGate
 			s.mu.Unlock()
@@ -432,16 +443,24 @@ func (s *uxOpenMockServer) serve(st *uxTestStream) {
 			if gate != nil {
 				s.openStarted <- struct{}{}
 				idCopy := append(json.RawMessage(nil), envelope.ID...)
-				go func(g <-chan struct{}, id json.RawMessage, opened protocol.Project) {
+				go func(g <-chan struct{}, id json.RawMessage, opened protocol.Project, rErr *protocol.RPCError) {
 					<-g
+					if rErr != nil {
+						sendErr(id, rErr)
+						return
+					}
 					s.mu.Lock()
 					s.projects = append(s.projects, opened)
 					s.mu.Unlock()
 					sendOK(id, opened)
-				}(gate, idCopy, proj)
+				}(gate, idCopy, proj, openErr)
 				continue
 			}
 
+			if openErr != nil {
+				sendErr(envelope.ID, openErr)
+				continue
+			}
 			s.mu.Lock()
 			s.projects = append(s.projects, proj)
 			s.mu.Unlock()
@@ -683,4 +702,172 @@ func mustFirstOpenedID(app *App, hostID string) string {
 		}
 	}
 	return ""
+}
+
+func TestOpenProjectModalShowsSpinnerAndSupportsGitCloneURL(t *testing.T) {
+	srv := newUxOpenMockServer("host-git-open")
+	_, app, tt := setupUxPoolApp(t, "host-git-open", srv)
+
+	// 1. Opening a local folder renders an inline spinner (RoleStatus) and "Opening…" inside submit button.
+	gateFolder := make(chan struct{})
+	srv.mu.Lock()
+	srv.openGate = gateFolder
+	srv.mu.Unlock()
+
+	localDir := t.TempDir()
+	app.openProjectModal(false)
+	app.openProjTargetHostID = "host-git-open"
+	ensureString(&app.openProjDraft).Set(localDir)
+	tt.Frame()
+	app.submitOpenProject(localDir)
+	select {
+	case <-srv.openStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for folder project.open RPC")
+	}
+	tt.Frame()
+
+	if !app.openProjInFlight || app.openProjCloning {
+		t.Fatalf("expected folder open inFlight=true cloning=false, got inFlight=%v cloning=%v",
+			app.openProjInFlight, app.openProjCloning)
+	}
+	openingText := app.msgs().ProjectOpeningBtn()
+	btnAcc, ok := tt.AccessByRole(ui.RoleButton, openingText)
+	if !ok || !btnAcc.Disabled {
+		t.Fatalf("expected disabled submit button labeled %q during open; ok=%v acc=%+v", openingText, ok, btnAcc)
+	}
+	if !hasSubmitSpinnerPixels(tt, btnAcc.Bounds) {
+		t.Fatalf("expected drawn spinner pixels inside btn-project-modal-submit during folder open; bounds=%+v", btnAcc.Bounds)
+	}
+	close(gateFolder)
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		app.SyncFromPool()
+		if !app.IsProjectModalOpen() && !app.openProjInFlight {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if app.IsProjectModalOpen() || app.openProjInFlight {
+		t.Fatalf("expected folder open to complete and close modal; modal=%v inFlight=%v err=%q",
+			app.IsProjectModalOpen(), app.openProjInFlight, app.openProjModalErr)
+	}
+
+	// 2. Opening a Git HTTPS URL on a local host bypasses os.Stat, shows "Cloning…" spinner, and opens cleanly.
+	gateGit := make(chan struct{})
+	srv.mu.Lock()
+	srv.openGate = gateGit
+	srv.openErr = nil
+	srv.mu.Unlock()
+
+	gitURL := "https://github.com/xinghe98/skein.git"
+	app.openProjectModal(false)
+	app.openProjTargetHostID = "host-git-open"
+	ensureString(&app.openProjDraft).Set(gitURL)
+	tt.Frame()
+	app.submitOpenProject(gitURL)
+	select {
+	case <-srv.openStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for Git URL project.open RPC (modalErr=%q)", app.openProjModalErr)
+	}
+	tt.Frame()
+
+	if !app.openProjInFlight || !app.openProjCloning {
+		t.Fatalf("expected Git URL open inFlight=true cloning=true, got inFlight=%v cloning=%v",
+			app.openProjInFlight, app.openProjCloning)
+	}
+	cloningText := app.msgs().ProjectCloningBtn()
+	cloneBtnAcc, ok := tt.AccessByRole(ui.RoleButton, cloningText)
+	if !ok || !cloneBtnAcc.Disabled {
+		t.Fatalf("expected disabled submit button labeled %q while cloning Git URL; ok=%v acc=%+v", cloningText, ok, cloneBtnAcc)
+	}
+	if !hasSubmitSpinnerPixels(tt, cloneBtnAcc.Bounds) {
+		t.Fatalf("expected drawn spinner pixels inside btn-project-modal-submit while cloning Git URL; bounds=%+v", cloneBtnAcc.Bounds)
+	}
+	close(gateGit)
+	deadline = time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		app.SyncFromPool()
+		if !app.IsProjectModalOpen() && !app.openProjInFlight {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if app.IsProjectModalOpen() || app.openProjInFlight {
+		t.Fatalf("expected Git URL open to succeed; modal=%v inFlight=%v err=%q",
+			app.IsProjectModalOpen(), app.openProjInFlight, app.openProjModalErr)
+	}
+	srv.mu.Lock()
+	gotPath, gotName := srv.lastOpenPath, srv.lastOpenName
+	srv.mu.Unlock()
+	if gotPath != gitURL || gotName != "skein" {
+		t.Fatalf("server received path=%q name=%q, want path=%q name=%q", gotPath, gotName, gitURL, "skein")
+	}
+
+	// 3. Clone failure surfaces localized ERR_GIT_CLONE_FAILED inside the open modal (keeping modal open).
+	srv.mu.Lock()
+	srv.openGate = nil
+	srv.openErr = protocol.NewRPCError(
+		protocol.CodeInternalError,
+		protocol.ErrGitCloneFailed,
+		"git clone failed: repository not found",
+		map[string]any{"url": "git@github.com:org/missing.git", "reason": "repository not found"},
+	)
+	srv.mu.Unlock()
+
+	app.openProjectModal(false)
+	app.openProjTargetHostID = "host-git-open"
+	ensureString(&app.openProjDraft).Set("git@github.com:org/missing.git")
+	tt.Frame()
+	app.submitOpenProject("git@github.com:org/missing.git")
+
+	deadline = time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		app.SyncFromPool()
+		if !app.openProjInFlight && app.openProjModalErr != "" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !app.IsProjectModalOpen() {
+		t.Fatal("expected modal to remain open after git clone failure")
+	}
+	if !strings.Contains(app.openProjModalErr, "git@github.com:org/missing.git") ||
+		!strings.Contains(app.openProjModalErr, "repository not found") {
+		t.Fatalf("expected localized git clone failure details, got %q", app.openProjModalErr)
+	}
+}
+
+func hasSubmitSpinnerPixels(tt *ui.Tester, container ui.Rect) bool {
+	img := tt.Image()
+	if img == nil || container.W <= 0 || container.H <= 0 {
+		return false
+	}
+	bounds := img.Bounds()
+	// Primary submit button has horizontal padding=16 and a 14x14 spinner box on the left.
+	x0 := max(bounds.Min.X, int(container.X)+14)
+	x1 := min(bounds.Max.X, int(container.X)+32)
+	y0 := max(bounds.Min.Y, int(container.Y+container.H/2)-8)
+	y1 := min(bounds.Max.Y, int(container.Y+container.H/2)+8)
+	if x1 <= x0 || y1 <= y0 {
+		return false
+	}
+	bg := img.RGBAAt(max(bounds.Min.X, int(container.X)+4), max(bounds.Min.Y, int(container.Y)+4))
+	diff := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			px := img.RGBAAt(x, y)
+			dr := int(px.R) - int(bg.R)
+			dg := int(px.G) - int(bg.G)
+			db := int(px.B) - int(bg.B)
+			if dr*dr+dg*dg+db*db > 120 {
+				diff++
+			}
+		}
+	}
+	return diff >= 8
 }

@@ -134,11 +134,14 @@ type sessionHandle struct {
 	bgWatchCancel        context.CancelFunc
 	bgWatchDone          chan struct{}
 	bgTimingOverride     *bgWatchTiming
+	replayTailUntil      time.Time
 	pendingPerms            map[string]context.CancelFunc
 	tools                   map[string]*trackedToolCall
 	activeBgTools           map[string]*trackedToolCall
 	seenToolTerminal        map[string]acp.ToolCallStatus
 	pendingSubagentWakeups  int
+	lastEmittedBgSubagents  int
+	lastEmittedBgTools      int
 	processedBgControlTools map[string]struct{}
 	reconciledTools         map[string]struct{}
 	reconciledMsgs          []string
@@ -591,6 +594,7 @@ func (s *sessionHandle) StartTurn(ctx context.Context, req adapter.TurnRequest) 
 	}
 
 	s.stopBackgroundWatchAndWait(ctx)
+	s.emitBackgroundState(0, 0)
 	s.flushAndClearUnsolicitedTurn("end_turn")
 
 	s.mu.Lock()
@@ -627,6 +631,7 @@ func (s *sessionHandle) StartTurn(ctx context.Context, req adapter.TurnRequest) 
 		done:         make(chan struct{}),
 	}
 	s.activeTurn = ts
+	s.replayTailUntil = time.Time{}
 	s.status = protocol.SessionRunning
 	s.turnReportedCostUSD = 0
 	s.hasTurnReportedCost = false
@@ -1102,6 +1107,7 @@ func (s *sessionHandle) CancelTurn(ctx context.Context, turnID string) error {
 		s.pendingSubagentWakeups = 0
 		s.mu.Unlock()
 		s.stopBackgroundWatchAndWait(ctx)
+		s.emitBackgroundState(0, 0)
 		s.flushAndClearUnsolicitedTurn("cancelled")
 		return nil
 	}
@@ -1548,6 +1554,7 @@ func (s *sessionHandle) Close() error {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
 		s.closed = true
+		s.replayTailUntil = time.Time{}
 		s.status = protocol.SessionStopped
 		bgCancel := s.bgWatchCancel
 		bgDone := s.bgWatchDone
@@ -1559,6 +1566,7 @@ func (s *sessionHandle) Close() error {
 		}
 		s.unsolicitedTurn = nil
 		clear(s.activeBgTools)
+		s.pendingSubagentWakeups = 0
 		cancels := make([]context.CancelFunc, 0, len(s.pendingPerms))
 		for id, fn := range s.pendingPerms {
 			cancels = append(cancels, fn)
@@ -1583,6 +1591,7 @@ func (s *sessionHandle) Close() error {
 		for _, ev := range closedToolEvents {
 			s.emit(context.Background(), ev.typ, ev.turnID, ev.payload)
 		}
+		s.emitBackgroundState(0, 0)
 
 		for _, fn := range cancels {
 			fn()
@@ -1653,6 +1662,7 @@ func (s *sessionHandle) watchDisconnect() {
 	}
 	s.unsolicitedTurn = nil
 	clear(s.activeBgTools)
+	s.pendingSubagentWakeups = 0
 	closedToolEvents := s.finalizeOpenToolsLocked("", "failed")
 	snap := s.sessionSnapshotLocked()
 	snap.Status = protocol.SessionStopped
@@ -1661,6 +1671,7 @@ func (s *sessionHandle) watchDisconnect() {
 	if bgCancel != nil {
 		bgCancel()
 	}
+	s.emitBackgroundState(0, 0)
 	s.sessionCancel()
 	for _, ev := range closedToolEvents {
 		s.emit(context.Background(), ev.typ, ev.turnID, ev.payload)

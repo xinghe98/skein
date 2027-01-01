@@ -177,34 +177,44 @@ type Session struct {
 	Unread          bool                  `json:"unread,omitempty"`
 	Muted           bool                  `json:"muted,omitempty"`
 	Pinned          bool                  `json:"pinned,omitempty"`
-	Archived        bool                  `json:"archived,omitempty"`
-	Additions       int                   `json:"additions"`
-	Deletions       int                   `json:"deletions"`
-	CreatedAt       time.Time             `json:"created_at"`
-	UpdatedAt       time.Time             `json:"updated_at"`
-	LastCompletedAt *time.Time            `json:"last_completed_at,omitempty"`
+	Archived            bool                  `json:"archived,omitempty"`
+	Additions           int                   `json:"additions"`
+	Deletions           int                   `json:"deletions"`
+	BackgroundSubagents int                   `json:"background_subagents,omitempty"`
+	BackgroundTools     int                   `json:"background_tools,omitempty"`
+	CreatedAt           time.Time             `json:"created_at"`
+	UpdatedAt           time.Time             `json:"updated_at"`
+	LastCompletedAt     *time.Time            `json:"last_completed_at,omitempty"`
+}
+
+// HasBackgroundActivity reports whether the session currently has active
+// background subagent wakeups or background tools watched by its harness adapter.
+func (s Session) HasBackgroundActivity() bool {
+	return s.BackgroundSubagents > 0 || s.BackgroundTools > 0
 }
 
 // SessionDigest is a compact state snapshot used for sidebar badges, fast reconnect,
 // and Phase 2 mobile companion views without replaying full transcripts.
 type SessionDigest struct {
-	SessionID       string           `json:"session_id"`
-	LastSeq         uint64           `json:"last_seq"`
-	Status          SessionStatus    `json:"status"`
-	Title           string           `json:"title"`
-	Role            string           `json:"role,omitempty"`
-	Ephemeral       bool             `json:"ephemeral,omitempty"`
-	LastTurnHarness HarnessKind      `json:"last_turn_harness,omitempty"`
-	UsedHarnesses   []HarnessKind    `json:"used_harnesses,omitempty"`
-	Summary         string           `json:"summary,omitempty"`
-	ActiveTool      string           `json:"active_tool,omitempty"`
-	PendingApproval *ApprovalRequest `json:"pending_approval,omitempty"`
-	Additions       int              `json:"additions"`
-	Deletions       int              `json:"deletions"`
-	OverlapCount    int              `json:"overlap_count,omitempty"`
-	UnreadPeerCount int              `json:"unread_peer_count,omitempty"`
-	UpdatedAt       time.Time        `json:"updated_at"`
-	LastCompletedAt *time.Time       `json:"last_completed_at,omitempty"`
+	SessionID           string           `json:"session_id"`
+	LastSeq             uint64           `json:"last_seq"`
+	Status              SessionStatus    `json:"status"`
+	Title               string           `json:"title"`
+	Role                string           `json:"role,omitempty"`
+	Ephemeral           bool             `json:"ephemeral,omitempty"`
+	LastTurnHarness     HarnessKind      `json:"last_turn_harness,omitempty"`
+	UsedHarnesses       []HarnessKind    `json:"used_harnesses,omitempty"`
+	Summary             string           `json:"summary,omitempty"`
+	ActiveTool          string           `json:"active_tool,omitempty"`
+	PendingApproval     *ApprovalRequest `json:"pending_approval,omitempty"`
+	Additions           int              `json:"additions"`
+	Deletions           int              `json:"deletions"`
+	OverlapCount        int              `json:"overlap_count,omitempty"`
+	UnreadPeerCount     int              `json:"unread_peer_count,omitempty"`
+	BackgroundSubagents int              `json:"background_subagents,omitempty"`
+	BackgroundTools     int              `json:"background_tools,omitempty"`
+	UpdatedAt           time.Time        `json:"updated_at"`
+	LastCompletedAt     *time.Time       `json:"last_completed_at,omitempty"`
 }
 
 // ContextAttachment kind constants.

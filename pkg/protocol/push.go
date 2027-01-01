@@ -143,12 +143,15 @@ type PushDeviceRecord struct {
 	LastError                 string          `json:"last_error,omitempty"`
 }
 
-// PushStatusResult reports daemon relay push capability and sanitized device registrations
-// returned by MethodPushStatus (`push.status`).
+// PushStatusResult reports daemon remote push capability (direct APNs and/or
+// E2EE relay push) and sanitized device registrations returned by MethodPushStatus (`push.status`).
 type PushStatusResult struct {
-	RelayConnected    bool               `json:"relay_connected"`
-	PushSupported     bool               `json:"push_supported"`
-	RegisteredDevices int                `json:"registered_devices"`
-	UnsupportedReason string             `json:"unsupported_reason,omitempty"`
-	Devices           []PushDeviceRecord `json:"devices,omitempty"`
+	RelayConnected       bool               `json:"relay_connected"`
+	PushSupported        bool               `json:"push_supported"`
+	DirectAPNSConfigured bool               `json:"direct_apns_configured,omitempty"`
+	DirectAPNSError      string             `json:"direct_apns_error,omitempty"`
+	PushTransport        string             `json:"push_transport,omitempty"`
+	RegisteredDevices    int                `json:"registered_devices"`
+	UnsupportedReason    string             `json:"unsupported_reason,omitempty"`
+	Devices              []PushDeviceRecord `json:"devices,omitempty"`
 }

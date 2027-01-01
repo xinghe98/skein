@@ -235,9 +235,11 @@ import io.github.xinghe98.skein.protocol.TurnMetrics
 import io.github.xinghe98.skein.protocol.TurnMetricsFallback
 import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.protocol.WorktreeInfo
+import io.github.xinghe98.skein.protocol.hasBackgroundActivity
 import io.github.xinghe98.skein.protocol.hasComposerDraftContent
 import io.github.xinghe98.skein.protocol.isSessionEffectivelyRunning
 import io.github.xinghe98.skein.protocol.resolveActiveSubagentsForParent
+import io.github.xinghe98.skein.protocol.resolveBackgroundWaitingDispatchedIds
 import io.github.xinghe98.skein.state.DraftSessionState
 import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
@@ -4141,9 +4143,6 @@ fun ThreadWorkspaceScreen(
     } else {
         uiState.isAnyHostSyncing
     }
-    val syncProgress = remember(resolvedHostState) {
-        resolvedHostState?.takeIf { it.isSyncing }?.syncProgressFraction
-    }
 
     // Header search, inline rename, overflow menu & sheets/modals
     var searchOpen by rememberSaveable(session?.id) { mutableStateOf(false) }
@@ -4553,6 +4552,19 @@ fun ThreadWorkspaceScreen(
                 (q.isNotEmpty() && timelineItemMatchesQuery(item, q))
         }
     }
+    val bgWaitingIds = remember(session, isTurnActive, timelineItems) {
+        if (session == null || isTurnActive || session.backgroundSubagents <= 0) {
+            emptySet()
+        } else {
+            val subagentItems = timelineItems.flatMap { entry ->
+                (entry as? TimelineDisplayItem.AssistantTurnBlock)
+                    ?.activitySummary
+                    ?.subagentItems()
+                    .orEmpty()
+            }
+            resolveBackgroundWaitingDispatchedIds(session = session, items = subagentItems)
+        }
+    }
     val searchMatchedIndices = remember(renderableTimelineItems, searchQuery) {
         val q = searchQuery.trim()
         if (q.isEmpty()) emptyList()
@@ -4751,6 +4763,12 @@ fun ThreadWorkspaceScreen(
             projectName = projectName,
             hostName = hostName,
             hostPhase = resolvedHostState?.phase.orEmpty(),
+            backgroundActive = !isTurnActive &&
+                session != null &&
+                !session.archived &&
+                session.status != ProtocolConstants.SESSION_STOPPED &&
+                session.status != ProtocolConstants.SESSION_ERROR &&
+                session.hasBackgroundActivity(),
             liveBranch = liveBranch,
             sourceSnapshotBranch = sourceSnapshotBranch,
             overlapCount = sessionOverlaps.size,
@@ -5372,6 +5390,7 @@ fun ThreadWorkspaceScreen(
                                                     expandedActivityItemIds = turnItemExpandedMap,
                                                     searchQuery = searchQuery,
                                                     modifier = tailGrowthModifier,
+                                                    bgWaitingIds = bgWaitingIds,
                                                     linkContext = markdownLinkContext,
                                                     onLinkClick = rowOnLinkClick,
                                                     peerPresences = uiState.peerPresences,
@@ -5626,6 +5645,11 @@ fun ThreadWorkspaceScreen(
                                     sessionId = sid,
                                     planSteps = planSteps,
                                     activeSubagents = activeSubagents,
+                                    backgroundSubagents = session.backgroundSubagents,
+                                    backgroundTools = session.backgroundTools,
+                                    sessionStatus = session.status,
+                                    isArchived = session.archived,
+                                    onStopBackgroundWait = { actions.onCancelTurn(sid) },
                                     queuedTurns = timeline?.queuedTurns.orEmpty(),
                                     lastError = timeline?.lastError,
                                     pendingApproval = pendingApproval,
@@ -5633,7 +5657,6 @@ fun ThreadWorkspaceScreen(
                                     approvalBoundary = approvalBoundary,
                                     isHostSyncing = isHostSyncing,
                                     syncProgressLabel = uiState.syncProgressLabelArg,
-                                    syncProgress = syncProgress,
                                     canSteer = session.capabilities.canSteer,
                                     isRunning = isTurnActive,
                                     supportsCancel = session.capabilities.supportsCancel,
@@ -7053,6 +7076,7 @@ private fun ThreadDualLayerHeader(
     projectName: String,
     hostName: String,
     hostPhase: String,
+    backgroundActive: Boolean = false,
     liveBranch: String,
     sourceSnapshotBranch: String,
     overlapCount: Int,
@@ -7092,12 +7116,20 @@ private fun ThreadDualLayerHeader(
     val scheme = MaterialTheme.colorScheme
     val controlInk = if (colors.isDark) colors.accent else tokens.primaryBtnBg
 
-    val subtitleText = remember(projectName, hostName) {
+    val baseSubtitleText = remember(projectName, hostName) {
         when {
             projectName.isNotBlank() && hostName.isNotBlank() -> "$projectName @ $hostName"
             projectName.isNotBlank() -> projectName
             hostName.isNotBlank() -> hostName
             else -> ""
+        }
+    }
+    val bgSuffix = if (backgroundActive) skeinString(SkeinStr.collab_phase_background) else ""
+    val subtitleText = remember(baseSubtitleText, bgSuffix) {
+        when {
+            bgSuffix.isEmpty() -> baseSubtitleText
+            baseSubtitleText.isEmpty() -> bgSuffix
+            else -> "$baseSubtitleText · $bgSuffix"
         }
     }
     val hasBranchDrift = isGitProject &&
@@ -8431,6 +8463,7 @@ private fun AssistantTurnCard(
     expandedActivityItemIds: Map<String, Boolean>,
     searchQuery: String,
     modifier: Modifier = Modifier,
+    bgWaitingIds: Set<String> = emptySet(),
     linkContext: MarkdownLinkContext = MarkdownLinkContext.Empty,
     onLinkClick: (MarkdownLinkTarget) -> Unit = {},
     peerPresences: Map<String, PeerPresence> = emptyMap(),
@@ -8759,6 +8792,7 @@ private fun AssistantTurnCard(
                 onToggleItem = onToggleActivityItem,
                 onInspectActiveItem = onInspectActivityItem,
                 turnActive = block.isStreaming,
+                bgWaitingIds = bgWaitingIds,
                 linkContext = linkContext,
                 onLinkClick = onLinkClick,
                 onLoadWorkspaceImage = onLoadWorkspaceImage,
@@ -11474,7 +11508,6 @@ fun ThreadTimelineScreen(
     onDismissOptimistic: (String) -> Unit,
     onRespondApproval: (ApprovalRequest, String) -> Unit,
     modifier: Modifier = Modifier,
-    syncProgress: Float? = null,
     onQueueTurn: (String) -> Unit = onSendOrSteer,
     onPromoteQueuedTurn: (String) -> Unit = {},
     onDequeueTurn: (String) -> Unit = {},
@@ -11935,7 +11968,6 @@ fun ThreadTimelineScreen(
                             approvalBoundary = pending?.boundary?.ifBlank { ProtocolConstants.BOUNDARY_COMMAND }.orEmpty(),
                             isHostSyncing = isHostSyncing,
                             syncProgressLabel = syncProgressLabel,
-                            syncProgress = syncProgress,
                             canSteer = session?.capabilities?.canSteer == true,
                             isRunning = isTurnActive,
                             supportsCancel = session?.capabilities?.supportsCancel == true,

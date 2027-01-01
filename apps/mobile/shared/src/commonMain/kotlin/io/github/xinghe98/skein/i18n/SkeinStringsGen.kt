@@ -109,6 +109,10 @@ enum class SkeinStringKey(val id: String) {
     BACKUPS_RESTORE_BTN("backups_restore_btn"),
     BACKUPS_RESTORED_TOAST("backups_restored_toast"),
     BACKUPS_SHEET_TITLE("backups_sheet_title"),
+    BG_TOOLS_TRAY_MANY("bg_tools_tray_many"),
+    BG_TOOLS_TRAY_SINGLE("bg_tools_tray_single"),
+    BG_TRAY_STOP_WAITING("bg_tray_stop_waiting"),
+    COLLAB_BACKGROUND_PRESENCE("collab_background_presence"),
     COLLAB_BRIEF_TRUNCATED("collab_brief_truncated"),
     COLLAB_COPY_TRANSCRIPT("collab_copy_transcript"),
     COLLAB_DISPATCHED_PRESENCE("collab_dispatched_presence"),
@@ -118,6 +122,7 @@ enum class SkeinStringKey(val id: String) {
     COLLAB_MODEL_SAME("collab_model_same"),
     COLLAB_MORE("collab_more"),
     COLLAB_MORE_ONE("collab_more_one"),
+    COLLAB_PHASE_BACKGROUND("collab_phase_background"),
     COLLAB_PHASE_DISPATCHED("collab_phase_dispatched"),
     COLLAB_PHASE_FAILED("collab_phase_failed"),
     COLLAB_PHASE_PENDING("collab_phase_pending"),
@@ -251,6 +256,8 @@ enum class SkeinStringKey(val id: String) {
     ERR_CAPABILITY_UNSUPPORTED("err_capability_unsupported"),
     ERR_CERT_FINGERPRINT_MISMATCH("err_cert_fingerprint_mismatch"),
     ERR_GENERIC("err_generic"),
+    ERR_GIT_CLONE_FAILED("err_git_clone_failed"),
+    ERR_GIT_CLONE_FAILED_GENERIC("err_git_clone_failed_generic"),
     ERR_HARNESS_UNAVAILABLE("err_harness_unavailable"),
     ERR_HARNESS_UPGRADE_BUSY_SESSIONS("err_harness_upgrade_busy_sessions"),
     ERR_HARNESS_UPGRADE_FAILED("err_harness_upgrade_failed"),
@@ -549,6 +556,7 @@ enum class SkeinStringKey(val id: String) {
     PROJECT_BROWSE_TITLE("project_browse_title"),
     PROJECT_BROWSE_TRUNCATED("project_browse_truncated"),
     PROJECT_BROWSE_UNSUPPORTED("project_browse_unsupported"),
+    PROJECT_CLONING_BTN("project_cloning_btn"),
     PROJECT_DRAG_REORDER_HINT("project_drag_reorder_hint"),
     PROJECT_DRAG_REORDERING_BADGE("project_drag_reordering_badge"),
     PROJECT_EMPTY_LANDING_BODY("project_empty_landing_body"),
@@ -727,9 +735,17 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_NOTIF_ON_INPUT("settings_notif_on_input"),
     SETTINGS_NOTIF_ON_PEER_ALERT("settings_notif_on_peer_alert"),
     SETTINGS_NOTIF_ONLY_BACKGROUND("settings_notif_only_background"),
+    SETTINGS_NOTIF_PUSH_DIAG_DEVICES("settings_notif_push_diag_devices"),
+    SETTINGS_NOTIF_PUSH_DIAG_LAST_ERROR("settings_notif_push_diag_last_error"),
+    SETTINGS_NOTIF_PUSH_DIAG_TOKENS("settings_notif_push_diag_tokens"),
+    SETTINGS_NOTIF_PUSH_REASON_APNS_CONFIG("settings_notif_push_reason_apns_config"),
+    SETTINGS_NOTIF_PUSH_REASON_NO_TRANSPORT("settings_notif_push_reason_no_transport"),
+    SETTINGS_NOTIF_PUSH_REASON_RELAY_UNSUPPORTED("settings_notif_push_reason_relay_unsupported"),
     SETTINGS_NOTIF_PUSH_REFRESH("settings_notif_push_refresh"),
+    SETTINGS_NOTIF_PUSH_STATUS_ERROR("settings_notif_push_status_error"),
     SETTINGS_NOTIF_PUSH_STATUS_OFFLINE("settings_notif_push_status_offline"),
     SETTINGS_NOTIF_PUSH_STATUS_READY("settings_notif_push_status_ready"),
+    SETTINGS_NOTIF_PUSH_STATUS_READY_DIRECT("settings_notif_push_status_ready_direct"),
     SETTINGS_NOTIF_PUSH_STATUS_UNSUPPORTED("settings_notif_push_status_unsupported"),
     SETTINGS_NOTIF_PUSH_STATUS_WAITING_TOKEN("settings_notif_push_status_waiting_token"),
     SETTINGS_NOTIF_QUIET_WHEN_VIEWING("settings_notif_quiet_when_viewing"),
@@ -854,6 +870,7 @@ enum class SkeinStringKey(val id: String) {
     SETTINGS_TROUBLESHOOTING_TOOLS_SECTION("settings_troubleshooting_tools_section"),
     SIDEBAR_ALL_CLEAR("sidebar_all_clear"),
     SIDEBAR_ARCHIVED_BADGE("sidebar_archived_badge"),
+    SIDEBAR_BACKGROUND_BADGE("sidebar_background_badge"),
     SIDEBAR_BADGE_APPROVAL("sidebar_badge_approval"),
     SIDEBAR_BADGE_DONE("sidebar_badge_done"),
     SIDEBAR_BADGE_ERROR("sidebar_badge_error"),
@@ -937,6 +954,8 @@ enum class SkeinStringKey(val id: String) {
     SUBAGENT_TRAY_ACTION_REVIEW("subagent_tray_action_review"),
     SUBAGENT_TRAY_APPROVAL_MANY("subagent_tray_approval_many"),
     SUBAGENT_TRAY_APPROVAL_SINGLE("subagent_tray_approval_single"),
+    SUBAGENT_TRAY_BACKGROUND_MANY("subagent_tray_background_many"),
+    SUBAGENT_TRAY_BACKGROUND_SINGLE("subagent_tray_background_single"),
     SUBAGENT_TRAY_RUNNING_MANY("subagent_tray_running_many"),
     SUBAGENT_TRAY_RUNNING_SINGLE("subagent_tray_running_single"),
     SYNC_PROGRESS_LABEL("sync_progress_label"),
@@ -1382,6 +1401,10 @@ object SkeinStr {
     const val backups_restore_btn: String = "backups_restore_btn"
     const val backups_restored_toast: String = "backups_restored_toast"
     const val backups_sheet_title: String = "backups_sheet_title"
+    const val bg_tools_tray_many: String = "bg_tools_tray_many"
+    const val bg_tools_tray_single: String = "bg_tools_tray_single"
+    const val bg_tray_stop_waiting: String = "bg_tray_stop_waiting"
+    const val collab_background_presence: String = "collab_background_presence"
     const val collab_brief_truncated: String = "collab_brief_truncated"
     const val collab_copy_transcript: String = "collab_copy_transcript"
     const val collab_dispatched_presence: String = "collab_dispatched_presence"
@@ -1391,6 +1414,7 @@ object SkeinStr {
     const val collab_model_same: String = "collab_model_same"
     const val collab_more: String = "collab_more"
     const val collab_more_one: String = "collab_more_one"
+    const val collab_phase_background: String = "collab_phase_background"
     const val collab_phase_dispatched: String = "collab_phase_dispatched"
     const val collab_phase_failed: String = "collab_phase_failed"
     const val collab_phase_pending: String = "collab_phase_pending"
@@ -1524,6 +1548,8 @@ object SkeinStr {
     const val err_capability_unsupported: String = "err_capability_unsupported"
     const val err_cert_fingerprint_mismatch: String = "err_cert_fingerprint_mismatch"
     const val err_generic: String = "err_generic"
+    const val err_git_clone_failed: String = "err_git_clone_failed"
+    const val err_git_clone_failed_generic: String = "err_git_clone_failed_generic"
     const val err_harness_unavailable: String = "err_harness_unavailable"
     const val err_harness_upgrade_busy_sessions: String = "err_harness_upgrade_busy_sessions"
     const val err_harness_upgrade_failed: String = "err_harness_upgrade_failed"
@@ -1822,6 +1848,7 @@ object SkeinStr {
     const val project_browse_title: String = "project_browse_title"
     const val project_browse_truncated: String = "project_browse_truncated"
     const val project_browse_unsupported: String = "project_browse_unsupported"
+    const val project_cloning_btn: String = "project_cloning_btn"
     const val project_drag_reorder_hint: String = "project_drag_reorder_hint"
     const val project_drag_reordering_badge: String = "project_drag_reordering_badge"
     const val project_empty_landing_body: String = "project_empty_landing_body"
@@ -2000,9 +2027,17 @@ object SkeinStr {
     const val settings_notif_on_input: String = "settings_notif_on_input"
     const val settings_notif_on_peer_alert: String = "settings_notif_on_peer_alert"
     const val settings_notif_only_background: String = "settings_notif_only_background"
+    const val settings_notif_push_diag_devices: String = "settings_notif_push_diag_devices"
+    const val settings_notif_push_diag_last_error: String = "settings_notif_push_diag_last_error"
+    const val settings_notif_push_diag_tokens: String = "settings_notif_push_diag_tokens"
+    const val settings_notif_push_reason_apns_config: String = "settings_notif_push_reason_apns_config"
+    const val settings_notif_push_reason_no_transport: String = "settings_notif_push_reason_no_transport"
+    const val settings_notif_push_reason_relay_unsupported: String = "settings_notif_push_reason_relay_unsupported"
     const val settings_notif_push_refresh: String = "settings_notif_push_refresh"
+    const val settings_notif_push_status_error: String = "settings_notif_push_status_error"
     const val settings_notif_push_status_offline: String = "settings_notif_push_status_offline"
     const val settings_notif_push_status_ready: String = "settings_notif_push_status_ready"
+    const val settings_notif_push_status_ready_direct: String = "settings_notif_push_status_ready_direct"
     const val settings_notif_push_status_unsupported: String = "settings_notif_push_status_unsupported"
     const val settings_notif_push_status_waiting_token: String = "settings_notif_push_status_waiting_token"
     const val settings_notif_quiet_when_viewing: String = "settings_notif_quiet_when_viewing"
@@ -2127,6 +2162,7 @@ object SkeinStr {
     const val settings_troubleshooting_tools_section: String = "settings_troubleshooting_tools_section"
     const val sidebar_all_clear: String = "sidebar_all_clear"
     const val sidebar_archived_badge: String = "sidebar_archived_badge"
+    const val sidebar_background_badge: String = "sidebar_background_badge"
     const val sidebar_badge_approval: String = "sidebar_badge_approval"
     const val sidebar_badge_done: String = "sidebar_badge_done"
     const val sidebar_badge_error: String = "sidebar_badge_error"
@@ -2210,6 +2246,8 @@ object SkeinStr {
     const val subagent_tray_action_review: String = "subagent_tray_action_review"
     const val subagent_tray_approval_many: String = "subagent_tray_approval_many"
     const val subagent_tray_approval_single: String = "subagent_tray_approval_single"
+    const val subagent_tray_background_many: String = "subagent_tray_background_many"
+    const val subagent_tray_background_single: String = "subagent_tray_background_single"
     const val subagent_tray_running_many: String = "subagent_tray_running_many"
     const val subagent_tray_running_single: String = "subagent_tray_running_single"
     const val sync_progress_label: String = "sync_progress_label"
@@ -2628,7 +2666,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1261) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1280) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2734,6 +2772,10 @@ object SkeinStringCatalog {
         put("backups_restore_btn", "Restore")
         put("backups_restored_toast", "Restored %1\$s from backup.")
         put("backups_sheet_title", "File Backups")
+        put("bg_tools_tray_many", "%1\$d background tasks running · will report back")
+        put("bg_tools_tray_single", "Background task running · will report back")
+        put("bg_tray_stop_waiting", "Stop waiting")
+        put("collab_background_presence", "Running in the background and will report back when finished")
         put("collab_brief_truncated", "This brief was truncated when recorded (original %1\$s)")
         put("collab_copy_transcript", "Copy transcript")
         put("collab_dispatched_presence", "Handed off to work independently")
@@ -2743,6 +2785,7 @@ object SkeinStringCatalog {
         put("collab_model_same", "Same model")
         put("collab_more", "%1\$d more colleagues")
         put("collab_more_one", "1 more colleague")
+        put("collab_phase_background", "In background")
         put("collab_phase_dispatched", "Handed off")
         put("collab_phase_failed", "Didn't finish")
         put("collab_phase_pending", "Awaiting approval")
@@ -2876,6 +2919,8 @@ object SkeinStringCatalog {
         put("err_capability_unsupported", "This harness does not support the requested capability.")
         put("err_cert_fingerprint_mismatch", "Host %1\$s TLS fingerprint mismatch (expected %2\$s, got %3\$s).")
         put("err_generic", "Error (%1\$s): %2\$s")
+        put("err_git_clone_failed", "Failed to clone Git repository (%1\$s): %2\$s")
+        put("err_git_clone_failed_generic", "Failed to clone Git repository.")
         put("err_harness_unavailable", "Harness %1\$s is unavailable on this host.")
         put("err_harness_upgrade_busy_sessions", "Active sessions are running on this harness. Confirm to force upgrade.")
         put("err_harness_upgrade_failed", "Harness upgrade failed. Inspect the output log for details.")
@@ -3174,19 +3219,20 @@ object SkeinStringCatalog {
         put("project_browse_title", "Select Folder")
         put("project_browse_truncated", "Showing first %1\$d folders. Use filter to narrow results.")
         put("project_browse_unsupported", "This host version does not support directory browsing yet. Update the host or enter the path manually.")
+        put("project_cloning_btn", "Cloning…")
         put("project_drag_reorder_hint", "Long press and drag to reorder")
         put("project_drag_reordering_badge", "Reordering…")
         put("project_empty_landing_body", "Open any folder or Git repository on a connected host to start a workspace thread.")
         put("project_empty_landing_title", "No workspace open")
-        put("project_err_empty_path", "Please enter a folder or repository path.")
-        put("project_modal_subtitle", "Choose a connected host, then browse or enter any folder or Git repository path to get started.")
+        put("project_err_empty_path", "Please enter a folder path or Git URL.")
+        put("project_modal_subtitle", "Choose a connected host, then browse or enter a folder path or Git URL to get started.")
         put("project_modal_title", "Open Folder or Repository")
         put("project_name_label", "Display Name (optional)")
         put("project_name_placeholder", "Derived from folder name if blank")
         put("project_open_btn", "Open Workspace")
         put("project_opening_btn", "Opening…")
-        put("project_path_label", "Folder or Repository Path")
-        put("project_path_placeholder", "Enter folder or repository path (e.g. /srv/docs/q4-reports)…")
+        put("project_path_label", "Folder Path or Git URL")
+        put("project_path_placeholder", "Enter folder path or Git URL (e.g. /srv/repo or https://…)…")
         put("project_recent_section", "Opened Workspaces")
         put("project_remove_action", "Remove Workspace")
         put("project_target_host_label", "Target Host")
@@ -3352,15 +3398,23 @@ object SkeinStringCatalog {
         put("settings_notif_on_input", "Questions & Input")
         put("settings_notif_on_peer_alert", "Peer Alerts")
         put("settings_notif_only_background", "Only When in Background")
+        put("settings_notif_push_diag_devices", "%1\$d registered device(s) · Transport: %2\$s")
+        put("settings_notif_push_diag_last_error", "Last error: %1\$s")
+        put("settings_notif_push_diag_tokens", "Tokens: Alert %1\$s · Live %2\$s · Start %3\$s")
+        put("settings_notif_push_reason_apns_config", "Host direct APNs config is invalid. Check .p8 key path, Key ID, and Team ID in ~/.skein/config.toml.")
+        put("settings_notif_push_reason_no_transport", "Host has neither direct APNs configured nor a push-capable relay connected; iOS cannot update Dynamic Island or send alerts while suspended.")
+        put("settings_notif_push_reason_relay_unsupported", "The connected relay does not support push forwarding and direct APNs is not configured on the host.")
         put("settings_notif_push_refresh", "Sync Push")
+        put("settings_notif_push_status_error", "Push error")
         put("settings_notif_push_status_offline", "Connect a host to sync")
         put("settings_notif_push_status_ready", "Push ready")
-        put("settings_notif_push_status_unsupported", "Relay unsupported")
+        put("settings_notif_push_status_ready_direct", "Direct APNs ready")
+        put("settings_notif_push_status_unsupported", "Push unavailable")
         put("settings_notif_push_status_waiting_token", "Waiting for device token")
         put("settings_notif_quiet_when_viewing", "Quiet when viewing")
         put("settings_notif_quiet_when_viewing_desc", "Skip sound and system alerts when the active session finishes in view")
         put("settings_notif_remote_push", "Remote Offline Push")
-        put("settings_notif_remote_push_desc", "Wake this device through your encrypted relay route when the app is closed.")
+        put("settings_notif_remote_push_desc", "Deliver background alerts and real-time Dynamic Island updates via host direct APNs or an encrypted relay when suspended.")
         put("settings_notif_vibrate", "Vibration")
         put("settings_notif_waiting_escalation", "Waiting escalation")
         put("settings_notif_waiting_escalation_desc", "Escalate unanswered approvals after 30s and 2m")
@@ -3479,6 +3533,7 @@ object SkeinStringCatalog {
         put("settings_troubleshooting_tools_section", "Diagnostics & Preview")
         put("sidebar_all_clear", "All clear")
         put("sidebar_archived_badge", "Archived")
+        put("sidebar_background_badge", "Background")
         put("sidebar_badge_approval", "Approval")
         put("sidebar_badge_done", "Done")
         put("sidebar_badge_error", "Error")
@@ -3562,6 +3617,8 @@ object SkeinStringCatalog {
         put("subagent_tray_action_review", "Review")
         put("subagent_tray_approval_many", "%1\$d colleagues active · %2\$d need approval")
         put("subagent_tray_approval_single", "Colleague needs approval · %1\$s")
+        put("subagent_tray_background_many", "%1\$d colleagues in background · %2\$s")
+        put("subagent_tray_background_single", "Colleague in background · %1\$s")
         put("subagent_tray_running_many", "%1\$d colleagues running · %2\$s")
         put("subagent_tray_running_single", "Colleague running · %1\$s")
         put("sync_progress_label", "Syncing %1\$d%%")
@@ -3892,7 +3949,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1261) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1280) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -3998,6 +4055,10 @@ object SkeinStringCatalog {
         put("backups_restore_btn", "一键恢复")
         put("backups_restored_toast", "已从备份恢复 %1\$s。")
         put("backups_sheet_title", "文件备份快照")
+        put("bg_tools_tray_many", "%1\$d 个后台任务运行中，完成后自动回传")
+        put("bg_tools_tray_single", "后台任务运行中，完成后自动回传")
+        put("bg_tray_stop_waiting", "停止等待")
+        put("collab_background_presence", "正在后台运行，完成后会自动回传结果")
         put("collab_brief_truncated", "分工说明在记录时被截断（原文 %1\$s）")
         put("collab_copy_transcript", "复制协作记录")
         put("collab_dispatched_presence", "已交接给对方独立推进")
@@ -4007,6 +4068,7 @@ object SkeinStringCatalog {
         put("collab_model_same", "同款模型")
         put("collab_more", "另有 %1\$d 位协作者")
         put("collab_more_one", "另有 1 位协作者")
+        put("collab_phase_background", "后台运行中")
         put("collab_phase_dispatched", "已交接")
         put("collab_phase_failed", "未完成")
         put("collab_phase_pending", "待批准")
@@ -4140,6 +4202,8 @@ object SkeinStringCatalog {
         put("err_capability_unsupported", "当前 Harness 不支持该操作能力。")
         put("err_cert_fingerprint_mismatch", "主机 %1\$s TLS 指纹不匹配（期望 %2\$s，实际 %3\$s）。")
         put("err_generic", "错误 (%1\$s): %2\$s")
+        put("err_git_clone_failed", "克隆 Git 仓库失败（%1\$s）：%2\$s")
+        put("err_git_clone_failed_generic", "克隆 Git 仓库失败。")
         put("err_harness_unavailable", "当前主机不可用 Harness：%1\$s。")
         put("err_harness_upgrade_busy_sessions", "该引擎仍有活跃会话正在运行，请确认是否强制升级。")
         put("err_harness_upgrade_failed", "引擎升级失败，请查看输出日志了解详情。")
@@ -4438,19 +4502,20 @@ object SkeinStringCatalog {
         put("project_browse_title", "选择目录")
         put("project_browse_truncated", "仅显示前 %1\$d 个文件夹，可使用筛选缩小范围。")
         put("project_browse_unsupported", "当前主机版本暂不支持浏览目录，请升级主机端或手动输入路径。")
+        put("project_cloning_btn", "正在克隆…")
         put("project_drag_reorder_hint", "长按并拖动排序")
         put("project_drag_reordering_badge", "拖动排序中…")
         put("project_empty_landing_body", "在已连接主机上打开任意文件夹或 Git 仓库，即可开始多 Agent 编排会话。")
         put("project_empty_landing_title", "尚未打开工作区")
-        put("project_err_empty_path", "请输入文件夹或仓库路径。")
-        put("project_modal_subtitle", "选择已连接主机，浏览或输入任意文件夹或 Git 仓库路径以开始工作。")
+        put("project_err_empty_path", "请输入文件夹路径或 Git 仓库链接。")
+        put("project_modal_subtitle", "选择已连接主机，浏览或输入任意文件夹路径或 Git 仓库链接以开始工作。")
         put("project_modal_title", "打开文件夹或仓库")
         put("project_name_label", "显示名称（可选）")
         put("project_name_placeholder", "留空则默认使用目录名")
         put("project_open_btn", "打开工作区")
         put("project_opening_btn", "正在打开…")
-        put("project_path_label", "文件夹或仓库路径")
-        put("project_path_placeholder", "输入文件夹或仓库路径（如 /srv/docs/q4-reports）…")
+        put("project_path_label", "文件夹路径或 Git 链接")
+        put("project_path_placeholder", "输入文件夹路径或 Git 链接（如 /srv/repo 或 https://…）…")
         put("project_recent_section", "已有工作区")
         put("project_remove_action", "移除工作区")
         put("project_target_host_label", "目标主机")
@@ -4616,15 +4681,23 @@ object SkeinStringCatalog {
         put("settings_notif_on_input", "提问与输入")
         put("settings_notif_on_peer_alert", "同伴告警")
         put("settings_notif_only_background", "仅在后台时推送")
+        put("settings_notif_push_diag_devices", "已注册 %1\$d 台设备 · 通道：%2\$s")
+        put("settings_notif_push_diag_last_error", "最近错误：%1\$s")
+        put("settings_notif_push_diag_tokens", "令牌：通知 %1\$s · 灵动岛 %2\$s · 拉起 %3\$s")
+        put("settings_notif_push_reason_apns_config", "主机直连 APNs 配置有误，请检查 ~/.skein/config.toml 中的 .p8 密钥、Key ID 与 Team ID。")
+        put("settings_notif_push_reason_no_transport", "主机未配置直连 APNs，且未连接支持推送的加密中继；iOS 退到后台后将无法实时更新灵动岛或接收离线通知。")
+        put("settings_notif_push_reason_relay_unsupported", "当前加密中继不支持推送转发，且主机未配置直连 APNs。")
         put("settings_notif_push_refresh", "同步状态")
+        put("settings_notif_push_status_error", "推送异常")
         put("settings_notif_push_status_offline", "连接主机后同步")
         put("settings_notif_push_status_ready", "推送已就绪")
-        put("settings_notif_push_status_unsupported", "中继未启用推送")
+        put("settings_notif_push_status_ready_direct", "APNs 直连已就绪")
+        put("settings_notif_push_status_unsupported", "未配置推送通道")
         put("settings_notif_push_status_waiting_token", "等待设备令牌")
         put("settings_notif_quiet_when_viewing", "当前会话静默完成")
         put("settings_notif_quiet_when_viewing_desc", "正在查看的会话完成时不播放提示音或系统弹窗")
         put("settings_notif_remote_push", "离线远端推送")
-        put("settings_notif_remote_push_desc", "应用被系统挂起或关闭时，经由加密中继通道唤醒本设备。")
+        put("settings_notif_remote_push_desc", "应用被系统挂起或关闭时，通过主机直连 APNs 或加密中继实时更新灵动岛并推送通知。")
         put("settings_notif_vibrate", "振动提醒")
         put("settings_notif_waiting_escalation", "等待超时提醒")
         put("settings_notif_waiting_escalation_desc", "待审批超过 30 秒和 2 分钟时逐步升级提醒")
@@ -4743,6 +4816,7 @@ object SkeinStringCatalog {
         put("settings_troubleshooting_tools_section", "诊断与演示")
         put("sidebar_all_clear", "暂无阻塞")
         put("sidebar_archived_badge", "已归档")
+        put("sidebar_background_badge", "后台")
         put("sidebar_badge_approval", "审批")
         put("sidebar_badge_done", "完成")
         put("sidebar_badge_error", "异常")
@@ -4826,6 +4900,8 @@ object SkeinStringCatalog {
         put("subagent_tray_action_review", "去审批")
         put("subagent_tray_approval_many", "%1\$d 位协作者运行中 · %2\$d 项待审批")
         put("subagent_tray_approval_single", "协作者等待审批 · %1\$s")
+        put("subagent_tray_background_many", "%1\$d 位协作者后台运行中 · %2\$s")
+        put("subagent_tray_background_single", "协作者后台运行中 · %1\$s")
         put("subagent_tray_running_many", "%1\$d 位协作者运行中 · %2\$s")
         put("subagent_tray_running_single", "协作者运行中 · %1\$s")
         put("sync_progress_label", "正在同步 %1\$d%%")

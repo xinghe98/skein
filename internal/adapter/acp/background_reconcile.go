@@ -23,6 +23,7 @@ const (
 	defaultBgMaxWatchDuration     = 2 * time.Hour
 	defaultBgLoadCallTimeout      = 15 * time.Second
 	defaultBgStopWaitTimeout      = 3 * time.Second
+	defaultBgReplayTailQuiet      = 1500 * time.Millisecond
 	defaultBgPendingNudgePolls    = 2
 	reactivePendingContinuePrompt = "Continue executing the pending tool and report the result."
 )
@@ -621,12 +622,42 @@ func (s *sessionHandle) recordReconciledToolTerminalLocked(toolID string, st acp
 	s.reconciledTools[toolID] = struct{}{}
 }
 
+func (s *sessionHandle) isReplayTailActiveLocked(now time.Time) bool {
+	return !s.replayTailUntil.IsZero() && now.Before(s.replayTailUntil)
+}
+
+func (s *sessionHandle) armReplayTailLocked(now time.Time) {
+	quiet := defaultBgReplayTailQuiet
+	if s.bgTimingOverride != nil && s.bgTimingOverride.unsolicitedSettle > 0 && s.bgTimingOverride.unsolicitedSettle < quiet {
+		quiet = s.bgTimingOverride.unsolicitedSettle
+	}
+	s.replayTailUntil = now.Add(quiet)
+}
+
+func (s *sessionHandle) emitBackgroundState(subagents, tools int) {
+	subagents = max(0, subagents)
+	tools = max(0, tools)
+	s.mu.Lock()
+	if s.lastEmittedBgSubagents == subagents && s.lastEmittedBgTools == tools {
+		s.mu.Unlock()
+		return
+	}
+	s.lastEmittedBgSubagents = subagents
+	s.lastEmittedBgTools = tools
+	s.mu.Unlock()
+	s.emit(context.Background(), protocol.EventSessionBackgroundUpdated, "", protocol.SessionBackgroundPayload{
+		BackgroundSubagents: subagents,
+		BackgroundTools:     tools,
+	})
+}
+
 func (s *sessionHandle) startBackgroundReconciler(
 	openBgTools map[string]*trackedToolCall,
 	pendingSubagents int,
 	baselineMsgs []string,
 ) {
 	if len(openBgTools) == 0 && pendingSubagents <= 0 {
+		s.emitBackgroundState(0, 0)
 		return
 	}
 	s.mu.Lock()
@@ -648,6 +679,7 @@ func (s *sessionHandle) startBackgroundReconciler(
 	}
 	s.mu.Unlock()
 
+	s.emitBackgroundState(pendingSubagents, len(openBgTools))
 	go s.runBackgroundReconciler(watchCtx, watchCancel, doneCh, openBgTools, pendingSubagents, slices.Clone(baselineMsgs), seenTerminalCopy)
 }
 
@@ -722,11 +754,15 @@ func (s *sessionHandle) runBackgroundReconciler(
 	defer func() {
 		watchCancel()
 		s.mu.Lock()
-		if s.bgWatchDone == doneCh {
+		isCurrent := s.bgWatchDone == doneCh
+		if isCurrent {
 			s.bgWatchCancel = nil
 			s.bgWatchDone = nil
 		}
 		s.mu.Unlock()
+		if isCurrent {
+			s.emitBackgroundState(0, 0)
+		}
 		close(doneCh)
 	}()
 
@@ -784,6 +820,7 @@ func (s *sessionHandle) runBackgroundReconciler(
 				s.status = protocol.SessionRunning
 			}
 			s.mu.Unlock()
+			s.emitBackgroundState(pendingSubagents, len(pendingTools))
 		}
 		return reactiveTurnID
 	}
@@ -1271,12 +1308,14 @@ func (s *sessionHandle) runBackgroundReconciler(
 				reactiveCompleted = false
 				completedPendingToolInCycle = false
 				clear(pendingPolls)
+				s.emitBackgroundState(pendingSubagents, len(pendingTools))
 				interval = timing.pollInitial
 				timer.Reset(interval)
 				continue
 			}
 		}
 
+		s.emitBackgroundState(pendingSubagents, len(pendingTools))
 		now := time.Now()
 		switch {
 		case len(pendingTools) > 0:

@@ -35,7 +35,6 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -190,6 +189,23 @@ class QuestionDraftState(
     }
 }
 
+internal fun shouldShowSubagentsOrBackgroundTray(
+    activeSubagents: List<ActiveSubagentItem>,
+    isRunning: Boolean,
+    isArchived: Boolean,
+    sessionStatus: String,
+    backgroundSubagents: Int,
+    backgroundTools: Int,
+): Boolean {
+    if (activeSubagents.isNotEmpty()) return true
+    if (isRunning || isArchived) return false
+    val norm = sessionStatus.trim().lowercase()
+    if (norm == ProtocolConstants.SESSION_STOPPED || norm == ProtocolConstants.SESSION_ERROR) {
+        return false
+    }
+    return backgroundSubagents > 0 || backgroundTools > 0
+}
+
 @Composable
 fun TelescopingTraysStack(
     planSteps: List<PlanStep>,
@@ -199,7 +215,6 @@ fun TelescopingTraysStack(
     approvalBoundary: String,
     isHostSyncing: Boolean,
     syncProgressLabel: String,
-    syncProgress: Float?,
     canSteer: Boolean,
     isRunning: Boolean,
     onOpenPlanTab: () -> Unit,
@@ -221,6 +236,11 @@ fun TelescopingTraysStack(
     onPreviewArtifactPath: ((String) -> Unit)? = null,
     sessionId: String = "",
     activeSubagents: List<ActiveSubagentItem> = emptyList(),
+    backgroundSubagents: Int = 0,
+    backgroundTools: Int = 0,
+    sessionStatus: String = "",
+    isArchived: Boolean = false,
+    onStopBackgroundWait: (() -> Unit)? = null,
     onInspectSubagent: (String) -> Unit = {},
     onLocateSubagent: (ActiveSubagentItem) -> Unit = {},
     onOpenModelHarnessPicker: () -> Unit = {},
@@ -231,14 +251,34 @@ fun TelescopingTraysStack(
     onSubagentsTrayExpandedChange: ((Boolean) -> Unit)? = null,
 ) {
     val reducedMotion = rememberReducedMotion()
+    val showSubagentsOrBgTray = shouldShowSubagentsOrBackgroundTray(
+        activeSubagents = activeSubagents,
+        isRunning = isRunning,
+        isArchived = isArchived,
+        sessionStatus = sessionStatus,
+        backgroundSubagents = backgroundSubagents,
+        backgroundTools = backgroundTools,
+    )
+    val showStopWaiting = !isRunning && supportsCancel && onStopBackgroundWait != null &&
+        (backgroundSubagents > 0 || backgroundTools > 0)
     var lastPlanSteps by remember { mutableStateOf(planSteps) }
     var lastActiveSubagents by remember(sessionId) { mutableStateOf(activeSubagents) }
+    var lastHasBgOnly by remember(sessionId) { mutableStateOf(false) }
+    var lastBgSubagents by remember(sessionId) { mutableIntStateOf(0) }
+    var lastBgTools by remember(sessionId) { mutableIntStateOf(0) }
     var lastQueuedTurns by remember { mutableStateOf(queuedTurns) }
     var lastErrorSnapshot by remember(sessionId) { mutableStateOf(lastError) }
     var lastApprovalSnapshot by remember { mutableStateOf(pendingApproval) }
     SideEffect {
         if (planSteps.isNotEmpty()) lastPlanSteps = planSteps
-        if (activeSubagents.isNotEmpty()) lastActiveSubagents = activeSubagents
+        if (activeSubagents.isNotEmpty()) {
+            lastActiveSubagents = activeSubagents
+            lastHasBgOnly = false
+        } else if (showSubagentsOrBgTray) {
+            lastHasBgOnly = true
+            lastBgSubagents = backgroundSubagents
+            lastBgTools = backgroundTools
+        }
         if (queuedTurns.isNotEmpty()) lastQueuedTurns = queuedTurns
         if (lastError != null) lastErrorSnapshot = lastError
         if (pendingApproval != null) lastApprovalSnapshot = pendingApproval
@@ -273,27 +313,54 @@ fun TelescopingTraysStack(
             }
 
             AnimatedVisibility(
-                visible = activeSubagents.isNotEmpty(),
+                visible = showSubagentsOrBgTray,
                 enter = SkeinMotion.expandEnter(reducedMotion),
                 exit = SkeinMotion.collapseExit(reducedMotion),
             ) {
-                val displayedSubagents = if (activeSubagents.isNotEmpty()) {
-                    activeSubagents
+                val showBgOnly = activeSubagents.isEmpty() && (backgroundSubagents > 0 || backgroundTools > 0 || lastHasBgOnly)
+                if (showBgOnly) {
+                    val displayedBgSubagents = if (backgroundSubagents > 0 || backgroundTools > 0) {
+                        backgroundSubagents
+                    } else {
+                        lastBgSubagents
+                    }
+                    val displayedBgTools = if (backgroundSubagents > 0 || backgroundTools > 0) {
+                        backgroundTools
+                    } else {
+                        lastBgTools
+                    }
+                    if (displayedBgSubagents > 0 || displayedBgTools > 0) {
+                        BackgroundActivityTelescopingTray(
+                            backgroundSubagents = displayedBgSubagents,
+                            backgroundTools = displayedBgTools,
+                            showStopWaiting = showStopWaiting,
+                            onStopBackgroundWait = onStopBackgroundWait,
+                            modifier = Modifier
+                                .width(step1W)
+                                .padding(bottom = SpaceTight),
+                        )
+                    }
                 } else {
-                    lastActiveSubagents
-                }
-                if (displayedSubagents.isNotEmpty()) {
-                    ActiveSubagentsTelescopingTray(
-                        sessionId = sessionId,
-                        items = displayedSubagents,
-                        onInspectSubagent = onInspectSubagent,
-                        onLocateSubagent = onLocateSubagent,
-                        expanded = subagentsTrayExpanded,
-                        onExpandedChange = onSubagentsTrayExpandedChange,
-                        modifier = Modifier
-                            .width(step1W)
-                            .padding(bottom = SpaceTight),
-                    )
+                    val displayedSubagents = if (activeSubagents.isNotEmpty()) {
+                        activeSubagents
+                    } else {
+                        lastActiveSubagents
+                    }
+                    if (displayedSubagents.isNotEmpty()) {
+                        ActiveSubagentsTelescopingTray(
+                            sessionId = sessionId,
+                            items = displayedSubagents,
+                            onInspectSubagent = onInspectSubagent,
+                            onLocateSubagent = onLocateSubagent,
+                            showStopWaiting = showStopWaiting,
+                            onStopBackgroundWait = onStopBackgroundWait,
+                            expanded = subagentsTrayExpanded,
+                            onExpandedChange = onSubagentsTrayExpandedChange,
+                            modifier = Modifier
+                                .width(step1W)
+                                .padding(bottom = SpaceTight),
+                        )
+                    }
                 }
             }
 
@@ -350,7 +417,6 @@ fun TelescopingTraysStack(
                             approval = activeApproval,
                             isSyncing = isHostSyncing,
                             syncProgressLabel = syncProgressLabel,
-                            syncProgress = syncProgress,
                             onSubmit = { answers -> onRespondQuestion(activeApproval, answers, false) },
                             onCancel = { onRespondQuestion(activeApproval, emptyList(), true) },
                             modifier = Modifier
@@ -371,7 +437,6 @@ fun TelescopingTraysStack(
                             pendingApprovalCount = pendingApprovalCount.coerceAtLeast(1),
                             isSyncing = isHostSyncing,
                             syncProgressLabel = syncProgressLabel,
-                            syncProgress = syncProgress,
                             onApproveOnce = { onApproveOnce(activeApproval) },
                             onApproveSession = { onApproveSession(activeApproval) },
                             onDeny = { onDenyApproval(activeApproval) },
@@ -564,11 +629,100 @@ private fun PlanTelescopingTray(
 }
 
 @Composable
+private fun StopBackgroundWaitingPill(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    Box(
+        modifier = modifier
+            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = SkeinTheme.chipBg,
+            contentColor = colors.textMuted,
+            border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+        ) {
+            Box(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = skeinString(SkeinStr.bg_tray_stop_waiting),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BackgroundActivityTelescopingTray(
+    backgroundSubagents: Int,
+    backgroundTools: Int,
+    showStopWaiting: Boolean,
+    onStopBackgroundWait: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SkeinTheme.colors
+    val tokens = SkeinTheme.tokens
+    val summaryText = when {
+        backgroundSubagents == 1 -> skeinString(SkeinStr.sidebar_subagent_running_one)
+        backgroundSubagents > 1 -> skeinString(SkeinStr.sidebar_subagent_running_many, backgroundSubagents)
+        backgroundTools == 1 -> skeinString(SkeinStr.bg_tools_tray_single)
+        else -> skeinString(SkeinStr.bg_tools_tray_many, backgroundTools)
+    }
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(22.dp),
+        color = SkeinTheme.composerBg,
+        border = BorderStroke(1.dp, tokens.statusWorking.copy(alpha = 0.30f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .padding(start = 14.dp, end = 8.dp, top = Space1, bottom = Space1),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(SpaceTight),
+        ) {
+            CalmBackgroundPresenceRing(
+                color = tokens.statusWorking,
+                size = 15.dp,
+            )
+            Text(
+                text = summaryText,
+                color = colors.text,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (showStopWaiting && onStopBackgroundWait != null) {
+                StopBackgroundWaitingPill(onClick = onStopBackgroundWait)
+            }
+        }
+    }
+}
+
+@Composable
 private fun ActiveSubagentsTelescopingTray(
     sessionId: String,
     items: List<ActiveSubagentItem>,
     onInspectSubagent: (String) -> Unit,
     onLocateSubagent: (ActiveSubagentItem) -> Unit,
+    showStopWaiting: Boolean = false,
+    onStopBackgroundWait: (() -> Unit)? = null,
     expanded: Boolean? = null,
     onExpandedChange: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -591,6 +745,7 @@ private fun ActiveSubagentsTelescopingTray(
 
     val waitingCount = items.count { it.waitingApproval }
     val hasWaitingApproval = waitingCount > 0
+    val allBackgroundWaiting = !hasWaitingApproval && items.all { it.backgroundWaiting }
     val first = items.first()
     val firstTitle = first.title.trim().ifEmpty {
         first.childSessionId.ifBlank { first.id }
@@ -605,15 +760,19 @@ private fun ActiveSubagentsTelescopingTray(
             skeinString(SkeinStr.subagent_tray_approval_single, firstTitle)
         hasWaitingApproval ->
             skeinString(SkeinStr.subagent_tray_approval_many, items.size, waitingCount)
+        allBackgroundWaiting && items.size == 1 ->
+            skeinString(SkeinStr.subagent_tray_background_single, firstTitle)
+        allBackgroundWaiting ->
+            skeinString(SkeinStr.subagent_tray_background_many, items.size, firstTitle)
         items.size == 1 ->
             skeinString(SkeinStr.subagent_tray_running_single, firstTitle)
         else ->
             skeinString(SkeinStr.subagent_tray_running_many, items.size, firstTitle)
     }
-    val targetBorderColor = if (hasWaitingApproval) {
-        tokens.statusApproval.copy(alpha = 0.65f)
-    } else {
-        colors.borderSubtle.copy(alpha = 0.65f)
+    val targetBorderColor = when {
+        hasWaitingApproval -> tokens.statusApproval.copy(alpha = 0.65f)
+        allBackgroundWaiting -> tokens.statusWorking.copy(alpha = 0.30f)
+        else -> colors.borderSubtle.copy(alpha = 0.65f)
     }
     val borderColor by animateColorAsState(
         targetValue = targetBorderColor,
@@ -637,20 +796,29 @@ private fun ActiveSubagentsTelescopingTray(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(SpaceTight),
             ) {
-                if (hasWaitingApproval) {
-                    Icon(
-                        imageVector = Icons.Outlined.WarningAmber,
-                        contentDescription = null,
-                        tint = tokens.statusApproval,
-                        modifier = Modifier.size(16.dp),
-                    )
-                } else {
-                    ActivityCategoryLoader(
-                        category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
-                        color = tokens.statusWorking,
-                        mutedColor = colors.textMuted,
-                        modifier = Modifier.size(15.dp),
-                    )
+                when {
+                    hasWaitingApproval -> {
+                        Icon(
+                            imageVector = Icons.Outlined.WarningAmber,
+                            contentDescription = null,
+                            tint = tokens.statusApproval,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    allBackgroundWaiting -> {
+                        CalmBackgroundPresenceRing(
+                            color = tokens.statusWorking,
+                            size = 15.dp,
+                        )
+                    }
+                    else -> {
+                        ActivityCategoryLoader(
+                            category = ProtocolConstants.ACTIVITY_CATEGORY_SUBAGENT,
+                            color = tokens.statusWorking,
+                            mutedColor = colors.textMuted,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
                 }
 
                 if (distinctHarnesses.isNotEmpty()) {
@@ -679,6 +847,10 @@ private fun ActiveSubagentsTelescopingTray(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+
+                if (showStopWaiting && onStopBackgroundWait != null) {
+                    StopBackgroundWaitingPill(onClick = onStopBackgroundWait)
+                }
 
                 if (items.size == 1 && first.waitingApproval && first.childSessionId.isNotBlank()) {
                     Box(
@@ -744,10 +916,10 @@ private fun ActiveSubagentsTelescopingTray(
                             val itemTitle = item.title.trim().ifEmpty {
                                 item.childSessionId.ifBlank { item.id }
                             }
-                            val statusTint = if (item.waitingApproval) {
-                                tokens.statusApproval
-                            } else {
-                                tokens.statusWorking
+                            val statusTint = when {
+                                item.waitingApproval -> tokens.statusApproval
+                                item.backgroundWaiting -> tokens.statusWorking.copy(alpha = 0.65f)
+                                else -> tokens.statusWorking
                             }
                             val modelMeta = listOf(item.model.trim(), item.reasoningEffort.trim())
                                 .filter { it.isNotEmpty() }
@@ -1171,7 +1343,6 @@ private fun ApprovalTelescopingBanner(
     pendingApprovalCount: Int = 1,
     isSyncing: Boolean,
     syncProgressLabel: String,
-    syncProgress: Float?,
     onApproveOnce: () -> Unit,
     onApproveSession: () -> Unit,
     onDeny: () -> Unit,
@@ -1307,33 +1478,11 @@ private fun ApprovalTelescopingBanner(
             }
 
             if (isSyncing) {
-                Column(verticalArrangement = Arrangement.spacedBy(Space1)) {
-                    Text(
-                        text = skeinString(SkeinStr.approvals_syncing_lockout, syncProgressLabel),
-                        color = tokens.statusApproval,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    if (syncProgress != null) {
-                        LinearProgressIndicator(
-                            progress = { syncProgress },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(CircleShape),
-                            color = tokens.statusApproval,
-                            trackColor = tokens.hairlineBorder,
-                        )
-                    } else {
-                        LinearProgressIndicator(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(CircleShape),
-                            color = tokens.statusApproval,
-                            trackColor = tokens.hairlineBorder,
-                        )
-                    }
-                }
+                Text(
+                    text = skeinString(SkeinStr.approvals_syncing_lockout, syncProgressLabel),
+                    color = tokens.statusApproval,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
 
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -1465,7 +1614,6 @@ fun StructuredQuestionTrayCard(
     approval: ApprovalRequest,
     isSyncing: Boolean,
     syncProgressLabel: String,
-    syncProgress: Float?,
     onSubmit: (List<QuestionAnswer>) -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1862,33 +2010,11 @@ fun StructuredQuestionTrayCard(
             }
 
             if (isSyncing) {
-                Column(verticalArrangement = Arrangement.spacedBy(Space1)) {
-                    Text(
-                        text = skeinString(SkeinStr.approvals_syncing_lockout, syncProgressLabel),
-                        color = tokens.statusApproval,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    if (syncProgress != null) {
-                        LinearProgressIndicator(
-                            progress = { syncProgress },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(CircleShape),
-                            color = tokens.statusApproval,
-                            trackColor = tokens.hairlineBorder,
-                        )
-                    } else {
-                        LinearProgressIndicator(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(CircleShape),
-                            color = tokens.statusApproval,
-                            trackColor = tokens.hairlineBorder,
-                        )
-                    }
-                }
+                Text(
+                    text = skeinString(SkeinStr.approvals_syncing_lockout, syncProgressLabel),
+                    color = tokens.statusApproval,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
 
             Row(

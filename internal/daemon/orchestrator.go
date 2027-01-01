@@ -188,8 +188,10 @@ type liveSession struct {
 	activeTurn        *turnState
 	pendingSteers     []*steerState
 	queuedTurns       []queuedTurn
-	dispatchingCount  int
-	abortedTurns      map[string]struct{}
+	dispatchingCount    int
+	backgroundSubagents int
+	backgroundTools     int
+	abortedTurns        map[string]struct{}
 	toolKinds         map[string]string
 	lastDiffPatch     string
 	lastDiffSig       string
@@ -4507,6 +4509,7 @@ func (o *Orchestrator) CancelTurn(ctx context.Context, sessionID, turnID string)
 	}
 
 	if !ok || handle == nil {
+		o.clearLiveBackgroundState(sessionID)
 		recoverStaleRunningStatus()
 		return nil
 	}
@@ -4535,9 +4538,92 @@ func (o *Orchestrator) CancelTurn(ctx context.Context, sessionID, turnID string)
 		return toRPCError(err)
 	}
 	if !hasActiveTurn {
+		o.clearLiveBackgroundState(sessionID)
 		recoverStaleRunningStatus()
 	}
 	return nil
+}
+
+// EnrichSession populates runtime-only live background watch counters onto sess
+// from the orchestrator's in-memory session handle state (never persisted to SQLite).
+func (o *Orchestrator) EnrichSession(sess *protocol.Session) {
+	if o == nil || sess == nil {
+		return
+	}
+	ls, ok := o.getLiveSession(strings.TrimSpace(sess.ID))
+	if !ok || ls == nil {
+		sess.BackgroundSubagents = 0
+		sess.BackgroundTools = 0
+		return
+	}
+	ls.mu.Lock()
+	subagents := ls.backgroundSubagents
+	tools := ls.backgroundTools
+	ls.mu.Unlock()
+	sess.BackgroundSubagents = subagents
+	sess.BackgroundTools = tools
+}
+
+// EnrichSessions populates runtime-only live background watch counters onto each session.
+func (o *Orchestrator) EnrichSessions(sessions []protocol.Session) {
+	for i := range sessions {
+		o.EnrichSession(&sessions[i])
+	}
+}
+
+// EnrichSessionDigest populates runtime-only live background watch counters onto digest.
+func (o *Orchestrator) EnrichSessionDigest(digest *protocol.SessionDigest) {
+	if o == nil || digest == nil {
+		return
+	}
+	ls, ok := o.getLiveSession(strings.TrimSpace(digest.SessionID))
+	if !ok || ls == nil {
+		digest.BackgroundSubagents = 0
+		digest.BackgroundTools = 0
+		return
+	}
+	ls.mu.Lock()
+	subagents := ls.backgroundSubagents
+	tools := ls.backgroundTools
+	ls.mu.Unlock()
+	digest.BackgroundSubagents = subagents
+	digest.BackgroundTools = tools
+}
+
+func (o *Orchestrator) publishBackgroundState(sessionID string, subagents, tools int) {
+	if o == nil || o.hub == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	payload := protocol.SessionBackgroundPayload{
+		BackgroundSubagents: max(0, subagents),
+		BackgroundTools:     max(0, tools),
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	o.hub.Publish(protocol.EventEnvelope{
+		Seq:       0,
+		SessionID: sessionID,
+		Timestamp: time.Now().UTC(),
+		Type:      protocol.EventSessionBackgroundUpdated,
+		Payload:   raw,
+	})
+}
+
+func (o *Orchestrator) clearLiveBackgroundState(sessionID string) {
+	ls, ok := o.getLiveSession(strings.TrimSpace(sessionID))
+	if !ok || ls == nil {
+		return
+	}
+	ls.mu.Lock()
+	had := ls.backgroundSubagents > 0 || ls.backgroundTools > 0
+	ls.backgroundSubagents = 0
+	ls.backgroundTools = 0
+	ls.mu.Unlock()
+	if had {
+		o.publishBackgroundState(sessionID, 0, 0)
+	}
 }
 
 // SubmitAnnotations delivers inline Diff review annotations to sessionID: steering the
@@ -5459,6 +5545,9 @@ func (o *Orchestrator) closeLiveSession(sessionID string, cascadeEphemeral bool)
 	)
 	if ok && ls != nil {
 		ls.mu.Lock()
+		hadBg := ls.backgroundSubagents > 0 || ls.backgroundTools > 0
+		ls.backgroundSubagents = 0
+		ls.backgroundTools = 0
 		if ls.activeTurn != nil && ls.activeTurn.isDirectRole {
 			ls.activeTurn.directCancelRequested = true
 			directCancel = ls.activeTurn.directCancel
@@ -5466,6 +5555,9 @@ func (o *Orchestrator) closeLiveSession(sessionID string, cascadeEphemeral bool)
 		}
 		handle = ls.handle
 		ls.mu.Unlock()
+		if hadBg {
+			o.publishBackgroundState(sessionID, 0, 0)
+		}
 	}
 	if directCancel != nil {
 		directCancel()
@@ -6926,7 +7018,25 @@ type sessionEventSink struct {
 }
 
 func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, turnID string, payload any) error {
-	if s.orch.isClosing() && (typ == protocol.EventSessionError || typ == protocol.EventSessionUpdated) {
+	if s.orch.isClosing() && (typ == protocol.EventSessionError || typ == protocol.EventSessionUpdated || typ == protocol.EventSessionBackgroundUpdated) {
+		return nil
+	}
+
+	if typ == protocol.EventSessionBackgroundUpdated {
+		bg, ok := decodeAs[protocol.SessionBackgroundPayload](payload)
+		if !ok {
+			return nil
+		}
+		subagents := max(0, bg.BackgroundSubagents)
+		tools := max(0, bg.BackgroundTools)
+		s.ls.mu.Lock()
+		changed := s.ls.backgroundSubagents != subagents || s.ls.backgroundTools != tools
+		s.ls.backgroundSubagents = subagents
+		s.ls.backgroundTools = tools
+		s.ls.mu.Unlock()
+		if changed {
+			s.orch.publishBackgroundState(s.ls.sessionID, subagents, tools)
+		}
 		return nil
 	}
 
@@ -7175,6 +7285,20 @@ func (s *sessionEventSink) Emit(ctx context.Context, typ protocol.EventType, tur
 
 	case protocol.EventSessionUpdated:
 		s.orch.hub.Publish(env)
+		isErrorTransition := false
+		if updated, ok := decodeAs[protocol.Session](outPayload); ok && updated.Status == protocol.SessionError {
+			isErrorTransition = true
+		}
+		if isStoppedTransition || isErrorTransition {
+			s.ls.mu.Lock()
+			hadBg := s.ls.backgroundSubagents > 0 || s.ls.backgroundTools > 0
+			s.ls.backgroundSubagents = 0
+			s.ls.backgroundTools = 0
+			s.ls.mu.Unlock()
+			if hadBg {
+				s.orch.publishBackgroundState(s.ls.sessionID, 0, 0)
+			}
+		}
 		if isStoppedTransition {
 			if h := s.ls.getHandle(); h != nil {
 				if rtp, ok := h.(adapter.ResumeTokenProvider); ok {
