@@ -2225,13 +2225,16 @@ func (o *Orchestrator) createSession(ctx context.Context, spec sessionLaunchSpec
 	}
 
 	now := time.Now().UTC()
-	branch := strings.TrimSpace(proj.DefaultBranch)
+	branch := ""
 	headSHA := ""
-	if wtInfo != nil {
-		if b := strings.TrimSpace(wtInfo.Branch); b != "" {
-			branch = b
+	if proj.IsGit() {
+		branch = strings.TrimSpace(proj.DefaultBranch)
+		if wtInfo != nil {
+			if b := strings.TrimSpace(wtInfo.Branch); b != "" {
+				branch = b
+			}
+			headSHA = strings.TrimSpace(wtInfo.HeadCommit)
 		}
-		headSHA = strings.TrimSpace(wtInfo.HeadCommit)
 	}
 	sourceCtx := &protocol.SessionSourceContext{
 		RepoRoot:     proj.RootPath,
@@ -5320,6 +5323,13 @@ func (o *Orchestrator) MoveWorktree(ctx context.Context, params protocol.MoveSes
 	proj, err := o.store.GetProject(ctx, sess.ProjectID)
 	if err != nil {
 		return protocol.Session{}, err
+	}
+	if !proj.IsGit() {
+		op := "session.move_worktree"
+		if params.CreateWorktree {
+			op = "worktree.create"
+		}
+		return protocol.Session{}, gitRequiredRPCError(op, proj.ID)
 	}
 
 	var (

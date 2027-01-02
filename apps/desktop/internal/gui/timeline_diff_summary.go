@@ -15,7 +15,7 @@ import (
 // pool_bridge when the reply was projected), never from the live app.diffFiles
 // of whatever worktree is active now. Clicking opens the Diff tab.
 func (app *App) renderTimelineDiffSummary(_ ThemeSpec, th *threadItem, msg *timelineMessage) {
-	if th == nil || msg == nil {
+	if th == nil || msg == nil || !app.threadIsGit(th) {
 		return
 	}
 	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
@@ -24,7 +24,7 @@ func (app *App) renderTimelineDiffSummary(_ ThemeSpec, th *threadItem, msg *time
 }
 
 func (app *App) renderTimelineDiffSummaryChip(th *threadItem, msg *timelineMessage, leading bool) {
-	if th == nil || msg == nil {
+	if th == nil || msg == nil || !app.threadIsGit(th) {
 		return
 	}
 
@@ -154,6 +154,9 @@ func (app *App) renderTimelineDiffSummaryChip(th *threadItem, msg *timelineMessa
 	})
 
 	btn.OnClick(func() {
+		if !app.activeProjectIsGit() {
+			return
+		}
 		app.rightPanelOpen = true
 		app.rightTab = rightTabDiff
 		app.ensureActiveDiffPatchParsed()

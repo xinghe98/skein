@@ -82,9 +82,10 @@ func TestStoreWorkspaceKindFolderRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected git project defaults: %+v", gotGit)
 	}
 
-	// 3. UpsertProject conflict updates name while preserving WorkspaceKindFolder and empty DefaultBranch.
+	// 3. UpsertProject conflict updates name while preserving WorkspaceKindFolder and clearing DefaultBranch even if supplied.
 	reopenFolder := folderProj
 	reopenFolder.Name = "Q1财务文档-重命名"
+	reopenFolder.DefaultBranch = "main"
 	if err := st.UpsertProject(ctx, reopenFolder); err != nil {
 		_ = st.Close()
 		t.Fatalf("UpsertProject reopen: %v", err)

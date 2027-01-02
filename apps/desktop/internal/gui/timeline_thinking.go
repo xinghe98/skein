@@ -561,16 +561,22 @@ func (app *App) renderAssistantHarnessAndThought(_ ThemeSpec, threadID string, m
 		}
 		ui.DynamicOn(func() peerTriggerPillKey {
 			app.timelineRev.Get()
+			app.sidebarRev.Get()
+			app.shellRev.Get()
 			tRev := app.themeRev.Get()
 			_, curMsg := resolve()
 			if curMsg == nil || curMsg.PeerTrigger == nil || curMsg.PeerTrigger.OverlapNotice {
 				return peerTriggerPillKey{themeRev: tRev}
 			}
 			trig := curMsg.PeerTrigger
+			branch := ""
+			if app.activeProjectIsGit() {
+				branch = strings.TrimSpace(trig.FromBranch)
+			}
 			return peerTriggerPillKey{
 				show:      true,
 				harness:   trig.FromHarness,
-				branch:    strings.TrimSpace(trig.FromBranch),
+				branch:    branch,
 				title:     strings.TrimSpace(trig.FromTitle),
 				sessionID: strings.TrimSpace(trig.FromSessionID),
 				themeRev:  tRev,

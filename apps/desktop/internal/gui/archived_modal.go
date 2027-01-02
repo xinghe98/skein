@@ -157,6 +157,17 @@ func (app *App) fetchArchivedThreadsFromPool(ctx context.Context) []*threadItem 
 				continue
 			}
 			item := archivedThreadItemFromSession(sess, hid, hostCapsule, latestSnap)
+			if !app.projectIsGit(sess.ProjectID) {
+				item.WorktreeName = ""
+				item.BranchName = ""
+				item.BaseBranch = ""
+				item.IsMainWorktree = false
+				item.Additions = 0
+				item.Deletions = 0
+				if item.SourceContext != nil {
+					item.SourceContext.Branch = ""
+				}
+			}
 			byID[item.ID] = item
 		}
 	}
@@ -175,6 +186,7 @@ func archivedThreadItemFromSession(
 	hostCapsule string,
 	snap client.StateSnapshot,
 ) *threadItem {
+	isGit := snap.IsGitProject(sess.ProjectID)
 	projName := ""
 	iconHash := ""
 	iconB64 := ""
@@ -182,7 +194,7 @@ func archivedThreadItemFromSession(
 	baseBranch := ""
 	wtName := ""
 	wtPath := ""
-	isMainWT := sess.WorktreeID == ""
+	isMainWT := isGit && sess.WorktreeID == ""
 
 	for _, proj := range snap.Projects {
 		if proj.ID != sess.ProjectID {
@@ -191,21 +203,33 @@ func archivedThreadItemFromSession(
 		projName = strings.TrimSpace(proj.Name)
 		iconHash = proj.IconHash
 		iconB64 = proj.IconPNGBase64
-		baseBranch = proj.DefaultBranch
-		if branchName == "" {
-			branchName = proj.DefaultBranch
+		if proj.WorkspaceKind == protocol.WorkspaceKindFolder {
+			isGit = false
+			isMainWT = false
+		}
+		if isGit {
+			baseBranch = proj.DefaultBranch
+			if branchName == "" {
+				branchName = proj.DefaultBranch
+			}
+		} else if strings.TrimSpace(proj.RootPath) != "" {
+			wtPath = strings.TrimSpace(proj.RootPath)
 		}
 		break
 	}
 	for _, wt := range snap.Worktrees[sess.ProjectID] {
 		if wt.ID == sess.WorktreeID || (sess.WorktreeID == "" && wt.IsMain) {
-			wtName = wt.Name
-			wtPath = wt.Path
-			branchName = wt.Branch
-			if wt.BaseBranch != "" {
-				baseBranch = wt.BaseBranch
+			if wt.Path != "" {
+				wtPath = wt.Path
 			}
-			isMainWT = wt.IsMain
+			if isGit {
+				wtName = wt.Name
+				branchName = wt.Branch
+				if wt.BaseBranch != "" {
+					baseBranch = wt.BaseBranch
+				}
+				isMainWT = wt.IsMain
+			}
 			break
 		}
 	}
@@ -213,12 +237,18 @@ func archivedThreadItemFromSession(
 	var srcCtx *protocol.SessionSourceContext
 	if sess.SourceContext != nil {
 		cp := *sess.SourceContext
+		if !isGit {
+			cp.Branch = ""
+		}
 		srcCtx = &cp
-		if branchName == "" && strings.TrimSpace(cp.Branch) != "" {
+		if isGit && branchName == "" && strings.TrimSpace(cp.Branch) != "" {
 			branchName = strings.TrimSpace(cp.Branch)
 		}
+		if wtPath == "" && strings.TrimSpace(cp.WorktreePath) != "" {
+			wtPath = strings.TrimSpace(cp.WorktreePath)
+		}
 	}
-	if branchName == "" {
+	if isGit && branchName == "" {
 		branchName = "main"
 	}
 
@@ -321,17 +351,18 @@ func (app *App) drainPendingArchivedResult() {
 	}
 }
 
-func filterArchivedThreads(items []*threadItem, rawQuery string) []*threadItem {
+func (app *App) filterArchivedThreads(items []*threadItem, rawQuery string) []*threadItem {
 	q := strings.ToLower(strings.TrimSpace(rawQuery))
 	out := make([]*threadItem, 0, len(items))
 	for _, th := range items {
 		if th == nil || th.Ephemeral {
 			continue
 		}
+		branchMatch := app.projectIsGit(th.ProjectID) && strings.Contains(strings.ToLower(th.SourceBranch()), q)
 		if q == "" ||
 			strings.Contains(strings.ToLower(th.Title), q) ||
 			strings.Contains(strings.ToLower(th.ProjectName), q) ||
-			strings.Contains(strings.ToLower(th.SourceBranch()), q) ||
+			branchMatch ||
 			strings.Contains(strings.ToLower(string(th.Harness)), q) ||
 			strings.Contains(strings.ToLower(string(th.effectiveLastTurnHarness())), q) ||
 			strings.Contains(strings.ToLower(th.HostCapsule), q) {
@@ -612,7 +643,7 @@ func (app *App) renderArchivedSessionsModal(_ ThemeSpec) {
 							return
 						}
 
-						filtered := filterArchivedThreads(app.archivedThreads, q)
+						filtered := app.filterArchivedThreads(app.archivedThreads, q)
 						if len(filtered) == 0 {
 							ui.Column().Key("archived-modal-empty").
 								Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(Space6, Space4), style.Gap(Space2)).
@@ -650,9 +681,13 @@ func (app *App) renderArchivedSessionsModal(_ ThemeSpec) {
 func (app *App) renderArchivedSessionRow(spec ThemeSpec, th *threadItem) {
 	m := app.msgs()
 	projName := strings.TrimSpace(th.ProjectName)
-	branch := th.SourceBranch()
-	if branch == "" {
-		branch = "main"
+	isGit := app.projectIsGit(th.ProjectID)
+	branch := ""
+	if isGit {
+		branch = th.SourceBranch()
+		if branch == "" {
+			branch = "main"
+		}
 	}
 	effHarness := th.effectiveLastTurnHarness()
 	_, shortHarness := harnessMarkAndShortName(effHarness)
@@ -739,17 +774,19 @@ func (app *App) renderArchivedSessionRow(spec ThemeSpec, th *threadItem) {
 								Style(style.FontSize(11), style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
 						}
 
-						ui.Text("·").
-							Style(style.FontSize(11), style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
-						ui.Icon(worktreeIcon(th.IsMainWorktree)).Style(
-							style.Width(11),
-							style.Height(11),
-							style.NoShrink(true),
-							style.TextColor(style.Palette.TextMuted),
-						)
-						ui.Text(branch).
-							Style(style.FontSize(11), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.TextMuted)).
-							TruncateMiddle()
+						if isGit {
+							ui.Text("·").
+								Style(style.FontSize(11), style.SingleLine(true), style.NoShrink(true), style.TextColor(style.Palette.TextMuted))
+							ui.Icon(worktreeIcon(th.IsMainWorktree)).Style(
+								style.Width(11),
+								style.Height(11),
+								style.NoShrink(true),
+								style.TextColor(style.Palette.TextMuted),
+							)
+							ui.Text(branch).
+								Style(style.FontSize(11), style.SingleLine(true), style.MinWidth(0), style.TextColor(style.Palette.TextMuted)).
+								TruncateMiddle()
+						}
 
 						if strings.TrimSpace(th.Age) != "" {
 							ui.Text("·").

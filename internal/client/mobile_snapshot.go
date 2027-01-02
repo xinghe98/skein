@@ -68,9 +68,109 @@ func CompactSnapshotForMobile(snap StateSnapshot) StateSnapshot {
 	// of repeated file lists on every SnapshotJSON transfer.
 	out.WorktreeFiles = nil
 
+	nonGitProjects := make(map[string]struct{})
+	for _, p := range snap.Projects {
+		if !p.IsGit() && strings.TrimSpace(p.ID) != "" {
+			nonGitProjects[p.ID] = struct{}{}
+		}
+	}
+	var nonGitSessions map[string]struct{}
+	var nonGitWorktrees map[string]struct{}
+	if len(nonGitProjects) > 0 {
+		nonGitSessions = make(map[string]struct{})
+		nonGitWorktrees = make(map[string]struct{})
+		if len(snap.Worktrees) > 0 {
+			cleanWTs := make(map[string][]protocol.WorktreeInfo, len(snap.Worktrees))
+			for pid, list := range snap.Worktrees {
+				if _, isFolder := nonGitProjects[pid]; !isFolder {
+					cleanWTs[pid] = list
+					continue
+				}
+				cp := make([]protocol.WorktreeInfo, len(list))
+				for i, wt := range list {
+					if wtID := strings.TrimSpace(wt.ID); wtID != "" {
+						nonGitWorktrees[wtID] = struct{}{}
+					}
+					wt.Branch = ""
+					wt.BaseBranch = ""
+					wt.HeadCommit = ""
+					wt.Additions = 0
+					wt.Deletions = 0
+					wt.ChangedFiles = 0
+					wt.Dirty = false
+					cp[i] = wt
+				}
+				cleanWTs[pid] = cp
+			}
+			out.Worktrees = cleanWTs
+		}
+		if len(snap.Branches) > 0 {
+			cleanBranches := make(map[string][]protocol.BranchRef, len(snap.Branches))
+			for pid, list := range snap.Branches {
+				if _, isFolder := nonGitProjects[pid]; isFolder {
+					continue
+				}
+				cleanBranches[pid] = list
+			}
+			out.Branches = cleanBranches
+		}
+		if len(snap.Sessions) > 0 {
+			cleanSessions := make(map[string]protocol.Session, len(snap.Sessions))
+			for sid, sess := range snap.Sessions {
+				if _, isFolder := nonGitProjects[sess.ProjectID]; !isFolder {
+					cleanSessions[sid] = sess
+					continue
+				}
+				nonGitSessions[sid] = struct{}{}
+				if wtID := strings.TrimSpace(sess.WorktreeID); wtID != "" {
+					nonGitWorktrees[wtID] = struct{}{}
+				}
+				sess.Additions = 0
+				sess.Deletions = 0
+				if sess.SourceContext != nil {
+					cpCtx := *sess.SourceContext
+					cpCtx.Branch = ""
+					cpCtx.HeadSHA = ""
+					sess.SourceContext = &cpCtx
+				}
+				cleanSessions[sid] = sess
+			}
+			out.Sessions = cleanSessions
+		}
+		if len(snap.PeerPresences) > 0 {
+			cleanPres := make(map[string]protocol.PeerPresence, len(snap.PeerPresences))
+			for sid, pres := range snap.PeerPresences {
+				_, folderByProj := nonGitProjects[pres.ProjectID]
+				_, folderBySess := nonGitSessions[sid]
+				if folderByProj || folderBySess {
+					pres.Branch = ""
+				}
+				cleanPres[sid] = pres
+			}
+			out.PeerPresences = cleanPres
+		}
+		if len(snap.PeerOverlaps) > 0 {
+			cleanOverlaps := make(map[string][]protocol.FileOverlap, len(snap.PeerOverlaps))
+			for pid, list := range snap.PeerOverlaps {
+				if _, isFolder := nonGitProjects[pid]; !isFolder {
+					cleanOverlaps[pid] = list
+					continue
+				}
+				cp := make([]protocol.FileOverlap, len(list))
+				for i, ov := range list {
+					ov.Branches = nil
+					cp[i] = ov
+				}
+				cleanOverlaps[pid] = cp
+			}
+			out.PeerOverlaps = cleanOverlaps
+		}
+	}
+
 	// 1. Deduplicate worktree-scoped diffs (N+1 copies -> 1 copy per unique worktree)
 	// and omit oversized inline patches so session-completion bursts do not ship
-	// multi-megabyte patches on every SnapshotJSON.
+	// multi-megabyte patches on every SnapshotJSON. Non-Git folder workspaces omit
+	// diff payloads entirely.
 	if len(snap.Diffs) > 0 {
 		dedupDiffs := make(map[string]protocol.DiffUpdatedPayload, len(snap.Diffs))
 		type patchCandidate struct {
@@ -80,6 +180,19 @@ func CompactSnapshotForMobile(snap StateSnapshot) StateSnapshot {
 		var inlineCandidates []patchCandidate
 		for key, d := range snap.Diffs {
 			wtID := strings.TrimSpace(d.WorktreeID)
+			if len(nonGitProjects) > 0 {
+				if _, skipSess := nonGitSessions[key]; skipSess {
+					continue
+				}
+				if _, skipWTKey := nonGitWorktrees[key]; skipWTKey {
+					continue
+				}
+				if wtID != "" {
+					if _, skipWT := nonGitWorktrees[wtID]; skipWT {
+						continue
+					}
+				}
+			}
 			if wtID != "" && key != wtID {
 				if wtDiff, ok := snap.Diffs[wtID]; ok &&
 					wtDiff.Patch == d.Patch &&

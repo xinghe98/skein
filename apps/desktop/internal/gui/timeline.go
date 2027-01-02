@@ -2991,10 +2991,19 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 										}
 										if th == nil {
 											if pg := app.activeProject(); pg != nil {
-												draftBr := app.resolveDraftBranch(pg)
-												draftHint := m.TimelineDraftReadyHint(pg.Name, draftBr, string(app.effectiveComposerHarness()), app.vim.InsertHintKey())
-												if !app.vimEnabled {
-													draftHint = m.TimelineDraftReadyHintStandard(pg.Name, draftBr, string(app.effectiveComposerHarness()))
+												harnessLabel := string(app.effectiveComposerHarness())
+												var draftHint string
+												if !pg.IsGit() {
+													draftHint = m.TimelineDraftReadyHintFolder(pg.Name, harnessLabel)
+													if !app.vimEnabled {
+														draftHint = m.TimelineDraftReadyHintFolderStandard(pg.Name, harnessLabel)
+													}
+												} else {
+													draftBr := app.resolveDraftBranch(pg)
+													draftHint = m.TimelineDraftReadyHint(pg.Name, draftBr, harnessLabel, app.vim.InsertHintKey())
+													if !app.vimEnabled {
+														draftHint = m.TimelineDraftReadyHintStandard(pg.Name, draftBr, harnessLabel)
+													}
 												}
 												ui.Text(draftHint).
 													Style(style.TextColor(style.Palette.TextMuted), style.MaxWidth(640), style.TextAlign(style.Center))
@@ -4450,6 +4459,7 @@ func (app *App) formatPeerSenderTag(pc *timelinePeerCard) string {
 	if pc == nil {
 		return "[" + fallback + "]"
 	}
+	isGit := app.activeProjectIsGit()
 	switch pc.Direction {
 	case client.PeerDirectionBroadcastOut:
 		return "[" + app.msgs().PeerCardBroadcast() + "]"
@@ -4458,9 +4468,12 @@ func (app *App) formatPeerSenderTag(pc *timelinePeerCard) string {
 		if toH == "" {
 			toH = pc.CounterpartHarness
 		}
-		toB := strings.TrimSpace(pc.ToBranch)
-		if toB == "" {
-			toB = strings.TrimSpace(pc.CounterpartBranch)
+		toB := ""
+		if isGit {
+			toB = strings.TrimSpace(pc.ToBranch)
+			if toB == "" {
+				toB = strings.TrimSpace(pc.CounterpartBranch)
+			}
 		}
 		toT := strings.TrimSpace(pc.ToTitle)
 		if toT == "" {
@@ -4476,9 +4489,12 @@ func (app *App) formatPeerSenderTag(pc *timelinePeerCard) string {
 		if fromH == "" {
 			fromH = pc.CounterpartHarness
 		}
-		fromB := strings.TrimSpace(pc.FromBranch)
-		if fromB == "" {
-			fromB = strings.TrimSpace(pc.CounterpartBranch)
+		fromB := ""
+		if isGit {
+			fromB = strings.TrimSpace(pc.FromBranch)
+			if fromB == "" {
+				fromB = strings.TrimSpace(pc.CounterpartBranch)
+			}
 		}
 		fromT := strings.TrimSpace(pc.FromTitle)
 		if fromT == "" {
@@ -4980,11 +4996,14 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 							ui.Show(showBodyFn, func() {
 								ui.DynamicOn(func() peerRouteKey {
 									app.timelineRev.Get()
+									app.sidebarRev.Get()
+									app.shellRev.Get()
 									tRev := app.themeRev.Get()
 									_, _, pc := resolvePeer()
 									if pc == nil {
 										return peerRouteKey{themeRev: tRev}
 									}
+									isGit := app.activeProjectIsGit()
 									fromLbl := strings.TrimSpace(pc.FromTitle)
 									if fromLbl == "" {
 										fromLbl = strings.TrimSpace(pc.FromSessionID)
@@ -4994,7 +5013,12 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 									}
 									isBroadcast := peerCardIsBroadcast(pc.Direction) || strings.TrimSpace(pc.ToSessionID) == ""
 									toLbl := strings.TrimSpace(pc.ToTitle)
-									toBranch := strings.TrimSpace(pc.ToBranch)
+									fromBranch := ""
+									toBranch := ""
+									if isGit {
+										fromBranch = strings.TrimSpace(pc.FromBranch)
+										toBranch = strings.TrimSpace(pc.ToBranch)
+									}
 									if isBroadcast {
 										toLbl = app.msgs().PeerCardBroadcast()
 										toBranch = ""
@@ -5010,7 +5034,7 @@ func (app *App) renderTimelinePeerCard(_ ThemeSpec, threadID string, msgID int, 
 									return peerRouteKey{
 										fromLabel:   fromLbl,
 										fromHarness: pc.FromHarness,
-										fromBranch:  strings.TrimSpace(pc.FromBranch),
+										fromBranch:  fromBranch,
 										toLabel:     toLbl,
 										toHarness:   pc.ToHarness,
 										toBranch:    toBranch,

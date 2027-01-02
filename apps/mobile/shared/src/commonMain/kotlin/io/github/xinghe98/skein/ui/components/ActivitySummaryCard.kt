@@ -415,6 +415,7 @@ fun ActivitySummaryCard(
     onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
     imageCacheScopeKey: String = "",
     onOpenChildSession: ((String) -> Unit)? = null,
+    isGitProject: Boolean = true,
 ) {
     if (!summary.hasActivity) return
 
@@ -605,6 +606,7 @@ fun ActivitySummaryCard(
                                 onLoadWorkspaceImage = onLoadWorkspaceImage,
                                 imageCacheScopeKey = imageCacheScopeKey,
                                 onOpenChildSession = onOpenChildSession,
+                                isGitProject = isGitProject,
                             )
                         } else {
                             ActivityDetailRow(
@@ -642,6 +644,7 @@ fun ActivitySummaryCard(
                 onLoadWorkspaceImage = onLoadWorkspaceImage,
                 imageCacheScopeKey = imageCacheScopeKey,
                 onOpenChildSession = onOpenChildSession,
+                isGitProject = isGitProject,
             )
         }
     }

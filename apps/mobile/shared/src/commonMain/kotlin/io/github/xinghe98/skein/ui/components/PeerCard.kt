@@ -675,7 +675,7 @@ internal fun parsePeerTurnPrompt(content: String, steered: Boolean = false): Pee
  * Formats a queued turn prompt into a clean single-line human-readable preview for
  * queue trays (never rendering raw `<skein_*>` XML wrappers).
  */
-internal fun formatQueuedTurnPreview(prompt: String): String {
+internal fun formatQueuedTurnPreview(prompt: String, isGitProject: Boolean = true): String {
     val trig = parsePeerTurnPrompt(prompt, steered = false)
         ?: return prompt
             .replace("\r\n", " ")
@@ -688,7 +688,7 @@ internal fun formatQueuedTurnPreview(prompt: String): String {
     }
 
     val cleanHarness = trig.fromHarness.replace(INLINE_WHITESPACE_REGEX, " ").trim()
-    val cleanBranch = trig.fromBranch.replace(INLINE_WHITESPACE_REGEX, " ").trim()
+    val cleanBranch = if (isGitProject) trig.fromBranch.replace(INLINE_WHITESPACE_REGEX, " ").trim() else ""
     val cleanTitle = trig.fromTitle.replace(INLINE_WHITESPACE_REGEX, " ").trim()
     val cleanSid = trig.fromSessionId.replace(INLINE_WHITESPACE_REGEX, " ").trim()
 
@@ -776,21 +776,22 @@ private fun enrichPeerParticipant(
     rawBranch: String,
     presences: Map<String, PeerPresence>,
     sessions: List<Session>,
+    isGitProject: Boolean = true,
 ): EnrichedPeerParticipant {
     val sid = rawSessionId.trim()
     var title = rawTitle.trim()
     var harness = rawHarness.trim()
-    var branch = rawBranch.trim()
+    var branch = if (isGitProject) rawBranch.trim() else ""
 
     if (sid.isNotEmpty()) {
         presences[sid]?.let { pres ->
             if (harness.isEmpty()) harness = pres.harness.trim()
-            if (branch.isEmpty()) branch = pres.branch.trim()
+            if (isGitProject && branch.isEmpty()) branch = pres.branch.trim()
             if (title.isEmpty()) title = pres.title.trim()
         }
         sessions.firstOrNull { it.id == sid }?.let { sess ->
             if (harness.isEmpty()) harness = sess.harness.trim()
-            if (branch.isEmpty()) branch = sess.sourceContext?.branch?.trim().orEmpty()
+            if (isGitProject && branch.isEmpty()) branch = sess.sourceContext?.branch?.trim().orEmpty()
             if (title.isEmpty()) title = sess.title.trim()
         }
     }
@@ -798,7 +799,7 @@ private fun enrichPeerParticipant(
         sessionId = sid,
         title = title,
         harness = harness,
-        branch = branch,
+        branch = if (isGitProject) branch else "",
     )
 }
 
@@ -831,6 +832,7 @@ internal fun resolvePeerCounterpart(
     message: PeerMessage,
     presences: Map<String, PeerPresence> = emptyMap(),
     sessions: List<Session> = emptyList(),
+    isGitProject: Boolean = true,
 ): PeerCounterpart {
     val direction = resolvePeerDirection(currentSessionId, message)
     val enriched = if (direction == PeerDirection.OUTGOING) {
@@ -841,6 +843,7 @@ internal fun resolvePeerCounterpart(
             rawBranch = message.toBranch,
             presences = presences,
             sessions = sessions,
+            isGitProject = isGitProject,
         )
     } else {
         enrichPeerParticipant(
@@ -850,6 +853,7 @@ internal fun resolvePeerCounterpart(
             rawBranch = message.fromBranch,
             presences = presences,
             sessions = sessions,
+            isGitProject = isGitProject,
         )
     }
     return PeerCounterpart(
@@ -867,6 +871,7 @@ internal fun resolvePeerReplyContext(
     fallbackLabel: String = "",
     presences: Map<String, PeerPresence> = emptyMap(),
     sessions: List<Session> = emptyList(),
+    isGitProject: Boolean = true,
 ): PeerReplyContext? {
     val replyToId = message.replyToId.trim()
     if (replyToId.isEmpty() || allPeerMessages.isEmpty()) return null
@@ -878,6 +883,7 @@ internal fun resolvePeerReplyContext(
         rawBranch = parent.fromBranch,
         presences = presences,
         sessions = sessions,
+        isGitProject = isGitProject,
     )
     return PeerReplyContext(
         messageId = replyToId,
@@ -898,6 +904,7 @@ internal fun formatPeerTriggerTag(
     fallbackLabel: String,
     presences: Map<String, PeerPresence> = emptyMap(),
     sessions: List<Session> = emptyList(),
+    isGitProject: Boolean = true,
 ): String {
     val enriched = enrichPeerParticipant(
         rawSessionId = trigger.fromSessionId,
@@ -906,6 +913,7 @@ internal fun formatPeerTriggerTag(
         rawBranch = trigger.fromBranch,
         presences = presences,
         sessions = sessions,
+        isGitProject = isGitProject,
     )
     return formatPeerIdentityTag(
         harness = enriched.harness,
@@ -1032,6 +1040,7 @@ internal fun indexPeerRepliesByParentId(
     allPeerMessages: List<PeerMessage>,
     presences: Map<String, PeerPresence> = emptyMap(),
     sessions: List<Session> = emptyList(),
+    isGitProject: Boolean = true,
 ): Map<String, PeerRepliesSummary> {
     if (allPeerMessages.isEmpty()) return emptyMap()
     val counts = LinkedHashMap<String, Int>()
@@ -1060,6 +1069,7 @@ internal fun indexPeerRepliesByParentId(
             rawBranch = reply.fromBranch,
             presences = presences,
             sessions = sessions,
+            isGitProject = isGitProject,
         )
         out[parentId] = PeerRepliesSummary(
             count = count,
@@ -1088,6 +1098,7 @@ internal fun formatPeerSenderTag(
     fallbackLabel: String,
     presences: Map<String, PeerPresence> = emptyMap(),
     sessions: List<Session> = emptyList(),
+    isGitProject: Boolean = true,
 ): String {
     val enriched = enrichPeerParticipant(
         rawSessionId = message.fromSessionId,
@@ -1096,6 +1107,7 @@ internal fun formatPeerSenderTag(
         rawBranch = message.fromBranch,
         presences = presences,
         sessions = sessions,
+        isGitProject = isGitProject,
     )
     return formatPeerIdentityTag(
         harness = enriched.harness,
@@ -1176,6 +1188,7 @@ fun PeerCard(
     allPeerMessages: List<PeerMessage> = emptyList(),
     repliesSummary: PeerRepliesSummary? = null,
     onJumpToPeerMessage: (String) -> Unit = {},
+    isGitProject: Boolean = true,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -1205,6 +1218,7 @@ fun PeerCard(
         message = message,
         presences = peerPresences,
         sessions = sessions,
+        isGitProject = isGitProject,
     )
     val direction = counterpart.direction
     val isOutgoing = isPeerDirectionOutgoing(direction)
@@ -1256,6 +1270,7 @@ fun PeerCard(
         rawBranch = message.fromBranch,
         presences = peerPresences,
         sessions = sessions,
+        isGitProject = isGitProject,
     )
     val fromTitle = fromParticipant.title
         .ifEmpty { fromParticipant.sessionId.ifBlank { fallbackPeer } }
@@ -1271,6 +1286,7 @@ fun PeerCard(
             rawBranch = message.toBranch,
             presences = peerPresences,
             sessions = sessions,
+            isGitProject = isGitProject,
         )
     }
     val fromCurrent = currentId.isNotEmpty() && message.fromSessionId.trim() == currentId
@@ -1340,9 +1356,9 @@ fun PeerCard(
     val quoteStitchColor = cardPalette.quoteStitchColor
     val routeLineColor = cardPalette.routeLineColor
     val routeShuttleColor = cardPalette.routeShuttleColor
-    val repliesByParent = remember(repliesSummary == null, currentSessionId, allPeerMessages, peerPresences, sessions) {
+    val repliesByParent = remember(repliesSummary == null, currentSessionId, allPeerMessages, peerPresences, sessions, isGitProject) {
         if (repliesSummary != null || allPeerMessages.isEmpty()) emptyMap()
-        else indexPeerRepliesByParentId(currentSessionId, allPeerMessages, peerPresences, sessions)
+        else indexPeerRepliesByParentId(currentSessionId, allPeerMessages, peerPresences, sessions, isGitProject = isGitProject)
     }
     val effectiveReplies = repliesSummary ?: repliesByParent[message.id.trim()]
     val effectiveReplyPreview = replyToPreview.trim()
@@ -1779,7 +1795,7 @@ fun PeerCard(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (fromParticipant.branch.isNotBlank()) {
+                        if (isGitProject && fromParticipant.branch.isNotBlank()) {
                             PeerBranchPill(branch = fromParticipant.branch)
                         }
                         if (fromCurrent) {
@@ -1810,7 +1826,7 @@ fun PeerCard(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (!isBroadcast && toParticipant != null && toParticipant.branch.isNotBlank()) {
+                        if (isGitProject && !isBroadcast && toParticipant != null && toParticipant.branch.isNotBlank()) {
                             PeerBranchPill(branch = toParticipant.branch)
                         }
                         if (toCurrent) {

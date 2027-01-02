@@ -594,7 +594,7 @@
   "settingsPageShortcuts": "Shortcuts & Input",
   "settingsPageShortcutsDesc": "Configure modal keymap presets, key matching, input method policy, and declarative config files.",
   "settingsPageProjects": "Projects",
-  "settingsPageProjectsDesc": "Manage opened repositories across local and connected hosts.",
+  "settingsPageProjectsDesc": "Manage opened folders and repositories across local and connected hosts.",
   "settingsPageHosts": "Hosts & Pairing",
   "settingsPageHostsDesc": "Connect to remote daemons, pin host keys, and pair mobile clients via QR code.",
   "settingsPageAbout": "About",
@@ -660,7 +660,7 @@
   "settingsRowDiagnostics": "Active Diagnostics",
   "settingsProjectsAddBtn": "+ Add Local Project…",
   "settingsSecOpenedProjects": "Opened Projects",
-  "settingsProjectsEmpty": "No projects are currently open. Add a local Git repository to start.",
+  "settingsProjectsEmpty": "No projects are currently open. Add a local folder or Git repository to start.",
   "settingsProjectNewThreadBtn": "New Thread",
   "settingsProjectOpenBtn": "Focus",
   "settingsProjectThreadCount": "{count, plural, =0 {0 threads} one {# thread} other {# threads}}",
@@ -1310,6 +1310,13 @@
       "insertKey": { "type": "String" }
     }
   },
+  "timelineDraftReadyHintFolder": "Ready in {project} · Using {harness}. Type below or press i to start.",
+  "@timelineDraftReadyHintFolder": {
+    "placeholders": {
+      "project": { "type": "String" },
+      "harness": { "type": "String" }
+    }
+  },
   "composerNoProjectErr": "Open a project first before sending a message.",
   "headerDraftThread": "New thread",
   "autocompleteFilesTitle": "Files",
@@ -1347,6 +1354,13 @@
     "placeholders": {
       "project": { "type": "String" },
       "branch": { "type": "String" },
+      "harness": { "type": "String" }
+    }
+  },
+  "timelineDraftReadyHintFolderStandard": "Ready in {project} · Using {harness}. Type below to start.",
+  "@timelineDraftReadyHintFolderStandard": {
+    "placeholders": {
+      "project": { "type": "String" },
       "harness": { "type": "String" }
     }
   },
@@ -2639,7 +2653,7 @@
     }
   },
   "workspaceFolderMenuTitle": "Folder Workspace",
-  "workspaceFolderMenuHint": "Git branches and worktrees are disabled for plain folders.",
+  "workspaceFolderMenuHint": "Sessions run directly in this folder.",
   "headerWideReadingToggle": "Wide Reading",
   "headerWideReadingTooltip": "Toggle wide reading width for tables and long documents",
   "composerAttachButton": "Attach or insert",

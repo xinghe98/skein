@@ -553,6 +553,10 @@ func (app *App) openChildSubagentThread(childSessionID string) bool {
 		for pi, pg := range app.projects {
 			if pg != nil && pg.ID == eph.ProjectID {
 				app.selectedProjIdx = pi
+				if !pg.IsGit() {
+					app.clearDiffPanelState()
+				}
+				app.applyDefaultRightTabForProject(pg)
 				break
 			}
 		}

@@ -459,7 +459,7 @@ func (app *App) EditorDisplayName() string {
 func (app *App) OpenInEditor(file string, line int) error {
 	targetFile := strings.TrimSpace(file)
 	if targetFile == "" {
-		if len(app.diffFiles) > 0 && app.activeFileIdx < len(app.diffFiles) {
+		if app.activeProjectIsGit() && len(app.diffFiles) > 0 && app.activeFileIdx < len(app.diffFiles) {
 			targetFile = app.diffFiles[app.activeFileIdx].Path
 		} else if th := app.activeThread(); th != nil && strings.TrimSpace(th.WorktreePath) != "" {
 			targetFile = strings.TrimSpace(th.WorktreePath)
@@ -846,7 +846,11 @@ func (app *App) luaWorkspaceSnapshot() map[string]any {
 		out["session_id"] = th.ID
 		out["project_id"] = th.ProjectID
 		out["project_name"] = th.ProjectName
-		out["branch"] = th.BranchName
+		if app.threadIsGit(th) {
+			out["branch"] = th.BranchName
+		} else {
+			out["branch"] = ""
+		}
 		out["harness"] = string(th.Harness)
 	}
 	return out

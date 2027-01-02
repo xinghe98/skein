@@ -137,6 +137,15 @@ fun DiffReviewPane(
     val project = remember(uiState.projects, session?.projectId) {
         uiState.projects.firstOrNull { it.id == session?.projectId }
     }
+    val isGitProject = project?.isGit != false
+    if (!isGitProject) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(colors.background),
+        )
+        return
+    }
     val workspaceKind = project?.effectiveWorkspaceKind ?: ProtocolConstants.WORKSPACE_KIND_GIT
     val hostId = session?.hostId.orEmpty()
     val diff = uiState.diffForSession(sessionId)

@@ -28,7 +28,7 @@ import (
 
 const (
 	defaultClientName           = "skein-client"
-	defaultClientVersion        = "0.1.52"
+	defaultClientVersion        = "0.1.53"
 	defaultWSSDialTimeout       = 4 * time.Second
 	defaultResumePingTimeout    = 2 * time.Second
 	relaxedResumePingTimeout    = 4 * time.Second
@@ -811,14 +811,17 @@ func (p *Pool) BuildInterleavedTimeline(sessionID string) []TimelineRenderItem {
 	tlCopy := cloneTimelineWithoutActivity(tl)
 	p.proj.applyProjectedTimelineStateLocked(sid, tlCopy)
 	sess, hasSess := p.proj.sessions[sid]
+	isGit := !hasSess || p.proj.projectIsGitLocked(sess.ProjectID)
 	var diffPtr *protocol.DiffUpdatedPayload
-	if d, ok := p.proj.diffs[sid]; ok {
-		cp := cloneDiffPayload(d)
-		diffPtr = &cp
-	} else if hasSess && strings.TrimSpace(sess.WorktreeID) != "" {
-		if d, ok := p.proj.diffForWorktreeLocked(sess.WorktreeID); ok {
+	if isGit {
+		if d, ok := p.proj.diffs[sid]; ok {
 			cp := cloneDiffPayload(d)
 			diffPtr = &cp
+		} else if hasSess && strings.TrimSpace(sess.WorktreeID) != "" {
+			if d, ok := p.proj.diffForWorktreeLocked(sess.WorktreeID); ok {
+				cp := cloneDiffPayload(d)
+				diffPtr = &cp
+			}
 		}
 	}
 	p.mu.RUnlock()
@@ -888,22 +891,30 @@ func (p *Pool) SessionPanelState(sessionID, worktreeID string) (diff protocol.Di
 		return protocol.DiffUpdatedPayload{}, false, nil, false
 	}
 
-	if sid != "" {
-		if d, ok := p.proj.diffs[sid]; ok {
-			diff = cloneDiffPayload(d)
-			hasDiff = true
-		}
+	isGit := true
+	if sid != "" && !p.proj.sessionIsGitLocked(sid) {
+		isGit = false
+	} else if sid == "" && wtID != "" && !p.proj.worktreeIsGitLocked(wtID) {
+		isGit = false
 	}
-	if !hasDiff && wtID != "" {
-		if d, ok := p.proj.diffs[wtID]; ok {
-			diff = cloneDiffPayload(d)
-			hasDiff = true
-		} else {
-			for _, d := range p.proj.diffs {
-				if d.WorktreeID == wtID {
-					diff = cloneDiffPayload(d)
-					hasDiff = true
-					break
+	if isGit {
+		if sid != "" {
+			if d, ok := p.proj.diffs[sid]; ok {
+				diff = cloneDiffPayload(d)
+				hasDiff = true
+			}
+		}
+		if !hasDiff && wtID != "" {
+			if d, ok := p.proj.diffs[wtID]; ok {
+				diff = cloneDiffPayload(d)
+				hasDiff = true
+			} else {
+				for _, d := range p.proj.diffs {
+					if d.WorktreeID == wtID {
+						diff = cloneDiffPayload(d)
+						hasDiff = true
+						break
+					}
 				}
 			}
 		}
@@ -4228,19 +4239,37 @@ func (p *Pool) OpenProject(ctx context.Context, hostID, rootPath, name string) (
 			p.proj.projectHosts[proj.ID] = trimmedHostID
 		}
 		if wrapped.Worktrees != nil {
-			p.proj.worktrees[proj.ID] = slices.Clone(wrapped.Worktrees)
+			wts := slices.Clone(wrapped.Worktrees)
+			if !proj.IsGit() {
+				for i := range wts {
+					wts[i].Branch = ""
+					wts[i].BaseBranch = ""
+					wts[i].HeadCommit = ""
+					wts[i].Additions = 0
+					wts[i].Deletions = 0
+					wts[i].ChangedFiles = 0
+					wts[i].Dirty = false
+				}
+			}
+			p.proj.worktrees[proj.ID] = wts
+		}
+		if !proj.IsGit() {
+			delete(p.proj.branches, proj.ID)
 		}
 		p.mu.Unlock()
 		p.notifySubscribers()
 
 		syncCtx, syncCancel := context.WithTimeout(ctx, 2*time.Second)
 		var syncWG sync.WaitGroup
-		syncWG.Add(2)
-		go func() {
-			defer syncWG.Done()
-			defer recoverBackgroundPanic("syncBranchesBestEffort")
-			p.syncBranchesBestEffort(syncCtx, hostID, proj.ID)
-		}()
+		if proj.IsGit() {
+			syncWG.Add(1)
+			go func() {
+				defer syncWG.Done()
+				defer recoverBackgroundPanic("syncBranchesBestEffort")
+				p.syncBranchesBestEffort(syncCtx, hostID, proj.ID)
+			}()
+		}
+		syncWG.Add(1)
 		go func() {
 			defer syncWG.Done()
 			defer recoverBackgroundPanic("syncProjectPeersBestEffort")
@@ -4340,6 +4369,16 @@ func (p *Pool) ReorderProjects(ctx context.Context, hostID string, projectIDs []
 		if strings.TrimSpace(list[i].ID) == "" {
 			continue
 		}
+		if existing, ok := p.proj.projects[list[i].ID]; ok {
+			if list[i].WorkspaceKind == "" && existing.WorkspaceKind != "" {
+				list[i].WorkspaceKind = existing.WorkspaceKind
+			}
+			if list[i].IconHash == "" && existing.IconHash != "" {
+				list[i].IconPNGBase64 = existing.IconPNGBase64
+				list[i].IconHash = existing.IconHash
+				list[i].IconSource = existing.IconSource
+			}
+		}
 		p.proj.projects[list[i].ID] = list[i]
 		p.proj.projectHosts[list[i].ID] = trimmedHostID
 	}
@@ -4373,6 +4412,15 @@ func (p *Pool) BrowseProjectDirs(
 
 // ListBranches fetches Git branches belonging to projectID on hostID and updates projected state.
 func (p *Pool) ListBranches(ctx context.Context, hostID, projectID string) ([]protocol.BranchRef, error) {
+	p.mu.RLock()
+	isGit := p.proj.projectIsGitLocked(projectID)
+	p.mu.RUnlock()
+	if !isGit {
+		p.mu.Lock()
+		delete(p.proj.branches, projectID)
+		p.mu.Unlock()
+		return []protocol.BranchRef{}, nil
+	}
 	conn, err := p.activeConn(hostID)
 	if err != nil {
 		return nil, err
@@ -4496,11 +4544,27 @@ func (p *Pool) ListWorktrees(ctx context.Context, hostID, projectID string) ([]p
 	if removedWorktreeFiles {
 		p.proj.bumpWorktreeFilesRev()
 	}
-	p.proj.worktrees[projectID] = slices.Clone(list)
+	isGit := p.proj.projectIsGitLocked(projectID)
+	clonedWTs := slices.Clone(list)
+	if !isGit {
+		for i := range clonedWTs {
+			clonedWTs[i].Branch = ""
+			clonedWTs[i].BaseBranch = ""
+			clonedWTs[i].HeadCommit = ""
+			clonedWTs[i].Additions = 0
+			clonedWTs[i].Deletions = 0
+			clonedWTs[i].ChangedFiles = 0
+			clonedWTs[i].Dirty = false
+		}
+		delete(p.proj.branches, projectID)
+	}
+	p.proj.worktrees[projectID] = clonedWTs
 	p.mu.Unlock()
 	p.notifyHostHydrationAware(hostID)
-	p.syncBranchesBestEffort(ctx, hostID, projectID)
-	return list, nil
+	if isGit {
+		p.syncBranchesBestEffort(ctx, hostID, projectID)
+	}
+	return clonedWTs, nil
 }
 
 // CreateWorktree creates a new isolated Git worktree on hostID.
@@ -4550,6 +4614,12 @@ func (p *Pool) CreateWorktree(ctx context.Context, hostID string, params CreateW
 
 // DiffWorktree fetches the unified patch diff for worktreeID on hostID.
 func (p *Pool) DiffWorktree(ctx context.Context, hostID, worktreeID string) (protocol.DiffUpdatedPayload, error) {
+	p.mu.RLock()
+	isGit := p.proj.worktreeIsGitLocked(worktreeID)
+	p.mu.RUnlock()
+	if !isGit {
+		return protocol.DiffUpdatedPayload{WorktreeID: worktreeID}, nil
+	}
 	conn, err := p.activeConn(hostID)
 	if err != nil {
 		return protocol.DiffUpdatedPayload{}, err
@@ -4840,6 +4910,13 @@ func (p *Pool) GetSessionDigest(ctx context.Context, hostID, sessionID string) (
 	var digest protocol.SessionDigest
 	if err := decodeSingleOrWrapped(raw, "digest", &digest); err != nil {
 		return protocol.SessionDigest{}, err
+	}
+	p.mu.RLock()
+	isGit := p.proj.sessionIsGitLocked(sessionID)
+	p.mu.RUnlock()
+	if !isGit {
+		digest.Additions = 0
+		digest.Deletions = 0
 	}
 	return digest, nil
 }

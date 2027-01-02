@@ -925,7 +925,8 @@ func (app *App) refreshOpenedProjectAsync(hostID, projectID string) {
 		wg.Add(3)
 
 		// 1. Hydrate worktrees for this newly opened project only (reusing inline worktrees
-		// when OpenProject already populated them) and fetch per-worktree diffs best-effort.
+		// when OpenProject already populated them) and fetch per-worktree diffs best-effort
+		// for Git-tracked repositories only.
 		go func() {
 			defer wg.Done()
 			wts := app.pool.ProjectWorktrees(pid)
@@ -935,6 +936,9 @@ func (app *App) refreshOpenedProjectAsync(hostID, projectID string) {
 				if err != nil {
 					return
 				}
+			}
+			if !app.pool.Snapshot().IsGitProject(pid) {
+				return
 			}
 			if _, hasBranches := app.pool.ProjectBranches(pid); !hasBranches && callCtx.Err() == nil {
 				_, _ = app.pool.ListBranches(callCtx, hid, pid)
@@ -2134,35 +2138,58 @@ func (app *App) syncFromPool() {
 			groups = append(groups, pg)
 		}
 
-		wtName := "main"
+		isGit := pg.IsGit()
+		wtName := ""
 		wtPath := ""
-		branchName := strings.TrimSpace(pg.DefaultBranch)
-		if branchName == "" {
-			branchName = "main"
-		}
+		branchName := ""
 		baseBranch := ""
-		isMainWT := sess.WorktreeID == ""
+		isMainWT := false
 		var matchedWT *protocol.WorktreeInfo
-		for i := range snap.Worktrees[sess.ProjectID] {
-			wt := snap.Worktrees[sess.ProjectID][i]
-			if wt.ID == sess.WorktreeID || (sess.WorktreeID == "" && wt.IsMain) {
-				matchedWT = &wt
-				if wt.Name != "" {
-					wtName = wt.Name
+		if isGit {
+			wtName = "main"
+			branchName = strings.TrimSpace(pg.DefaultBranch)
+			if branchName == "" {
+				branchName = "main"
+			}
+			isMainWT = sess.WorktreeID == ""
+			for i := range snap.Worktrees[sess.ProjectID] {
+				wt := snap.Worktrees[sess.ProjectID][i]
+				if wt.ID == sess.WorktreeID || (sess.WorktreeID == "" && wt.IsMain) {
+					matchedWT = &wt
+					if wt.Name != "" {
+						wtName = wt.Name
+					}
+					if wt.Path != "" {
+						wtPath = wt.Path
+					}
+					if wt.Branch != "" {
+						branchName = wt.Branch
+					}
+					baseBranch = wt.BaseBranch
+					isMainWT = wt.IsMain
+					break
 				}
-				if wt.Path != "" {
-					wtPath = wt.Path
+			}
+		} else {
+			for i := range snap.Worktrees[sess.ProjectID] {
+				wt := snap.Worktrees[sess.ProjectID][i]
+				if wt.ID == sess.WorktreeID || (sess.WorktreeID == "" && wt.IsMain) {
+					matchedWT = &wt
+					if wt.Path != "" {
+						wtPath = wt.Path
+					}
+					break
 				}
-				if wt.Branch != "" {
-					branchName = wt.Branch
-				}
-				baseBranch = wt.BaseBranch
-				isMainWT = wt.IsMain
-				break
+			}
+			if wtPath == "" {
+				wtPath = strings.TrimSpace(pg.RootPath)
 			}
 		}
-		wtBucket := canonicalWorktreeKey(pg.ID, sess.WorktreeID, snap.Worktrees[sess.ProjectID])
-		sharedCount := max(1, worktreeBucketCounts[wtBucket])
+		sharedCount := 1
+		if isGit {
+			wtBucket := canonicalWorktreeKey(pg.ID, sess.WorktreeID, snap.Worktrees[sess.ProjectID])
+			sharedCount = max(1, worktreeBucketCounts[wtBucket])
+		}
 
 		modelLabel := sess.Model
 		if modelLabel == "" {
@@ -2180,13 +2207,15 @@ func (app *App) syncFromPool() {
 
 		var diffPayload protocol.DiffUpdatedPayload
 		hasDiffPayload := false
-		if d, ok := snap.Diffs[sess.ID]; ok {
-			diffPayload = d
-			hasDiffPayload = true
-		} else if sess.WorktreeID != "" {
-			if d, ok := snap.DiffForWorktree(sess.WorktreeID); ok {
+		if isGit {
+			if d, ok := snap.Diffs[sess.ID]; ok {
 				diffPayload = d
 				hasDiffPayload = true
+			} else if sess.WorktreeID != "" {
+				if d, ok := snap.DiffForWorktree(sess.WorktreeID); ok {
+					diffPayload = d
+					hasDiffPayload = true
+				}
 			}
 		}
 
@@ -2194,7 +2223,16 @@ func (app *App) syncFromPool() {
 		if sess.SourceContext != nil {
 			cpCtx := *sess.SourceContext
 			srcCtx = &cpCtx
-			if matchedWT != nil && sess.WorktreeID != "" {
+			if !isGit {
+				srcCtx.Branch = ""
+				if matchedWT != nil && strings.TrimSpace(matchedWT.Path) != "" {
+					wtCleanPath := strings.TrimSpace(matchedWT.Path)
+					ctxCleanPath := strings.TrimSpace(srcCtx.WorktreePath)
+					if ctxCleanPath == "" || !strings.EqualFold(filepath.Clean(ctxCleanPath), filepath.Clean(wtCleanPath)) {
+						srcCtx.WorktreePath = wtCleanPath
+					}
+				}
+			} else if matchedWT != nil && sess.WorktreeID != "" {
 				wtBranch := strings.TrimSpace(matchedWT.Branch)
 				wtCleanPath := strings.TrimSpace(matchedWT.Path)
 				ctxBranch := strings.TrimSpace(srcCtx.Branch)
@@ -2286,7 +2324,11 @@ func (app *App) syncFromPool() {
 			prevTh.OverlapCount = len(overlaps)
 			prevTh.PeerOverlaps = overlaps
 			prevTh.PeerPresence = presence
-			if hasDiffPayload {
+			if !isGit {
+				prevTh.Additions = 0
+				prevTh.Deletions = 0
+				prevTh.RawPatch = ""
+			} else if hasDiffPayload {
 				additions, deletions := 0, 0
 				for _, f := range diffPayload.Files {
 					if f.Additions > 0 {
@@ -2315,24 +2357,28 @@ func (app *App) syncFromPool() {
 
 		changedSessions[sess.ID] = true
 
-		additions := sess.Additions
-		deletions := sess.Deletions
-		if hasDiffPayload {
-			additions = 0
-			deletions = 0
-			for _, f := range diffPayload.Files {
-				if f.Additions > 0 {
-					additions += f.Additions
+		additions := 0
+		deletions := 0
+		if isGit {
+			additions = sess.Additions
+			deletions = sess.Deletions
+			if hasDiffPayload {
+				additions = 0
+				deletions = 0
+				for _, f := range diffPayload.Files {
+					if f.Additions > 0 {
+						additions += f.Additions
+					}
+					if f.Deletions > 0 {
+						deletions += f.Deletions
+					}
 				}
-				if f.Deletions > 0 {
-					deletions += f.Deletions
+				if additions == 0 && diffPayload.TotalAdditions > 0 {
+					additions = diffPayload.TotalAdditions
 				}
-			}
-			if additions == 0 && diffPayload.TotalAdditions > 0 {
-				additions = diffPayload.TotalAdditions
-			}
-			if deletions == 0 && diffPayload.TotalDeletions > 0 {
-				deletions = diffPayload.TotalDeletions
+				if deletions == 0 && diffPayload.TotalDeletions > 0 {
+					deletions = diffPayload.TotalDeletions
+				}
 			}
 		}
 
@@ -2751,6 +2797,9 @@ func (app *App) syncFromPool() {
 			app.ensureThreadTimelineHydrated(activeTh)
 		}
 	} else if pg := app.activeProject(); pg != nil {
+		if !pg.IsGit() && app.clearDiffPanelState() {
+			diffChanged = true
+		}
 		app.applyDefaultRightTabForProject(pg)
 	}
 	if switchedAwaiting {
@@ -2870,19 +2919,33 @@ func (app *App) syncViewingArchivedThreadFromSnapshot(
 	curRev := currentRevs[archID]
 	prevRev, hadPrevRev := app.syncedSessionRevs[archID]
 
+	isGit := snap.IsGitProject(th.ProjectID) && app.projectIsGit(th.ProjectID)
 	var diffPayload protocol.DiffUpdatedPayload
 	hasDiffPayload := false
-	if d, ok := snap.Diffs[archID]; ok {
-		diffPayload = d
-		hasDiffPayload = true
-	} else if th.WorktreeID != "" {
-		if d, ok := snap.DiffForWorktree(th.WorktreeID); ok {
+	if isGit {
+		if d, ok := snap.Diffs[archID]; ok {
 			diffPayload = d
 			hasDiffPayload = true
+		} else if th.WorktreeID != "" {
+			if d, ok := snap.DiffForWorktree(th.WorktreeID); ok {
+				diffPayload = d
+				hasDiffPayload = true
+			}
 		}
 	}
 
-	if hasDiffPayload {
+	if !isGit {
+		th.WorktreeName = ""
+		th.BranchName = ""
+		th.BaseBranch = ""
+		th.IsMainWorktree = false
+		th.Additions = 0
+		th.Deletions = 0
+		th.RawPatch = ""
+		if th.SourceContext != nil {
+			th.SourceContext.Branch = ""
+		}
+	} else if hasDiffPayload {
 		additions, deletions := 0, 0
 		for _, f := range diffPayload.Files {
 			if f.Additions > 0 {
@@ -3001,13 +3064,20 @@ func (app *App) syncEphemeralThreadsFromSnapshot(
 		}
 
 		pg := groupsByProj[sess.ProjectID]
+		isGit := snap.IsGitProject(sess.ProjectID)
+		if pg != nil && !pg.IsGit() {
+			isGit = false
+		}
 		projID := sess.ProjectID
 		projName := projID
 		resolvedHostID := sess.HostID
 		capsule := sess.HostID
 		iconPNGBase64 := ""
 		iconHash := ""
-		defaultBranch := "main"
+		defaultBranch := ""
+		if isGit {
+			defaultBranch = "main"
+		}
 		if pg != nil {
 			projID = pg.ID
 			projName = pg.Name
@@ -3015,7 +3085,7 @@ func (app *App) syncEphemeralThreadsFromSnapshot(
 			capsule = pg.HostCapsule
 			iconPNGBase64 = pg.IconPNGBase64
 			iconHash = pg.IconHash
-			if strings.TrimSpace(pg.DefaultBranch) != "" {
+			if isGit && strings.TrimSpace(pg.DefaultBranch) != "" {
 				defaultBranch = strings.TrimSpace(pg.DefaultBranch)
 			}
 		} else {
@@ -3032,28 +3102,46 @@ func (app *App) syncEphemeralThreadsFromSnapshot(
 			}
 		}
 
-		wtName := "main"
+		wtName := ""
 		wtPath := ""
 		branchName := defaultBranch
 		baseBranch := ""
-		isMainWT := sess.WorktreeID == ""
+		isMainWT := false
 		var matchedWT *protocol.WorktreeInfo
-		for i := range snap.Worktrees[sess.ProjectID] {
-			wt := snap.Worktrees[sess.ProjectID][i]
-			if wt.ID == sess.WorktreeID || (sess.WorktreeID == "" && wt.IsMain) {
-				matchedWT = &wt
-				if wt.Name != "" {
-					wtName = wt.Name
+		if isGit {
+			wtName = "main"
+			isMainWT = sess.WorktreeID == ""
+			for i := range snap.Worktrees[sess.ProjectID] {
+				wt := snap.Worktrees[sess.ProjectID][i]
+				if wt.ID == sess.WorktreeID || (sess.WorktreeID == "" && wt.IsMain) {
+					matchedWT = &wt
+					if wt.Name != "" {
+						wtName = wt.Name
+					}
+					if wt.Path != "" {
+						wtPath = wt.Path
+					}
+					if wt.Branch != "" {
+						branchName = wt.Branch
+					}
+					baseBranch = wt.BaseBranch
+					isMainWT = wt.IsMain
+					break
 				}
-				if wt.Path != "" {
-					wtPath = wt.Path
+			}
+		} else {
+			for i := range snap.Worktrees[sess.ProjectID] {
+				wt := snap.Worktrees[sess.ProjectID][i]
+				if wt.ID == sess.WorktreeID || (sess.WorktreeID == "" && wt.IsMain) {
+					matchedWT = &wt
+					if wt.Path != "" {
+						wtPath = wt.Path
+					}
+					break
 				}
-				if wt.Branch != "" {
-					branchName = wt.Branch
-				}
-				baseBranch = wt.BaseBranch
-				isMainWT = wt.IsMain
-				break
+			}
+			if wtPath == "" && pg != nil {
+				wtPath = strings.TrimSpace(pg.RootPath)
 			}
 		}
 
@@ -3073,13 +3161,15 @@ func (app *App) syncEphemeralThreadsFromSnapshot(
 
 		var diffPayload protocol.DiffUpdatedPayload
 		hasDiffPayload := false
-		if d, ok := snap.Diffs[sess.ID]; ok {
-			diffPayload = d
-			hasDiffPayload = true
-		} else if sess.WorktreeID != "" {
-			if d, ok := snap.DiffForWorktree(sess.WorktreeID); ok {
+		if isGit {
+			if d, ok := snap.Diffs[sess.ID]; ok {
 				diffPayload = d
 				hasDiffPayload = true
+			} else if sess.WorktreeID != "" {
+				if d, ok := snap.DiffForWorktree(sess.WorktreeID); ok {
+					diffPayload = d
+					hasDiffPayload = true
+				}
 			}
 		}
 
@@ -3087,7 +3177,16 @@ func (app *App) syncEphemeralThreadsFromSnapshot(
 		if sess.SourceContext != nil {
 			cpCtx := *sess.SourceContext
 			srcCtx = &cpCtx
-			if matchedWT != nil && sess.WorktreeID != "" {
+			if !isGit {
+				srcCtx.Branch = ""
+				if matchedWT != nil && strings.TrimSpace(matchedWT.Path) != "" {
+					wtCleanPath := strings.TrimSpace(matchedWT.Path)
+					ctxCleanPath := strings.TrimSpace(srcCtx.WorktreePath)
+					if ctxCleanPath == "" || !strings.EqualFold(filepath.Clean(ctxCleanPath), filepath.Clean(wtCleanPath)) {
+						srcCtx.WorktreePath = wtCleanPath
+					}
+				}
+			} else if matchedWT != nil && sess.WorktreeID != "" {
 				wtBranch := strings.TrimSpace(matchedWT.Branch)
 				wtCleanPath := strings.TrimSpace(matchedWT.Path)
 				ctxBranch := strings.TrimSpace(srcCtx.Branch)
@@ -3166,7 +3265,11 @@ func (app *App) syncEphemeralThreadsFromSnapshot(
 			prevTh.OverlapCount = len(overlaps)
 			prevTh.PeerOverlaps = overlaps
 			prevTh.PeerPresence = presence
-			if hasDiffPayload {
+			if !isGit {
+				prevTh.Additions = 0
+				prevTh.Deletions = 0
+				prevTh.RawPatch = ""
+			} else if hasDiffPayload {
 				additions, deletions := 0, 0
 				for _, f := range diffPayload.Files {
 					if f.Additions > 0 {
@@ -3192,24 +3295,28 @@ func (app *App) syncEphemeralThreadsFromSnapshot(
 
 		changedSessions[sess.ID] = true
 
-		additions := sess.Additions
-		deletions := sess.Deletions
-		if hasDiffPayload {
-			additions = 0
-			deletions = 0
-			for _, f := range diffPayload.Files {
-				if f.Additions > 0 {
-					additions += f.Additions
+		additions := 0
+		deletions := 0
+		if isGit {
+			additions = sess.Additions
+			deletions = sess.Deletions
+			if hasDiffPayload {
+				additions = 0
+				deletions = 0
+				for _, f := range diffPayload.Files {
+					if f.Additions > 0 {
+						additions += f.Additions
+					}
+					if f.Deletions > 0 {
+						deletions += f.Deletions
+					}
 				}
-				if f.Deletions > 0 {
-					deletions += f.Deletions
+				if additions == 0 && diffPayload.TotalAdditions > 0 {
+					additions = diffPayload.TotalAdditions
 				}
-			}
-			if additions == 0 && diffPayload.TotalAdditions > 0 {
-				additions = diffPayload.TotalAdditions
-			}
-			if deletions == 0 && diffPayload.TotalDeletions > 0 {
-				deletions = diffPayload.TotalDeletions
+				if deletions == 0 && diffPayload.TotalDeletions > 0 {
+					deletions = diffPayload.TotalDeletions
+				}
 			}
 		}
 
@@ -5494,7 +5601,7 @@ func (app *App) buildTimelineFromSnapshotIndexed(
 		if len(unkeyedWorkLogs) > 0 {
 			asst.WorkLogEntries = append(asst.WorkLogEntries, unkeyedWorkLogs...)
 		}
-		if len(diff.Files) > 0 {
+		if len(diff.Files) > 0 && snap.IsGitProject(sess.ProjectID) {
 			asst.ShowFilesChip = true
 			// Snapshot the diff stats onto the message so the inline summary never
 			// reads app.diffFiles, which follows whatever worktree is active now.
@@ -6090,17 +6197,20 @@ func (app *App) syncActiveThreadPanelsDelta(
 	}
 	var diffPayload protocol.DiffUpdatedPayload
 	hasDiffInSnap := false
-	if d, ok := snap.Diffs[th.ID]; ok {
-		diffPayload = d
-		hasDiffInSnap = true
-	} else if th.WorktreeID != "" {
-		if d, ok := snap.DiffForWorktree(th.WorktreeID); ok {
+	isGit := snap.IsGitProject(th.ProjectID) && app.threadIsGit(th)
+	if isGit {
+		if d, ok := snap.Diffs[th.ID]; ok {
 			diffPayload = d
 			hasDiffInSnap = true
+		} else if th.WorktreeID != "" {
+			if d, ok := snap.DiffForWorktree(th.WorktreeID); ok {
+				diffPayload = d
+				hasDiffInSnap = true
+			}
 		}
 	}
 	planSteps, hasPlan := snap.Plans[th.ID]
-	return app.applyActiveThreadPanelDataResult(th, diffPayload, diffAuthoritative || hasDiffInSnap, planSteps, hasPlan)
+	return app.applyActiveThreadPanelDataResult(th, diffPayload, !isGit || diffAuthoritative || hasDiffInSnap, planSteps, hasPlan)
 }
 
 func (app *App) applyActiveThreadPanelData(
@@ -6123,7 +6233,15 @@ func (app *App) applyActiveThreadPanelDataResult(
 		return false, false
 	}
 	threadSwitched := th.ID != app.lastSyncedThreadID
-	if applyDiff && (diffPayload.Patch != app.lastSyncedPatch || threadSwitched || !diffFileStatsEqual(app.diffFiles, diffPayload.Files)) {
+	if !app.threadIsGit(th) {
+		if app.clearDiffPanelState() || threadSwitched {
+			diffChanged = true
+		}
+		app.lastSyncedThreadID = th.ID
+		if app.rightTab == rightTabDiff || app.rightTab == rightTabFiles {
+			app.rightTab = rightTabArtifacts
+		}
+	} else if applyDiff && (diffPayload.Patch != app.lastSyncedPatch || threadSwitched || !diffFileStatsEqual(app.diffFiles, diffPayload.Files)) {
 		diffChanged = true
 		app.invalidatePendingDiffParse()
 		app.lastSyncedPatch = diffPayload.Patch

@@ -2868,11 +2868,11 @@ func (msgs Messages) SettingsPageProjects() string {
 	return Catalog.Format(msgs.locale, "settingsPageProjects", nil)
 }
 
-// SettingsPageProjectsDesc says "Manage opened repositories across local and connected hosts."
+// SettingsPageProjectsDesc says "Manage opened folders and repositories across local and connected hosts."
 // in the language the app shows.
 func SettingsPageProjectsDesc() string { return In(i18n.Locale()).SettingsPageProjectsDesc() }
 
-// SettingsPageProjectsDesc says "Manage opened repositories across local and connected hosts."
+// SettingsPageProjectsDesc says "Manage opened folders and repositories across local and connected hosts."
 // in the language of msgs.
 func (msgs Messages) SettingsPageProjectsDesc() string {
 	return Catalog.Format(msgs.locale, "settingsPageProjectsDesc", nil)
@@ -3480,11 +3480,11 @@ func (msgs Messages) SettingsSecOpenedProjects() string {
 	return Catalog.Format(msgs.locale, "settingsSecOpenedProjects", nil)
 }
 
-// SettingsProjectsEmpty says "No projects are currently open. Add a local Git repository to start."
+// SettingsProjectsEmpty says "No projects are currently open. Add a local folder or Git repository to start."
 // in the language the app shows.
 func SettingsProjectsEmpty() string { return In(i18n.Locale()).SettingsProjectsEmpty() }
 
-// SettingsProjectsEmpty says "No projects are currently open. Add a local Git repository to start."
+// SettingsProjectsEmpty says "No projects are currently open. Add a local folder or Git repository to start."
 // in the language of msgs.
 func (msgs Messages) SettingsProjectsEmpty() string {
 	return Catalog.Format(msgs.locale, "settingsProjectsEmpty", nil)
@@ -6944,6 +6944,18 @@ func (msgs Messages) TimelineDraftReadyHint(project string, branch string, harne
 	return Catalog.Format(msgs.locale, "timelineDraftReadyHint", map[string]any{"project": project, "branch": branch, "harness": harness, "insertKey": insertKey})
 }
 
+// TimelineDraftReadyHintFolder says "Ready in {project} · Using {harness}. Type below or press i to start."
+// in the language the app shows.
+func TimelineDraftReadyHintFolder(project string, harness string) string {
+	return In(i18n.Locale()).TimelineDraftReadyHintFolder(project, harness)
+}
+
+// TimelineDraftReadyHintFolder says "Ready in {project} · Using {harness}. Type below or press i to start."
+// in the language of msgs.
+func (msgs Messages) TimelineDraftReadyHintFolder(project string, harness string) string {
+	return Catalog.Format(msgs.locale, "timelineDraftReadyHintFolder", map[string]any{"project": project, "harness": harness})
+}
+
 // ComposerNoProjectErr says "Open a project first before sending a message."
 // in the language the app shows.
 func ComposerNoProjectErr() string { return In(i18n.Locale()).ComposerNoProjectErr() }
@@ -7226,6 +7238,18 @@ func TimelineDraftReadyHintStandard(project string, branch string, harness strin
 // in the language of msgs.
 func (msgs Messages) TimelineDraftReadyHintStandard(project string, branch string, harness string) string {
 	return Catalog.Format(msgs.locale, "timelineDraftReadyHintStandard", map[string]any{"project": project, "branch": branch, "harness": harness})
+}
+
+// TimelineDraftReadyHintFolderStandard says "Ready in {project} · Using {harness}. Type below to start."
+// in the language the app shows.
+func TimelineDraftReadyHintFolderStandard(project string, harness string) string {
+	return In(i18n.Locale()).TimelineDraftReadyHintFolderStandard(project, harness)
+}
+
+// TimelineDraftReadyHintFolderStandard says "Ready in {project} · Using {harness}. Type below to start."
+// in the language of msgs.
+func (msgs Messages) TimelineDraftReadyHintFolderStandard(project string, harness string) string {
+	return Catalog.Format(msgs.locale, "timelineDraftReadyHintFolderStandard", map[string]any{"project": project, "harness": harness})
 }
 
 // ApprovalApproveOnceStandard says "Approve"
@@ -12036,11 +12060,11 @@ func (msgs Messages) WorkspaceFolderMenuTitle() string {
 	return Catalog.Format(msgs.locale, "workspaceFolderMenuTitle", nil)
 }
 
-// WorkspaceFolderMenuHint says "Git branches and worktrees are disabled for plain folders."
+// WorkspaceFolderMenuHint says "Sessions run directly in this folder."
 // in the language the app shows.
 func WorkspaceFolderMenuHint() string { return In(i18n.Locale()).WorkspaceFolderMenuHint() }
 
-// WorkspaceFolderMenuHint says "Git branches and worktrees are disabled for plain folders."
+// WorkspaceFolderMenuHint says "Sessions run directly in this folder."
 // in the language of msgs.
 func (msgs Messages) WorkspaceFolderMenuHint() string {
 	return Catalog.Format(msgs.locale, "workspaceFolderMenuHint", nil)

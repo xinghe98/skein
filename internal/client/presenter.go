@@ -1679,6 +1679,22 @@ func RankProjectSessions(
 	query string,
 	limit int,
 ) []RankedSessionCandidate {
+	return RankProjectSessionsForWorkspace(sessions, presences, worktrees, currentSessionID, projectID, query, limit, true)
+}
+
+// RankProjectSessionsForWorkspace ranks sibling sessions within a project for @session
+// mention autocomplete. When isGit is false (plain folder workspace), Git branch and
+// worktree-name fallback metadata are suppressed and excluded from query matching.
+func RankProjectSessionsForWorkspace(
+	sessions []protocol.Session,
+	presences map[string]protocol.PeerPresence,
+	worktrees map[string]protocol.WorktreeInfo,
+	currentSessionID string,
+	projectID string,
+	query string,
+	limit int,
+	isGit bool,
+) []RankedSessionCandidate {
 	if limit <= 0 {
 		limit = DefaultRankedSessionsLimit
 	}
@@ -1732,15 +1748,18 @@ func RankProjectSessions(
 			status = protocol.SessionIdle
 		}
 
-		branch := strings.TrimSpace(pres.Branch)
-		if branch == "" {
-			branch = strings.TrimSpace(wt.Branch)
-		}
-		if branch == "" {
-			branch = strings.TrimSpace(wt.Name)
-		}
-		if branch == "" && sess.SourceContext != nil {
-			branch = strings.TrimSpace(sess.SourceContext.Branch)
+		branch := ""
+		if isGit {
+			branch = strings.TrimSpace(pres.Branch)
+			if branch == "" {
+				branch = strings.TrimSpace(wt.Branch)
+			}
+			if branch == "" {
+				branch = strings.TrimSpace(wt.Name)
+			}
+			if branch == "" && sess.SourceContext != nil {
+				branch = strings.TrimSpace(sess.SourceContext.Branch)
+			}
 		}
 
 		title := strings.TrimSpace(sess.Title)
@@ -2710,6 +2729,9 @@ func resolveSessionSourceBranch(
 	projectMap map[string]protocol.Project,
 	worktreeMap map[string]protocol.WorktreeInfo,
 ) string {
+	if proj, ok := projectMap[sess.ProjectID]; ok && !proj.IsGit() {
+		return ""
+	}
 	if sess.SourceContext != nil {
 		if b := strings.TrimSpace(sess.SourceContext.Branch); b != "" {
 			return b
@@ -2762,6 +2784,9 @@ func resolveSessionWorkspaceRoot(
 }
 
 func resolveSessionDiffCounts(snap StateSnapshot, sess protocol.Session) (additions, deletions int) {
+	if !snap.IsGitProject(sess.ProjectID) {
+		return 0, 0
+	}
 	if d, ok := snap.Diffs[sess.ID]; ok {
 		return summarizeDiffTotals(d)
 	}

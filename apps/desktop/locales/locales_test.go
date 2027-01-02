@@ -1243,6 +1243,38 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 			t.Fatalf("new desktop locale entry unexpectedly empty: en=%q zh=%q", pair[0], pair[1])
 		}
 	}
+
+	// Verify non-Git folder draft ready hints and folder-friendly copy.
+	if got := en.TimelineDraftReadyHintFolder("Finance Q1", "omp"); got != "Ready in Finance Q1 · Using omp. Type below or press i to start." {
+		t.Fatalf("en-US TimelineDraftReadyHintFolder = %q", got)
+	}
+	if got := zh.TimelineDraftReadyHintFolder("Finance Q1", "omp"); got != "已在 Finance Q1 就绪 · 当前引擎 omp，在下方输入或按 i 开始。" {
+		t.Fatalf("zh-CN TimelineDraftReadyHintFolder = %q", got)
+	}
+	if got := en.TimelineDraftReadyHintFolderStandard("Finance Q1", "omp"); got != "Ready in Finance Q1 · Using omp. Type below to start." {
+		t.Fatalf("en-US TimelineDraftReadyHintFolderStandard = %q", got)
+	}
+	if got := zh.TimelineDraftReadyHintFolderStandard("Finance Q1", "omp"); got != "已在 Finance Q1 就绪 · 当前引擎 omp，在下方输入即可开始。" {
+		t.Fatalf("zh-CN TimelineDraftReadyHintFolderStandard = %q", got)
+	}
+	if got := en.WorkspaceFolderMenuHint(); got != "Sessions run directly in this folder." || strings.Contains(strings.ToLower(got), "git") {
+		t.Fatalf("en-US WorkspaceFolderMenuHint = %q", got)
+	}
+	if got := zh.WorkspaceFolderMenuHint(); got != "会话将直接在此文件夹目录中运行。" || strings.Contains(strings.ToLower(got), "git") {
+		t.Fatalf("zh-CN WorkspaceFolderMenuHint = %q", got)
+	}
+	if got := en.SettingsPageProjectsDesc(); !strings.Contains(got, "folders") {
+		t.Fatalf("en-US SettingsPageProjectsDesc = %q", got)
+	}
+	if got := zh.SettingsPageProjectsDesc(); !strings.Contains(got, "文件夹") {
+		t.Fatalf("zh-CN SettingsPageProjectsDesc = %q", got)
+	}
+	if got := en.SettingsProjectsEmpty(); !strings.Contains(got, "local folder") {
+		t.Fatalf("en-US SettingsProjectsEmpty = %q", got)
+	}
+	if got := zh.SettingsProjectsEmpty(); !strings.Contains(got, "本地文件夹") {
+		t.Fatalf("zh-CN SettingsProjectsEmpty = %q", got)
+	}
 }
 
 func TestCatalogContainsNoTelemetryMarketingCopy(t *testing.T) {

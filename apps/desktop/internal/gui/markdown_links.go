@@ -307,6 +307,7 @@ func (ix *workspacePathLookupIndex) match(decoded, rel string) (int, string) {
 // markdownLinkIndex caches normalized workspace/diff lookup tables and memoized
 // inline-code link resolutions for the active thread scope.
 type markdownLinkIndex struct {
+	isGit            bool
 	worktreeRoot     string
 	projectRoot      string
 	cacheKey         string
@@ -1421,14 +1422,19 @@ func (app *App) ensureMarkdownLinkIndex() *markdownLinkIndex {
 		}
 	}
 
-	diffLen := len(app.diffFiles)
+	isGit := app.activeProjectIsGit()
+	diffLen := 0
 	var diffFirst, diffLast string
-	if diffLen > 0 {
-		diffFirst = app.diffFiles[0].Path
-		diffLast = app.diffFiles[diffLen-1].Path
+	if isGit {
+		diffLen = len(app.diffFiles)
+		if diffLen > 0 {
+			diffFirst = app.diffFiles[0].Path
+			diffLast = app.diffFiles[diffLen-1].Path
+		}
 	}
 
 	if cur := app.mdLinkIdx; cur != nil &&
+		cur.isGit == isGit &&
 		cur.worktreeRoot == wtRoot &&
 		cur.projectRoot == projRoot &&
 		cur.cacheKey == cacheKey &&
@@ -1442,7 +1448,7 @@ func (app *App) ensureMarkdownLinkIndex() *markdownLinkIndex {
 	}
 
 	var diffPaths []string
-	if diffLen > 0 {
+	if isGit && diffLen > 0 {
 		diffPaths = make([]string, diffLen)
 		for i, df := range app.diffFiles {
 			diffPaths[i] = df.Path
@@ -1470,6 +1476,7 @@ func (app *App) ensureMarkdownLinkIndex() *markdownLinkIndex {
 	}
 
 	next := &markdownLinkIndex{
+		isGit:            isGit,
 		worktreeRoot:     wtRoot,
 		projectRoot:      projRoot,
 		cacheKey:         cacheKey,
@@ -1537,6 +1544,9 @@ func (app *App) openExternalURL(dest string) {
 }
 
 func (app *App) openDiffFileFromMarkdownLink(idx int) {
+	if !app.activeProjectIsGit() {
+		return
+	}
 	if idx < 0 || idx >= len(app.diffFiles) {
 		return
 	}
@@ -1720,7 +1730,7 @@ func (app *App) handleMarkdownLink(dest string) {
 
 	localPath, canOpen, blockedReason := app.resolveLocalMarkdownFile(parsed)
 	if blockedReason == localFileBlockedOutsideWorkspace {
-		if parsed.MatchedDiffIdx >= 0 && parsed.MatchedDiffIdx < len(app.diffFiles) {
+		if app.activeProjectIsGit() && parsed.MatchedDiffIdx >= 0 && parsed.MatchedDiffIdx < len(app.diffFiles) {
 			app.openDiffFileFromMarkdownLink(parsed.MatchedDiffIdx)
 			return
 		}
@@ -1749,7 +1759,7 @@ func (app *App) handleMarkdownLink(dest string) {
 			return
 		}
 	}
-	if parsed.MatchedDiffIdx >= 0 && parsed.MatchedDiffIdx < len(app.diffFiles) {
+	if app.activeProjectIsGit() && parsed.MatchedDiffIdx >= 0 && parsed.MatchedDiffIdx < len(app.diffFiles) {
 		app.openDiffFileFromMarkdownLink(parsed.MatchedDiffIdx)
 		return
 	}
@@ -1792,7 +1802,7 @@ func (app *App) buildMarkdownLinkMenu(menu *ui.Menu, dest string) {
 				app.openArtifactPreview(targetRel, cat)
 			})
 		}
-		if parsed.MatchedDiffIdx >= 0 && parsed.MatchedDiffIdx < len(app.diffFiles) {
+		if app.activeProjectIsGit() && parsed.MatchedDiffIdx >= 0 && parsed.MatchedDiffIdx < len(app.diffFiles) {
 			diffIdx := parsed.MatchedDiffIdx
 			menu.Item(m.MarkdownLinkOpenDiff()).OnClick(func() {
 				app.openDiffFileFromMarkdownLink(diffIdx)

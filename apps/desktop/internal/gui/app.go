@@ -1902,6 +1902,9 @@ func (app *App) selectActiveThread(th *threadItem) {
 		app.loadComposerDraftForCurrentContext()
 		app.resetOfficePanelForSwitch()
 		if pg := app.projectByID(th.ProjectID); pg != nil {
+			if !pg.IsGit() {
+				app.clearDiffPanelState()
+			}
 			app.applyDefaultRightTabForProject(pg)
 		}
 	}
@@ -2905,9 +2908,14 @@ func (app *App) rebuildFlatThreads() {
 		if q == "" {
 			return true
 		}
-		return strings.Contains(strings.ToLower(th.Title), q) ||
-			strings.Contains(strings.ToLower(pg.Name), q) ||
-			strings.Contains(strings.ToLower(th.SourceBranch()), q)
+		if strings.Contains(strings.ToLower(th.Title), q) ||
+			strings.Contains(strings.ToLower(pg.Name), q) {
+			return true
+		}
+		if pg == nil || pg.IsGit() {
+			return strings.Contains(strings.ToLower(th.SourceBranch()), q)
+		}
+		return false
 	}
 
 	var matched []*threadItem
@@ -3195,6 +3203,9 @@ func (app *App) initDiffView() {
 }
 
 func (app *App) selectDiffFile(idx int) {
+	if !app.activeProjectIsGit() {
+		return
+	}
 	app.ensureActiveDiffPatchParsedOnly()
 	if len(app.parsedPatches) == 0 {
 		return
@@ -3243,6 +3254,9 @@ func (app *App) syncDiffAnnotations() {
 }
 
 func (app *App) addInlineNote(side editor.DiffSide, line int) {
+	if !app.activeProjectIsGit() {
+		return
+	}
 	noteID := app.nextNoteID
 	initialText := app.msgs().DiffDefaultNoteTemplate(line + 1)
 	app.diffNotes = append(app.diffNotes, diffNote{
@@ -3264,6 +3278,9 @@ func (app *App) addInlineNote(side editor.DiffSide, line int) {
 }
 
 func (app *App) sendAllDiffNotes() {
+	if !app.activeProjectIsGit() {
+		return
+	}
 	if len(app.diffNotes) == 0 || app.sendingNotes {
 		return
 	}
@@ -3331,14 +3348,23 @@ func (app *App) sendAllDiffNotes() {
 }
 
 func (app *App) applyDiffHunk(hunkIdx int) {
+	if !app.activeProjectIsGit() {
+		return
+	}
 	app.handleDiffHunkAction(hunkIdx, false)
 }
 
 func (app *App) revertDiffHunk(hunkIdx int) {
+	if !app.activeProjectIsGit() {
+		return
+	}
 	app.handleDiffHunkAction(hunkIdx, true)
 }
 
 func (app *App) handleDiffHunkAction(hunkIdx int, revert bool) {
+	if !app.activeProjectIsGit() {
+		return
+	}
 	if app.diffState == nil {
 		return
 	}
@@ -3423,18 +3449,85 @@ func (app *App) activeProjectIsGit() bool {
 	return app.activeWorkspaceKind() != protocol.WorkspaceKindFolder
 }
 
+func (app *App) projectIsGit(projectID string) bool {
+	if app == nil || strings.TrimSpace(projectID) == "" {
+		return true
+	}
+	pg := app.projectByID(projectID)
+	return pg == nil || pg.IsGit()
+}
+
+func (app *App) threadIsGit(th *threadItem) bool {
+	if th == nil {
+		return app.activeProjectIsGit()
+	}
+	return app.projectIsGit(th.ProjectID)
+}
+
+func (app *App) clearDiffPanelState() bool {
+	if app == nil {
+		return false
+	}
+	changed := len(app.diffFiles) > 0 || len(app.parsedPatches) > 0 || len(app.diffNotes) > 0 || app.lastSyncedPatch != ""
+	app.invalidatePendingDiffParse()
+	app.lastSyncedPatch = ""
+	if len(app.diffFiles) > 0 {
+		app.diffFiles = nil
+		app.diffFilesRev++
+	} else {
+		app.diffFiles = nil
+	}
+	app.parsedPatches = nil
+	app.diffNotes = nil
+	app.diffPatchParsed = true
+	app.activeFileIdx = 0
+	app.activeHunkIdx = 0
+	if app.diffState != nil {
+		app.diffState.SetPatch(editor.FilePatch{})
+		app.diffState.Annotations = app.diffState.Annotations[:0]
+		app.diffState.Refresh()
+	}
+	return changed
+}
+
+func isGitOnlyAction(actionID string) bool {
+	id := strings.TrimSpace(actionID)
+	if id == "" {
+		return false
+	}
+	if strings.HasPrefix(id, "diff.") {
+		return true
+	}
+	switch id {
+	case vim.ActionRightTabDiff, vim.ActionRightTabFiles, vim.ActionToggleCommitPopover:
+		return true
+	}
+	return false
+}
+
+func isGitOnlyPickerAction(actionID string) bool {
+	id := strings.TrimSpace(actionID)
+	return isGitOnlyAction(id) || id == actionSelectWorktree
+}
+
 func (app *App) applyDefaultRightTabForProject(pg *projectGroup) {
 	if pg == nil || pg.ID == "" {
+		return
+	}
+	if !pg.IsGit() {
+		app.lastWorkspaceDefaultProjectID = pg.ID
+		if app.rightTab == rightTabDiff || app.rightTab == rightTabFiles {
+			app.rightTab = rightTabArtifacts
+		}
+		if app.rightPanelOpen && app.rightTab == rightTabArtifacts {
+			app.ensureArtifactsLoaded(false)
+		}
 		return
 	}
 	if app.lastWorkspaceDefaultProjectID == pg.ID {
 		return
 	}
 	app.lastWorkspaceDefaultProjectID = pg.ID
-	if !pg.IsGit() {
-		app.rightTab = rightTabArtifacts
-		return
-	}
 	if app.rightTab == rightTabArtifacts {
 		app.rightTab = rightTabDiff
 	}
@@ -4088,8 +4181,17 @@ func (app *App) registerActions() {
 
 	reg.Register(vim.ActionToggleRightPanel, "Toggle right review drawer", func(map[string]string) error {
 		app.rightPanelOpen = !app.rightPanelOpen
-		if app.rightPanelOpen && app.rightTab == rightTabDiff {
-			app.ensureActiveDiffPatchParsed()
+		if app.rightPanelOpen {
+			if !app.activeProjectIsGit() {
+				if app.rightTab == rightTabDiff || app.rightTab == rightTabFiles {
+					app.rightTab = rightTabArtifacts
+				}
+				if app.rightTab == rightTabArtifacts {
+					app.ensureArtifactsLoaded(false)
+				}
+			} else if app.rightTab == rightTabDiff {
+				app.ensureActiveDiffPatchParsed()
+			}
 		}
 		app.notifyShell()
 		if !app.rightPanelOpen && app.vim.Context() == vim.CtxDiff {
@@ -4241,6 +4343,9 @@ func (app *App) registerActions() {
 	})
 
 	reg.Register(vim.ActionDiffToggleOrder, "Toggle smart/alphabetical diff order", func(map[string]string) error {
+		if !app.activeProjectIsGit() {
+			return nil
+		}
 		next := DiffOrderAlpha
 		if app.diffOrderMode == DiffOrderAlpha {
 			next = DiffOrderSmart
@@ -4462,11 +4567,17 @@ func (app *App) registerActions() {
 	})
 
 	reg.Register(vim.ActionRightTabDiff, "Switch right panel to Diff tab", func(map[string]string) error {
+		if !app.activeProjectIsGit() {
+			return nil
+		}
 		app.setRightTab(rightTabDiff)
 		return nil
 	})
 
 	reg.Register(vim.ActionRightTabFiles, "Switch right panel to Files tab", func(map[string]string) error {
+		if !app.activeProjectIsGit() {
+			return nil
+		}
 		app.setRightTab(rightTabFiles)
 		return nil
 	})
@@ -4477,6 +4588,9 @@ func (app *App) registerActions() {
 	})
 
 	reg.Register(vim.ActionToggleCommitPopover, "Toggle linear merge commit popover", func(map[string]string) error {
+		if !app.activeProjectIsGit() {
+			return nil
+		}
 		opening := !app.commitPopoverOpen.Peek()
 		if opening {
 			app.dismissAllTransientOverlays(true)
@@ -4510,6 +4624,9 @@ func (app *App) registerActions() {
 	})
 
 	reg.Register(vim.ActionDiffAddNote, "Add inline review note to active diff hunk", func(map[string]string) error {
+		if !app.activeProjectIsGit() {
+			return nil
+		}
 		app.rightPanelOpen = true
 		app.rightTab = rightTabDiff
 		app.ensureActiveDiffPatchParsed()
@@ -4527,31 +4644,49 @@ func (app *App) registerActions() {
 	})
 
 	reg.Register(vim.ActionDiffSendAllNotes, "Send all inline diff notes to agent", func(map[string]string) error {
+		if !app.activeProjectIsGit() {
+			return nil
+		}
 		app.sendAllDiffNotes()
 		return nil
 	})
 
 	reg.Register(vim.ActionDiffApplyHunk, "Keep/apply active diff hunk", func(map[string]string) error {
+		if !app.activeProjectIsGit() {
+			return nil
+		}
 		app.applyDiffHunk(app.currentDiffHunkIndex())
 		return nil
 	})
 
 	reg.Register(vim.ActionDiffRevertHunk, "Revert active diff hunk", func(map[string]string) error {
+		if !app.activeProjectIsGit() {
+			return nil
+		}
 		app.revertDiffHunk(app.currentDiffHunkIndex())
 		return nil
 	})
 
 	reg.Register(vim.ActionDiffHunkNext, "Jump to next diff hunk", func(args map[string]string) error {
+		if !app.activeProjectIsGit() {
+			return nil
+		}
 		app.stepDiffHunk(parseCountArg(args))
 		return nil
 	})
 
 	reg.Register(vim.ActionDiffHunkPrev, "Jump to previous diff hunk", func(args map[string]string) error {
+		if !app.activeProjectIsGit() {
+			return nil
+		}
 		app.stepDiffHunk(-parseCountArg(args))
 		return nil
 	})
 
 	reg.Register(vim.ActionDiffFileNext, "Select next changed file in diff panel", func(args map[string]string) error {
+		if !app.activeProjectIsGit() {
+			return nil
+		}
 		ordered := app.orderedDiffFiles()
 		if len(ordered) > 0 {
 			curPos := 0
@@ -4568,6 +4703,9 @@ func (app *App) registerActions() {
 	})
 
 	reg.Register(vim.ActionDiffFilePrev, "Select previous changed file in diff panel", func(args map[string]string) error {
+		if !app.activeProjectIsGit() {
+			return nil
+		}
 		ordered := app.orderedDiffFiles()
 		if len(ordered) > 0 {
 			curPos := 0
@@ -5614,6 +5752,9 @@ func (app *App) deleteThread(th *threadItem) {
 }
 
 func (app *App) applyLinearMerge() {
+	if !app.activeProjectIsGit() {
+		return
+	}
 	if app.mergeInFlight {
 		return
 	}
@@ -5807,13 +5948,14 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 	if worktreeID != "" || !pg.IsGit() {
 		createWT = false
 	}
+	baseBranch := strings.TrimSpace(pg.DefaultBranch)
 	if !pg.IsGit() {
 		worktreeBranch = ""
+		baseBranch = ""
 	}
 	app.draftWorktreeID = ""
 	app.draftWorktreeBranch = ""
 	app.draftCreateWorktree = false
-	baseBranch := strings.TrimSpace(pg.DefaultBranch)
 	localeTag := app.effectiveLocale()
 	trimmedPrompt := strings.TrimSpace(initialPrompt)
 	attsCopy := append([]protocol.ContextAttachment(nil), initialAttachments...)
@@ -5927,65 +6069,82 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 	}
 
 	app.draftProjectMode = false
-	branch := pg.DefaultBranch
-	if strings.TrimSpace(branch) == "" {
-		branch = "main"
-	}
 	app.nextMsgID++
-	wtID := pg.ID + "-main"
-	wtName := "main"
-	wtPath := pg.RootPath
-	branchName := baseBranch
-	if branchName == "" {
-		branchName = "main"
-	}
-	isMainWT := true
-
-	if createWT {
-		wtID = fmt.Sprintf("wt-%d", app.nextMsgID)
-		wtName = fmt.Sprintf("wt-%d", app.nextMsgID)
-		wtPath = ""
-		if worktreeBranch != "" {
-			branchName = worktreeBranch
-		} else {
-			branchName = fmt.Sprintf("skein/%06x", app.nextMsgID)
-		}
-		isMainWT = false
-		pg.Worktrees = append(pg.Worktrees, protocol.WorktreeInfo{
-			ID:         wtID,
-			ProjectID:  pg.ID,
-			Name:       wtName,
-			Branch:     branchName,
-			BaseBranch: baseBranch,
-			IsMain:     false,
-		})
-	} else {
-		matchedWT := false
-		if worktreeID != "" {
-			for _, wt := range pg.Worktrees {
-				if wt.ID == worktreeID {
-					wtID = wt.ID
-					wtName = wt.Name
+	var wtID, wtName, wtPath, branchName string
+	var isMainWT bool
+	if !pg.IsGit() {
+		wtPath = pg.RootPath
+		baseBranch = ""
+		for _, wt := range pg.Worktrees {
+			if wt.IsMain || wtID == "" {
+				wtID = wt.ID
+				if strings.TrimSpace(wt.Path) != "" {
 					wtPath = wt.Path
-					isMainWT = wt.IsMain
-					if wt.Branch != "" {
-						branchName = wt.Branch
-					}
-					matchedWT = true
+				}
+				if wt.IsMain {
 					break
 				}
 			}
 		}
-		if !matchedWT {
-			for _, wt := range pg.Worktrees {
-				if wt.IsMain {
-					wtID = wt.ID
-					wtName = wt.Name
-					wtPath = wt.Path
-					if wt.Branch != "" {
-						branchName = wt.Branch
+	} else {
+		wtID = pg.ID + "-main"
+		wtName = "main"
+		wtPath = pg.RootPath
+		branchName = baseBranch
+		if branchName == "" {
+			branchName = strings.TrimSpace(pg.DefaultBranch)
+		}
+		if branchName == "" {
+			branchName = "main"
+		}
+		isMainWT = true
+
+		if createWT {
+			wtID = fmt.Sprintf("wt-%d", app.nextMsgID)
+			wtName = fmt.Sprintf("wt-%d", app.nextMsgID)
+			wtPath = ""
+			if worktreeBranch != "" {
+				branchName = worktreeBranch
+			} else {
+				branchName = fmt.Sprintf("skein/%06x", app.nextMsgID)
+			}
+			isMainWT = false
+			pg.Worktrees = append(pg.Worktrees, protocol.WorktreeInfo{
+				ID:         wtID,
+				ProjectID:  pg.ID,
+				Name:       wtName,
+				Branch:     branchName,
+				BaseBranch: baseBranch,
+				IsMain:     false,
+			})
+		} else {
+			matchedWT := false
+			if worktreeID != "" {
+				for _, wt := range pg.Worktrees {
+					if wt.ID == worktreeID {
+						wtID = wt.ID
+						wtName = wt.Name
+						wtPath = wt.Path
+						isMainWT = wt.IsMain
+						if wt.Branch != "" {
+							branchName = wt.Branch
+						}
+						matchedWT = true
+						break
 					}
-					break
+				}
+			}
+			if !matchedWT {
+				for _, wt := range pg.Worktrees {
+					if wt.IsMain {
+						wtID = wt.ID
+						wtName = wt.Name
+						wtPath = wt.Path
+						if wt.Branch != "" {
+							branchName = wt.Branch
+						}
+						break
+					}
 				}
 			}
 		}

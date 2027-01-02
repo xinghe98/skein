@@ -218,6 +218,34 @@ func (s StateSnapshot) HostByID(hostID string) (HostState, bool) {
 	return HostState{}, false
 }
 
+// IsGitProject reports whether projectID is tracked by Git. Unknown project IDs
+// default to true for backwards compatibility with partial snapshots.
+func (s StateSnapshot) IsGitProject(projectID string) bool {
+	pid := strings.TrimSpace(projectID)
+	if pid == "" {
+		return true
+	}
+	for _, p := range s.Projects {
+		if p.ID == pid {
+			return p.IsGit()
+		}
+	}
+	return true
+}
+
+// IsGitSession reports whether sessionID belongs to a Git-tracked project.
+func (s StateSnapshot) IsGitSession(sessionID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return true
+	}
+	sess, ok := s.Sessions[sid]
+	if !ok {
+		return true
+	}
+	return s.IsGitProject(sess.ProjectID)
+}
+
 // DiffForWorktree looks up a DiffUpdatedPayload either directly under worktreeID
 // or on a session whose diff payload references worktreeID.
 func (s StateSnapshot) DiffForWorktree(worktreeID string) (protocol.DiffUpdatedPayload, bool) {
@@ -640,6 +668,48 @@ func newProjectionStore() *projectionStore {
 		deltaBufs:                        make(map[string]*sessionDeltaBuffers),
 		dirtyDeltaSessions:               make(map[string]struct{}),
 	}
+}
+
+func (ps *projectionStore) projectIsGitLocked(projectID string) bool {
+	pid := strings.TrimSpace(projectID)
+	if pid == "" {
+		return true
+	}
+	if p, ok := ps.projects[pid]; ok {
+		return p.IsGit()
+	}
+	return true
+}
+
+func (ps *projectionStore) sessionIsGitLocked(sessionID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return true
+	}
+	if s, ok := ps.sessions[sid]; ok {
+		return ps.projectIsGitLocked(s.ProjectID)
+	}
+	return true
+}
+
+func (ps *projectionStore) worktreeIsGitLocked(worktreeID string) bool {
+	wtID := strings.TrimSpace(worktreeID)
+	if wtID == "" {
+		return true
+	}
+	for pid, list := range ps.worktrees {
+		for _, wt := range list {
+			if strings.TrimSpace(wt.ID) == wtID {
+				return ps.projectIsGitLocked(pid)
+			}
+		}
+	}
+	for _, s := range ps.sessions {
+		if strings.TrimSpace(s.WorktreeID) == wtID {
+			return ps.projectIsGitLocked(s.ProjectID)
+		}
+	}
+	return true
 }
 
 func (ps *projectionStore) bumpSessionRev(sessionID string) {
@@ -1937,6 +2007,14 @@ func (ps *projectionStore) upsertAuthoritativeSession(sess protocol.Session, for
 		}
 		if maxProj := ps.sessionLastProjectedSeq[sess.ID]; maxProj > sess.LastSeq {
 			sess.LastSeq = maxProj
+		}
+	}
+	if !ps.projectIsGitLocked(sess.ProjectID) {
+		sess.Additions = 0
+		sess.Deletions = 0
+		if sess.SourceContext != nil {
+			sess.SourceContext.Branch = ""
+			sess.SourceContext.HeadSHA = ""
 		}
 	}
 	ps.sessions[sess.ID] = sess
@@ -3454,8 +3532,28 @@ func (ps *projectionStore) applyEventWithFPAndMode(hostID string, ev protocol.Ev
 		if sid != "" && ev.Seq > ps.sessionDiffSeq[sid] {
 			ps.sessionDiffSeq[sid] = ev.Seq
 		}
-		p.Files = cloneDiffFileStats(p.Files)
 		wtID := strings.TrimSpace(p.WorktreeID)
+		isGit := true
+		if sid != "" && !ps.sessionIsGitLocked(sid) {
+			isGit = false
+		} else if wtID != "" && !ps.worktreeIsGitLocked(wtID) {
+			isGit = false
+		}
+		if !isGit {
+			if sid != "" {
+				delete(ps.diffs, sid)
+				ps.touchSession(sid, hostID, ev.Seq, ev.Timestamp, ev.Type, func(s *protocol.Session) {
+					s.Additions = 0
+					s.Deletions = 0
+				})
+			}
+			if wtID != "" {
+				delete(ps.diffs, wtID)
+				ps.bumpWorktreeSessionsRev(wtID)
+			}
+			return
+		}
+		p.Files = cloneDiffFileStats(p.Files)
 		p.WorktreeID = wtID
 		if ps.mobileClient {
 			p = boundMobileStoredDiff(p)

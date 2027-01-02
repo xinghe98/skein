@@ -790,6 +790,10 @@ fun WhereWorktreeSheet(
     moveCompletedSeq: Long = 0L,
     onDismissMoveError: () -> Unit = {},
 ) {
+    if (!isGitProject) {
+        LaunchedEffect(Unit) { onDismiss() }
+        return
+    }
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
@@ -1043,6 +1047,7 @@ fun WhereWorktreeSheet(
                                         ),
                                         enabled = !isMovingWorktree,
                                         isLoading = isMovingWorktree && pendingActionKey == rowKey,
+                                        isGitProject = isGitProject,
                                         onClick = {
                                             if (!isMovingWorktree) {
                                                 if (row.worktree.id == DRAFT_SYNTHETIC_WORKTREE_ID) {
@@ -1719,6 +1724,7 @@ private fun WhereWorktreeItemRow(
     onClick: () -> Unit,
     enabled: Boolean = true,
     isLoading: Boolean = false,
+    isGitProject: Boolean = true,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -1770,7 +1776,7 @@ private fun WhereWorktreeItemRow(
                     horizontalArrangement = Arrangement.spacedBy(SpaceTight),
                 ) {
                     Text(
-                        text = "⎇ ${row.displayBranch}",
+                        text = if (isGitProject) "⎇ ${row.displayBranch}" else row.worktree.name.ifBlank { row.secondaryLabel },
                         color = colors.text,
                         style = SkeinTypographyTokens.monoMedium,
                         fontWeight = if (row.isCurrent) FontWeight.SemiBold else FontWeight.Medium,
@@ -1789,12 +1795,12 @@ private fun WhereWorktreeItemRow(
                             label = skeinString(SkeinStr.where_branch_current),
                             accentColor = colors.activeControlTint,
                         )
-                    } else if (row.worktree.isMain) {
+                    } else if (isGitProject && row.worktree.isMain) {
                         SkeinPill(
                             label = skeinString(SkeinStr.where_branch_default),
                             accentColor = colors.textMuted,
                         )
-                    } else {
+                    } else if (isGitProject) {
                         SkeinPill(
                             label = skeinString(SkeinStr.where_branch_worktree),
                             accentColor = colors.textMuted,
@@ -1802,7 +1808,7 @@ private fun WhereWorktreeItemRow(
                     }
                 }
 
-                if (row.secondaryLabel.isNotBlank() || row.sharedSessionCount > 1) {
+                if (row.secondaryLabel.isNotBlank() || (isGitProject && row.sharedSessionCount > 1)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1820,7 +1826,7 @@ private fun WhereWorktreeItemRow(
                         } else {
                             Spacer(modifier = Modifier.weight(1f))
                         }
-                        if (row.sharedSessionCount > 1) {
+                        if (isGitProject && row.sharedSessionCount > 1) {
                             Text(
                                 text = "⚠ ${skeinString(SkeinStr.where_shared_worktree_warning, row.sharedSessionCount)}",
                                 color = tokens.statusApproval,
@@ -3493,6 +3499,7 @@ internal fun rankSessionAutocompleteCandidates(
     projectId: String? = null,
     query: String = "",
     limit: Int = 12,
+    isGitProject: Boolean = true,
 ): List<SessionAutocompleteCandidate> {
     if (limit <= 0) return emptyList()
     val normalizedProjectId = projectId?.trim().orEmpty()
@@ -3509,8 +3516,12 @@ internal fun rankSessionAutocompleteCandidates(
         if (normalizedCurrentId.isNotEmpty() && session.id == normalizedCurrentId) continue
 
         val presence = peerPresences[session.id]
-        val wt = session.worktreeId.takeIf { it.isNotBlank() }?.let { wid ->
-            worktrees.firstOrNull { it.id == wid }
+        val wt = if (isGitProject) {
+            session.worktreeId.takeIf { it.isNotBlank() }?.let { wid ->
+                worktrees.firstOrNull { it.id == wid }
+            }
+        } else {
+            null
         }
 
         val displayTitle = session.title.trim()
@@ -3519,10 +3530,14 @@ internal fun rankSessionAutocompleteCandidates(
         val harness = session.harness.trim().ifEmpty { presence?.harness?.trim().orEmpty() }
         val status = presence?.status?.trim()?.ifEmpty { null }
             ?: session.status.trim().ifEmpty { ProtocolConstants.SESSION_IDLE }
-        val branch = presence?.branch?.trim()?.ifEmpty { null }
-            ?: wt?.branch?.trim()?.ifEmpty { null }
-            ?: wt?.name?.trim()?.ifEmpty { null }
-            ?: session.sourceContext?.branch?.trim().orEmpty()
+        val branch = if (isGitProject) {
+            presence?.branch?.trim()?.ifEmpty { null }
+                ?: wt?.branch?.trim()?.ifEmpty { null }
+                ?: wt?.name?.trim()?.ifEmpty { null }
+                ?: session.sourceContext?.branch?.trim().orEmpty()
+        } else {
+            ""
+        }
         val activeTool = presence?.activeTool?.trim().orEmpty()
         val currentIntent = presence?.currentIntent?.trim().orEmpty()
         val touchedFileCount = presence?.touchedFiles?.size ?: 0
@@ -3821,6 +3836,7 @@ internal fun buildMentionAutocompletePlan(
     modifiedFiles: Set<String> = emptySet(),
     query: String = "",
     preExtractedDirs: List<String>? = null,
+    isGitProject: Boolean = true,
 ): MentionAutocompletePlan = MentionAutocompletePlan(
     sessions = rankSessionAutocompleteCandidates(
         sessions = sessions,
@@ -3829,6 +3845,7 @@ internal fun buildMentionAutocompletePlan(
         currentSessionId = currentSessionId,
         projectId = projectId,
         query = query,
+        isGitProject = isGitProject,
     ),
     roles = rankRoleAutocompleteCandidates(
         roles = roles,
@@ -3836,7 +3853,7 @@ internal fun buildMentionAutocompletePlan(
     ),
     files = rankFileAutocompleteCandidates(
         worktreeFiles = worktreeFiles,
-        modifiedFiles = modifiedFiles,
+        modifiedFiles = if (isGitProject) modifiedFiles else emptySet(),
         query = query,
         preExtractedDirs = preExtractedDirs,
     ),
@@ -3860,6 +3877,7 @@ fun ComposerAutocompleteTray(
     onSelectSession: (Session) -> Unit = {},
     roles: List<ResolvedModelRole> = emptyList(),
     onSelectRole: (ResolvedModelRole) -> Unit = {},
+    isGitProject: Boolean = true,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -3937,13 +3955,14 @@ fun ComposerAutocompleteTray(
 
                 when (shownTrigger.kind) {
                     AutocompleteKind.FILES -> {
-                        val preExtractedDirs = remember(worktreeFiles, modifiedFiles) {
-                            if (worktreeFiles.isEmpty() && modifiedFiles.isEmpty()) {
+                        val effectiveModifiedFiles = if (isGitProject) modifiedFiles else emptySet()
+                        val preExtractedDirs = remember(worktreeFiles, effectiveModifiedFiles) {
+                            if (worktreeFiles.isEmpty() && effectiveModifiedFiles.isEmpty()) {
                                 emptyList()
                             } else {
-                                val all = ArrayList<String>(worktreeFiles.size + modifiedFiles.size)
+                                val all = ArrayList<String>(worktreeFiles.size + effectiveModifiedFiles.size)
                                 all.addAll(worktreeFiles)
-                                all.addAll(modifiedFiles)
+                                all.addAll(effectiveModifiedFiles)
                                 extractWorkspaceDirectories(all)
                             }
                         }
@@ -3955,9 +3974,10 @@ fun ComposerAutocompleteTray(
                             projectId,
                             roles,
                             worktreeFiles,
-                            modifiedFiles,
+                            effectiveModifiedFiles,
                             preExtractedDirs,
                             shownTrigger.query,
+                            isGitProject,
                         ) {
                             buildMentionAutocompletePlan(
                                 sessions = projectSessions,
@@ -3967,9 +3987,10 @@ fun ComposerAutocompleteTray(
                                 projectId = projectId,
                                 roles = roles,
                                 worktreeFiles = worktreeFiles,
-                                modifiedFiles = modifiedFiles,
+                                modifiedFiles = effectiveModifiedFiles,
                                 query = shownTrigger.query,
                                 preExtractedDirs = preExtractedDirs,
+                                isGitProject = isGitProject,
                             )
                         }
                         val sessionMatches = mentionPlan.sessions
@@ -4092,7 +4113,7 @@ fun ComposerAutocompleteTray(
                                                 }
                                                 val metaText = listOfNotNull(
                                                     item.harness.takeIf { it.isNotBlank() }?.let { harnessShortName(it) },
-                                                    item.branch.takeIf { it.isNotBlank() },
+                                                    item.branch.takeIf { isGitProject && it.isNotBlank() },
                                                     item.touchedFileCount.takeIf { it > 0 }?.let {
                                                         skeinString(SkeinStr.autocomplete_session_files_count, it)
                                                     },
@@ -4349,7 +4370,7 @@ fun ComposerAutocompleteTray(
                                                                 )
                                                             }
                                                         }
-                                                        if (item.modified) {
+                                                        if (isGitProject && item.modified) {
                                                             SkeinPill(
                                                                 label = skeinString(SkeinStr.autocomplete_badge_modified),
                                                                 accentColor = tokens.statusApproval,

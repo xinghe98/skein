@@ -847,6 +847,7 @@ internal fun buildInterleavedTimelineItems(
     peerPresences: Map<String, PeerPresence> = emptyMap(),
     sessions: List<Session> = emptyList(),
     peerFallbackLabel: String = "",
+    isGitProject: Boolean = true,
 ): List<TimelineDisplayItem> {
     val rawOrderedMessages = if (timeline.messages.isNotEmpty() && timeline.messages.all { it.seq > 0L }) {
         timeline.messages.withIndex()
@@ -1586,8 +1587,8 @@ internal fun buildInterleavedTimelineItems(
         }
     }
 
-    // Attach inline diff summary chip to the latest assistant turn block
-    if (lastAssistantIdx >= 0 && diff != null && diff.files.isNotEmpty()) {
+    // Attach inline diff summary chip to the latest assistant turn block (Git workspaces only)
+    if (isGitProject && lastAssistantIdx >= 0 && diff != null && diff.files.isNotEmpty()) {
         val existingEntry = normalEntries[lastAssistantIdx]
         val existingBlock = existingEntry.item as TimelineDisplayItem.AssistantTurnBlock
         val addTotal = diff.files.sumOf { it.additions.coerceAtLeast(0) }
@@ -1746,6 +1747,7 @@ internal fun buildInterleavedTimelineItems(
             fallbackLabel = peerFallbackLabel,
             presences = peerPresences,
             sessions = if (parentSession != null) listOf(parentSession) else emptyList(),
+            isGitProject = isGitProject,
         )
     }
 
@@ -2702,6 +2704,7 @@ private data class TimelineProjectionOuterKey(
     val diffSummary: TimelineDiffSummary?,
     val peerSessionSummaries: List<ScopedPeerSessionSummary>,
     val peerPresenceSummaries: List<ScopedPeerPresenceSummary>,
+    val isGitProject: Boolean = true,
 )
 
 private data class TimelineProjectionFingerprint(
@@ -3224,15 +3227,19 @@ internal fun resolveCachedInterleavedTimelineItems(
     peerPresenceSummaries: List<ScopedPeerPresenceSummary> = emptyList(),
     peerFallbackLabel: String = "",
     precomputedContentFingerprint: TimelineContentFingerprint? = null,
+    isGitProject: Boolean = true,
 ): List<TimelineDisplayItem> {
+    val effectiveDiff = if (isGitProject) diff else null
+    val effectiveDiffSummary = if (isGitProject) diffSummary else null
     val outerKey = TimelineProjectionOuterKey(
         sessionId = sessionId,
         sessionHarness = sessionHarness,
         isSessionRunning = isSessionRunning,
         peerFallbackLabel = peerFallbackLabel,
-        diffSummary = diffSummary,
+        diffSummary = effectiveDiffSummary,
         peerSessionSummaries = peerSessionSummaries,
         peerPresenceSummaries = peerPresenceSummaries,
+        isGitProject = isGitProject,
     )
     val cached = if (sessionId.isNotBlank()) timelineProjectionCache.get(sessionId) else null
     if (cached != null && cached.timeline === timeline && cached.outerKey == outerKey) {
@@ -3249,11 +3256,12 @@ internal fun resolveCachedInterleavedTimelineItems(
     val built = buildInterleavedTimelineItems(
         timeline = timeline,
         sessionHarness = sessionHarness,
-        diff = diff,
+        diff = effectiveDiff,
         isSessionRunning = isSessionRunning,
         peerPresences = scopedPeerPresences,
         sessions = scopedPeerSessions,
         peerFallbackLabel = peerFallbackLabel,
+        isGitProject = isGitProject,
     )
     if (sessionId.isNotBlank()) {
         timelineProjectionCache.put(
@@ -4040,7 +4048,7 @@ fun ThreadWorkspaceScreen(
     val hostName = resolvedHostState?.host?.name?.ifBlank { resolvedHostId }.orEmpty()
     val visiblePanes = remember(isGitProject) {
         if (!isGitProject) {
-            listOf(ThreadPane.CHAT, ThreadPane.ARTIFACTS, ThreadPane.FILES, ThreadPane.PLAN)
+            listOf(ThreadPane.CHAT, ThreadPane.ARTIFACTS, ThreadPane.PLAN)
         } else {
             listOf(ThreadPane.CHAT, ThreadPane.DIFF, ThreadPane.FILES, ThreadPane.ARTIFACTS, ThreadPane.PLAN)
         }
@@ -4062,31 +4070,43 @@ fun ThreadWorkspaceScreen(
         else projectWorktrees.firstOrNull { it.id == currentWorktreeId }
             ?: projectWorktrees.firstOrNull { it.isMain }
     }
-    val liveBranch = if (session == null && draft?.createWorktree == true && draft.branch.isNotBlank()) {
+    val liveBranch = if (!isGitProject) {
+        ""
+    } else if (session == null && draft?.createWorktree == true && draft.branch.isNotBlank()) {
         draft.branch
     } else {
         activeWorktree?.branch?.ifBlank { activeWorktree.name }
             ?: draft?.branch.orEmpty().ifBlank { resolvedProject?.defaultBranch.orEmpty() }
     }
-    val composerWorktreeBusy = if (session != null) {
+    val composerWorktreeBusy = if (!isGitProject) {
+        false
+    } else if (session != null) {
         uiState.worktreeMoveInFlight
     } else {
         draft?.isSubmitting == true && draft.createWorktree
     }
-    val composerWorktreeCreating = if (session != null) {
+    val composerWorktreeCreating = if (!isGitProject) {
+        false
+    } else if (session != null) {
         uiState.worktreeMoveCreating
     } else {
         draft?.isSubmitting == true && draft.createWorktree
     }
-    val composerWorktreeBusyBranch = if (session != null) {
+    val composerWorktreeBusyBranch = if (!isGitProject) {
+        ""
+    } else if (session != null) {
         uiState.worktreeMoveTargetBranch
     } else {
         draft?.branch.orEmpty()
     }
-    val sourceSnapshotBranch = session?.sourceContext?.branch.orEmpty()
-    val targetMergeBranch = activeWorktree?.baseBranch?.ifBlank {
-        resolvedProject?.defaultBranch.orEmpty().ifBlank { "main" }
-    } ?: resolvedProject?.defaultBranch.orEmpty().ifBlank { "main" }
+    val sourceSnapshotBranch = if (isGitProject) session?.sourceContext?.branch.orEmpty() else ""
+    val targetMergeBranch = if (isGitProject) {
+        activeWorktree?.baseBranch?.ifBlank {
+            resolvedProject?.defaultBranch.orEmpty().ifBlank { "main" }
+        } ?: resolvedProject?.defaultBranch.orEmpty().ifBlank { "main" }
+    } else {
+        ""
+    }
 
     // Pane & review navigation state (hoisted before link-context diff parsing so Chat pane skips patch FFI)
     var activePane by rememberSaveable(session?.id) { mutableStateOf(ThreadPane.CHAT) }
@@ -4098,7 +4118,7 @@ fun ThreadWorkspaceScreen(
     }
 
     val timeline = if (session != null) uiState.timelines[session.id] else null
-    val sessionDiff = if (session != null) uiState.diffForSession(session.id) else null
+    val sessionDiff = if (session != null && isGitProject) uiState.diffForSession(session.id) else null
     val effectiveWorktreeFiles = uiState.worktreeFiles[currentWorktreeId].orEmpty()
     val planSteps = if (session != null) uiState.plans[session.id].orEmpty() else emptyList()
     val uriHandler = LocalUriHandler.current
@@ -4149,12 +4169,13 @@ fun ThreadWorkspaceScreen(
     val markdownLinkContext = remember(
         activeWorktree?.path,
         resolvedProject?.rootPath,
+        isGitProject,
         sessionDiff?.files,
         parsedPatchStats,
         effectiveWorktreeFiles,
     ) {
         val diffStats = when {
-            sessionDiff == null -> emptyList()
+            !isGitProject || sessionDiff == null -> emptyList()
             sessionDiff.files.isNotEmpty() -> sessionDiff.files
             else -> parsedPatchStats
         }
@@ -4518,9 +4539,9 @@ fun ThreadWorkspaceScreen(
         }
     }
 
-    // Auto-surface CommitMergeSheet if linear merge conflicts appear
-    LaunchedEffect(uiState.commitConflictFiles) {
-        if (uiState.commitConflictFiles.isNotEmpty() && session != null && activeModal == ActiveSessionModal.NONE) {
+    // Auto-surface CommitMergeSheet if linear merge conflicts appear (Git workspaces only)
+    LaunchedEffect(uiState.commitConflictFiles, isGitProject) {
+        if (isGitProject && uiState.commitConflictFiles.isNotEmpty() && session != null && activeModal == ActiveSessionModal.NONE) {
             activeModal = ActiveSessionModal.COMMIT_MERGE
         }
     }
@@ -4595,15 +4616,15 @@ fun ThreadWorkspaceScreen(
     val activeSessionId = session?.id.orEmpty()
     val activeParentSessionId = session?.parentSessionId.orEmpty()
     val activeSessionHarness = session?.harness.orEmpty()
-    val diffSummaryForTimeline = remember(sessionDiff?.files, sessionDiff?.totalAdditions, sessionDiff?.totalDeletions) {
-        computeTimelineDiffSummary(sessionDiff)
+    val diffSummaryForTimeline = remember(isGitProject, sessionDiff?.files, sessionDiff?.totalAdditions, sessionDiff?.totalDeletions) {
+        if (isGitProject) computeTimelineDiffSummary(sessionDiff) else null
     }
     val timelineContentFingerprint = rememberTimelineContentFingerprint(timeline)
     val workspaceArtifacts = uiState.artifactsForWorkspace(resolvedHostId, resolvedProjectId, currentWorktreeId)
     val workspaceArtifactPaths = remember(workspaceArtifacts) {
         workspaceArtifacts?.artifacts?.map { it.path }.orEmpty()
     }
-    val diffFilesForArtifacts = sessionDiff?.files.orEmpty()
+    val diffFilesForArtifacts = if (isGitProject) sessionDiff?.files.orEmpty() else emptyList()
     val latestTimelineForArtifacts by rememberUpdatedState(timeline)
     var lastArtifactPathsSessionId by remember { mutableStateOf(activeSessionId) }
     val recentArtifactPaths by produceState(
@@ -4671,14 +4692,14 @@ fun ThreadWorkspaceScreen(
             }
         }
     }
-    val scopedPeerSessionSummaries = remember(scopedPeerSessions) {
+    val scopedPeerSessionSummaries = remember(scopedPeerSessions, isGitProject) {
         scopedPeerSessions.map { candidate ->
             ScopedPeerSessionSummary(
                 id = candidate.id,
                 parentSessionId = candidate.parentSessionId,
                 title = candidate.title,
                 harness = candidate.harness,
-                branch = candidate.sourceContext?.branch.orEmpty(),
+                branch = if (isGitProject) candidate.sourceContext?.branch.orEmpty() else "",
             )
         }
     }
@@ -4711,7 +4732,7 @@ fun ThreadWorkspaceScreen(
             uiState.peerPresences.filterKeys { it in scopedPeerIdSet }
         }
     }
-    val scopedPeerPresenceSummaries = remember(scopedPeerPresences) {
+    val scopedPeerPresenceSummaries = remember(scopedPeerPresences, isGitProject) {
         scopedPeerPresences.entries
             .sortedBy { it.key }
             .map { (sidKey, presence) ->
@@ -4719,7 +4740,7 @@ fun ThreadWorkspaceScreen(
                     sessionId = sidKey,
                     title = presence.title,
                     harness = presence.harness,
-                    branch = presence.branch,
+                    branch = if (isGitProject) presence.branch else "",
                 )
             }
     }
@@ -4728,6 +4749,7 @@ fun ThreadWorkspaceScreen(
         activeSessionId,
         activeParentSessionId,
         activeSessionHarness,
+        isGitProject,
         diffSummaryForTimeline,
         isRunning,
         scopedPeerSessionSummaries,
@@ -4739,8 +4761,8 @@ fun ThreadWorkspaceScreen(
             timeline = timeline,
             sessionId = activeSessionId,
             sessionHarness = activeSessionHarness,
-            diff = sessionDiff,
-            diffSummary = diffSummaryForTimeline,
+            diff = if (isGitProject) sessionDiff else null,
+            diffSummary = if (isGitProject) diffSummaryForTimeline else null,
             isSessionRunning = isRunning,
             scopedPeerSessions = scopedPeerSessions,
             scopedPeerPresences = scopedPeerPresences,
@@ -4748,15 +4770,16 @@ fun ThreadWorkspaceScreen(
             peerPresenceSummaries = scopedPeerPresenceSummaries,
             peerFallbackLabel = peerFallbackLabel,
             precomputedContentFingerprint = timelineContentFingerprint,
+            isGitProject = isGitProject,
         )
     }
 
     // In-thread search matches: surface SessionErrorItem when search query matches lastError
-    val renderableTimelineItems = remember(timelineItems, searchQuery) {
+    val renderableTimelineItems = remember(timelineItems, searchQuery, isGitProject) {
         val q = searchQuery.trim()
         timelineItems.filter { item ->
             item !is TimelineDisplayItem.SessionErrorItem ||
-                (q.isNotEmpty() && timelineItemMatchesQuery(item, q))
+                (q.isNotEmpty() && timelineItemMatchesQuery(item, q, isGitProject = isGitProject))
         }
     }
     val bgWaitingIds = remember(session, isTurnActive, timelineItems) {
@@ -4779,11 +4802,11 @@ fun ThreadWorkspaceScreen(
             resolveActiveBackgroundToolMap(session)
         }
     }
-    val searchMatchedIndices = remember(renderableTimelineItems, searchQuery) {
+    val searchMatchedIndices = remember(renderableTimelineItems, searchQuery, isGitProject) {
         val q = searchQuery.trim()
         if (q.isEmpty()) emptyList()
         else renderableTimelineItems.mapIndexedNotNull { idx, item ->
-            if (timelineItemMatchesQuery(item, q)) idx else null
+            if (timelineItemMatchesQuery(item, q, isGitProject = isGitProject)) idx else null
         }
     }
     val activeSessionKey = session?.id.orEmpty()
@@ -4962,13 +4985,21 @@ fun ThreadWorkspaceScreen(
         }
     }
 
-    val totalAdditions = sessionDiff?.let { d ->
-        d.files.sumOf { it.additions.coerceAtLeast(0) }.takeIf { it > 0 } ?: d.totalAdditions.coerceAtLeast(0)
-    } ?: session?.additions ?: 0
-    val totalDeletions = sessionDiff?.let { d ->
-        d.files.sumOf { it.deletions.coerceAtLeast(0) }.takeIf { it > 0 } ?: d.totalDeletions.coerceAtLeast(0)
-    } ?: session?.deletions ?: 0
-    val diffFilesCount = sessionDiff?.files?.size ?: 0
+    val totalAdditions = if (!isGitProject) {
+        0
+    } else {
+        sessionDiff?.let { d ->
+            d.files.sumOf { it.additions.coerceAtLeast(0) }.takeIf { it > 0 } ?: d.totalAdditions.coerceAtLeast(0)
+        } ?: session?.additions ?: 0
+    }
+    val totalDeletions = if (!isGitProject) {
+        0
+    } else {
+        sessionDiff?.let { d ->
+            d.files.sumOf { it.deletions.coerceAtLeast(0) }.takeIf { it > 0 } ?: d.totalDeletions.coerceAtLeast(0)
+        } ?: session?.deletions ?: 0
+    }
+    val diffFilesCount = if (isGitProject) sessionDiff?.files?.size ?: 0 else 0
     val showCommitButton = session != null && isGitProject && (
         totalAdditions > 0 ||
             totalDeletions > 0 ||
@@ -5005,7 +5036,7 @@ fun ThreadWorkspaceScreen(
             overlapCount = sessionOverlaps.size,
             totalAdditions = totalAdditions,
             totalDeletions = totalDeletions,
-            hasCommitConflicts = uiState.commitConflictFiles.isNotEmpty(),
+            hasCommitConflicts = isGitProject && uiState.commitConflictFiles.isNotEmpty(),
             headerColor = headerBgColor,
             showBottomHairline = isHeaderScrolled && !hasAttachedHeaderSubBar,
             searchOpen = searchOpen,
@@ -5041,8 +5072,10 @@ fun ThreadWorkspaceScreen(
             },
             onCancelRename = { renamingActive = false },
             onOpenCommitSheet = {
-                focusManager.clearFocus()
-                activeModal = ActiveSessionModal.COMMIT_MERGE
+                if (isGitProject) {
+                    focusManager.clearFocus()
+                    activeModal = ActiveSessionModal.COMMIT_MERGE
+                }
             },
             onToggleSearch = {
                 searchOpen = !searchOpen
@@ -5162,8 +5195,8 @@ fun ThreadWorkspaceScreen(
                 when (pane) {
                     ThreadPane.CHAT -> 0
                     ThreadPane.ARTIFACTS -> artifactsCount
-                    ThreadPane.DIFF -> diffBadge
-                    ThreadPane.FILES -> diffFilesCount
+                    ThreadPane.DIFF -> if (isGitProject) diffBadge else 0
+                    ThreadPane.FILES -> if (isGitProject) diffFilesCount else 0
                     ThreadPane.PLAN -> planSteps.size
                 }
             }
@@ -5306,12 +5339,14 @@ fun ThreadWorkspaceScreen(
                             peerTimelineMessages,
                             uiState.peerPresences,
                             uiState.sessions,
+                            isGitProject,
                         ) {
                             indexPeerRepliesByParentId(
                                 currentSessionId = sid,
                                 allPeerMessages = peerTimelineMessages,
                                 presences = uiState.peerPresences,
                                 sessions = uiState.sessions,
+                                isGitProject = isGitProject,
                             )
                         }
                         val jumpToPeerMessage: (String) -> Unit = remember(
@@ -5597,6 +5632,7 @@ fun ThreadWorkspaceScreen(
                                                     onMetricsExpandedChange = { next ->
                                                         expandedTurnMetrics[thoughtKey] = next
                                                     },
+                                                    isGitProject = isGitProject,
                                                 )
                                             } else {
                                                 val thoughtKey = item.key
@@ -5661,6 +5697,7 @@ fun ThreadWorkspaceScreen(
                                                     slice = row.slice,
                                                     segmentedDocument = row.segmentedDocument,
                                                     isLastSlice = row.isLastSlice,
+                                                    isGitProject = isGitProject,
                                                 )
                                             }
                                         }
@@ -5708,6 +5745,7 @@ fun ThreadWorkspaceScreen(
                                                 allPeerMessages = peerTimelineMessages,
                                                 repliesSummary = peerRepliesByParent[item.peerMessage.id.trim()],
                                                 onJumpToPeerMessage = jumpToPeerMessage,
+                                                isGitProject = isGitProject,
                                             )
                                         }
 
@@ -5799,8 +5837,8 @@ fun ThreadWorkspaceScreen(
                             }
 
                             // Telescoping Trays + Isolated Composer Input Dock
-                            val modifiedFileSet = remember(sessionDiff) {
-                                sessionDiff?.files?.map { it.path }?.toSet().orEmpty()
+                            val modifiedFileSet = remember(isGitProject, sessionDiff) {
+                                if (isGitProject) sessionDiff?.files?.map { it.path }?.toSet().orEmpty() else emptySet()
                             }
                             val effectiveCommands = uiState.sessionCommands[sid].orEmpty()
 
@@ -5972,6 +6010,7 @@ fun ThreadWorkspaceScreen(
                                     onSubagentsTrayExpandedChange = { next ->
                                         threadUiState.subagentsTrayExpanded = next
                                     },
+                                    isGitProject = isGitProject,
                                 )
 
                                 ThreadComposerInputDock(
@@ -6048,14 +6087,12 @@ fun ThreadWorkspaceScreen(
                                         activeSheet = ActiveComposerSheet.ACCESS_PLAN
                                     },
                                     onOpenWhereSheet = {
-                                        if (!uiState.worktreeMoveInFlight) {
+                                        if (isGitProject && !uiState.worktreeMoveInFlight) {
                                             focusManager.clearFocus()
                                             actions.onDismissWorktreeMoveError()
                                             if (resolvedHostId.isNotBlank() && resolvedProjectId.isNotBlank()) {
                                                 actions.onRefreshWorktrees(resolvedHostId, resolvedProjectId)
-                                                if (isGitProject) {
-                                                    actions.onRefreshBranches(resolvedHostId, resolvedProjectId)
-                                                }
+                                                actions.onRefreshBranches(resolvedHostId, resolvedProjectId)
                                             }
                                             activeSheet = ActiveComposerSheet.WHERE
                                         }
@@ -6133,7 +6170,7 @@ fun ThreadWorkspaceScreen(
                 branchLabel = if (isGitProject) {
                     liveBranch.ifBlank { targetMergeBranch }
                 } else {
-                    projectName.ifBlank { skeinString(SkeinStr.workspace_kind_folder_badge) }
+                    ""
                 },
                 hasProjects = uiState.projects.isNotEmpty(),
                 draftContextKey = composerContextKey,
@@ -6257,14 +6294,12 @@ fun ThreadWorkspaceScreen(
                     activeSheet = ActiveComposerSheet.ACCESS_PLAN
                 },
                 onOpenWhereSheet = {
-                    if (!composerWorktreeBusy) {
+                    if (isGitProject && !composerWorktreeBusy) {
                         focusManager.clearFocus()
                         actions.onDismissWorktreeMoveError()
                         if (resolvedHostId.isNotBlank() && resolvedProjectId.isNotBlank()) {
                             actions.onRefreshWorktrees(resolvedHostId, resolvedProjectId)
-                            if (isGitProject) {
-                                actions.onRefreshBranches(resolvedHostId, resolvedProjectId)
-                            }
+                            actions.onRefreshBranches(resolvedHostId, resolvedProjectId)
                         }
                         activeSheet = ActiveComposerSheet.WHERE
                     }
@@ -6379,77 +6414,83 @@ fun ThreadWorkspaceScreen(
         }
 
         ActiveComposerSheet.WHERE -> {
-            WhereWorktreeSheet(
-                hostName = hostName,
-                projectName = projectName,
-                currentWorktreeId = currentWorktreeId,
-                isDraftCreateWorktree = isDraftMode && (draft?.createWorktree == true),
-                worktrees = projectWorktrees,
-                branches = projectBranches,
-                sessionsInProject = projectSessions,
-                isGitProject = isGitProject,
-                draftWorktreeBranch = if (isDraftMode && draft?.createWorktree == true) draft.branch else "",
-                baseBranch = targetMergeBranch,
-                isDraftMode = isDraftMode,
-                isMovingWorktree = uiState.worktreeMoveInFlight,
-                isCreatingWorktree = uiState.worktreeMoveCreating,
-                movingTargetBranch = uiState.worktreeMoveTargetBranch,
-                moveError = uiState.worktreeMoveError,
-                moveCompletedSeq = uiState.worktreeMoveCompletedSeq,
-                onDismissMoveError = actions.onDismissWorktreeMoveError,
-                onSelectWorktree = { wt ->
-                    if (session != null) {
-                        actions.onMoveSessionWorktree(session.id, wt.id, "", "", false)
-                    } else {
-                        actions.onUpdateDraftSession { d ->
-                            d.copy(
-                                worktreeId = wt.id,
-                                branch = wt.branch.ifBlank { wt.name },
-                                createWorktree = false,
-                            )
+            if (isGitProject) {
+                WhereWorktreeSheet(
+                    hostName = hostName,
+                    projectName = projectName,
+                    currentWorktreeId = currentWorktreeId,
+                    isDraftCreateWorktree = isDraftMode && (draft?.createWorktree == true),
+                    worktrees = projectWorktrees,
+                    branches = projectBranches,
+                    sessionsInProject = projectSessions,
+                    isGitProject = isGitProject,
+                    draftWorktreeBranch = if (isDraftMode && draft?.createWorktree == true) draft.branch else "",
+                    baseBranch = targetMergeBranch,
+                    isDraftMode = isDraftMode,
+                    isMovingWorktree = uiState.worktreeMoveInFlight,
+                    isCreatingWorktree = uiState.worktreeMoveCreating,
+                    movingTargetBranch = uiState.worktreeMoveTargetBranch,
+                    moveError = uiState.worktreeMoveError,
+                    moveCompletedSeq = uiState.worktreeMoveCompletedSeq,
+                    onDismissMoveError = actions.onDismissWorktreeMoveError,
+                    onSelectWorktree = { wt ->
+                        if (session != null) {
+                            actions.onMoveSessionWorktree(session.id, wt.id, "", "", false)
+                        } else {
+                            actions.onUpdateDraftSession { d ->
+                                d.copy(
+                                    worktreeId = wt.id,
+                                    branch = wt.branch.ifBlank { wt.name },
+                                    createWorktree = false,
+                                )
+                            }
                         }
-                    }
-                },
-                onCreateFromBranch = { branchName ->
-                    if (session != null) {
-                        actions.onMoveSessionWorktree(session.id, "", branchName, branchName, true)
-                    } else {
-                        actions.onUpdateDraftSession { d ->
-                            d.copy(
-                                worktreeId = "",
-                                branch = branchName,
-                                baseBranch = branchName,
-                                createWorktree = true,
-                            )
+                    },
+                    onCreateFromBranch = { branchName ->
+                        if (session != null) {
+                            actions.onMoveSessionWorktree(session.id, "", branchName, branchName, true)
+                        } else {
+                            actions.onUpdateDraftSession { d ->
+                                d.copy(
+                                    worktreeId = "",
+                                    branch = branchName,
+                                    baseBranch = branchName,
+                                    createWorktree = true,
+                                )
+                            }
                         }
-                    }
-                },
-                onCreateIsolatedWorktree = { namedBranch ->
-                    val base = resolvedProject?.defaultBranch.orEmpty().ifBlank { "main" }
-                    if (session != null) {
-                        actions.onMoveSessionWorktree(session.id, "", namedBranch, base, true)
-                    } else {
-                        actions.onUpdateDraftSession { d ->
-                            d.copy(
-                                worktreeId = "",
-                                branch = namedBranch,
-                                baseBranch = base,
-                                createWorktree = true,
-                            )
+                    },
+                    onCreateIsolatedWorktree = { namedBranch ->
+                        val base = resolvedProject?.defaultBranch.orEmpty().ifBlank { "main" }
+                        if (session != null) {
+                            actions.onMoveSessionWorktree(session.id, "", namedBranch, base, true)
+                        } else {
+                            actions.onUpdateDraftSession { d ->
+                                d.copy(
+                                    worktreeId = "",
+                                    branch = namedBranch,
+                                    baseBranch = base,
+                                    createWorktree = true,
+                                )
+                            }
                         }
-                    }
-                },
-                onRefresh = {
-                    if (resolvedHostId.isNotBlank() && resolvedProjectId.isNotBlank()) {
-                        actions.onRefreshWorktrees(resolvedHostId, resolvedProjectId)
-                        actions.onRefreshBranches(resolvedHostId, resolvedProjectId)
-                    }
-                },
-                onDismiss = {
-                    actions.onDismissWorktreeMoveError()
-                    activeSheet = ActiveComposerSheet.NONE
-                },
-            )
+                    },
+                    onRefresh = {
+                        if (resolvedHostId.isNotBlank() && resolvedProjectId.isNotBlank()) {
+                            actions.onRefreshWorktrees(resolvedHostId, resolvedProjectId)
+                            if (isGitProject) {
+                                actions.onRefreshBranches(resolvedHostId, resolvedProjectId)
+                            }
+                        }
+                    },
+                    onDismiss = {
+                        actions.onDismissWorktreeMoveError()
+                        activeSheet = ActiveComposerSheet.NONE
+                    },
+                )
+            } else {
+                activeSheet = ActiveComposerSheet.NONE
+            }
         }
 
         ActiveComposerSheet.MODEL_EFFORT -> {
@@ -6524,30 +6565,34 @@ fun ThreadWorkspaceScreen(
     if (session != null) {
         when (activeModal) {
             ActiveSessionModal.COMMIT_MERGE -> {
-                CommitMergeSheet(
-                    session = session,
-                    projectName = projectName,
-                    sourceBranch = liveBranch,
-                    targetBranch = targetMergeBranch,
-                    conflictFiles = uiState.commitConflictFiles,
-                    isSyncing = isHostSyncing,
-                    onMerge = { strategy, commitMsg ->
-                        actions.onMergeWorktree(
-                            session.hostId,
-                            session.projectId,
-                            session.worktreeId,
-                            liveBranch,
-                            targetMergeBranch,
-                            strategy,
-                            commitMsg,
-                        )
-                    },
-                    onAskAgentToResolveConflicts = { conflicts ->
-                        actions.onAskAgentToResolveConflicts(session.id, conflicts)
-                    },
-                    onClearConflicts = actions.onClearCommitConflicts,
-                    onDismiss = { activeModal = ActiveSessionModal.NONE },
-                )
+                if (isGitProject) {
+                    CommitMergeSheet(
+                        session = session,
+                        projectName = projectName,
+                        sourceBranch = liveBranch,
+                        targetBranch = targetMergeBranch,
+                        conflictFiles = uiState.commitConflictFiles,
+                        isSyncing = isHostSyncing,
+                        onMerge = { strategy, commitMsg ->
+                            actions.onMergeWorktree(
+                                session.hostId,
+                                session.projectId,
+                                session.worktreeId,
+                                liveBranch,
+                                targetMergeBranch,
+                                strategy,
+                                commitMsg,
+                            )
+                        },
+                        onAskAgentToResolveConflicts = { conflicts ->
+                            actions.onAskAgentToResolveConflicts(session.id, conflicts)
+                        },
+                        onClearConflicts = actions.onClearCommitConflicts,
+                        onDismiss = { activeModal = ActiveSessionModal.NONE },
+                    )
+                } else {
+                    activeModal = ActiveSessionModal.NONE
+                }
             }
 
             ActiveSessionModal.HANDOFF -> {
@@ -6581,6 +6626,7 @@ fun ThreadWorkspaceScreen(
                     },
                     onJumpToSession = { targetSid -> actions.onOpenThread(targetSid) },
                     onDismiss = { activeModal = ActiveSessionModal.NONE },
+                    isGitProject = isGitProject,
                 )
             }
 
@@ -6632,6 +6678,7 @@ fun ThreadWorkspaceScreen(
             file = inspected,
             canAttachToComposer = session != null,
             alreadyAttached = alreadyAttached,
+            allowOpenInDiff = isGitProject && ThreadPane.DIFF in visiblePanes,
             onOpenInDiff = { diffPath ->
                 selectedDiffFile = diffPath
                 if (ThreadPane.DIFF in visiblePanes) {
@@ -6923,6 +6970,7 @@ private fun ThreadComposerInputDock(
             syncComposerDraft(nextValue.text, composerAttachments.toList())
         },
         roles = roles,
+        isGitProject = isGitProject,
         onSelectRole = { selectedRole ->
             val canonical = ModelRoleRules.canonicalRoleName(selectedRole.name)
             if (canonical.isNotEmpty()) {
@@ -6962,15 +7010,11 @@ private fun ThreadComposerInputDock(
         baseAccessMode = effectiveBaseAccess,
         isPlanMode = isPlanMode,
         isGitProject = isGitProject,
-        branchLabel = if (isGitProject) {
-            liveBranch.ifBlank { targetMergeBranch }
-        } else {
-            projectName.ifBlank { skeinString(SkeinStr.workspace_kind_folder_badge) }
-        },
+        branchLabel = if (isGitProject) liveBranch.ifBlank { targetMergeBranch } else "",
         isNewWorktreeDraft = false,
-        isMovingWorktree = composerWorktreeBusy,
-        isCreatingWorktree = composerWorktreeCreating,
-        movingBranchLabel = composerWorktreeBusyBranch,
+        isMovingWorktree = isGitProject && composerWorktreeBusy,
+        isCreatingWorktree = isGitProject && composerWorktreeCreating,
+        movingBranchLabel = if (isGitProject) composerWorktreeBusyBranch else "",
         harness = session.harness,
         modelLabel = session.model,
         effort = session.reasoningEffort,
@@ -8772,6 +8816,7 @@ private fun AssistantTurnCard(
     slice: MarkdownVirtualSlice? = null,
     segmentedDocument: MarkdownSegmentedDocument? = null,
     isLastSlice: Boolean = true,
+    isGitProject: Boolean = true,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -8804,6 +8849,7 @@ private fun AssistantTurnCard(
                 fallbackLabel = peerFallback,
                 presences = peerPresences,
                 sessions = sessions,
+                isGitProject = isGitProject,
             )
             "↩ " + skeinString(SkeinStr.peer_turn_responding_to, tag)
         }
@@ -9084,6 +9130,7 @@ private fun AssistantTurnCard(
                 onLoadWorkspaceImage = onLoadWorkspaceImage,
                 imageCacheScopeKey = imageCacheScopeKey,
                 onOpenChildSession = onOpenChildSession,
+                isGitProject = isGitProject,
             )
         }
 
@@ -9149,6 +9196,7 @@ private fun AssistantTurnCard(
                 onOpenOutline = onOpenOutline,
                 metricsExpanded = metricsExpanded,
                 onMetricsExpandedChange = onMetricsExpandedChange,
+                isGitProject = isGitProject,
             )
         }
     }
@@ -9171,6 +9219,7 @@ private fun AssistantTurnTailSlice(
     onOpenOutline: ((List<OutlineHeadingDto>) -> Unit)? = null,
     metricsExpanded: Boolean? = null,
     onMetricsExpandedChange: ((Boolean) -> Unit)? = null,
+    isGitProject: Boolean = true,
 ) {
     var copiedMsg by remember(block.key) { mutableStateOf(false) }
     LaunchedEffect(copiedMsg) {
@@ -9206,6 +9255,7 @@ private fun AssistantTurnTailSlice(
             onOpenOutline = onOpenOutline,
             metricsExpanded = metricsExpanded,
             onMetricsExpandedChange = onMetricsExpandedChange,
+            isGitProject = isGitProject,
         )
     }
 }
@@ -9222,6 +9272,7 @@ private fun AssistantTurnFooterSection(
     onOpenOutline: ((List<OutlineHeadingDto>) -> Unit)? = null,
     metricsExpanded: Boolean? = null,
     onMetricsExpandedChange: ((Boolean) -> Unit)? = null,
+    isGitProject: Boolean = true,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -9347,7 +9398,7 @@ private fun AssistantTurnFooterSection(
 
     // 4. Tail Diff Summary Pill (Desktop parity: semantic green/red colors, omit zero side, comma-grouped, hide 0 files)
     val hasDiffStats = block.diffFilesCount > 0 || block.diffAdditions > 0 || block.diffDeletions > 0
-    if (block.showDiffSummary && hasDiffStats) {
+    if (isGitProject && block.showDiffSummary && hasDiffStats) {
         val filesPrefix = if (block.diffFilesCount > 0) {
             skeinString(SkeinStr.thread_files_changed_chip, block.diffFilesCount, 0, 0)
                 .substringBefore("+0")
@@ -9623,6 +9674,7 @@ private fun FileLinkActionSheet(
     onDismiss: () -> Unit,
     onPreviewArtifact: ((String) -> Unit)? = null,
     onShareArtifact: ((String) -> Unit)? = null,
+    allowOpenInDiff: Boolean = true,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -9638,7 +9690,7 @@ private fun FileLinkActionSheet(
         }
     }
 
-    val diffFile = file.matchedDiffFile
+    val diffFile = if (allowOpenInDiff) file.matchedDiffFile else null
     val lineBadgeLabel = when {
         file.lineStart != null && file.lineEnd != null && file.lineEnd != file.lineStart ->
             skeinString(SkeinStr.markdown_file_link_lines, file.lineStart, file.lineEnd)
@@ -9865,7 +9917,7 @@ private fun FileLinkActionSheet(
                         }
                     }
                 }
-                if (diffFile != null && !diffFile.binary) {
+                if (allowOpenInDiff && diffFile != null && !diffFile.binary) {
                     add { index, count ->
                         SkeinSegmentedRow(
                             shape = skeinSegmentShape(index, count),
@@ -10160,7 +10212,7 @@ private fun DraftWorkspaceContent(
                         worktreeId = draft?.worktreeId.orEmpty(),
                     )
                 }
-                if (draft?.createWorktree == true) {
+                if (isGitProject && draft?.createWorktree == true) {
                     item(key = "draft-creating-worktree-pill") {
                         DraftCreatingWorktreePill(branchName = draft.branch.trim())
                     }
@@ -10272,7 +10324,7 @@ private fun DraftWorkspaceContent(
                                     }
                                 }
                                 if (draft?.isSubmitting == true) {
-                                    if (draft.createWorktree) {
+                                    if (isGitProject && draft.createWorktree) {
                                         DraftCreatingWorktreePill(branchName = draft.branch.trim())
                                     } else {
                                         Text(
@@ -10290,13 +10342,23 @@ private fun DraftWorkspaceContent(
                                         trackColor = tokens.hairlineBorder,
                                     )
                                 } else {
-                                    Text(
-                                        text = skeinString(
+                                    val resolvedProjectName = projectName.ifBlank { skeinString(SkeinStr.sidebar_no_project) }
+                                    val readyHintText = if (isGitProject) {
+                                        skeinString(
                                             SkeinStr.draft_ready_hint,
-                                            projectName.ifBlank { skeinString(SkeinStr.sidebar_no_project) },
+                                            resolvedProjectName,
                                             branchLabel.ifBlank { "main" },
                                             harnessShortName(harness),
-                                        ),
+                                        )
+                                    } else {
+                                        skeinString(
+                                            SkeinStr.draft_ready_hint_folder,
+                                            resolvedProjectName,
+                                            harnessShortName(harness),
+                                        )
+                                    }
+                                    Text(
+                                        text = readyHintText,
                                         color = colors.textMuted,
                                         style = MaterialTheme.typography.bodyMedium,
                                     )
@@ -10383,6 +10445,7 @@ private fun DraftWorkspaceContent(
                     onValueChange(nextValue)
                 },
                 roles = roles,
+                isGitProject = isGitProject,
                 onSelectRole = { selectedRole ->
                     val canonical = ModelRoleRules.canonicalRoleName(selectedRole.name)
                     if (canonical.isNotEmpty()) {
@@ -10463,11 +10526,11 @@ private fun DraftWorkspaceContent(
                 baseAccessMode = baseAccess,
                 isPlanMode = isPlan,
                 isGitProject = isGitProject,
-                branchLabel = branchLabel.ifBlank { "main" },
-                isNewWorktreeDraft = draft?.createWorktree == true,
-                isMovingWorktree = isMovingWorktree,
-                isCreatingWorktree = isCreatingWorktree,
-                movingBranchLabel = movingBranchLabel,
+                branchLabel = if (isGitProject) branchLabel.ifBlank { "main" } else "",
+                isNewWorktreeDraft = isGitProject && draft?.createWorktree == true,
+                isMovingWorktree = isGitProject && isMovingWorktree,
+                isCreatingWorktree = isGitProject && isCreatingWorktree,
+                movingBranchLabel = if (isGitProject) movingBranchLabel else "",
                 harness = harness,
                 modelLabel = draft?.model.orEmpty(),
                 effort = draft?.reasoningEffort.orEmpty(),
@@ -11838,7 +11901,11 @@ private fun SkeinContextChip(
     }
 }
 
-private fun timelineItemMatchesQuery(item: TimelineDisplayItem, query: String): Boolean =
+private fun timelineItemMatchesQuery(
+    item: TimelineDisplayItem,
+    query: String,
+    isGitProject: Boolean = true,
+): Boolean =
     when (item) {
         is TimelineDisplayItem.UserTurnItem -> item.message.content.contains(query, ignoreCase = true)
         is TimelineDisplayItem.SystemMessageItem -> item.message.content.contains(query, ignoreCase = true)
@@ -11860,7 +11927,7 @@ private fun timelineItemMatchesQuery(item: TimelineDisplayItem, query: String): 
             item.peerMessage.body.contains(query, ignoreCase = true) ||
                 item.peerMessage.fromTitle.contains(query, ignoreCase = true) ||
                 item.peerMessage.toTitle.contains(query, ignoreCase = true) ||
-                item.peerMessage.fromBranch.contains(query, ignoreCase = true) ||
+                (isGitProject && item.peerMessage.fromBranch.contains(query, ignoreCase = true)) ||
                 item.replyToSender.contains(query, ignoreCase = true) ||
                 item.replyToPreview.contains(query, ignoreCase = true) ||
                 item.peerMessage.artifacts.any { it.contains(query, ignoreCase = true) }
@@ -11891,6 +11958,7 @@ fun ThreadTimelineScreen(
     onQueueTurn: (String) -> Unit = onSendOrSteer,
     onPromoteQueuedTurn: (String) -> Unit = {},
     onDequeueTurn: (String) -> Unit = {},
+    isGitProject: Boolean = true,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -11934,14 +12002,14 @@ fun ThreadTimelineScreen(
     val subtitle = listOfNotNull(
         hostLabel.takeIf { it.isNotBlank() },
         session?.harness?.takeIf { it.isNotBlank() },
-        session?.worktreeId?.takeIf { it.isNotBlank() },
+        session?.worktreeId?.takeIf { isGitProject && it.isNotBlank() },
     ).joinToString(" · ")
 
     val isRunning = isSessionEffectivelyRunning(session, timeline)
     val isTurnActive = isRunning || session?.status == ProtocolConstants.SESSION_WAITING_APPROVAL
     val queuedTurns = timeline?.queuedTurns.orEmpty()
     val legacyPeerFallback = skeinString(SkeinStr.peer_sender_fallback)
-    val items = remember(timeline, session, isRunning, legacyPeerFallback) {
+    val items = remember(timeline, session, isRunning, legacyPeerFallback, isGitProject) {
         if (timeline == null) emptyList()
         else buildInterleavedTimelineItems(
             timeline = timeline,
@@ -11949,6 +12017,7 @@ fun ThreadTimelineScreen(
             isSessionRunning = isRunning,
             sessions = listOfNotNull(session),
             peerFallbackLabel = legacyPeerFallback,
+            isGitProject = isGitProject,
         )
     }
     var legacyWarmGen by remember(sessionKey) { mutableIntStateOf(0) }
@@ -12007,8 +12076,8 @@ fun ThreadTimelineScreen(
     val legacyPeerMessages = remember(items) {
         items.filterIsInstance<TimelineDisplayItem.PeerMessageItem>().map { it.peerMessage }
     }
-    val legacyPeerReplies = remember(sessionKey, legacyPeerMessages) {
-        indexPeerRepliesByParentId(sessionKey, legacyPeerMessages)
+    val legacyPeerReplies = remember(sessionKey, legacyPeerMessages, isGitProject) {
+        indexPeerRepliesByParentId(sessionKey, legacyPeerMessages, isGitProject = isGitProject)
     }
     val legacyBottomLiveStatus = remember(session, timeline, items, pendingApprovals) {
         TimelineLiveStatusFallback.resolveFromTimeline(
@@ -12120,7 +12189,7 @@ fun ThreadTimelineScreen(
                             )
                         }
                     }
-                    if (session != null) {
+                    if (session != null && isGitProject) {
                         DiffStatsText(additions = session.additions, deletions = session.deletions)
                     }
                 }
@@ -12230,6 +12299,7 @@ fun ThreadTimelineScreen(
                                         modifier = tailGrowthModifier,
                                         onLinkClick = rowLinkClick,
                                         onOpenDiff = {},
+                                        isGitProject = isGitProject,
                                     )
                                 } else {
                                     val tExp = expandedThoughts[item.key] ?: false
@@ -12270,6 +12340,7 @@ fun ThreadTimelineScreen(
                                         slice = row.slice,
                                         segmentedDocument = row.segmentedDocument,
                                         isLastSlice = row.isLastSlice,
+                                        isGitProject = isGitProject,
                                     )
                                 }
                             }
@@ -12305,6 +12376,7 @@ fun ThreadTimelineScreen(
                                     allPeerMessages = legacyPeerMessages,
                                     repliesSummary = legacyPeerReplies[item.peerMessage.id.trim()],
                                     onJumpToPeerMessage = jumpToLegacyPeerMessage,
+                                    isGitProject = isGitProject,
                                 )
                             }
                             is TimelineDisplayItem.OptimisticTurnItem -> {
@@ -12383,6 +12455,7 @@ fun ThreadTimelineScreen(
                             onApproveOnce = { onRespondApproval(it, ProtocolConstants.DECISION_APPROVE_ONCE) },
                             onApproveSession = { onRespondApproval(it, ProtocolConstants.DECISION_APPROVE_SESSION) },
                             onDenyApproval = { onRespondApproval(it, ProtocolConstants.DECISION_DENY) },
+                            isGitProject = isGitProject,
                         )
                     }
 
@@ -12412,7 +12485,8 @@ fun ThreadTimelineScreen(
                             isDraftMode = false,
                             baseAccessMode = session.accessMode.ifBlank { ProtocolConstants.ACCESS_FULL_AUTO },
                             isPlanMode = session.accessMode == ProtocolConstants.ACCESS_PLAN,
-                            branchLabel = session.worktreeId.ifBlank { "main" },
+                            isGitProject = isGitProject,
+                            branchLabel = if (isGitProject) session.worktreeId.ifBlank { "main" } else "",
                             isNewWorktreeDraft = false,
                             harness = session.harness,
                             modelLabel = session.model,
@@ -12471,6 +12545,7 @@ fun ThreadTimelineScreen(
             onOpenInDiff = {},
             onAttachToComposer = {},
             onDismiss = { inspectedFileLink = null },
+            allowOpenInDiff = isGitProject,
         )
     }
 }

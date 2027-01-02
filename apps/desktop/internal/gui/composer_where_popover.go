@@ -255,6 +255,9 @@ func (app *App) refreshProjectBranchesAsync(hostID, projectID string) {
 	if app.pool == nil || strings.TrimSpace(projectID) == "" || !app.hasLivePoolHost(hostID) {
 		return
 	}
+	if !app.projectIsGit(projectID) {
+		return
+	}
 	resolvedHost := app.resolvePoolHostID(hostID)
 	app.bgWG.Add(1)
 	go func() {
@@ -546,6 +549,9 @@ func (app *App) handleWhereKey(key ui.Key, rows []whereRow, busy bool) bool {
 func (app *App) resolveDraftBranch(pg *projectGroup) string {
 	if pg == nil {
 		return "main"
+	}
+	if !pg.IsGit() {
+		return ""
 	}
 	if app.draftCreateWorktree && strings.TrimSpace(app.draftWorktreeBranch) != "" {
 		return strings.TrimSpace(app.draftWorktreeBranch)
@@ -859,7 +865,7 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 				ui.Icon(func() *ui.SVG {
 					st := readChip()
 					if st.isFolder {
-						return iconFolderPlus
+						return iconFolder
 					}
 					return worktreeIcon(st.isMain)
 				}).
@@ -1024,7 +1030,11 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 				Label(func() string {
 					app.overlayRev.Get()
 					app.shellRev.Get()
+					app.sidebarRev.Get()
 					app.themeRev.Get()
+					if !app.activeProjectIsGit() {
+						return app.msgs().WorkspaceFolderMenuTitle()
+					}
 					return app.msgs().WorktreeSwitcherTitle()
 				}).
 				Style(

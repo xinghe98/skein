@@ -635,7 +635,7 @@ fun WorkspaceArtifactPreviewModal(
         val wt = uiState.worktrees[projectId]?.firstOrNull { it.id == worktreeId }
             ?: uiState.worktrees.values.flatten().firstOrNull { it.id == worktreeId }
             ?: uiState.worktrees[projectId]?.firstOrNull { it.isMain }
-        val diffFiles = uiState.diffs[worktreeId]?.files.orEmpty()
+        val diffFiles = if (project?.isGit != false) uiState.diffs[worktreeId]?.files.orEmpty() else emptyList()
         val wtFiles = uiState.worktreeFiles[worktreeId].orEmpty()
         MarkdownLinkContext(
             worktreeRootPath = wt?.path.orEmpty(),

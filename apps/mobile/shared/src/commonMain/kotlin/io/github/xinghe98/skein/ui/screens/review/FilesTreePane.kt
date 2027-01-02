@@ -98,6 +98,15 @@ fun FilesTreePane(
     val project = remember(uiState.projects, session?.projectId) {
         uiState.projects.firstOrNull { it.id == session?.projectId }
     }
+    val isGitProject = project?.isGit != false
+    if (!isGitProject) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(colors.background),
+        )
+        return
+    }
     val workspaceKind = project?.effectiveWorkspaceKind ?: ProtocolConstants.WORKSPACE_KIND_GIT
     val hostId = uiState.resolveHostId(session?.hostId.orEmpty())
     val projectId = session?.projectId.orEmpty()

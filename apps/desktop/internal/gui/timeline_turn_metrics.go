@@ -640,7 +640,7 @@ func (app *App) renderTimelineAssistantFooter(threadID string, msgID int, msgIdx
 			isLive:     isLive,
 			stopReason: stopReason,
 			hasMetrics: curMsg.TurnMetrics.HasDisplayData(),
-			hasDiff:    curMsg.ShowFilesChip,
+			hasDiff:    curMsg.ShowFilesChip && app.threadIsGit(curTh),
 			canExport:  canExport,
 			hasTables:  hasTables,
 			hasOutline: hasOutline,
@@ -711,7 +711,7 @@ func (app *App) renderTimelineAssistantFooter(threadID string, msgID int, msgIdx
 							app.sidebarRev.Get()
 							app.shellRev.Get()
 							curTh, curMsg := app.resolveTimelineMessage(threadID, msgID, msgIdxFn)
-							if curTh == nil || curMsg == nil || !curMsg.ShowFilesChip {
+							if curTh == nil || curMsg == nil || !curMsg.ShowFilesChip || !app.threadIsGit(curTh) {
 								return diffSummaryRef{}
 							}
 							return diffSummaryRef{show: true, th: curTh, msg: curMsg}

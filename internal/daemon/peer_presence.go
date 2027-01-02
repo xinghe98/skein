@@ -1555,13 +1555,18 @@ func (t *PeerPresenceTracker) computeProjectOverlapsLocked(projectID, assumeWork
 		sids := make([]string, 0, len(involved))
 		titles := make([]string, 0, len(involved))
 		branches := make([]string, 0, len(involved))
+		hasNonEmptyBranch := false
 		wtSeen := make(map[string]struct{}, len(involved))
 		sameWT := false
 
 		for _, rec := range involved {
 			sids = append(sids, rec.presence.SessionID)
 			titles = append(titles, rec.presence.Title)
-			branches = append(branches, rec.presence.Branch)
+			br := strings.TrimSpace(rec.presence.Branch)
+			if br != "" {
+				hasNonEmptyBranch = true
+			}
+			branches = append(branches, br)
 			wtKey := strings.TrimSpace(rec.presence.WorktreeID)
 			if wtKey == "" && strings.TrimSpace(rec.presence.WorktreePath) != "" {
 				wtKey = normalizeComparePath(rec.presence.WorktreePath)
@@ -1572,6 +1577,9 @@ func (t *PeerPresenceTracker) computeProjectOverlapsLocked(projectID, assumeWork
 				}
 				wtSeen[wtKey] = struct{}{}
 			}
+		}
+		if !hasNonEmptyBranch {
+			branches = nil
 		}
 
 		ov := protocol.FileOverlap{

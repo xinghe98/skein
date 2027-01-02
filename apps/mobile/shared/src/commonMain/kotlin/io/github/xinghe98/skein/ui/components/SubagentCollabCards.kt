@@ -313,14 +313,18 @@ fun resolveCollabSummary(item: ActivityItem, displayName: String): String {
  * display the single most consequential attribute first:
  * isolated workspace (`branch`/`copy`) -> specialized role type -> non-inherited model -> baseline defaults.
  */
-fun resolveCollabMetaTags(collab: SubagentCollab?, localeTag: String): List<String> {
+fun resolveCollabMetaTags(
+    collab: SubagentCollab?,
+    localeTag: String,
+    isGitProject: Boolean = true,
+): List<String> {
     if (collab == null) return emptyList()
 
     val highSignal = ArrayList<String>(3)
     val baseline = ArrayList<String>(3)
 
     when (collab.workspaceCode.trim().lowercase()) {
-        "branch" -> highSignal.add(SkeinStringCatalog.resolve(localeTag, SkeinStr.collab_ws_branch))
+        "branch" -> if (isGitProject) highSignal.add(SkeinStringCatalog.resolve(localeTag, SkeinStr.collab_ws_branch))
         "copy" -> highSignal.add(SkeinStringCatalog.resolve(localeTag, SkeinStr.collab_ws_copy))
         "shared" -> baseline.add(SkeinStringCatalog.resolve(localeTag, SkeinStr.collab_ws_shared))
     }
@@ -600,6 +604,7 @@ internal fun SubagentCollabSection(
     onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
     imageCacheScopeKey: String = "",
     onOpenChildSession: ((String) -> Unit)? = null,
+    isGitProject: Boolean = true,
 ) {
     if (subagents.isEmpty()) return
 
@@ -660,6 +665,7 @@ internal fun SubagentCollabSection(
                     onLoadWorkspaceImage = onLoadWorkspaceImage,
                     imageCacheScopeKey = imageCacheScopeKey,
                     onOpenChildSession = onOpenChildSession,
+                    isGitProject = isGitProject,
                 )
             }
 
@@ -730,6 +736,7 @@ private fun CollabCardRowWithDrawer(
     onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
     imageCacheScopeKey: String = "",
     onOpenChildSession: ((String) -> Unit)? = null,
+    isGitProject: Boolean = true,
 ) {
     val tokens = SkeinTheme.tokens
     val reducedMotion = rememberReducedMotion()
@@ -776,6 +783,7 @@ private fun CollabCardRowWithDrawer(
                             )
                         },
                         bgWaitingIds = bgWaitingIds,
+                        isGitProject = isGitProject,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight(),
@@ -799,6 +807,7 @@ private fun CollabCardRowWithDrawer(
                     )
                 },
                 bgWaitingIds = bgWaitingIds,
+                isGitProject = isGitProject,
             )
         }
 
@@ -845,6 +854,7 @@ private fun CollabCardRowWithDrawer(
                         imageCacheScopeKey = imageCacheScopeKey,
                         onOpenChildSession = onOpenChildSession,
                         onCollapse = { onToggleItem(target.id) },
+                        isGitProject = isGitProject,
                     )
                 }
             }
@@ -870,6 +880,7 @@ internal fun ColleagueExpandedDrawerItem(
     onLoadWorkspaceImage: (suspend (String) -> ByteArray?)? = null,
     imageCacheScopeKey: String = "",
     onOpenChildSession: ((String) -> Unit)? = null,
+    isGitProject: Boolean = true,
 ) {
     val reducedMotion = rememberReducedMotion()
     Column(
@@ -885,6 +896,7 @@ internal fun ColleagueExpandedDrawerItem(
             selected = expanded,
             onClick = onToggle,
             bgWaitingIds = bgWaitingIds,
+            isGitProject = isGitProject,
         )
         AnimatedVisibility(
             visible = expanded,
@@ -902,6 +914,7 @@ internal fun ColleagueExpandedDrawerItem(
                 imageCacheScopeKey = imageCacheScopeKey,
                 onOpenChildSession = onOpenChildSession,
                 onCollapse = onToggle,
+                isGitProject = isGitProject,
             )
         }
     }
@@ -916,6 +929,7 @@ private fun ColleagueCompactCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     bgWaitingIds: Set<String> = emptySet(),
+    isGitProject: Boolean = true,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -936,8 +950,8 @@ private fun ColleagueCompactCard(
     val summary = remember(item, displayName) {
         resolveCollabSummary(item, displayName)
     }
-    val metaTags = remember(item.collab, localeTag) {
-        resolveCollabMetaTags(item.collab, localeTag)
+    val metaTags = remember(item.collab, localeTag, isGitProject) {
+        resolveCollabMetaTags(item.collab, localeTag, isGitProject)
     }
     val phaseLabel = remember(phase, live, bgWaiting, localeTag) {
         resolveCollabPhaseLabel(phase, live, localeTag, bgWaiting)
@@ -1118,6 +1132,7 @@ private fun ColleagueWideCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     bgWaitingIds: Set<String> = emptySet(),
+    isGitProject: Boolean = true,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -1138,8 +1153,8 @@ private fun ColleagueWideCard(
     val summary = remember(item, displayName) {
         resolveCollabSummary(item, displayName)
     }
-    val metaTags = remember(item.collab, localeTag) {
-        resolveCollabMetaTags(item.collab, localeTag)
+    val metaTags = remember(item.collab, localeTag, isGitProject) {
+        resolveCollabMetaTags(item.collab, localeTag, isGitProject)
     }
     val phaseLabel = remember(phase, live, bgWaiting, localeTag) {
         resolveCollabPhaseLabel(phase, live, localeTag, bgWaiting)
@@ -1822,6 +1837,7 @@ internal fun ColleagueLedgerDrawer(
     imageCacheScopeKey: String = "",
     onOpenChildSession: ((String) -> Unit)? = null,
     onCollapse: (() -> Unit)? = null,
+    isGitProject: Boolean = true,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -1843,8 +1859,8 @@ internal fun ColleagueLedgerDrawer(
     val summary = remember(item, displayName) {
         resolveCollabSummary(item, displayName)
     }
-    val metaTags = remember(collab, localeTag) {
-        resolveCollabMetaTags(collab, localeTag)
+    val metaTags = remember(collab, localeTag, isGitProject) {
+        resolveCollabMetaTags(collab, localeTag, isGitProject)
     }
     val durationLabel = remember(item.durationMs) { formatActivityDuration(item.durationMs) }
     val phaseLabel = remember(phase, live, bgWaiting, localeTag) {

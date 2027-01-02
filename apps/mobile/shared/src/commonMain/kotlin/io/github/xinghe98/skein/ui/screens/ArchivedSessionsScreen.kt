@@ -119,9 +119,10 @@ fun ArchivedSessionsScreen(
             allArchived
         } else {
             allArchived.filter { s ->
-                val projName = projectMap[s.projectId]?.name.orEmpty()
+                val proj = projectMap[s.projectId]
+                val projName = proj?.name.orEmpty()
                 val hostName = hostNames[s.hostId].orEmpty()
-                val branch = s.sourceContext?.branch.orEmpty()
+                val branch = if (proj?.isGit != false) s.sourceContext?.branch.orEmpty() else ""
                 s.title.lowercase().contains(q) ||
                     s.id.lowercase().contains(q) ||
                     projName.lowercase().contains(q) ||
@@ -320,9 +321,10 @@ fun ArchivedSessionsScreen(
                     val pendingApproval = pendingApprovals.firstOrNull()
                         ?: uiState.digests[session.id]?.pendingApproval
                     val project = projectMap[session.projectId]
+                    val isGitProject = project?.isGit != false
                     val projectName = project?.name.orEmpty()
                         .ifBlank { hostNames[session.hostId] ?: session.hostId }
-                    val branch = resolveSourceBranch(session, uiState)
+                    val branch = if (isGitProject) resolveSourceBranch(session, uiState) else ""
                     val overlapCount = maxOf(
                         uiState.overlapsForSession(session.id).size,
                         uiState.digests[session.id]?.overlapCount ?: 0,
@@ -375,6 +377,7 @@ fun ArchivedSessionsScreen(
                                 projectIconPngBase64 = project?.iconPngBase64.orEmpty(),
                                 projectIconHash = project?.iconHash.orEmpty(),
                                 branch = branch,
+                                isGitProject = isGitProject,
                                 overlapCount = overlapCount,
                                 pendingApproval = pendingApproval,
                                 pendingApprovalCount = maxOf(pendingApprovals.size, session.unreadApprovals),

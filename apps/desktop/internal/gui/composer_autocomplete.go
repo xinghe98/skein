@@ -613,6 +613,7 @@ func (app *App) candidateProjectSessions(th *threadItem) (
 			worktrees[wtID] = wt
 		}
 	}
+	isGit := pg.IsGit()
 	for _, t := range pg.Threads {
 		if t == nil || strings.TrimSpace(t.ID) == "" {
 			continue
@@ -629,16 +630,22 @@ func (app *App) candidateProjectSessions(th *threadItem) (
 			UpdatedAt:  t.UpdatedAt,
 		})
 		if t.PeerPresence != nil {
-			presences[t.ID] = *t.PeerPresence
-		} else if br := strings.TrimSpace(t.BranchName); br != "" {
-			if _, hasWT := worktrees[strings.TrimSpace(t.WorktreeID)]; !hasWT {
-				presences[t.ID] = protocol.PeerPresence{
-					SessionID: t.ID,
-					ProjectID: projectID,
-					Title:     t.Title,
-					Harness:   t.Harness,
-					Status:    t.Status,
-					Branch:    br,
+			cp := *t.PeerPresence
+			if !isGit {
+				cp.Branch = ""
+			}
+			presences[t.ID] = cp
+		} else if isGit {
+			if br := strings.TrimSpace(t.BranchName); br != "" {
+				if _, hasWT := worktrees[strings.TrimSpace(t.WorktreeID)]; !hasWT {
+					presences[t.ID] = protocol.PeerPresence{
+						SessionID: t.ID,
+						ProjectID: projectID,
+						Title:     t.Title,
+						Harness:   t.Harness,
+						Status:    t.Status,
+						Branch:    br,
+					}
 				}
 			}
 		}
@@ -680,14 +687,15 @@ func (app *App) buildSessionACItems(th *threadItem, query string) ([]composerACI
 	if len(sessions) == 0 {
 		return nil, false
 	}
+	isGit := app.projectIsGit(projectID)
 	allLimit := max(len(sessions), client.DefaultRankedSessionsLimit)
-	allSiblings := client.RankProjectSessions(sessions, presences, worktrees, currentSessionID, projectID, "", allLimit)
+	allSiblings := client.RankProjectSessionsForWorkspace(sessions, presences, worktrees, currentSessionID, projectID, "", allLimit, isGit)
 	if len(allSiblings) == 0 {
 		return nil, false
 	}
 
 	labels := sessionMentionLabelMap(allSiblings)
-	ranked := client.RankProjectSessions(sessions, presences, worktrees, currentSessionID, projectID, query, client.DefaultRankedSessionsLimit)
+	ranked := client.RankProjectSessionsForWorkspace(sessions, presences, worktrees, currentSessionID, projectID, query, client.DefaultRankedSessionsLimit, isGit)
 	if len(ranked) == 0 {
 		return nil, true
 	}
@@ -704,6 +712,11 @@ func (app *App) buildSessionACItems(th *threadItem, query string) ([]composerACI
 			primary = cand.SessionID
 		}
 
+		branch := ""
+		if isGit {
+			branch = strings.TrimSpace(cand.Branch)
+		}
+
 		var metaParts []string
 		if cand.Harness != "" {
 			harnessShort := app.harnessShortLabel(app.composerRoleHostID(th), cand.Harness)
@@ -711,8 +724,8 @@ func (app *App) buildSessionACItems(th *threadItem, query string) ([]composerACI
 				metaParts = append(metaParts, harnessShort)
 			}
 		}
-		if br := strings.TrimSpace(cand.Branch); br != "" {
-			metaParts = append(metaParts, br)
+		if branch != "" {
+			metaParts = append(metaParts, branch)
 		}
 		if cand.TouchedCount > 0 {
 			metaParts = append(metaParts, m.AutocompleteSessionFilesCount(cand.TouchedCount))
@@ -741,7 +754,7 @@ func (app *App) buildSessionACItems(th *threadItem, query string) ([]composerACI
 			SessionTitle:        primary,
 			SessionHarness:      cand.Harness,
 			SessionStatus:       cand.Status,
-			SessionBranch:       cand.Branch,
+			SessionBranch:       branch,
 			SessionActiveTool:   cand.ActiveTool,
 			SessionTouchedCount: cand.TouchedCount,
 		})
@@ -875,7 +888,8 @@ func (app *App) buildRoleACItems(th *threadItem, query string) ([]composerACItem
 }
 
 func (app *App) candidateWorkspaceFiles(th *threadItem) ([]string, map[string]bool) {
-	modified := make(map[string]bool, len(app.diffFiles))
+	isGit := app.threadIsGit(th)
+	modified := make(map[string]bool)
 	seen := make(map[string]bool)
 	var out []string
 
@@ -894,8 +908,10 @@ func (app *App) candidateWorkspaceFiles(th *threadItem) ([]string, map[string]bo
 		out = append(out, clean)
 	}
 
-	for _, df := range app.diffFiles {
-		addFile(df.Path, true)
+	if isGit {
+		for _, df := range app.diffFiles {
+			addFile(df.Path, true)
+		}
 	}
 
 	if app.pool != nil {

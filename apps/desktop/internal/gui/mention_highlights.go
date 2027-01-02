@@ -55,8 +55,9 @@ func mentionColorForKind(spec ThemeSpec, kind protocol.MentionKind) s.Color {
 // syntax-language rebuilds across frames.
 func (app *App) buildComposerMentionLookup(th *threadItem) (protocol.MentionLookup, string) {
 	sessions, presences, worktrees, currentSessionID, projectID := app.candidateProjectSessions(th)
+	isGit := app.projectIsGit(projectID)
 	allLimit := max(len(sessions), client.DefaultRankedSessionsLimit)
-	allSiblings := client.RankProjectSessions(sessions, presences, worktrees, currentSessionID, projectID, "", allLimit)
+	allSiblings := client.RankProjectSessionsForWorkspace(sessions, presences, worktrees, currentSessionID, projectID, "", allLimit, isGit)
 	siblingLabels := sessionMentionLabelMap(allSiblings)
 
 	pickedSessions := make(map[string]protocol.MentionSessionRef, len(app.composerPickedSessions))

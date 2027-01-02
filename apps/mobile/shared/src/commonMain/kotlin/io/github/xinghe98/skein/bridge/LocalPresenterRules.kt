@@ -154,13 +154,21 @@ object LocalPresenterRules {
     ): List<TimelineRenderItemDto> {
         val sess = snap.sessions[sessionId]
         val timeline = snap.timelines[sessionId] ?: return emptyList()
-        val diff = sess?.worktreeId?.let { snap.diffForWorktree(it) } ?: snap.diffs[sessionId]
+        val isGitProject = sess?.projectId?.takeIf { it.isNotBlank() }?.let { pid ->
+            snap.projects.firstOrNull { it.id == pid }?.isGit != false
+        } ?: true
+        val diff = if (isGitProject) {
+            sess?.worktreeId?.let { snap.diffForWorktree(it) } ?: snap.diffs[sessionId]
+        } else {
+            null
+        }
         val isRunning = sess?.status == ProtocolConstants.SESSION_RUNNING
         return buildInterleavedTimeline(
             timeline = timeline,
             sessionHarness = sess?.harness.orEmpty(),
             diff = diff,
             isSessionRunning = isRunning,
+            isGitProject = isGitProject,
         )
     }
 
@@ -246,6 +254,7 @@ object LocalPresenterRules {
         sessionHarness: String,
         diff: DiffUpdatedPayload? = null,
         isSessionRunning: Boolean = false,
+        isGitProject: Boolean = true,
     ): List<TimelineRenderItemDto> {
         val rawOrderedMessages = sortPositiveSeqSlots(timeline.messages) { it.seq }
         val orderedThoughts = sortPositiveSeqSlots(timeline.thoughts) { it.seq }
@@ -775,8 +784,8 @@ object LocalPresenterRules {
             }
         }
 
-        // Attach diff summary counters to the latest assistant turn block (only when diff.files is non-empty).
-        if (diff != null && diff.files.isNotEmpty()) {
+        // Attach diff summary counters to the latest assistant turn block (only for Git workspaces with non-empty diff.files).
+        if (isGitProject && diff != null && diff.files.isNotEmpty()) {
             val latestAssistantIdx = entries.indexOfLast { it.item.kind == ProtocolConstants.TIMELINE_KIND_ASSISTANT_TURN }
             if (latestAssistantIdx >= 0) {
                 val (addSum, delSum) = summarizeDiffTotals(diff)
@@ -1177,7 +1186,7 @@ object LocalPresenterRules {
             }
 
             val wsRoot = resolveWorkspaceRoot(sess, projectMap, worktreeMap)
-            val (additions, deletions) = resolveSessionDiffCounts(snap, sess)
+            val (additions, deletions) = resolveSessionDiffCounts(snap, sess, projectMap)
 
             val baseEntry = AttentionEntryDto(
                 sessionId = sess.id,
@@ -2067,6 +2076,7 @@ object LocalPresenterRules {
         projectMap: Map<String, Project>,
         worktreeMap: Map<String, WorktreeInfo>,
     ): String {
+        if (projectMap[sess.projectId]?.isGit == false) return ""
         sess.sourceContext?.branch?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
         worktreeMap[sess.worktreeId]?.branch?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
         snap.peerPresences[sess.id]?.branch?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
@@ -2086,7 +2096,13 @@ object LocalPresenterRules {
         return ""
     }
 
-    private fun resolveSessionDiffCounts(snap: StateSnapshot, sess: Session): Pair<Int, Int> {
+    private fun resolveSessionDiffCounts(
+        snap: StateSnapshot,
+        sess: Session,
+        projectMap: Map<String, Project> = emptyMap(),
+    ): Pair<Int, Int> {
+        val project = projectMap[sess.projectId] ?: snap.projects.firstOrNull { it.id == sess.projectId }
+        if (project?.isGit == false) return 0 to 0
         val diff = snap.diffs[sess.id] ?: snap.diffForWorktree(sess.worktreeId)
         if (diff != null) return summarizeDiffTotals(diff)
         return sess.additions to sess.deletions

@@ -369,12 +369,12 @@ func TestOfficePlainFolderOpenAdaptiveUIAndRightTabDefault(t *testing.T) {
 		t.Fatalf("expected plain folder EffectiveWorkspaceKind=folder, got pg=%q app=%q", pg.EffectiveWorkspaceKind(), app.activeWorkspaceKind())
 	}
 
-	// Default right panel tab switches to Artifacts for plain folder and hides empty Git Diff tab.
+	// Default right panel tab switches to Artifacts for plain folder and hides both Git Diff and Files tabs.
 	if app.rightTab != rightTabArtifacts {
 		t.Fatalf("expected rightTab=%d (Artifacts) for plain folder, got %d", rightTabArtifacts, app.rightTab)
 	}
 	folderTabs := app.rightPanelTabsForActiveWorkspace()
-	wantFolderTabs := []int{rightTabArtifacts, rightTabFiles, rightTabOutline, rightTabPlan}
+	wantFolderTabs := []int{rightTabArtifacts, rightTabOutline, rightTabPlan}
 	if len(folderTabs) != len(wantFolderTabs) {
 		t.Fatalf("Folder right panel tabs = %v, want %v", folderTabs, wantFolderTabs)
 	}
@@ -383,6 +383,18 @@ func TestOfficePlainFolderOpenAdaptiveUIAndRightTabDefault(t *testing.T) {
 			t.Fatalf("Folder right panel tab[%d] = %d, want %d (all=%v)", i, folderTabs[i], wantFolderTabs[i], folderTabs)
 		}
 	}
+	// Even if app.diffFiles were populated, neither Diff nor Files tab appears on a non-Git folder.
+	app.diffFiles = []protocol.DiffFileStat{{Path: "budget.csv", Status: "M", Additions: 4, Deletions: 1}}
+	folderTabsWithDiff := app.rightPanelTabsForActiveWorkspace()
+	if len(folderTabsWithDiff) != len(wantFolderTabs) {
+		t.Fatalf("Folder right panel tabs with diffFiles = %v, want %v", folderTabsWithDiff, wantFolderTabs)
+	}
+	for i := range wantFolderTabs {
+		if folderTabsWithDiff[i] != wantFolderTabs[i] {
+			t.Fatalf("Folder right panel tab[%d] with diffFiles = %d, want %d (all=%v)", i, folderTabsWithDiff[i], wantFolderTabs[i], folderTabsWithDiff)
+		}
+	}
+	app.diffFiles = nil
 
 	// Git Commit button must be hidden in non-Git Folder workspace even if a thread has diff stats.
 	app.createNewThread(app.selectedProjIdx)

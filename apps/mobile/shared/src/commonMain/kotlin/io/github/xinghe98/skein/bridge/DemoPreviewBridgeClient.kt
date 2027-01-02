@@ -641,19 +641,27 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         require(trimmed.isNotEmpty()) { "rootPath is required" }
         val parsedGit = GitUrlSupport.parseGitCloneUrl(trimmed)
         val resolvedRoot = if (parsedGit != null) "/Users/demo/.skein/repos/${parsedGit.repoName}" else trimmed
+        val normalizedPath = resolvedRoot.let { raw ->
+            when {
+                raw == "~" -> "/Users/demo"
+                raw.startsWith("~/") || raw.startsWith("~\\") -> "/Users/demo/${raw.drop(2)}"
+                else -> raw
+            }
+        }.replace('\\', '/').trimEnd('/').ifEmpty { "/" }
         val existing = _state.value.snapshot.projects.firstOrNull {
             it.hostId == hostId && it.rootPath == resolvedRoot
         }
         if (existing != null) return@runCatching existing
         val now = currentIsoTimestamp()
         val name = parsedGit?.repoName ?: trimmed.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { "project" }
+        val isGit = parsedGit != null || normalizedPath in DEMO_GIT_DIRS
         val project = Project(
             id = "proj-demo-${randomUuidString().take(8)}",
             hostId = hostId,
             name = name,
             rootPath = resolvedRoot,
-            defaultBranch = "main",
-            workspaceKind = ProtocolConstants.WORKSPACE_KIND_GIT,
+            defaultBranch = if (isGit) "main" else "",
+            workspaceKind = if (isGit) ProtocolConstants.WORKSPACE_KIND_GIT else ProtocolConstants.WORKSPACE_KIND_FOLDER,
             sortOrder = 1,
             createdAt = now,
             updatedAt = now,
@@ -1789,6 +1797,13 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         require(trimmed.isNotEmpty()) { "rootPath is required" }
         val parsedGit = GitUrlSupport.parseGitCloneUrl(trimmed)
         val resolvedRoot = if (parsedGit != null) "/Users/demo/.skein/repos/${parsedGit.repoName}" else trimmed
+        val normalizedPath = resolvedRoot.let { raw ->
+            when {
+                raw == "~" -> "/Users/demo"
+                raw.startsWith("~/") || raw.startsWith("~\\") -> "/Users/demo/${raw.drop(2)}"
+                else -> raw
+            }
+        }.replace('\\', '/').trimEnd('/').ifEmpty { "/" }
         val existing = _state.value.snapshot.projects.firstOrNull {
             it.hostId == hostId && it.rootPath == resolvedRoot
         }
@@ -1797,13 +1812,14 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         val resolvedName = name.trim().ifEmpty {
             parsedGit?.repoName ?: trimmed.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { "project" }
         }
+        val isGit = parsedGit != null || normalizedPath in DEMO_GIT_DIRS
         val project = Project(
             id = "proj-demo-${randomUuidString().take(8)}",
             hostId = hostId,
             name = resolvedName,
             rootPath = resolvedRoot,
-            defaultBranch = "main",
-            workspaceKind = ProtocolConstants.WORKSPACE_KIND_GIT,
+            defaultBranch = if (isGit) "main" else "",
+            workspaceKind = if (isGit) ProtocolConstants.WORKSPACE_KIND_GIT else ProtocolConstants.WORKSPACE_KIND_FOLDER,
             sortOrder = 1,
             createdAt = now,
             updatedAt = now,
@@ -1811,10 +1827,10 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
         val mainWt = WorktreeInfo(
             id = "wt-main-${project.id.takeLast(6)}",
             projectId = project.id,
-            name = "main",
+            name = if (isGit) "main" else resolvedName,
             path = resolvedRoot,
-            branch = "main",
-            baseBranch = "main",
+            branch = if (isGit) "main" else "",
+            baseBranch = if (isGit) "main" else "",
             isMain = true,
             updatedAt = now,
         )
@@ -1823,15 +1839,20 @@ class DemoPreviewBridgeClient : SkeinMobileClient {
                 existing = cur.snapshot.projects,
                 opened = project,
             )
+            val nextBranches = if (isGit) {
+                cur.snapshot.branches + (
+                    project.id to listOf(
+                        BranchRef(name = "main", current = true, isDefault = true, worktreeId = mainWt.id, worktreePath = trimmed),
+                    )
+                )
+            } else {
+                cur.snapshot.branches
+            }
             cur.copy(
                 snapshot = cur.snapshot.copy(
                     projects = mergedProjects,
                     worktrees = cur.snapshot.worktrees + (project.id to listOf(mainWt)),
-                    branches = cur.snapshot.branches + (
-                        project.id to listOf(
-                            BranchRef(name = "main", current = true, isDefault = true, worktreeId = mainWt.id, worktreePath = trimmed),
-                        )
-                    ),
+                    branches = nextBranches,
                 ),
             )
         }

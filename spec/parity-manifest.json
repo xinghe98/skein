@@ -606,6 +606,7 @@
         "internal/daemon/turn_attachments_sanitize_test.go",
         "internal/client/office_client.go",
         "internal/client/office_client_test.go",
+        "internal/client/non_git_workspace_test.go",
         "pkg/mobile/office_bridge.go"
       ],
       "desktop": [
@@ -619,6 +620,7 @@
         "apps/desktop/internal/gui/open_os_darwin.go",
         "apps/desktop/internal/gui/open_os_linux.go",
         "apps/desktop/internal/gui/office_ui_test.go",
+        "apps/desktop/internal/gui/non_git_display_test.go",
         "apps/desktop/internal/gui/markdown_inline_images_test.go",
         "apps/desktop/internal/gui/timeline_attachments.go",
         "apps/desktop/internal/gui/user_bubble_images_test.go",
@@ -652,7 +654,8 @@
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/MentionHighlightsParityTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/OfficeParityTest.kt",
         "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/MarkdownInlineImagesParityTest.kt",
-        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/UserBubbleImagesParityTest.kt"
+        "apps/mobile/shared/src/androidUnitTest/kotlin/io/github/xinghe98/skein/UserBubbleImagesParityTest.kt",
+        "apps/mobile/shared/src/commonTest/kotlin/io/github/xinghe98/skein/NonGitWorkspaceParityTest.kt"
       ]
     },
     {

@@ -496,10 +496,11 @@ func (app *App) collectSidebarMatchedThreads() []*threadItem {
 			if th == nil || th.Ephemeral {
 				continue
 			}
+			branchMatch := pg.IsGit() && strings.Contains(strings.ToLower(th.SourceBranch()), q)
 			if q != "" &&
 				!strings.Contains(strings.ToLower(th.Title), q) &&
 				!strings.Contains(strings.ToLower(pg.Name), q) &&
-				!strings.Contains(strings.ToLower(th.SourceBranch()), q) {
+				!branchMatch {
 				continue
 			}
 			matched = append(matched, th)

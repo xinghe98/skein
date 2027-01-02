@@ -596,7 +596,9 @@ func (c *PeerCoordinator) ReadPeerDiff(ctx context.Context, caller PeerCaller, p
 		)
 	}
 
-	if c.worktreeMgr == nil {
+	proj, projErr := c.store.GetProject(ctx, targetSess.ProjectID)
+	isFolder := projErr == nil && !proj.IsGit()
+	if !isFolder && c.worktreeMgr == nil {
 		return protocol.PeerDiffResult{}, protocol.NewRPCError(
 			protocol.CodeCapabilityUnsupported,
 			protocol.ErrCapabilityUnsupported,
@@ -609,12 +611,22 @@ func (c *PeerCoordinator) ReadPeerDiff(ctx context.Context, caller PeerCaller, p
 	if err != nil {
 		return protocol.PeerDiffResult{}, err
 	}
+	if isFolder {
+		branch = ""
+	}
 
 	var diff protocol.DiffUpdatedPayload
-	proj, projErr := c.store.GetProject(ctx, targetSess.ProjectID)
-	if projErr == nil && !proj.IsGit() && c.folderTracker != nil {
+	if isFolder && c.folderTracker != nil {
 		diff, err = c.folderTracker.ComputeDiff(ctx, wtPath)
 	} else {
+		if c.worktreeMgr == nil {
+			return protocol.PeerDiffResult{}, protocol.NewRPCError(
+				protocol.CodeCapabilityUnsupported,
+				protocol.ErrCapabilityUnsupported,
+				"worktree manager is unavailable",
+				nil,
+			)
+		}
 		diff, err = c.worktreeMgr.Diff(ctx, wtPath)
 	}
 	if err != nil {
@@ -1998,6 +2010,9 @@ func (c *PeerCoordinator) spawnPeerSessionInternal(
 			)
 		}
 	} else if params.CreateWorktree {
+		if proj, pErr := c.store.GetProject(ctx, projectID); pErr == nil && !proj.IsGit() {
+			return protocol.PeerSpawnResult{}, gitRequiredRPCError("worktree.create", proj.ID)
+		}
 		if worktreeBranch != "" {
 			if err := worktree.ValidateBranchName(worktreeBranch); err != nil {
 				return protocol.PeerSpawnResult{}, err

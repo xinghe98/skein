@@ -1363,9 +1363,14 @@ private fun ExpandedSkeinShell(
                 )
 
                 if (canShowReviewPane) {
+                    val activeIsGit = activeSessionId?.let { uiState.isGitSession(it) }
+                        ?: uiState.draftSession?.let { uiState.isGitProject(it.projectId) }
+                        ?: true
                     SkeinTonalCircleButton(
                         icon = Icons.AutoMirrored.Outlined.ViewSidebar,
-                        contentDescription = skeinString(SkeinStr.thread_tab_diff),
+                        contentDescription = skeinString(
+                            if (activeIsGit) SkeinStr.thread_tab_diff else SkeinStr.thread_tab_artifacts,
+                        ),
                         onClick = onToggleReviewPanel,
                         enabled = !uiState.isAppConnectionLocked,
                         modifier = Modifier.skeinDisabledGrayscale(disabled = uiState.isAppConnectionLocked),

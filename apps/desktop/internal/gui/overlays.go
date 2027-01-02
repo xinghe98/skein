@@ -218,7 +218,7 @@ func (app *App) collectFlashSources() []flash.Source {
 			})
 		}
 	}
-	if app.rightPanelOpen && app.rightTab == rightTabFiles {
+	if app.activeProjectIsGit() && app.rightPanelOpen && app.rightTab == rightTabFiles {
 		for i, f := range app.diffFiles {
 			sources = append(sources, flash.Source{
 				ID:   fmt.Sprintf("file:%d", i),
@@ -263,6 +263,10 @@ func (app *App) jumpToFlashTarget(hit flash.Target) {
 		app.returnToNormalFocus(vim.CtxTimeline)
 
 	case strings.HasPrefix(hit.SourceID, "file:"):
+		if !app.activeProjectIsGit() {
+			app.returnToNormalFocus(app.restoredOverlayContext())
+			break
+		}
 		idxStr := strings.TrimPrefix(hit.SourceID, "file:")
 		if idx, err := strconv.Atoi(idxStr); err == nil {
 			app.activeHunkIdx = 0
@@ -539,9 +543,19 @@ func (app *App) cancelWhichKeyTimer() {
 
 func (app *App) renderWhichKeyOverlay(_ ThemeSpec) {
 	c := ui.Current()
+	shouldHideHint := func(isGroup bool, groupID, actionID string) bool {
+		if app.activeProjectIsGit() {
+			return false
+		}
+		if isGroup {
+			return groupID == "diff"
+		}
+		return isGitOnlyAction(actionID)
+	}
 	ui.Show(func() bool {
 		app.overlayRev.Get()
 		app.vimRev.Get()
+		app.sidebarRev.Get()
 		app.shellRev.Get()
 		anyModal := ensureBool(&app.pickerOpen).Get() ||
 			ensureBool(&app.remoteModalOpen).Get() ||
@@ -567,7 +581,12 @@ func (app *App) renderWhichKeyOverlay(_ ThemeSpec) {
 		if !app.forceWhichKey && !app.whichKeyRuntime.ShouldShow(c.Now()) {
 			return false
 		}
-		return len(app.whichKeyRuntime.PendingHints()) > 0
+		for _, h := range app.whichKeyRuntime.PendingHints() {
+			if !shouldHideHint(h.IsGroup, h.GroupID, h.ActionID) {
+				return true
+			}
+		}
+		return false
 	}, func() {
 		ui.Overlay(func() {
 			ui.Column().Key("which-key-overlay").
@@ -605,12 +624,16 @@ func (app *App) renderWhichKeyOverlay(_ ThemeSpec) {
 							ui.Dynamic(func() {
 								app.overlayRev.Get()
 								app.vimRev.Get()
+								app.sidebarRev.Get()
 								app.shellRev.Get()
 								app.themeRev.Get()
 								if app.whichKeyRuntime == nil {
 									return
 								}
 								for _, h := range app.whichKeyRuntime.PendingHints() {
+									if shouldHideHint(h.IsGroup, h.GroupID, h.ActionID) {
+										continue
+									}
 									var label string
 									if h.IsGroup {
 										label = app.localizedWhichKeyGroup(h.GroupID, h.Key, h.Label)
@@ -764,8 +787,12 @@ func (app *App) commandCompletionCandidates(seed string) []string {
 			matches = append(matches, cmd)
 		}
 	}
+	isGit := app.activeProjectIsGit()
 	for _, spec := range app.vim.Registry().List() {
 		if seen[spec.ID] {
+			continue
+		}
+		if !isGit && isGitOnlyAction(spec.ID) {
 			continue
 		}
 		seen[spec.ID] = true
@@ -906,6 +933,10 @@ func (app *App) executeCommandLine(raw string) {
 		app.closeCommandBar()
 		return
 	case "difforder":
+		if !app.activeProjectIsGit() {
+			app.closeCommandBar()
+			return
+		}
 		switch strings.ToLower(strings.TrimSpace(arg)) {
 		case DiffOrderSmart:
 			app.setDiffOrderPreference(DiffOrderSmart)
@@ -987,6 +1018,9 @@ func (app *App) executeCommandLine(raw string) {
 
 	if app.vim.Registry().Has(cmd) {
 		app.closeCommandBar()
+		if !app.activeProjectIsGit() && isGitOnlyAction(cmd) {
+			return
+		}
 		if err := app.vim.Registry().Execute(cmd, nil); err != nil {
 			app.showToastError(err.Error())
 		}

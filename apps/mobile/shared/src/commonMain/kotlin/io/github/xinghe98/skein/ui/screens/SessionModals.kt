@@ -490,6 +490,7 @@ fun PeerPresenceSheet(
     onRefresh: () -> Unit,
     onJumpToSession: (String) -> Unit,
     onDismiss: () -> Unit,
+    isGitProject: Boolean = true,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -615,7 +616,7 @@ fun PeerPresenceSheet(
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
-                                if (overlap.branches.isNotEmpty()) {
+                                if (isGitProject && overlap.branches.isNotEmpty()) {
                                     Text(
                                         text = overlap.branches.joinToString(" · "),
                                         color = colors.textMuted,
@@ -730,7 +731,7 @@ fun PeerPresenceSheet(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
-                                if (peer.branch.isNotBlank()) {
+                                if (isGitProject && peer.branch.isNotBlank()) {
                                     SkeinPill(
                                         label = "⎇ ${peer.branch}",
                                         accentColor = colors.textMuted,
@@ -793,6 +794,7 @@ fun PeerPresenceSheet(
                             fallbackLabel = fallbackPeer,
                             presences = peerPresences,
                             sessions = sessions,
+                            isGitProject = isGitProject,
                         )
                         Box(modifier = Modifier.padding(bottom = 6.dp)) {
                             PeerCard(
@@ -808,6 +810,7 @@ fun PeerPresenceSheet(
                                 replyToSender = replyCtx?.senderTag.orEmpty(),
                                 replyToSenderSessionId = replyCtx?.senderSessionId.orEmpty(),
                                 replyToPreview = replyCtx?.preview.orEmpty(),
+                                isGitProject = isGitProject,
                             )
                         }
                     }

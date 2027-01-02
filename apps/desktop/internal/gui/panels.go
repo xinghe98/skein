@@ -155,8 +155,13 @@ func (app *App) renderRightPanel(_ ThemeSpec) {
 				app.diffRev.Get()
 				app.planRev.Get()
 				app.officeRev.Get()
+				app.sidebarRev.Get()
 				app.shellRev.Get()
-				return app.rightTab
+				tab := app.rightTab
+				if !app.activeProjectIsGit() && (tab == rightTabDiff || tab == rightTabFiles) {
+					tab = rightTabArtifacts
+				}
+				return tab
 			}, func(tab int) {
 				switch tab {
 				case rightTabFiles:
@@ -197,10 +202,7 @@ func (app *App) renderRightPanel(_ ThemeSpec) {
 
 func (app *App) rightPanelTabsForActiveWorkspace() []int {
 	if !app.activeProjectIsGit() {
-		if len(app.diffFiles) == 0 {
-			return []int{rightTabArtifacts, rightTabFiles, rightTabOutline, rightTabPlan}
-		}
-		return []int{rightTabArtifacts, rightTabDiff, rightTabFiles, rightTabOutline, rightTabPlan}
+		return []int{rightTabArtifacts, rightTabOutline, rightTabPlan}
 	}
 	return []int{rightTabDiff, rightTabFiles, rightTabPlan, rightTabArtifacts, rightTabOutline}
 }
@@ -212,8 +214,13 @@ func (app *App) renderTabButton(idx int, labelFn func() string) {
 		app.diffRev.Get()
 		app.planRev.Get()
 		app.officeRev.Get()
+		app.sidebarRev.Get()
 		app.shellRev.Get()
-		return app.rightTab == idx
+		tab := app.rightTab
+		if !app.activeProjectIsGit() && (tab == rightTabDiff || tab == rightTabFiles) {
+			tab = rightTabArtifacts
+		}
+		return tab == idx
 	}
 	btn := ui.ButtonBase().Key(fmt.Sprintf("right-tab-%d", idx)).
 		Role(ui.RoleTab).
@@ -316,6 +323,9 @@ func (app *App) setRightTab(tab int) {
 	} else if tab > rightTabOutline {
 		tab = rightTabOutline
 	}
+	if !app.activeProjectIsGit() && (tab == rightTabDiff || tab == rightTabFiles) {
+		tab = rightTabArtifacts
+	}
 	app.rightTab = tab
 	if tab == rightTabDiff {
 		app.ensureActiveDiffPatchParsed()
@@ -346,6 +356,9 @@ func (app *App) currentDiffHunkIndex() int {
 }
 
 func (app *App) stepDiffHunk(delta int) {
+	if !app.activeProjectIsGit() {
+		return
+	}
 	app.rightPanelOpen = true
 	app.rightTab = rightTabDiff
 	app.ensureActiveDiffPatchParsed()
@@ -1846,7 +1859,11 @@ func (app *App) renderStatusBar(_ ThemeSpec) {
 						app.sidebarRev.Get()
 						app.timelineRev.Get()
 						app.diffRev.Get()
+						app.shellRev.Get()
 						app.themeRev.Get()
+						if !app.activeProjectIsGit() {
+							return
+						}
 						th := app.activeThread()
 						if th == nil {
 							return

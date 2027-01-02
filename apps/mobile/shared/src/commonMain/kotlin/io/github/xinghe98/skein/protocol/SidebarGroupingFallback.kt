@@ -1965,7 +1965,7 @@ object SidebarGroupingFallback {
         ) {
             return true
         }
-        if (sess.sourceContext?.branch.orEmpty().contains(q, ignoreCase = true)) {
+        if (proj?.isGit != false && sess.sourceContext?.branch.orEmpty().contains(q, ignoreCase = true)) {
             return true
         }
         return false

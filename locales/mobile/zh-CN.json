@@ -271,6 +271,7 @@
   "sidebar_overlap_badge": "%1$d 处碰撞",
   "draft_thread_title": "新会话",
   "draft_ready_hint": "已在 %1$s（%2$s）就绪 · 当前引擎 %3$s。在下方输入即可开始。",
+  "draft_ready_hint_folder": "已在 %1$s 就绪 · 当前引擎 %2$s。在下方输入即可开始。",
   "draft_starting_session": "正在启动 %1$s 会话…",
   "draft_no_project_err": "请先打开一个项目再发送消息。",
   "project_modal_title": "打开文件夹或仓库",

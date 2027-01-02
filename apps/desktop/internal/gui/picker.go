@@ -56,7 +56,11 @@ func (app *App) openPicker(initialCat string) {
 	app.dismissAllTransientOverlays(true)
 	app.pickerExecuted = false
 	ensureBool(&app.pickerOpen).Set(true)
-	app.pickerCategory = normalizePickerCategory(initialCat)
+	cat := normalizePickerCategory(initialCat)
+	if !app.activeProjectIsGit() && cat == pickerCatFiles {
+		cat = pickerCatAll
+	}
+	app.pickerCategory = cat
 	ensureString(&app.pickerQuery).Set("")
 	app.pickerIdx = 0
 	app.pickerFocusPending = true
@@ -83,26 +87,33 @@ func (app *App) collectPickerItems() []pickerItem {
 	// 1. Threads
 	for _, pg := range app.projects {
 		for _, th := range pg.Threads {
+			sub := fmt.Sprintf("%s · %s", pg.Name, th.HostCapsule)
+			if pg.IsGit() {
+				sub = fmt.Sprintf("%s · %s · %s", pg.Name, th.HostCapsule, th.SourceBranch())
+			}
 			items = append(items, pickerItem{
 				ID:       "thread:" + th.ID,
 				Category: pickerCatThreads,
 				Title:    th.Title,
-				Subtitle: fmt.Sprintf("%s · %s · %s", pg.Name, th.HostCapsule, th.SourceBranch()),
+				Subtitle: sub,
 				Thread:   th,
 			})
 		}
 	}
 
-	// 2. Files
-	for i, f := range app.diffFiles {
-		items = append(items, pickerItem{
-			ID:       fmt.Sprintf("file:%d:%s", i, f.Path),
-			Category: pickerCatFiles,
-			Title:    f.Path,
-			Subtitle: fmt.Sprintf("[%s] +%d -%d", f.Status, f.Additions, f.Deletions),
-			FileIdx:  i,
-			FileStat: f,
-		})
+	// 2. Files (Git diff files only)
+	isGit := app.activeProjectIsGit()
+	if isGit {
+		for i, f := range app.diffFiles {
+			items = append(items, pickerItem{
+				ID:       fmt.Sprintf("file:%d:%s", i, f.Path),
+				Category: pickerCatFiles,
+				Title:    f.Path,
+				Subtitle: fmt.Sprintf("[%s] +%d -%d", f.Status, f.Additions, f.Deletions),
+				FileIdx:  i,
+				FileStat: f,
+			})
+		}
 	}
 
 	// 3. Actions (dynamically enumerated from ActionRegistry + live Engine bindings,
@@ -111,6 +122,9 @@ func (app *App) collectPickerItems() []pickerItem {
 	actionItems := make([]pickerItem, 0, len(specs))
 	for _, spec := range specs {
 		if strings.HasPrefix(spec.ID, "lua.keymap.") {
+			continue
+		}
+		if !isGit && isGitOnlyPickerAction(spec.ID) {
 			continue
 		}
 		binds := app.vim.BindingsForAction(spec.ID)
@@ -192,9 +206,13 @@ func (app *App) filterPickerItems(all []pickerItem) []pickerItem {
 		order int
 	}
 	q := strings.TrimSpace(ensureString(&app.pickerQuery).Peek())
+	activeCat := app.pickerCategory
+	if !app.activeProjectIsGit() && activeCat == pickerCatFiles {
+		activeCat = pickerCatAll
+	}
 	var matches []scored
 	for idx, it := range all {
-		if app.pickerCategory != "" && app.pickerCategory != pickerCatAll && it.Category != app.pickerCategory {
+		if activeCat != "" && activeCat != pickerCatAll && it.Category != activeCat {
 			continue
 		}
 		if q == "" {
@@ -269,6 +287,11 @@ func (app *App) executePickerItem(it pickerItem) {
 		app.returnToNormalFocus(vim.CtxTimeline)
 
 	case pickerCatFiles:
+		if !app.activeProjectIsGit() {
+			ensureBool(&app.pickerOpen).Set(false)
+			app.returnToNormalFocus(app.restoredOverlayContext())
+			break
+		}
 		app.activeHunkIdx = 0
 		app.selectDiffFile(it.FileIdx)
 		app.rightPanelOpen = true
@@ -408,9 +431,20 @@ func (app *App) renderPickerModal(_ ThemeSpec) {
 					}
 					return true
 				case ui.KeyTab:
+					visibleCats := make([]string, 0, len(cats))
+					isGit := app.activeProjectIsGit()
+					for _, cat := range cats {
+						if !isGit && cat.id == pickerCatFiles {
+							continue
+						}
+						visibleCats = append(visibleCats, cat.id)
+					}
+					if len(visibleCats) == 0 {
+						return true
+					}
 					cur := 0
-					for ci, cat := range cats {
-						if cat.id == app.pickerCategory {
+					for ci, cid := range visibleCats {
+						if cid == app.pickerCategory {
 							cur = ci
 							break
 						}
@@ -419,8 +453,8 @@ func (app *App) renderPickerModal(_ ThemeSpec) {
 					if k.Mods&ui.Shift != 0 {
 						delta = -1
 					}
-					next := (cur + delta + len(cats)) % len(cats)
-					app.pickerCategory = cats[next].id
+					next := (cur + delta + len(visibleCats)) % len(visibleCats)
+					app.pickerCategory = visibleCats[next]
 					app.pickerIdx = 0
 					app.pickerList.ScrollIntoView(0)
 					app.notifyOverlay()
@@ -473,37 +507,55 @@ func (app *App) renderPickerModal(_ ThemeSpec) {
 		ui.Row().Key("picker-category-tabs").Role(ui.RoleTabList).Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 			for _, cat := range cats {
 				cat := cat
-				activeFn := func() bool {
-					app.overlayRev.Get()
-					return app.pickerCategory == cat.id
-				}
-				btn := ui.Button(cat.labelFn).Key("picker-cat-" + cat.id).
-					Role(ui.RoleTab).
-					Checked(activeFn).
-					KeepFocus().
-					Style(
-						style.Padding(3, 10),
-						transitionInteractiveColors().attr(),
-						style.Dynamic(func() style.Attr {
-							if activeFn() {
+				renderCatTab := func() {
+					activeFn := func() bool {
+						app.overlayRev.Get()
+						app.shellRev.Get()
+						app.sidebarRev.Get()
+						effCat := app.pickerCategory
+						if !app.activeProjectIsGit() && effCat == pickerCatFiles {
+							effCat = pickerCatAll
+						}
+						return effCat == cat.id
+					}
+					btn := ui.Button(cat.labelFn).Key("picker-cat-" + cat.id).
+						Role(ui.RoleTab).
+						Checked(activeFn).
+						KeepFocus().
+						Style(
+							style.Padding(3, 10),
+							transitionInteractiveColors().attr(),
+							style.Dynamic(func() style.Attr {
+								if activeFn() {
+									return style.Of(
+										style.Background(style.Palette.SurfaceHover),
+										style.BorderWidth(1),
+										style.BorderColor(style.Palette.Accent),
+									)
+								}
 								return style.Of(
-									style.Background(style.Palette.SurfaceHover),
-									style.BorderWidth(1),
-									style.BorderColor(style.Palette.Accent),
+									style.Hover(style.Background(style.Palette.SurfaceHover)),
+									style.Pressed(style.Background(style.Palette.SurfaceHover)),
 								)
-							}
-							return style.Of(
-								style.Hover(style.Background(style.Palette.SurfaceHover)),
-								style.Pressed(style.Background(style.Palette.SurfaceHover)),
-							)
-						}),
-					)
-				btn.OnClick(func() {
-					app.pickerCategory = cat.id
-					app.pickerIdx = 0
-					app.pickerList.ScrollIntoView(0)
-					app.notifyOverlay()
-				})
+							}),
+						)
+					btn.OnClick(func() {
+						app.pickerCategory = cat.id
+						app.pickerIdx = 0
+						app.pickerList.ScrollIntoView(0)
+						app.notifyOverlay()
+					})
+				}
+				if cat.id == pickerCatFiles {
+					ui.Show(func() bool {
+						app.shellRev.Get()
+						app.sidebarRev.Get()
+						app.overlayRev.Get()
+						return app.activeProjectIsGit()
+					}, renderCatTab)
+				} else {
+					renderCatTab()
+				}
 			}
 		})
 
@@ -1087,12 +1139,20 @@ func (app *App) renderPickerPreview(spec ThemeSpec, it pickerItem) {
 		switch it.Category {
 		case pickerCatThreads:
 			if th := it.Thread; th != nil {
-				ui.Textf("%s · %s · %s (%s)", th.ProjectName, th.HostCapsule, th.WorktreeName, th.SourceBranch()).
-					Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+				isGit := app.threadIsGit(th)
+				if isGit {
+					ui.Textf("%s · %s · %s (%s)", th.ProjectName, th.HostCapsule, th.WorktreeName, th.SourceBranch()).
+						Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+				} else {
+					ui.Textf("%s · %s", th.ProjectName, th.HostCapsule).
+						Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+				}
 				ui.Row().Style(style.Gap(8)).Children(func() {
 					ui.Text(app.localizedSessionStatus(th.Status)).Style(style.FontSize(11), style.TextColor(style.Palette.Accent))
-					ui.Textf("+%d", th.Additions).Style(style.FontSize(11), style.TextColor(spec.BadgeAddition))
-					ui.Textf("-%d", th.Deletions).Style(style.FontSize(11), style.TextColor(spec.BadgeDeletion))
+					if isGit {
+						ui.Textf("+%d", th.Additions).Style(style.FontSize(11), style.TextColor(spec.BadgeAddition))
+						ui.Textf("-%d", th.Deletions).Style(style.FontSize(11), style.TextColor(spec.BadgeDeletion))
+					}
 				})
 				start := max(0, len(th.Messages)-3)
 				for _, msg := range th.Messages[start:] {

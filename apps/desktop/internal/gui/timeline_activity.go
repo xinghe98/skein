@@ -677,7 +677,7 @@ func (app *App) renderTimelineActivitySection(_ ThemeSpec, threadID string, msgI
 							fk := msg.toolFoldKey()
 							app.toolsExpanded[fk] = !app.toolsExpanded[fk]
 							app.notifyTimeline()
-						} else {
+						} else if app.activeProjectIsGit() {
 							app.rightPanelOpen = true
 							app.rightTab = rightTabDiff
 							app.ensureActiveDiffPatchParsed()

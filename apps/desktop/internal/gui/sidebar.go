@@ -1953,6 +1953,7 @@ func (app *App) renderSidebarUnreadBadgeOverlay(
 
 type threadRowContentKey struct {
 	exists             bool
+	isGit              bool
 	title              string
 	projectID          string
 	projectName        string
@@ -2162,14 +2163,26 @@ func (app *App) renderThreadRowByID(
 				activeElapsed = app.formatSidebarElapsed(app.effectiveThreadWorkingSince(th), now)
 			}
 			escalationTier := app.threadWaitingEscalationTier(th, now)
+			isGit := app.projectIsGit(th.ProjectID)
+			branch := ""
+			isMainWT := false
+			additions := 0
+			deletions := 0
+			if isGit {
+				branch = th.SourceBranch()
+				isMainWT = th.IsMainWorktree
+				additions = th.Additions
+				deletions = th.Deletions
+			}
 			return threadRowContentKey{
 				exists:                true,
+				isGit:                 isGit,
 				title:                 th.Title,
 				projectID:             th.ProjectID,
 				projectName:           th.ProjectName,
 				iconHash:              iconHash,
-				branch:                th.SourceBranch(),
-				isMainWT:              th.IsMainWorktree,
+				branch:                branch,
+				isMainWT:              isMainWT,
 				status:                th.Status,
 				running:               app.isThreadRunning(th),
 				activeSubagentCount:   subRollup.Count,
@@ -2189,8 +2202,8 @@ func (app *App) renderThreadRowByID(
 				completedAge:       completedAge,
 				activeElapsed:      activeElapsed,
 				escalationTier:     escalationTier,
-				additions:          th.Additions,
-				deletions:          th.Deletions,
+				additions:          additions,
+				deletions:          deletions,
 				harness:            th.Harness,
 				lastTurnHarness:    th.effectiveLastTurnHarness(),
 				usedHarnessesKey:   th.displayHarnessesKey(),
@@ -2456,35 +2469,41 @@ func (app *App) renderThreadRowByID(
 							})
 					}
 					// [child lineage pill] + worktree icon + branch + overlap + diff stats.
-					ui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, branchPadLeft), s.Gap(Space1), s.Align(s.Center)).Children(func() {
-						app.renderSidebarChildLineageBadge(spec, th, k.depth)
-						branch := th.SourceBranch()
-						if branch == "" {
-							branch = "main"
-						}
-						ui.Icon(worktreeIcon(th.IsMainWorktree)).Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
-						ui.Text(branch).
-							Style(
-								s.FontSize(sidebarMetaFontSize),
-								s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
-								s.SingleLine(true),
-								s.MinWidth(0),
-								s.TextColor(s.Palette.TextMuted),
-								s.Grow(1),
-							).
-							TruncateMiddle()
+					if k.isGit || k.depth > 0 || strings.TrimSpace(k.parentSessionID) != "" || k.overlapCount > 0 {
+						ui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, branchPadLeft), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+							app.renderSidebarChildLineageBadge(spec, th, k.depth)
+							if k.isGit {
+								branch := th.SourceBranch()
+								if branch == "" {
+									branch = "main"
+								}
+								ui.Icon(worktreeIcon(th.IsMainWorktree)).Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+								ui.Text(branch).
+									Style(
+										s.FontSize(sidebarMetaFontSize),
+										s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
+										s.SingleLine(true),
+										s.MinWidth(0),
+										s.TextColor(s.Palette.TextMuted),
+										s.Grow(1),
+									).
+									TruncateMiddle()
+							}
 
-						app.renderSidebarOverlapPill(spec, th)
+							app.renderSidebarOverlapPill(spec, th)
 
-						if th.Additions > 0 {
-							ui.Textf("+%d", th.Additions).
-								Style(s.FontSize(10), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(spec.BadgeAddition))
-						}
-						if th.Deletions > 0 {
-							ui.Textf("-%d", th.Deletions).
-								Style(s.FontSize(10), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(spec.BadgeDeletion))
-						}
-					})
+							if k.isGit {
+								if th.Additions > 0 {
+									ui.Textf("+%d", th.Additions).
+										Style(s.FontSize(10), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(spec.BadgeAddition))
+								}
+								if th.Deletions > 0 {
+									ui.Textf("-%d", th.Deletions).
+										Style(s.FontSize(10), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true), s.TextColor(spec.BadgeDeletion))
+								}
+							}
+						})
+					}
 				})
 			}
 
@@ -4025,6 +4044,7 @@ func (app *App) renderSidebarDraftsSection() {
 
 type projectNewDraftRowKey struct {
 	exists          bool
+	isGit           bool
 	projectName     string
 	iconHash        string
 	harness         protocol.HarnessKind
@@ -4141,14 +4161,19 @@ func (app *App) renderProjectNewDraftRow(
 			if !app.isKnownStructuredHarness(harness) {
 				harness = app.resolveNewThreadHarness(pg.HostID)
 			}
-			branch := strings.TrimSpace(entry.WorktreeBranch)
-			if branch == "" {
-				branch = strings.TrimSpace(pg.DefaultBranch)
+			isGit := pg.IsGit()
+			branch := ""
+			isMainWT := false
+			if isGit {
+				branch = strings.TrimSpace(entry.WorktreeBranch)
+				if branch == "" {
+					branch = strings.TrimSpace(pg.DefaultBranch)
+				}
+				if branch == "" {
+					branch = "main"
+				}
+				isMainWT = !entry.CreateWorktree && strings.TrimSpace(entry.WorktreeID) == ""
 			}
-			if branch == "" {
-				branch = "main"
-			}
-			isMainWT := !entry.CreateWorktree && strings.TrimSpace(entry.WorktreeID) == ""
 			isLast := true
 			if isLastBranchFn != nil {
 				ensureString(&app.sidebarQuery).Get()
@@ -4156,6 +4181,7 @@ func (app *App) renderProjectNewDraftRow(
 			}
 			return projectNewDraftRowKey{
 				exists:          true,
+				isGit:           isGit,
 				projectName:     pg.Name,
 				iconHash:        pg.IconHash,
 				harness:         harness,
@@ -4276,20 +4302,22 @@ func (app *App) renderProjectNewDraftRow(
 									)
 							})
 					}
-					// Branch line
-					ui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, branchPadLeft), s.Gap(Space1), s.Align(s.Center)).Children(func() {
-						ui.Icon(worktreeIcon(k.isMainWT)).Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
-						ui.Text(k.branch).
-							Style(
-								s.FontSize(sidebarMetaFontSize),
-								s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
-								s.SingleLine(true),
-								s.MinWidth(0),
-								s.TextColor(s.Palette.TextMuted),
-								s.Grow(1),
-							).
-							TruncateMiddle()
-					})
+					// Branch line (Git workspaces only)
+					if k.isGit {
+						ui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, branchPadLeft), s.Gap(Space1), s.Align(s.Center)).Children(func() {
+							ui.Icon(worktreeIcon(k.isMainWT)).Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+							ui.Text(k.branch).
+								Style(
+									s.FontSize(sidebarMetaFontSize),
+									s.FontWeight(GeneratedMetrics().Typography.VFWeightRegular),
+									s.SingleLine(true),
+									s.MinWidth(0),
+									s.TextColor(s.Palette.TextMuted),
+									s.Grow(1),
+								).
+								TruncateMiddle()
+						})
+					}
 				})
 			})
 		})
@@ -4552,6 +4580,7 @@ func (app *App) formatSidebarOverlapTooltip(th *threadItem) string {
 	seenPeers := make(map[string]bool)
 	var peers []string
 
+	isGit := app.projectIsGit(th.ProjectID)
 	for _, ov := range th.PeerOverlaps {
 		fp := strings.TrimSpace(ov.FilePath)
 		if fp != "" && !seenFiles[fp] {
@@ -4563,7 +4592,7 @@ func (app *App) formatSidebarOverlapTooltip(th *threadItem) string {
 				continue
 			}
 			peerLabel := ""
-			if i < len(ov.Branches) && strings.TrimSpace(ov.Branches[i]) != "" {
+			if isGit && i < len(ov.Branches) && strings.TrimSpace(ov.Branches[i]) != "" {
 				peerLabel = strings.TrimSpace(ov.Branches[i])
 			} else if i < len(ov.SessionTitles) && strings.TrimSpace(ov.SessionTitles[i]) != "" {
 				peerLabel = strings.TrimSpace(ov.SessionTitles[i])

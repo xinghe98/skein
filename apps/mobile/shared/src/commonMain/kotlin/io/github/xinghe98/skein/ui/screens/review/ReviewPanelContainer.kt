@@ -58,7 +58,7 @@ fun ReviewPanelContainer(
     val isGitProject = project?.isGit != false
     val visibleTabs = remember(isGitProject) {
         if (!isGitProject) {
-            listOf(ReviewPanelTab.ARTIFACTS, ReviewPanelTab.FILES, ReviewPanelTab.PLAN)
+            listOf(ReviewPanelTab.ARTIFACTS, ReviewPanelTab.PLAN)
         } else {
             listOf(ReviewPanelTab.DIFF, ReviewPanelTab.FILES, ReviewPanelTab.ARTIFACTS, ReviewPanelTab.PLAN)
         }
@@ -74,19 +74,24 @@ fun ReviewPanelContainer(
     val worktreeId = session?.worktreeId.orEmpty()
     val artifactsCount = uiState.artifactsForWorkspace(hostId, projectId, worktreeId)?.artifacts?.size ?: 0
 
-    val diff = uiState.diffForSession(sessionId)
+    val diff = if (isGitProject) uiState.diffForSession(sessionId) else null
     val currentParsePatch by rememberUpdatedState(actions.parseUnifiedPatch)
     val filesCount by produceState(
-        initialValue = diff?.files.orEmpty().size,
+        initialValue = if (isGitProject) diff?.files.orEmpty().size else 0,
+        isGitProject,
         diff?.files,
         diff?.patch,
     ) {
-        val explicit = diff?.files.orEmpty()
+        if (!isGitProject || diff == null) {
+            value = 0
+            return@produceState
+        }
+        val explicit = diff.files
         if (explicit.isNotEmpty()) {
             value = explicit.size
             return@produceState
         }
-        val patch = diff?.patch.orEmpty()
+        val patch = diff.patch
         if (patch.isBlank()) {
             value = 0
             return@produceState

@@ -1193,7 +1193,7 @@ func sessionMatchesSidebarQuery(sess protocol.Session, proj protocol.Project, hs
 		strings.Contains(strings.ToLower(hs.Host.Name), q) {
 		return true
 	}
-	if sess.SourceContext != nil && strings.Contains(strings.ToLower(sess.SourceContext.Branch), q) {
+	if proj.IsGit() && sess.SourceContext != nil && strings.Contains(strings.ToLower(sess.SourceContext.Branch), q) {
 		return true
 	}
 	return false

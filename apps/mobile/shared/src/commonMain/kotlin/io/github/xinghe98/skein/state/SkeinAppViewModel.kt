@@ -995,7 +995,30 @@ data class SkeinUiState(
             ?: worktrees.values.flatten().firstOrNull { it.id == sess.worktreeId }
     }
 
+    fun isGitProject(projectId: String): Boolean {
+        if (projectId.isBlank()) return true
+        return projects.firstOrNull { it.id == projectId }?.isGit != false
+    }
+
+    fun isGitSession(sessionId: String): Boolean {
+        val sess = findSession(sessionId) ?: return true
+        return isGitProject(sess.projectId)
+    }
+
+    fun isGitWorktree(worktreeId: String): Boolean {
+        val trimmed = worktreeId.trim()
+        if (trimmed.isEmpty()) return true
+        worktrees.entries.firstOrNull { (_, list) -> list.any { it.id == trimmed } }
+            ?.let { return isGitProject(it.key) }
+        val sess = sessions.firstOrNull { it.worktreeId == trimmed }
+            ?: archivedSessions.firstOrNull { it.worktreeId == trimmed }
+            ?: findSession(trimmed)
+        if (sess != null) return isGitProject(sess.projectId)
+        return true
+    }
+
     fun diffForSession(sessionId: String): DiffUpdatedPayload? {
+        if (!isGitSession(sessionId)) return null
         val sess = findSession(sessionId) ?: return null
         if (sess.worktreeId.isNotBlank()) {
             diffs[sess.worktreeId]?.let { return it }
@@ -1683,6 +1706,7 @@ class SkeinAppViewModel(
                 detailRoute = DetailRoute.ThreadTimeline(sessionId),
                 returnSettingsCategoryAfterPairing = null,
                 usageQuotasDrawerOpen = false,
+                commitConflictFiles = emptyList(),
             )
         }
         syncNotificationForegroundPolicy()
@@ -5333,6 +5357,7 @@ class SkeinAppViewModel(
     }
 
     fun createWorktree(hostId: String, projectId: String, branch: String = "", baseBranch: String = "") {
+        if (!_uiState.value.isGitProject(projectId)) return
         val client = activeClient ?: return
         vmScope.launch {
             client.createWorktree(hostId, projectId, branch, baseBranch).onSuccess {
@@ -5345,6 +5370,7 @@ class SkeinAppViewModel(
     }
 
     fun removeWorktree(hostId: String, projectId: String, worktreeId: String, force: Boolean = false) {
+        if (!_uiState.value.isGitProject(projectId)) return
         val client = activeClient ?: return
         vmScope.launch {
             client.removeWorktree(hostId, projectId, worktreeId, force).onSuccess {
@@ -5356,6 +5382,7 @@ class SkeinAppViewModel(
     }
 
     fun refreshBranches(hostId: String, projectId: String) {
+        if (!_uiState.value.isGitProject(projectId)) return
         val client = activeClient ?: return
         val key = "$hostId\u0000$projectId"
         val seq = bumpKeyedSeq(refreshBranchesSeqByProject, key)
@@ -5393,6 +5420,7 @@ class SkeinAppViewModel(
         }
     }
     fun refreshDiff(hostId: String, worktreeId: String) {
+        if (!_uiState.value.isGitWorktree(worktreeId)) return
         val client = activeClient ?: return
         vmScope.launch {
             client.diffWorktree(hostId, worktreeId).onSuccess { diff ->
@@ -5415,6 +5443,7 @@ class SkeinAppViewModel(
     }
 
     fun applyDiffHunk(hostId: String, worktreeId: String, file: ParsedDiffFile, hunkIndex: Int) {
+        if (!_uiState.value.isGitWorktree(worktreeId)) return
         val client = activeClient ?: return
         val patchRes = client.formatSingleHunkPatch(file, hunkIndex)
         patchRes.onFailure { err ->
@@ -5432,6 +5461,7 @@ class SkeinAppViewModel(
     }
 
     fun revertDiffHunk(hostId: String, worktreeId: String, file: ParsedDiffFile, hunkIndex: Int) {
+        if (!_uiState.value.isGitWorktree(worktreeId)) return
         val client = activeClient ?: return
         val patchRes = client.formatSingleHunkPatch(file, hunkIndex)
         patchRes.onFailure { err ->
@@ -5457,6 +5487,8 @@ class SkeinAppViewModel(
         strategy: String,
         commitMessage: String,
     ) {
+        val state = _uiState.value
+        if (!state.isGitProject(projectId) || !state.isGitWorktree(worktreeId)) return
         val resolvedStrategy = strategy.trim().lowercase().ifEmpty { ProtocolConstants.MERGE_STRATEGY_SQUASH }
         val trimmedMessage = commitMessage.trim()
         val validation = validateLinearMerge(resolvedStrategy, trimmedMessage)
@@ -5567,13 +5599,14 @@ class SkeinAppViewModel(
         val baseAccess = state.defaultAccessMode.takeIf { it.isNotBlank() && it != ProtocolConstants.ACCESS_PLAN }
             ?: ProtocolConstants.ACCESS_FULL_AUTO
 
+        val isGitProject = resolvedProject?.isGit != false
         val targetKey = draftProjectStorageKey(resolvedProjectId)
         val freshDraft = DraftSessionState(
             hostId = resolvedHostId,
             projectId = resolvedProjectId,
             worktreeId = resolvedWt?.id.orEmpty(),
-            branch = resolvedWt?.branch ?: resolvedProject?.defaultBranch.orEmpty(),
-            baseBranch = resolvedProject?.defaultBranch.orEmpty().ifBlank { "main" },
+            branch = if (isGitProject) resolvedWt?.branch ?: resolvedProject?.defaultBranch.orEmpty() else "",
+            baseBranch = if (isGitProject) resolvedProject?.defaultBranch.orEmpty().ifBlank { "main" } else "",
             createWorktree = false,
             harness = matchingHarness?.kind ?: defaultHarness,
             model = defaultModel?.id.orEmpty(),
@@ -5590,12 +5623,13 @@ class SkeinAppViewModel(
                     hostId = saved.hostId.ifBlank { resolvedHostId },
                     projectId = saved.projectId.ifBlank { resolvedProjectId },
                     worktreeId = if (worktreeId.isNotBlank() && resolvedWt != null) resolvedWt.id else saved.worktreeId,
-                    branch = if (worktreeId.isNotBlank() && resolvedWt != null) {
-                        resolvedWt.branch.ifBlank { saved.branch }
-                    } else {
-                        saved.branch
+                    branch = when {
+                        !isGitProject -> ""
+                        worktreeId.isNotBlank() && resolvedWt != null -> resolvedWt.branch.ifBlank { saved.branch }
+                        else -> saved.branch
                     },
-                    createWorktree = if (worktreeId.isNotBlank() && resolvedWt != null) false else saved.createWorktree,
+                    baseBranch = if (isGitProject) saved.baseBranch else "",
+                    createWorktree = if (!isGitProject || (worktreeId.isNotBlank() && resolvedWt != null)) false else saved.createWorktree,
                     isSubmitting = false,
                     submissionId = 0L,
                 )
@@ -5633,7 +5667,14 @@ class SkeinAppViewModel(
         _uiState.update { cur ->
             val archived = archiveActiveDraftSession(cur)
             val saved = archived[key] ?: return@update cur
-            val nextDraft = saved.copy(isSubmitting = false, submissionId = 0L)
+            val isGitProj = cur.isGitProject(saved.projectId)
+            val nextDraft = saved.copy(
+                branch = if (isGitProj) saved.branch else "",
+                baseBranch = if (isGitProj) saved.baseBranch else "",
+                createWorktree = isGitProj && saved.createWorktree,
+                isSubmitting = false,
+                submissionId = 0L,
+            )
             resumedDraft = nextDraft
             draftsChanged = archived != cur.newSessionDrafts
             cur.copy(
@@ -5750,7 +5791,13 @@ class SkeinAppViewModel(
             } else {
                 updated.nonPlanAccessMode
             }
-            val nextDraft = updated.copy(nonPlanAccessMode = trackedBase)
+            val isGitProj = cur.isGitProject(updated.projectId)
+            val nextDraft = updated.copy(
+                branch = if (isGitProj) updated.branch else "",
+                baseBranch = if (isGitProj) updated.baseBranch else "",
+                createWorktree = isGitProj && updated.createWorktree,
+                nonPlanAccessMode = trackedBase,
+            )
             val prevKey = draftProjectStorageKey(currentDraft.projectId)
             val nextKey = draftProjectStorageKey(nextDraft.projectId)
             var nextNewDrafts = if (prevKey != nextKey) cur.newSessionDrafts - prevKey else cur.newSessionDrafts
@@ -5865,19 +5912,21 @@ class SkeinAppViewModel(
             flushComposerDraftsNow(_uiState.value)
         }
 
+        val isGitProject = _uiState.value.isGitProject(draftSnapshot.projectId)
+        val effectiveCreateWorktree = isGitProject && draftSnapshot.createWorktree
         vmScope.launch {
             val createRes = client.createSessionAdvanced(
                 hostId = draftSnapshot.hostId,
                 projectId = draftSnapshot.projectId,
-                worktreeId = if (draftSnapshot.createWorktree) "" else draftSnapshot.worktreeId,
-                worktreeBranch = if (draftSnapshot.createWorktree) draftSnapshot.branch else "",
-                baseBranch = draftSnapshot.baseBranch,
+                worktreeId = if (effectiveCreateWorktree) "" else draftSnapshot.worktreeId,
+                worktreeBranch = if (effectiveCreateWorktree) draftSnapshot.branch else "",
+                baseBranch = if (isGitProject) draftSnapshot.baseBranch else "",
                 title = initialTitle,
                 harness = draftSnapshot.harness,
                 model = draftSnapshot.model,
                 reasoningEffort = draftSnapshot.reasoningEffort,
                 accessMode = draftSnapshot.accessMode,
-                createWorktree = draftSnapshot.createWorktree,
+                createWorktree = effectiveCreateWorktree,
                 locale = effectiveLocale,
             )
             if (activeClient !== client) return@launch
@@ -6839,6 +6888,7 @@ class SkeinAppViewModel(
     ) {
         if (_uiState.value.worktreeMoveInFlight) return
         val session = _uiState.value.findSession(sessionId) ?: return
+        if (!_uiState.value.isGitProject(session.projectId)) return
         val client = activeClient ?: return
         val targetBranchHint = branch.trim().ifBlank {
             if (!createWorktree && worktreeId.isNotBlank()) {
@@ -7654,6 +7704,7 @@ class SkeinAppViewModel(
         hunkIndex: Int,
         comment: String,
     ) {
+        if (!_uiState.value.isGitSession(sessionId)) return
         val trimmed = comment.trim()
         if (trimmed.isEmpty()) return
         val ann = InlineAnnotation(
@@ -7686,6 +7737,7 @@ class SkeinAppViewModel(
 
     fun sendAllAnnotations(sessionId: String, prompt: String = "") {
         val state = _uiState.value
+        if (!state.isGitSession(sessionId)) return
         val session = state.findSession(sessionId) ?: return
         val annotations = state.pendingAnnotationsBySession[sessionId].orEmpty()
         if (annotations.isEmpty()) return

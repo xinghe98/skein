@@ -173,7 +173,8 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 		}
 		phase2WG.Add(1)
 		projSem <- struct{}{}
-		go func(projectID string) {
+		isGitProj := proj.IsGit()
+		go func(projectID string, isGit bool) {
 			defer phase2WG.Done()
 			defer func() { <-projSem }()
 			defer recoverHydrate("worktrees/" + projectID)
@@ -181,16 +182,18 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 			wts, err := p.ListWorktrees(ctx, trimmedHostID, projectID)
 			if err != nil {
 				recordCoreErr("worktrees/"+projectID, err)
-				// ListWorktrees did not reach syncBranchesBestEffort; attempt branches directly.
-				_, _ = p.ListBranches(ctx, trimmedHostID, projectID)
+				if isGit {
+					// ListWorktrees did not reach syncBranchesBestEffort; attempt branches directly.
+					_, _ = p.ListBranches(ctx, trimmedHostID, projectID)
+				}
 				return
 			}
-			if len(wts) > 0 {
+			if isGit && len(wts) > 0 {
 				wtMu.Lock()
 				allWorktrees = append(allWorktrees, wts...)
 				wtMu.Unlock()
 			}
-		}(pid)
+		}(pid, isGitProj)
 	}
 	phase2WG.Wait()
 
@@ -329,7 +332,29 @@ func (p *Pool) HydrateHostWorkspace(ctx context.Context, hostID string) error {
 			p.proj.sessions[sid] = sess
 			p.proj.bumpSessionRev(sid)
 		}
-		if wtID := strings.TrimSpace(sess.WorktreeID); wtID != "" {
+		if !p.proj.projectIsGitLocked(sess.ProjectID) {
+			changed := false
+			if _, hadDiff := p.proj.diffs[sid]; hadDiff {
+				delete(p.proj.diffs, sid)
+				changed = true
+			}
+			if sess.Additions != 0 || sess.Deletions != 0 {
+				sess.Additions = 0
+				sess.Deletions = 0
+				changed = true
+			}
+			if sess.SourceContext != nil && (sess.SourceContext.Branch != "" || sess.SourceContext.HeadSHA != "") {
+				cpCtx := *sess.SourceContext
+				cpCtx.Branch = ""
+				cpCtx.HeadSHA = ""
+				sess.SourceContext = &cpCtx
+				changed = true
+			}
+			if changed {
+				p.proj.sessions[sid] = sess
+				p.proj.bumpSessionRev(sid)
+			}
+		} else if wtID := strings.TrimSpace(sess.WorktreeID); wtID != "" {
 			if diff, ok := p.proj.diffs[wtID]; ok {
 				p.proj.diffs[sid] = cloneDiffPayload(diff)
 				add, del := summarizeDiffTotals(diff)

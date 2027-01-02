@@ -252,6 +252,7 @@ fun TelescopingTraysStack(
     questionDrafts: MutableMap<String, QuestionDraftState>? = null,
     subagentsTrayExpanded: Boolean? = null,
     onSubagentsTrayExpandedChange: ((Boolean) -> Unit)? = null,
+    isGitProject: Boolean = true,
 ) {
     val reducedMotion = rememberReducedMotion()
     val showSubagentsOrBgTray = shouldShowSubagentsOrBackgroundTray(
@@ -385,6 +386,7 @@ fun TelescopingTraysStack(
                     isHostSyncing = isHostSyncing,
                     onPromote = onPromoteQueuedTurn,
                     onRemove = onDequeueTurn,
+                    isGitProject = isGitProject,
                     modifier = Modifier
                         .width(step1W)
                         .padding(bottom = SpaceTight),
@@ -1186,6 +1188,7 @@ private fun QueueTelescopingTray(
     onPromote: (String) -> Unit,
     onRemove: (String) -> Unit,
     modifier: Modifier = Modifier,
+    isGitProject: Boolean = true,
 ) {
     val colors = SkeinTheme.colors
 
@@ -1229,7 +1232,7 @@ private fun QueueTelescopingTray(
             verticalArrangement = Arrangement.spacedBy(SkeinSegmentedGap),
         ) {
             queuedTurns.forEachIndexed { idx, turn ->
-                val singleLinePreview = formatQueuedTurnPreview(turn.prompt)
+                val singleLinePreview = formatQueuedTurnPreview(turn.prompt, isGitProject = isGitProject)
                 val shape = skeinSegmentShape(
                     index = idx,
                     count = queuedTurns.size,

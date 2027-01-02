@@ -271,6 +271,7 @@
   "sidebar_overlap_badge": "%1$d overlaps",
   "draft_thread_title": "New thread",
   "draft_ready_hint": "Ready in %1$s (%2$s) · Using %3$s. Type below to start.",
+  "draft_ready_hint_folder": "Ready in %1$s · Using %2$s. Type below to start.",
   "draft_starting_session": "Starting %1$s session…",
   "draft_no_project_err": "Open a project first before sending a message.",
   "project_modal_title": "Open Folder or Repository",

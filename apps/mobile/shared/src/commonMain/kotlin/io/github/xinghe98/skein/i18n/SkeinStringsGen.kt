@@ -242,6 +242,7 @@ enum class SkeinStringKey(val id: String) {
     DRAFT_CREATING_WORKTREE_STATUS("draft_creating_worktree_status"),
     DRAFT_NO_PROJECT_ERR("draft_no_project_err"),
     DRAFT_READY_HINT("draft_ready_hint"),
+    DRAFT_READY_HINT_FOLDER("draft_ready_hint_folder"),
     DRAFT_STARTING_SESSION("draft_starting_session"),
     DRAFT_THREAD_TITLE("draft_thread_title"),
     EFFORT_HIGH("effort_high"),
@@ -1550,6 +1551,7 @@ object SkeinStr {
     const val draft_creating_worktree_status: String = "draft_creating_worktree_status"
     const val draft_no_project_err: String = "draft_no_project_err"
     const val draft_ready_hint: String = "draft_ready_hint"
+    const val draft_ready_hint_folder: String = "draft_ready_hint_folder"
     const val draft_starting_session: String = "draft_starting_session"
     const val draft_thread_title: String = "draft_thread_title"
     const val effort_high: String = "effort_high"
@@ -2698,7 +2700,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1296) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1297) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -2937,6 +2939,7 @@ object SkeinStringCatalog {
         put("draft_creating_worktree_status", "Creating worktree & starting session…")
         put("draft_no_project_err", "Open a project first before sending a message.")
         put("draft_ready_hint", "Ready in %1\$s (%2\$s) · Using %3\$s. Type below to start.")
+        put("draft_ready_hint_folder", "Ready in %1\$s · Using %2\$s. Type below to start.")
         put("draft_starting_session", "Starting %1\$s session…")
         put("draft_thread_title", "New thread")
         put("effort_high", "High")
@@ -3997,7 +4000,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1296) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1297) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -4236,6 +4239,7 @@ object SkeinStringCatalog {
         put("draft_creating_worktree_status", "正在创建工作树并启动会话…")
         put("draft_no_project_err", "请先打开一个项目再发送消息。")
         put("draft_ready_hint", "已在 %1\$s（%2\$s）就绪 · 当前引擎 %3\$s。在下方输入即可开始。")
+        put("draft_ready_hint_folder", "已在 %1\$s 就绪 · 当前引擎 %2\$s。在下方输入即可开始。")
         put("draft_starting_session", "正在启动 %1\$s 会话…")
         put("draft_thread_title", "新会话")
         put("effort_high", "高")

@@ -697,7 +697,9 @@ func (s *Store) UpsertProject(ctx context.Context, p protocol.Project) error {
 		updatedMs = p.UpdatedAt.UTC().UnixMilli()
 	}
 	branch := strings.TrimSpace(p.DefaultBranch)
-	if branch == "" && kind != protocol.WorkspaceKindFolder {
+	if kind == protocol.WorkspaceKindFolder {
+		branch = ""
+	} else if branch == "" {
 		branch = "main"
 	}
 

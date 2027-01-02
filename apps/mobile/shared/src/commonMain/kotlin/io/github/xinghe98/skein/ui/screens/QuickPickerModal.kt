@@ -195,9 +195,14 @@ fun QuickPickerModal(
             if (sess.ephemeral) return@forEachIndexed
             if (sess.id.isNotBlank() && !seenSessionIds.add(sess.id)) return@forEachIndexed
             val proj = projectMap[sess.projectId]
+            val isGitProject = proj?.isGit != false
             val projName = proj?.name?.ifBlank { noProjectLabel } ?: noProjectLabel
-            val branch = sess.sourceContext?.branch?.ifBlank { "" }
-                ?: uiState.worktreeForSession(sess.id)?.branch.orEmpty()
+            val branch = if (isGitProject) {
+                sess.sourceContext?.branch?.ifBlank { "" }
+                    ?: uiState.worktreeForSession(sess.id)?.branch.orEmpty()
+            } else {
+                ""
+            }
             val haystack = "${sess.title} $projName $branch ${sess.harness} ${sess.model} ${sess.id}"
             val score = fuzzyMatchScore(trimmedQuery, haystack)
             if (score != null) {
@@ -220,6 +225,7 @@ fun QuickPickerModal(
             val resolvedWtId = diffPayload.worktreeId.ifBlank { wtId }
             val pid = worktreeProjectMap[resolvedWtId].orEmpty()
             val proj = projectMap[pid]
+            if (proj?.isGit == false || !uiState.isGitWorktree(resolvedWtId)) return@forEach
             val projName = proj?.name?.ifBlank { noProjectLabel } ?: noProjectLabel
             val hostId = proj?.hostId.orEmpty()
             diffPayload.files.forEach { stat ->

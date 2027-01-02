@@ -2247,6 +2247,7 @@ private fun LazyListScope.skeinNewSessionDraftSectionItems(
                 projectName = projectName,
                 projectIconPngBase64 = project?.iconPngBase64.orEmpty(),
                 projectIconHash = project?.iconHash.orEmpty(),
+                isGitProject = project?.isGit != false,
                 shape = shape,
                 showBottomDivider = showDivider,
                 selected = isSelectedDraft,
@@ -2472,6 +2473,7 @@ private fun LazyListScope.skeinProjectGroupItems(
                                 projectName = registeredProject.name,
                                 projectIconPngBase64 = registeredProject.iconPngBase64,
                                 projectIconHash = registeredProject.iconHash,
+                                isGitProject = registeredProject.isGit,
                                 shape = RoundedCornerShape(8.dp),
                                 showBottomDivider = false,
                                 selected = isSelectedDraft,
@@ -2654,9 +2656,10 @@ private fun LazyListScope.skeinSessionBucketItems(
             (childHarnessesByParent[session.id].orEmpty() + activeSubHarnesses).distinct()
         }
         val project = projectMap[session.projectId]
+        val isGitProject = project?.isGit != false
         val projectName = project?.name.orEmpty()
             .ifBlank { hostNames[session.hostId] ?: session.hostId }
-        val branch = resolveSourceBranch(session, uiState)
+        val branch = if (isGitProject) resolveSourceBranch(session, uiState) else ""
         val overlapCount = maxOf(
             uiState.overlapsForSession(session.id).size,
             uiState.digests[session.id]?.overlapCount ?: 0,
@@ -2729,6 +2732,7 @@ private fun LazyListScope.skeinSessionBucketItems(
                     projectIconPngBase64 = project?.iconPngBase64.orEmpty(),
                     projectIconHash = project?.iconHash.orEmpty(),
                     branch = branch,
+                    isGitProject = isGitProject,
                     overlapCount = overlapCount,
                     pendingApproval = pendingApproval,
                     pendingApprovalCount = maxOf(pendingApprovals.size, session.unreadApprovals),
@@ -3985,6 +3989,7 @@ internal fun SkeinSessionRow(
     projectIconPngBase64: String = "",
     projectIconHash: String = "",
     branch: String,
+    isGitProject: Boolean = true,
     overlapCount: Int,
     pendingApproval: ApprovalRequest?,
     pendingApprovalCount: Int,
@@ -4109,10 +4114,10 @@ internal fun SkeinSessionRow(
             waitingEscalationEnabled &&
             waitingSinceEpochMs != null
 
-    val additions = digest?.additions ?: session.additions
-    val deletions = digest?.deletions ?: session.deletions
+    val additions = if (isGitProject) (digest?.additions ?: session.additions) else 0
+    val deletions = if (isGitProject) (digest?.deletions ?: session.deletions) else 0
     val displayProjectName = projectName.ifBlank { skeinString(SkeinStr.sidebar_no_project) }
-    val displayBranch = branch.ifBlank { "main" }
+    val displayBranch = if (isGitProject) branch.ifBlank { "main" } else ""
     val currentLocale = LocalSkeinLocale.current
     val draftSnippet = if (!selected && savedDraft != null) {
         formatComposerDraftSnippet(
@@ -4322,89 +4327,101 @@ internal fun SkeinSessionRow(
                         }
                     }
 
-                    // Line 2: subtle quiet branch/worktree line cleanly indented under the title to match leading slot width
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = if (leadingSlotWidth > 0.dp) leadingSlotWidth + 6.dp else 0.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        if (showProjectBadge) {
-                            SkeinProjectTile(
-                                name = displayProjectName,
-                                size = 12.dp,
-                                iconPngBase64 = projectIconPngBase64,
-                                iconHash = projectIconHash,
-                            )
-                            Text(
-                                text = "$displayProjectName ·",
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 15.sp,
-                                ),
-                                color = colors.textMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (session.parentSessionId.isNotBlank()) {
-                            val resolvedParentTitle = parentDisplayTitle.trim().ifEmpty {
-                                val pid = session.parentSessionId.trim()
-                                if (pid.length > 12) "${pid.take(12)}…" else pid
+                    // Line 2: subtle quiet metadata line cleanly indented under the title to match leading slot width
+                    val hasLine2Trailing = session.parentSessionId.isNotBlank() ||
+                        isGitProject ||
+                        overlapCount > 0 ||
+                        session.archived ||
+                        (additions > 0 || deletions > 0)
+                    val showLine2 = showProjectBadge || hasLine2Trailing
+                    if (showLine2) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = if (leadingSlotWidth > 0.dp) leadingSlotWidth + 6.dp else 0.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            if (showProjectBadge) {
+                                SkeinProjectTile(
+                                    name = displayProjectName,
+                                    size = 12.dp,
+                                    iconPngBase64 = projectIconPngBase64,
+                                    iconHash = projectIconHash,
+                                )
+                                Text(
+                                    text = if (hasLine2Trailing) "$displayProjectName ·" else displayProjectName,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 15.sp,
+                                    ),
+                                    color = colors.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
-                            val lineagePillLabel = if (lineageDepth == 1) {
-                                skeinString(SkeinStr.sidebar_child_badge)
-                            } else {
-                                skeinString(SkeinStr.thread_parent_badge, resolvedParentTitle)
+                            if (session.parentSessionId.isNotBlank()) {
+                                val resolvedParentTitle = parentDisplayTitle.trim().ifEmpty {
+                                    val pid = session.parentSessionId.trim()
+                                    if (pid.length > 12) "${pid.take(12)}…" else pid
+                                }
+                                val lineagePillLabel = if (lineageDepth == 1) {
+                                    skeinString(SkeinStr.sidebar_child_badge)
+                                } else {
+                                    skeinString(SkeinStr.thread_parent_badge, resolvedParentTitle)
+                                }
+                                SkeinSubagentLineagePill(
+                                    label = lineagePillLabel,
+                                    constrainWidth = lineageDepth != 1,
+                                )
                             }
-                            SkeinSubagentLineagePill(
-                                label = lineagePillLabel,
-                                constrainWidth = lineageDepth != 1,
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.Outlined.AccountTree,
-                            contentDescription = null,
-                            tint = colors.textMuted.copy(alpha = 0.78f),
-                            modifier = Modifier.size(12.dp),
-                        )
-                        Text(
-                            text = displayBranch,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 12.sp,
-                                lineHeight = 15.sp,
-                            ),
-                            fontWeight = FontWeight.Normal,
-                            color = colors.textMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (overlapCount > 0) {
-                            Text(
-                                text = "⚠ $overlapCount",
-                                style = SkeinTypographyTokens.monoSmall.copy(fontSize = 10.5.sp, lineHeight = 14.sp),
-                                color = tokens.statusApproval,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                        if (session.archived) {
-                            Text(
-                                text = skeinString(SkeinStr.sidebar_archived_badge),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
-                                    fontSize = 10.5.sp,
-                                    lineHeight = 14.sp,
-                                ),
-                                color = tokens.statusMuted,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                        if (additions > 0 || deletions > 0) {
-                            DiffStatsText(additions = additions, deletions = deletions)
+                            if (isGitProject) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AccountTree,
+                                    contentDescription = null,
+                                    tint = colors.textMuted.copy(alpha = 0.78f),
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = displayBranch,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 12.sp,
+                                        lineHeight = 15.sp,
+                                    ),
+                                    fontWeight = FontWeight.Normal,
+                                    color = colors.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            } else if (overlapCount > 0 || session.archived) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                            if (overlapCount > 0) {
+                                Text(
+                                    text = "⚠ $overlapCount",
+                                    style = SkeinTypographyTokens.monoSmall.copy(fontSize = 10.5.sp, lineHeight = 14.sp),
+                                    color = tokens.statusApproval,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            if (session.archived) {
+                                Text(
+                                    text = skeinString(SkeinStr.sidebar_archived_badge),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 14.sp,
+                                    ),
+                                    color = tokens.statusMuted,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            if (isGitProject && (additions > 0 || deletions > 0)) {
+                                DiffStatsText(additions = additions, deletions = deletions)
+                            }
                         }
                     }
                 }
@@ -4645,6 +4662,7 @@ internal fun SkeinNewSessionDraftRow(
     projectName: String,
     projectIconPngBase64: String = "",
     projectIconHash: String = "",
+    isGitProject: Boolean = true,
     shape: Shape,
     showBottomDivider: Boolean,
     selected: Boolean,
@@ -4662,7 +4680,7 @@ internal fun SkeinNewSessionDraftRow(
     var menuExpanded by remember { mutableStateOf(false) }
 
     val displayProjectName = projectName.ifBlank { skeinString(SkeinStr.sidebar_no_project) }
-    val displayBranch = draft.branch.ifBlank { draft.baseBranch.ifBlank { "main" } }
+    val displayBranch = if (isGitProject) draft.branch.ifBlank { draft.baseBranch.ifBlank { "main" } } else ""
     val displayHarnesses = listOf(canonicalHarnessKind(draft.harness).ifEmpty { ProtocolConstants.HARNESS_CODEX })
     val leadingSlotWidth = sessionHarnessStackWidth(displayHarnesses.size, compact = false)
     val rawRowSurfaceColor = if (selected) selectedContainerColor else containerColor
@@ -4767,50 +4785,54 @@ internal fun SkeinNewSessionDraftRow(
                     }
                 }
 
-                // Line 2: optional project badge + branch
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = if (leadingSlotWidth > 0.dp) leadingSlotWidth + 6.dp else 0.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    if (showProjectBadge) {
-                        SkeinProjectTile(
-                            name = displayProjectName,
-                            size = 12.dp,
-                            iconPngBase64 = projectIconPngBase64,
-                            iconHash = projectIconHash,
-                        )
-                        Text(
-                            text = "$displayProjectName ·",
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 11.5.sp,
-                                lineHeight = 15.sp,
-                            ),
-                            color = colors.textMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                // Line 2: optional project badge + branch (omitted completely for non-Git drafts when project badge is hidden)
+                if (showProjectBadge || isGitProject) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = if (leadingSlotWidth > 0.dp) leadingSlotWidth + 6.dp else 0.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (showProjectBadge) {
+                            SkeinProjectTile(
+                                name = displayProjectName,
+                                size = 12.dp,
+                                iconPngBase64 = projectIconPngBase64,
+                                iconHash = projectIconHash,
+                            )
+                            Text(
+                                text = if (isGitProject) "$displayProjectName ·" else displayProjectName,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 15.sp,
+                                ),
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (isGitProject) {
+                            Icon(
+                                imageVector = Icons.Outlined.AccountTree,
+                                contentDescription = null,
+                                tint = colors.textMuted.copy(alpha = 0.78f),
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = displayBranch,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 12.sp,
+                                    lineHeight = 15.sp,
+                                ),
+                                fontWeight = FontWeight.Normal,
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
-                    Icon(
-                        imageVector = Icons.Outlined.AccountTree,
-                        contentDescription = null,
-                        tint = colors.textMuted.copy(alpha = 0.78f),
-                        modifier = Modifier.size(12.dp),
-                    )
-                    Text(
-                        text = displayBranch,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 12.sp,
-                            lineHeight = 15.sp,
-                        ),
-                        fontWeight = FontWeight.Normal,
-                        color = colors.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
                 }
             }
         }
@@ -5990,6 +6012,7 @@ private fun formatSessionTimestamp(iso: String): String {
 }
 
 internal fun resolveSourceBranch(session: Session, uiState: SkeinUiState): String {
+    if (!uiState.isGitProject(session.projectId)) return ""
     val fromContext = session.sourceContext?.branch?.trim().orEmpty()
     if (fromContext.isNotEmpty()) return fromContext
     val fromWorktree = uiState.worktreeForSession(session.id)?.branch?.trim().orEmpty()

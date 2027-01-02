@@ -219,10 +219,17 @@ func colleagueModelLabel(m locales.Messages, modelCode, modelRaw string) string 
 }
 
 func colleagueWorkspaceLabel(m locales.Messages, wsCode string) string {
+	return colleagueWorkspaceLabelForWorkspace(m, wsCode, true)
+}
+
+func colleagueWorkspaceLabelForWorkspace(m locales.Messages, wsCode string, isGit bool) string {
 	switch strings.ToLower(strings.TrimSpace(wsCode)) {
 	case "shared":
 		return m.CollabWsShared()
 	case "branch":
+		if !isGit {
+			return ""
+		}
 		return m.CollabWsBranch()
 	case "copy":
 		return m.CollabWsCopy()
@@ -357,6 +364,10 @@ func colleagueIsRoleManaged(c *client.SubagentCollab) bool {
 }
 
 func colleagueMetaParts(m locales.Messages, sa client.ActivityItem) []string {
+	return colleagueMetaPartsForWorkspace(m, sa, true)
+}
+
+func colleagueMetaPartsForWorkspace(m locales.Messages, sa client.ActivityItem, isGit bool) []string {
 	c := sa.Collab
 	if c == nil {
 		return nil
@@ -377,7 +388,7 @@ func colleagueMetaParts(m locales.Messages, sa client.ActivityItem) []string {
 		}
 	}
 	var parts []string
-	if ws := colleagueWorkspaceLabel(m, c.WorkspaceCode); ws != "" {
+	if ws := colleagueWorkspaceLabelForWorkspace(m, c.WorkspaceCode, isGit); ws != "" {
 		parts = append(parts, ws)
 	}
 	if tp := colleagueTypeLabel(m, c.TypeCode, c.TypeRaw); tp != "" {
@@ -395,7 +406,11 @@ func colleagueMetaParts(m locales.Messages, sa client.ActivityItem) []string {
 }
 
 func colleagueCompactMetaText(m locales.Messages, sa client.ActivityItem) string {
-	parts := colleagueMetaParts(m, sa)
+	return colleagueCompactMetaTextForWorkspace(m, sa, true)
+}
+
+func colleagueCompactMetaTextForWorkspace(m locales.Messages, sa client.ActivityItem, isGit bool) string {
+	parts := colleagueMetaPartsForWorkspace(m, sa, isGit)
 	if len(parts) == 0 {
 		return ""
 	}
@@ -407,6 +422,10 @@ func colleagueCompactMetaText(m locales.Messages, sa client.ActivityItem) string
 }
 
 func colleagueConfigTooltip(m locales.Messages, sa client.ActivityItem) string {
+	return colleagueConfigTooltipForWorkspace(m, sa, true)
+}
+
+func colleagueConfigTooltipForWorkspace(m locales.Messages, sa client.ActivityItem, isGit bool) string {
 	c := sa.Collab
 	if c == nil {
 		return ""
@@ -428,7 +447,7 @@ func colleagueConfigTooltip(m locales.Messages, sa client.ActivityItem) string {
 	if len(parts) > 0 {
 		return strings.Join(parts, " · ")
 	}
-	return strings.Join(colleagueMetaParts(m, sa), " · ")
+	return strings.Join(colleagueMetaPartsForWorkspace(m, sa, isGit), " · ")
 }
 
 func formatSubagentCostUSD(met *client.SubagentTelemetry) (text string, isEstimated bool) {
@@ -1624,24 +1643,26 @@ func (app *App) renderColleagueCard(
 	}
 	resolveCardMetaKey := func(compact bool) cardMetaKey {
 		app.timelineRev.Get()
+		app.shellRev.Get()
 		tRev := app.themeRev.Get()
 		sa, _, _, ok := resolve()
 		if !ok {
 			return cardMetaKey{themeRev: tRev}
 		}
 		m := app.msgs()
+		isGit := app.activeProjectIsGit()
 		var txt string
 		if compact {
-			txt = colleagueCompactMetaText(m, sa)
+			txt = colleagueCompactMetaTextForWorkspace(m, sa, isGit)
 		} else {
-			if parts := colleagueMetaParts(m, sa); len(parts) > 0 {
+			if parts := colleagueMetaPartsForWorkspace(m, sa, isGit); len(parts) > 0 {
 				txt = strings.Join(parts, " · ")
 			}
 		}
 		return cardMetaKey{
 			harness:  colleagueHarnessKind(sa),
 			text:     txt,
-			tooltip:  colleagueConfigTooltip(m, sa),
+			tooltip:  colleagueConfigTooltipForWorkspace(m, sa, isGit),
 			themeRev: tRev,
 		}
 	}
@@ -2021,7 +2042,7 @@ func (app *App) renderColleagueLedgerDrawer(
 	live := isSubagentLive(sa, turnActive)
 	bgWaiting := !live && app.isSubagentBgWaiting(msg, sa)
 	phaseLbl, phaseCol := colleaguePhasePresentation(m, spec, sa, turnActive, bgWaiting)
-	metaParts := colleagueMetaParts(m, sa)
+	metaParts := colleagueMetaPartsForWorkspace(m, sa, app.activeProjectIsGit())
 	durText := formatActivityDuration(sa.DurationMs)
 	detailKey := activityDetailKey(foldKey, sa.ID)
 	rulesKey := detailKey + "|rules"
@@ -2452,7 +2473,7 @@ func (app *App) renderColleagueTelemetryStrip(
 						_, hLabel := harnessMarkAndShortName(hk)
 						renderBrandLogo(protocol.ResolveHarnessBrand(hk), 13).
 							Label(hLabel).
-							Tooltip(colleagueConfigTooltip(m, sa)).
+							Tooltip(colleagueConfigTooltipForWorkspace(m, sa, app.activeProjectIsGit())).
 							Style(s.TextColor(s.Palette.TextMuted))
 					}
 					if cfgText != "" {

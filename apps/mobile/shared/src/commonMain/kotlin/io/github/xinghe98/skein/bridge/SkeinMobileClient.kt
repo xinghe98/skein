@@ -974,6 +974,9 @@ private fun resolveDigestDiffCounts(
     sess: Session,
     snap: StateSnapshot,
 ): Pair<Int, Int> {
+    if (snap.projects.firstOrNull { it.id == sess.projectId }?.isGit == false) {
+        return 0 to 0
+    }
     val liveDiff = snap.diffs[sid] ?: snap.diffForWorktree(sess.worktreeId)
     return if (liveDiff != null) {
         val fileAdd = liveDiff.files.sumOf { it.additions.coerceAtLeast(0) }

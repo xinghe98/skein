@@ -147,15 +147,23 @@ func (app *App) captureCurrentComposerDraftEntry(syncEditor bool) composerDraftE
 
 func (app *App) captureCurrentProjectNewDraftEntry(syncEditor bool) projectNewDraftEntry {
 	base := app.captureCurrentComposerDraftEntry(syncEditor)
+	wtID := app.draftWorktreeID
+	wtBranch := app.draftWorktreeBranch
+	createWT := app.draftCreateWorktree
+	if !app.projectIsGit(app.currentDraftProjectID()) {
+		wtID = ""
+		wtBranch = ""
+		createWT = false
+	}
 	return projectNewDraftEntry{
 		composerDraftEntry: base,
 		Harness:            app.preferredHarness,
 		Model:              app.draftModel,
 		Effort:             app.draftEffort,
 		AccessMode:         app.draftAccessMode,
-		WorktreeID:         app.draftWorktreeID,
-		WorktreeBranch:     app.draftWorktreeBranch,
-		CreateWorktree:     app.draftCreateWorktree,
+		WorktreeID:         wtID,
+		WorktreeBranch:     wtBranch,
+		CreateWorktree:     createWT,
 	}
 }
 
@@ -321,14 +329,20 @@ func (app *App) loadComposerDraftForCurrentContext() {
 				if entry.AccessMode != "" {
 					app.draftAccessMode = entry.AccessMode
 				}
-				if strings.TrimSpace(entry.WorktreeID) != "" {
-					app.draftWorktreeID = entry.WorktreeID
-				}
-				if strings.TrimSpace(entry.WorktreeBranch) != "" {
-					app.draftWorktreeBranch = entry.WorktreeBranch
-				}
-				if entry.CreateWorktree {
-					app.draftCreateWorktree = true
+				if !app.projectIsGit(projID) {
+					app.draftWorktreeID = ""
+					app.draftWorktreeBranch = ""
+					app.draftCreateWorktree = false
+				} else {
+					if strings.TrimSpace(entry.WorktreeID) != "" {
+						app.draftWorktreeID = entry.WorktreeID
+					}
+					if strings.TrimSpace(entry.WorktreeBranch) != "" {
+						app.draftWorktreeBranch = entry.WorktreeBranch
+					}
+					if entry.CreateWorktree {
+						app.draftCreateWorktree = true
+					}
 				}
 				app.applyComposerDraftEntry(entry.composerDraftEntry, true)
 				return
@@ -619,9 +633,10 @@ func (app *App) projectNewDraftMatchesQuery(projID, rawQuery string) bool {
 	if app.draftProjectMode && app.currentDraftProjectID() == projID && app.composerDraft != "" {
 		draftText = app.composerDraft
 	}
+	branchMatch := pg.IsGit() && strings.Contains(strings.ToLower(entry.WorktreeBranch), q)
 	return strings.Contains(strings.ToLower(pg.Name), q) ||
 		strings.Contains(strings.ToLower(draftText), q) ||
-		strings.Contains(strings.ToLower(entry.WorktreeBranch), q) ||
+		branchMatch ||
 		strings.Contains(strings.ToLower(app.msgs().SidebarNewThread()), q)
 }
 

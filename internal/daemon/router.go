@@ -1792,6 +1792,10 @@ func (s *Server) handleWorktreeList(ctx context.Context, projectID string) ([]pr
 		var wt protocol.WorktreeInfo
 		if len(existing) > 0 {
 			wt = existing[0]
+			wt.Branch = ""
+			wt.BaseBranch = ""
+			wt.HeadCommit = ""
+			wt.IsMain = true
 		} else {
 			wt = protocol.WorktreeInfo{
 				ID:        worktree.FolderWorktreeID(proj.RootPath),

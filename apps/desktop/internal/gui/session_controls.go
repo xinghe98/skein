@@ -725,6 +725,9 @@ func (app *App) closeWorktreeSwitcher() {
 }
 
 func (app *App) moveActiveThreadWorktree(worktreeID string, createNew bool, branch string) {
+	if !app.activeProjectIsGit() {
+		return
+	}
 	if app.worktreeMoveInFlight || app.sessionCreateInFlight {
 		return
 	}
