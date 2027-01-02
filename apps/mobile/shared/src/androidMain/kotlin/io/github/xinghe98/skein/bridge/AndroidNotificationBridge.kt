@@ -16,6 +16,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import io.github.xinghe98.skein.shared.R
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 data class AndroidAlertNotificationSpec(
     val notificationId: Int,
@@ -61,12 +63,24 @@ class AndroidSystemAlertNotificationPoster(
     context: Context,
 ) : AndroidAlertNotificationPoster {
     private val appContext: Context = context.applicationContext
+    private val binderExecutor: ExecutorService by lazy {
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "skein-notif-binder").apply { isDaemon = true }
+        }
+    }
 
     @Volatile
     private var lastChannelLanguageKey: String? = null
 
     @SuppressLint("MissingPermission")
     override fun post(spec: AndroidAlertNotificationSpec) {
+        binderExecutor.execute {
+            postInternal(spec)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun postInternal(spec: AndroidAlertNotificationSpec) {
         try {
             if (!canPostNotifications()) {
                 return
@@ -140,6 +154,13 @@ class AndroidSystemAlertNotificationPoster(
 
     @SuppressLint("MissingPermission")
     override fun postSummary(summary: AndroidAlertSummarySpec) {
+        binderExecutor.execute {
+            postSummaryInternal(summary)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun postSummaryInternal(summary: AndroidAlertSummarySpec) {
         try {
             if (!canPostNotifications()) {
                 return
@@ -189,10 +210,12 @@ class AndroidSystemAlertNotificationPoster(
     }
 
     override fun cancel(notificationId: Int) {
-        try {
-            NotificationManagerCompat.from(appContext).cancel(notificationId)
-        } catch (_: Throwable) {
-            // Ignore cancellation errors on shutdown or OEM quirks.
+        binderExecutor.execute {
+            try {
+                NotificationManagerCompat.from(appContext).cancel(notificationId)
+            } catch (_: Throwable) {
+                // Ignore cancellation errors on shutdown or OEM quirks.
+            }
         }
     }
 

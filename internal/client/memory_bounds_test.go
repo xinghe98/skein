@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1059,6 +1060,262 @@ func TestResumeConnectionsDeduplicatesConcurrentProbes(t *testing.T) {
 	}
 	if got := pingCount.Load(); got != 2 {
 		t.Fatalf("expected second DaemonPing after first probe completed, got %d", got)
+	}
+}
+
+func TestMobileHydratedTimelineLRUCapAndTrimPreservesActiveAndRecent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	var replayCalls atomic.Int32
+
+	wsURL := startMemoryTestWSServer(t, func(_ context.Context, _ transport.Stream, req protocol.Request) *protocol.Response {
+		switch req.Method {
+		case protocol.MethodAuthHandshake:
+			resp, _ := protocol.NewResponse(*req.ID, protocol.AuthHandshakeResponse{
+				HostID: "host-mob-lru", HostName: "mob-box", DaemonVersion: "0.2.0",
+				SchemaVersion: protocol.SchemaVersion, CurrentSeq: 10, ZeroTelemetry: true,
+			})
+			return resp
+		case protocol.MethodEventsSubscribe:
+			resp, _ := protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			return resp
+		case protocol.MethodEventsReplay:
+			var p protocol.ReplayEventsParams
+			_ = json.Unmarshal(req.Params, &p)
+			if p.SessionID == "" {
+				resp, _ := protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{CurrentSeq: 10})
+				return resp
+			}
+			replayCalls.Add(1)
+			ev, _ := protocol.NewEventEnvelope(1, 1, p.SessionID, "t1", now, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+				MessageID: "m-" + p.SessionID, Role: protocol.RoleAssistant, Content: "History for " + p.SessionID,
+			})
+			resp, _ := protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{
+				Events: []protocol.EventEnvelope{*ev}, CurrentSeq: 1, HasMore: false,
+			})
+			return resp
+		default:
+			return protocol.NewErrorResponse(*req.ID, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, req.Method, nil))
+		}
+	})
+
+	pool := NewPool(PoolOptions{
+		ClientName:           "skein-mobile",
+		ClientPlatform:       "mobile",
+		DisableAutoReconnect: true,
+	})
+	defer func() { _ = pool.Close() }()
+	if err := pool.AddHost(protocol.HostInfo{
+		ID: "host-mob-lru", Name: "mob-box", Mode: protocol.TransportLocal, Address: wsURL,
+	}, "tok"); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, "host-mob-lru"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	// Seed 3 protected sessions + 15 idle sessions.
+	pool.mu.Lock()
+	pool.proj.sessions["s-run"] = protocol.Session{ID: "s-run", HostID: "host-mob-lru", ProjectID: "p1", Status: protocol.SessionRunning, LastSeq: 1}
+	pool.proj.sessions["s-wait"] = protocol.Session{ID: "s-wait", HostID: "host-mob-lru", ProjectID: "p1", Status: protocol.SessionWaitingApproval, LastSeq: 1}
+	pool.proj.sessions["s-bg"] = protocol.Session{
+		ID: "s-bg", HostID: "host-mob-lru", ProjectID: "p1", Status: protocol.SessionIdle, LastSeq: 1,
+		BackgroundSubagents:  1,
+		BackgroundActivities: []protocol.BackgroundActivity{{ID: "bg-1", Kind: protocol.BackgroundActivitySubagent, Title: "worker"}},
+	}
+	for i := 1; i <= 15; i++ {
+		sid := fmt.Sprintf("s-idle-%02d", i)
+		pool.proj.sessions[sid] = protocol.Session{ID: sid, HostID: "host-mob-lru", ProjectID: "p1", Status: protocol.SessionIdle, LastSeq: 1}
+	}
+	pool.mu.Unlock()
+
+	// Hydrate protected sessions first.
+	for _, sid := range []string{"s-run", "s-wait", "s-bg"} {
+		if err := pool.HydrateSessionTimeline(ctx, "host-mob-lru", sid); err != nil {
+			t.Fatalf("HydrateSessionTimeline(%s): %v", sid, err)
+		}
+	}
+	// Hydrate 15 idle sessions; mobile cap = 12 must evict oldest 3 (s-idle-01..03).
+	for i := 1; i <= 15; i++ {
+		sid := fmt.Sprintf("s-idle-%02d", i)
+		if i == 1 {
+			pool.mu.Lock()
+			tl := pool.proj.ensureTimeline(sid)
+			tl.Optimistic = []OptimisticMessage{{ClientMsgID: "opt-1", SessionID: sid, Kind: OptimisticKindTurnStart, Text: "pending"}}
+			tl.QueuedTurns = []QueuedTurn{{QueueID: "q-1", SessionID: sid, Prompt: "queued"}}
+			pool.mu.Unlock()
+		}
+		if err := pool.HydrateSessionTimeline(ctx, "host-mob-lru", sid); err != nil {
+			t.Fatalf("HydrateSessionTimeline(%s): %v", sid, err)
+		}
+	}
+
+	pool.mu.RLock()
+	for _, sid := range []string{"s-run", "s-wait", "s-bg"} {
+		if tl := pool.proj.timelines[sid]; tl == nil || len(tl.Messages) != 1 || tl.TimelineIncomplete {
+			t.Fatalf("expected protected session %s retained intact, got %+v", sid, tl)
+		}
+	}
+	for i := 1; i <= 3; i++ {
+		sid := fmt.Sprintf("s-idle-%02d", i)
+		if _, exists := pool.proj.sessions[sid]; !exists {
+			t.Fatalf("expected evicted idle session %s kept in sessions map", sid)
+		}
+		tl := pool.proj.timelines[sid]
+		if tl == nil || !tl.TimelineIncomplete || len(tl.Messages) != 0 || len(tl.Turns) != 0 {
+			t.Fatalf("expected evicted idle session %s stubbed with TimelineIncomplete=true, got %+v", sid, tl)
+		}
+		if pool.proj.sessionBackfilled[sid] {
+			t.Fatalf("expected evicted idle session %s removed from sessionBackfilled", sid)
+		}
+	}
+	// Optimistic and QueuedTurns must survive eviction on s-idle-01.
+	if tl1 := pool.proj.timelines["s-idle-01"]; len(tl1.Optimistic) != 1 || len(tl1.QueuedTurns) != 1 {
+		t.Fatalf("expected Optimistic & QueuedTurns preserved on evicted s-idle-01, got %+v", tl1)
+	}
+	for i := 4; i <= 15; i++ {
+		sid := fmt.Sprintf("s-idle-%02d", i)
+		tl := pool.proj.timelines[sid]
+		if tl == nil || len(tl.Messages) != 1 || tl.TimelineIncomplete {
+			t.Fatalf("expected recent idle session %s retained intact, got %+v", sid, tl)
+		}
+	}
+	pool.mu.RUnlock()
+
+	// Touch s-idle-04 so the 2 most recent idle sessions become [s-idle-15, s-idle-04].
+	if err := pool.HydrateSessionTimeline(ctx, "host-mob-lru", "s-idle-04"); err != nil {
+		t.Fatalf("HydrateSessionTimeline(s-idle-04 refresh): %v", err)
+	}
+
+	pool.TrimMobileMemory()
+
+	pool.mu.RLock()
+	for _, sid := range []string{"s-run", "s-wait", "s-bg", "s-idle-15", "s-idle-04"} {
+		tl := pool.proj.timelines[sid]
+		if tl == nil || len(tl.Messages) != 1 || tl.TimelineIncomplete {
+			t.Fatalf("expected TrimMobileMemory to preserve %s, got %+v", sid, tl)
+		}
+	}
+	for i := 1; i <= 14; i++ {
+		if i == 4 {
+			continue
+		}
+		sid := fmt.Sprintf("s-idle-%02d", i)
+		tl := pool.proj.timelines[sid]
+		if tl == nil || !tl.TimelineIncomplete || len(tl.Messages) != 0 {
+			t.Fatalf("expected TrimMobileMemory to evict idle session %s to stub, got %+v", sid, tl)
+		}
+		if pool.proj.sessionBackfilled[sid] {
+			t.Fatalf("expected TrimMobileMemory to clear sessionBackfilled[%s]", sid)
+		}
+	}
+	pool.mu.RUnlock()
+
+	// Evicted session cleanly re-hydrates when clicked again.
+	beforeReplay := replayCalls.Load()
+	if err := pool.HydrateSessionTimeline(ctx, "host-mob-lru", "s-idle-01"); err != nil {
+		t.Fatalf("re-hydrate s-idle-01: %v", err)
+	}
+	if replayCalls.Load() <= beforeReplay {
+		t.Fatal("expected re-hydration of evicted s-idle-01 to issue events.replay")
+	}
+	snap := pool.Snapshot()
+	if tl := snap.Timelines["s-idle-01"]; tl == nil || tl.TimelineIncomplete || len(tl.Messages) != 1 {
+		t.Fatalf("expected re-hydrated s-idle-01 complete with 1 message, got %+v", tl)
+	}
+}
+
+func TestCloneSessionDeepClonesBackgroundActivities(t *testing.T) {
+	orig := protocol.Session{
+		ID:                   "sess-bg",
+		BackgroundSubagents:  1,
+		BackgroundActivities: []protocol.BackgroundActivity{{ID: "bg-1", Kind: protocol.BackgroundActivitySubagent, Title: "original"}},
+	}
+	cloned := cloneSession(orig)
+	cloned.BackgroundActivities[0].Title = "mutated"
+	if orig.BackgroundActivities[0].Title != "original" {
+		t.Fatalf("cloneSession aliased BackgroundActivities slice: orig=%q", orig.BackgroundActivities[0].Title)
+	}
+}
+
+func TestHydrateSessionTimelineCoalescesMultiPageNotifications(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	wsURL := startMemoryTestWSServer(t, func(_ context.Context, _ transport.Stream, req protocol.Request) *protocol.Response {
+		switch req.Method {
+		case protocol.MethodAuthHandshake:
+			resp, _ := protocol.NewResponse(*req.ID, protocol.AuthHandshakeResponse{
+				HostID: "host-coal", HostName: "coal-box", DaemonVersion: "0.2.0",
+				SchemaVersion: protocol.SchemaVersion, CurrentSeq: 4, ZeroTelemetry: true,
+			})
+			return resp
+		case protocol.MethodEventsSubscribe:
+			resp, _ := protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			return resp
+		case protocol.MethodEventsReplay:
+			var p protocol.ReplayEventsParams
+			_ = json.Unmarshal(req.Params, &p)
+			if p.SessionID == "" {
+				resp, _ := protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{CurrentSeq: 4})
+				return resp
+			}
+			nextSeq := p.AfterSeq + 1
+			ev, _ := protocol.NewEventEnvelope(nextSeq, nextSeq, p.SessionID, "t1", now, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+				MessageID: fmt.Sprintf("m-%d", nextSeq), Role: protocol.RoleAssistant, Content: fmt.Sprintf("page %d", nextSeq),
+			})
+			resp, _ := protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{
+				Events: []protocol.EventEnvelope{*ev}, CurrentSeq: 4, HasMore: nextSeq < 4,
+			})
+			return resp
+		default:
+			return protocol.NewErrorResponse(*req.ID, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, req.Method, nil))
+		}
+	})
+
+	pool := NewPool(PoolOptions{DisableAutoReconnect: true})
+	defer func() { _ = pool.Close() }()
+	if err := pool.AddHost(protocol.HostInfo{
+		ID: "host-coal", Name: "coal-box", Mode: protocol.TransportLocal, Address: wsURL,
+	}, "tok"); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if err := pool.ConnectHost(ctx, "host-coal"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+
+	pool.mu.Lock()
+	pool.proj.sessions["s-4pages"] = protocol.Session{ID: "s-4pages", HostID: "host-coal", ProjectID: "p1", Status: protocol.SessionIdle, LastSeq: 4}
+	pool.mu.Unlock()
+
+	var notifyMu sync.Mutex
+	var sources []PoolUpdateSource
+	unsub := pool.SubscribeWithSource(func(_ string, src PoolUpdateSource) {
+		notifyMu.Lock()
+		sources = append(sources, src)
+		notifyMu.Unlock()
+	})
+	defer unsub()
+
+	if err := pool.HydrateSessionTimeline(ctx, "host-coal", "s-4pages"); err != nil {
+		t.Fatalf("HydrateSessionTimeline: %v", err)
+	}
+
+	notifyMu.Lock()
+	got := slices.Clone(sources)
+	notifyMu.Unlock()
+	if len(got) != 2 {
+		t.Fatalf("expected 2 coalesced notifications across 4 replay pages (first page + completion), got %d: %v", len(got), got)
+	}
+	if got[0] != PoolUpdateHydration {
+		t.Fatalf("expected first-page notification source PoolUpdateHydration, got %v", got[0])
+	}
+	snap := pool.Snapshot()
+	if tl := snap.Timelines["s-4pages"]; tl == nil || len(tl.Messages) != 4 || tl.TimelineIncomplete {
+		t.Fatalf("expected all 4 messages hydrated and complete, got %+v", tl)
 	}
 }
 

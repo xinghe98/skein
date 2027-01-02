@@ -22,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xinghe98/skein/internal/client"
 	"github.com/xinghe98/skein/pkg/protocol"
@@ -39,6 +40,9 @@ const (
 	// defaultMobileGoGCPercent restores the standard Go GC target (100, up from 50) so transient
 	// snapshot JSON churn does not double GC frequency on mobile devices.
 	defaultMobileGoGCPercent = 100
+	// mobileFreeOSMemoryCooldown rate-limits debug.FreeOSMemory() calls inside TrimMemory()
+	// so rapid OS memory-trim/background callbacks cannot trigger back-to-back STW GC stalls.
+	mobileFreeOSMemoryCooldown = 3 * time.Second
 )
 
 func mobileMemoryPolicyForOS(goos string) (memLimitBytes int64, gcPercent int, enabled bool) {
@@ -140,8 +144,9 @@ type Bridge struct {
 	updateDone   chan struct{}
 	updateWG     sync.WaitGroup
 
-	snapDeltaMu  sync.Mutex
-	deltaTracker map[string]*sessionDeltaTrack
+	snapDeltaMu       sync.Mutex
+	deltaTracker      map[string]*sessionDeltaTrack
+	lastFreeOSMemNano atomic.Int64
 }
 
 // NewBridge creates a new mobile client Bridge with the given EventListener.
@@ -178,14 +183,26 @@ func (b *Bridge) SetEventListener(listener EventListener) {
 	b.mu.Unlock()
 }
 
-// TrimMemory evicts non-essential mobile caches (archived timelines, activity summary
-// caches, idle delta buffers) and returns unused Go heap pages to the OS.
+// TrimMemory evicts non-essential mobile caches (archived timelines, excess idle
+// timelines beyond the 2 most recent, activity summary caches, idle delta buffers,
+// and evicted/incomplete delta trackers) and rate-limits returning unused Go heap
+// pages to the OS.
 func (b *Bridge) TrimMemory() {
 	defer recoverSilent("Bridge.TrimMemory")
+	if b == nil {
+		return
+	}
 	if b.pool != nil {
 		b.pool.TrimMobileMemory()
+		b.pruneEvictedDeltaTrackers()
 	}
-	debug.FreeOSMemory()
+	nowNano := time.Now().UnixNano()
+	prevNano := b.lastFreeOSMemNano.Load()
+	if prevNano == 0 || nowNano-prevNano >= int64(mobileFreeOSMemoryCooldown) {
+		if b.lastFreeOSMemNano.CompareAndSwap(prevNano, nowNano) {
+			debug.FreeOSMemory()
+		}
+	}
 }
 
 // SetPhaseListener installs or clears an optional PhaseEventListener on Bridge.
@@ -1817,7 +1834,11 @@ func (b *Bridge) FormatSingleHunkPatchJSON(filePatchJSON string, hunkIndex int) 
 	if err := json.Unmarshal([]byte(filePatchJSON), &file); err != nil {
 		return "", err
 	}
-	return protocol.FormatSingleHunkPatch(file, hunkIndex)
+	patch, err := protocol.FormatSingleHunkPatch(file, hunkIndex)
+	if err != nil {
+		return "", err
+	}
+	return strings.ToValidUTF8(patch, "\uFFFD"), nil
 }
 
 // BuildInterleavedTimelineJSON reads sessionID's projected timeline, session metadata,
@@ -2000,6 +2021,9 @@ func marshalJSONString(v any) (string, error) {
 	out, err := json.Marshal(v)
 	if err != nil {
 		return "", err
+	}
+	if !utf8.Valid(out) {
+		return strings.ToValidUTF8(string(out), "\uFFFD"), nil
 	}
 	return string(out), nil
 }

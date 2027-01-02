@@ -107,8 +107,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableLongState
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
@@ -117,6 +119,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -186,6 +189,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
 import io.github.xinghe98.skein.bridge.LocalPresenterRules
+import io.github.xinghe98.skein.bridge.LocalProtocolRules
 import io.github.xinghe98.skein.i18n.LocalSkeinLocale
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.SkeinStringCatalog
@@ -271,9 +275,9 @@ import io.github.xinghe98.skein.ui.components.computeHeadingAnchorSlug
 import io.github.xinghe98.skein.ui.components.buildPreviewSegmentedDocument
 import io.github.xinghe98.skein.ui.components.segmentMarkdownForTimeline
 import io.github.xinghe98.skein.ui.components.MentionAttachmentPill
-import io.github.xinghe98.skein.ui.components.MentionHighlightOutputTransformation
 import io.github.xinghe98.skein.ui.components.MentionLookup
 import io.github.xinghe98.skein.ui.components.MentionSpanKind
+import io.github.xinghe98.skein.ui.components.StableMentionHighlightOutputTransformation
 import io.github.xinghe98.skein.ui.components.ModelEffortHarnessSheet
 import io.github.xinghe98.skein.ui.components.ParsedFileLink
 import io.github.xinghe98.skein.ui.components.PeerCard
@@ -2525,7 +2529,7 @@ private enum class ActiveSessionModal {
 }
 
 private const val MARKDOWN_OUTLINE_CACHE_MAX_CHARS: Int = 524_288
-private const val COLD_SYNC_SEGMENT_BUDGET_CHARS: Int = 65_536
+private const val COLD_SYNC_SEGMENT_BUDGET_CHARS: Int = 16_384
 private const val PATCH_STATS_FNV_OFFSET_BASIS: Int = -2128831035 // 0x811c9dc5
 private const val PATCH_STATS_FNV_PRIME: Int = 16777619          // 0x01000193
 
@@ -3416,7 +3420,23 @@ internal fun buildVirtualizedTimelineProjection(
     }
     val rows = ArrayList<TimelineLazyRow>(items.size + 8)
     val firstRowIndices = ArrayList<Int>(items.size)
-    val seenKeys = HashSet<String>(items.size * 2 + 8)
+    val seenKeys = HashSet<String>(items.size * 2 + 16)
+    seenKeys.add(TIMELINE_BOTTOM_ANCHOR_KEY)
+    seenKeys.add("hydrating-timeline")
+    seenKeys.add("empty-timeline")
+    seenKeys.add("hydrating-older-history")
+    seenKeys.add("legacy-empty")
+    fun uniqueRowKey(baseKey: String, startSuffix: Int = 0): String {
+        val clean = baseKey.ifBlank { "tl-row" }
+        if (seenKeys.add(clean)) return clean
+        var dup = startSuffix
+        var candidate = "$clean#$dup"
+        while (!seenKeys.add(candidate)) {
+            dup++
+            candidate = "$clean#$dup"
+        }
+        return candidate
+    }
     val eagerTailStart = (items.size - 3).coerceAtLeast(0)
     var coldCharsBudget = COLD_SYNC_SEGMENT_BUDGET_CHARS
     var hasPendingCold = false
@@ -3456,7 +3476,7 @@ internal fun buildVirtualizedTimelineProjection(
                         hasImageLoader = hasImageLoader,
                         forceWindow = true,
                     )
-                    logicalIdx >= eagerTailStart || coldCharsBudget > 0 -> {
+                    content.length <= coldCharsBudget -> {
                         coldCharsBudget -= content.length
                         segmentMarkdownForTimeline(
                             markdown = content,
@@ -3469,6 +3489,15 @@ internal fun buildVirtualizedTimelineProjection(
                             }
                         }
                     }
+                    logicalIdx >= eagerTailStart -> {
+                        hasPendingCold = true
+                        buildPreviewSegmentedDocument(
+                            markdown = content,
+                            showInlineGallery = true,
+                            hasImageLoader = hasImageLoader,
+                            forceWindow = true,
+                        )
+                    }
                     else -> {
                         hasPendingCold = true
                         null
@@ -3479,18 +3508,7 @@ internal fun buildVirtualizedTimelineProjection(
                     val count = slices.size
                     for (sIdx in slices.indices) {
                         val slice = slices[sIdx]
-                        val baseKey = "${item.key}#ms:${slice.stableKeySuffix}"
-                        val rowKey = if (seenKeys.add(baseKey)) {
-                            baseKey
-                        } else {
-                            var dup = sIdx
-                            var candidate = "$baseKey#$dup"
-                            while (!seenKeys.add(candidate)) {
-                                dup++
-                                candidate = "$baseKey#$dup"
-                            }
-                            candidate
-                        }
+                        val rowKey = uniqueRowKey("${item.key}#ms:${slice.stableKeySuffix}", startSuffix = sIdx)
                         val rowContentType = when (sIdx) {
                             0 -> "assistant_turn_head"
                             count - 1 -> "assistant_turn_tail"
@@ -3512,10 +3530,10 @@ internal fun buildVirtualizedTimelineProjection(
                     }
                     continue
                 } else if (segmented != null && segmented.slices.size == 1) {
-                    seenKeys.add(item.key)
+                    val rowKey = uniqueRowKey(item.key)
                     rows.add(
                         TimelineLazyRow(
-                            key = item.key,
+                            key = rowKey,
                             contentType = "assistant_turn",
                             logicalItemIndex = logicalIdx,
                             item = item,
@@ -3530,10 +3548,10 @@ internal fun buildVirtualizedTimelineProjection(
                 }
             }
         }
-        seenKeys.add(item.key)
+        val rowKey = uniqueRowKey(item.key)
         rows.add(
             TimelineLazyRow(
-                key = item.key,
+                key = rowKey,
                 contentType = timelineDisplayItemContentType(item),
                 logicalItemIndex = logicalIdx,
                 item = item,
@@ -4208,7 +4226,7 @@ fun ThreadWorkspaceScreen(
         }
         val classified = withContext(Dispatchers.Default) {
             runCatching {
-                actions.classifyApprovalBoundary(req, approvalRootPath)
+                LocalProtocolRules.classifyApprovalBoundary(req, approvalRootPath)
             }.getOrDefault("")
         }
         approvalBoundaryCache.put(cacheKey, classified)
@@ -4235,8 +4253,10 @@ fun ThreadWorkspaceScreen(
     // Composer text + selection, attachments & autocomplete dismissal.
     // Kept as MutableState (not delegated `by`) so keystrokes ONLY recompose the isolated
     // composer dock instead of recomposing ThreadWorkspaceScreen and the transcript LazyColumn.
-    val composerContextKey = session?.id ?: "draft:${draft?.projectId.orEmpty()}"
+    val composerContextKey = session?.id ?: "draft-composer"
+    val composerExternalEditSeqState = remember(composerContextKey) { mutableLongStateOf(0L) }
     val savedSessionDraft = if (session != null) uiState.sessionDrafts[session.id] else null
+    val draftDiscardSeq = session?.let { uiState.draftDiscardSeqBySession[it.id] ?: 0L } ?: 0L
     val composerValueState = rememberSaveable(
         composerContextKey,
         stateSaver = boundedTextFieldValueSaver(),
@@ -4265,6 +4285,7 @@ fun ThreadWorkspaceScreen(
                     text = ramText,
                     selection = TextRange(ramText.length),
                 )
+                composerExternalEditSeqState.longValue++
             }
         }
     }
@@ -4283,30 +4304,115 @@ fun ThreadWorkspaceScreen(
     val clipboard = rememberPlatformClipboard()
     val currentLocale = LocalSkeinLocale.current
 
+    val draftSyncScope = rememberCoroutineScope()
+    var pendingDraftSyncJob by remember(composerContextKey) { mutableStateOf<Job?>(null) }
+    var hasUnsyncedDraftText by remember(composerContextKey) { mutableStateOf(false) }
+    val latestActionsForDraft by rememberUpdatedState(actions)
+    val scopedSessionIdForDraft = session?.id
+    val scopedIsDraftModeForDraft = isDraftMode
+
+    fun cancelPendingDraftSync() {
+        pendingDraftSyncJob?.cancel()
+        pendingDraftSyncJob = null
+        hasUnsyncedDraftText = false
+    }
+
     fun syncComposerDraft(
         nextText: String = composerValueState.value.text,
         nextAttachments: List<ContextAttachment> = composerAttachments.toList(),
     ) {
-        if (session != null) {
-            actions.onUpdateSessionDraft(session.id, nextText, nextAttachments)
-        } else if (isDraftMode) {
-            actions.onUpdateDraftSession { d ->
+        cancelPendingDraftSync()
+        if (scopedSessionIdForDraft != null) {
+            latestActionsForDraft.onUpdateSessionDraft(scopedSessionIdForDraft, nextText, nextAttachments)
+        } else if (scopedIsDraftModeForDraft) {
+            latestActionsForDraft.onUpdateDraftSession { d ->
                 d.copy(prompt = nextText, attachments = nextAttachments)
             }
         }
     }
 
-    var prevHadSavedSessionDraft by remember(composerContextKey) { mutableStateOf(savedSessionDraft != null) }
-    LaunchedEffect(composerContextKey, savedSessionDraft != null) {
-        val currentlyHasSaved = savedSessionDraft != null
-        if (session != null && prevHadSavedSessionDraft && !currentlyHasSaved) {
+    fun scheduleDebouncedDraftTextSync() {
+        hasUnsyncedDraftText = true
+        pendingDraftSyncJob?.cancel()
+        pendingDraftSyncJob = draftSyncScope.launch {
+            delay(250L)
+            syncComposerDraft()
+        }
+    }
+
+    DisposableEffect(composerContextKey) {
+        val disposedSessionId = scopedSessionIdForDraft
+        val disposedIsDraftMode = scopedIsDraftModeForDraft
+        onDispose {
+            val hadPending = hasUnsyncedDraftText
+            pendingDraftSyncJob?.cancel()
+            pendingDraftSyncJob = null
+            hasUnsyncedDraftText = false
+            if (hadPending) {
+                val textNow = composerValueState.value.text
+                val attsNow = composerAttachments.toList()
+                if (disposedSessionId != null) {
+                    latestActionsForDraft.onUpdateSessionDraft(disposedSessionId, textNow, attsNow)
+                } else if (disposedIsDraftMode) {
+                    latestActionsForDraft.onUpdateDraftSession { d ->
+                        d.copy(prompt = textNow, attachments = attsNow)
+                    }
+                }
+            }
+        }
+    }
+
+    fun flushUnsyncedDraftText() {
+        if (hasUnsyncedDraftText) {
+            syncComposerDraft()
+        }
+    }
+
+    val draftProjectIdNow = if (session == null) draft?.projectId.orEmpty() else ""
+    var prevDraftProjectId by remember(composerContextKey) { mutableStateOf(draftProjectIdNow) }
+    LaunchedEffect(composerContextKey, draftProjectIdNow) {
+        if (session == null) {
+            val isProjectSwitch = prevDraftProjectId.isNotEmpty() &&
+                draftProjectIdNow.isNotEmpty() &&
+                prevDraftProjectId != draftProjectIdNow
+            val isInitialDraftLoad = prevDraftProjectId.isEmpty() &&
+                draftProjectIdNow.isNotEmpty() &&
+                composerValueState.value.text.isEmpty() &&
+                composerAttachments.isEmpty() &&
+                draft != null &&
+                hasComposerDraftContent(draft.prompt, draft.attachments)
+            if (isProjectSwitch || isInitialDraftLoad) {
+                val nextPrompt = draft?.prompt.orEmpty()
+                val nextAtts = draft?.attachments.orEmpty()
+                cancelPendingDraftSync()
+                composerValueState.value = TextFieldValue(
+                    text = nextPrompt,
+                    selection = TextRange(nextPrompt.length),
+                )
+                composerAttachments.clear()
+                composerAttachments.addAll(nextAtts)
+                attachmentError = null
+                dismissedAutocompleteText = null
+                composerExternalEditSeqState.longValue++
+            }
+        }
+        if (draftProjectIdNow.isNotEmpty()) {
+            prevDraftProjectId = draftProjectIdNow
+        }
+    }
+
+    var lastHandledDiscardSeq by remember(composerContextKey) { mutableLongStateOf(draftDiscardSeq) }
+    LaunchedEffect(composerContextKey, draftDiscardSeq) {
+        if (session != null && draftDiscardSeq > lastHandledDiscardSeq) {
+            lastHandledDiscardSeq = draftDiscardSeq
+            cancelPendingDraftSync()
             if (composerValueState.value.text.isNotEmpty() || composerAttachments.isNotEmpty()) {
                 composerValueState.value = TextFieldValue("")
                 composerAttachments.clear()
                 attachmentError = null
+                composerExternalEditSeqState.longValue++
             }
         }
-        prevHadSavedSessionDraft = currentlyHasSaved
     }
 
     var wasSubmittingDraft by remember(composerContextKey) { mutableStateOf(false) }
@@ -4322,6 +4428,7 @@ fun ThreadWorkspaceScreen(
                 )
                 composerAttachments.clear()
                 composerAttachments.addAll(draft.attachments)
+                composerExternalEditSeqState.longValue++
             }
         }
         wasSubmittingDraft = currentlySubmitting
@@ -4342,6 +4449,7 @@ fun ThreadWorkspaceScreen(
                 ordinals = mergeResult.insertedImageOrdinals,
             )
             composerValueState.value = updated
+            composerExternalEditSeqState.longValue++
             dismissedAutocompleteText = null
             syncComposerDraft(
                 nextText = updated.text,
@@ -4441,21 +4549,43 @@ fun ThreadWorkspaceScreen(
     }
     val isRunning = isSessionEffectivelyRunning(session, timeline)
     val isTurnActive = isRunning || session?.status == ProtocolConstants.SESSION_WAITING_APPROVAL
+    val currentSessionIdTrimmed = session?.id?.trim().orEmpty()
+    val directChildSessions = remember(currentSessionIdTrimmed, uiState.sessions) {
+        if (currentSessionIdTrimmed.isEmpty()) {
+            emptyList()
+        } else {
+            uiState.sessions.filter { sess ->
+                sess.parentSessionId.trim() == currentSessionIdTrimmed && sess.id.trim() != currentSessionIdTrimmed
+            }
+        }
+    }
+    val relevantSubagentTimelines = if (directChildSessions.isEmpty()) {
+        emptyList()
+    } else {
+        directChildSessions.map { child -> child.id to uiState.timelines[child.id] }
+    }
     val activeSubagents = remember(
-        session?.id,
-        uiState.sessions,
-        uiState.timelines,
+        currentSessionIdTrimmed,
+        directChildSessions,
+        relevantSubagentTimelines,
         uiState.approvals,
         uiState.peerPresences,
     ) {
-        val currentSid = session?.id?.trim().orEmpty()
-        if (currentSid.isEmpty()) {
+        if (currentSessionIdTrimmed.isEmpty() || directChildSessions.isEmpty()) {
             emptyList()
         } else {
+            val scopedSessions = buildList(directChildSessions.size + 1) {
+                session?.let { add(it) }
+                addAll(directChildSessions)
+            }
+            val scopedTimelines = HashMap<String, SessionTimeline>(relevantSubagentTimelines.size)
+            for ((cid, tl) in relevantSubagentTimelines) {
+                if (tl != null) scopedTimelines[cid] = tl
+            }
             resolveActiveSubagentsForParent(
-                parentId = currentSid,
-                sessions = uiState.sessions,
-                timelines = uiState.timelines,
+                parentId = currentSessionIdTrimmed,
+                sessions = scopedSessions,
+                timelines = scopedTimelines,
                 approvals = uiState.approvals,
                 peerPresences = uiState.peerPresences,
             )
@@ -5456,7 +5586,7 @@ fun ThreadWorkspaceScreen(
                                                     imageCacheScopeKey = workspaceImageCacheScopeKey,
                                                     formatTableTSV = actions.onFormatTableTSV,
                                                     stripMarkdownToPlainText = actions.onStripMarkdownToPlainText,
-                                                    extractMarkdownOutline = actions.onExtractMarkdownOutline,
+                                                    extractMarkdownOutline = LocalProtocolRules::extractMarkdownOutline,
                                                     onOpenOutline = { headings ->
                                                         activeOutline = ActiveOutlineState(
                                                             itemIndex = logicalIdx,
@@ -5516,7 +5646,7 @@ fun ThreadWorkspaceScreen(
                                                     imageCacheScopeKey = workspaceImageCacheScopeKey,
                                                     formatTableTSV = actions.onFormatTableTSV,
                                                     stripMarkdownToPlainText = actions.onStripMarkdownToPlainText,
-                                                    extractMarkdownOutline = actions.onExtractMarkdownOutline,
+                                                    extractMarkdownOutline = LocalProtocolRules::extractMarkdownOutline,
                                                     onOpenOutline = { headings ->
                                                         activeOutline = ActiveOutlineState(
                                                             itemIndex = logicalIdx,
@@ -5701,24 +5831,44 @@ fun ThreadWorkspaceScreen(
                             }
 
                             val composerAttachmentsSnapshot = composerAttachments.toList()
-                            val composerMentionLookup = remember(
+                            val lightweightMentionLookup = remember(
                                 projectSessions,
                                 sid,
                                 resolvedProjectId,
                                 resolvedHostState?.roles,
-                                effectiveWorktreeFiles,
-                                modifiedFileSet,
                                 composerAttachmentsSnapshot,
                             ) {
                                 buildComposerMentionLookup(
                                     sessions = projectSessions,
                                     roles = resolvedHostState?.roles.orEmpty(),
-                                    worktreeFiles = effectiveWorktreeFiles,
-                                    modifiedFiles = modifiedFileSet,
+                                    worktreeFiles = emptyList(),
+                                    modifiedFiles = emptySet(),
                                     attachments = composerAttachmentsSnapshot,
                                     currentSessionId = sid,
                                     projectId = resolvedProjectId,
                                 )
+                            }
+                            val composerMentionLookup by produceState(
+                                initialValue = lightweightMentionLookup,
+                                key1 = lightweightMentionLookup,
+                                key2 = effectiveWorktreeFiles,
+                                key3 = modifiedFileSet,
+                            ) {
+                                if (effectiveWorktreeFiles.isEmpty() && modifiedFileSet.isEmpty()) {
+                                    value = lightweightMentionLookup
+                                    return@produceState
+                                }
+                                value = withContext(Dispatchers.Default) {
+                                    buildComposerMentionLookup(
+                                        sessions = projectSessions,
+                                        roles = resolvedHostState?.roles.orEmpty(),
+                                        worktreeFiles = effectiveWorktreeFiles,
+                                        modifiedFiles = modifiedFileSet,
+                                        attachments = composerAttachmentsSnapshot,
+                                        currentSessionId = sid,
+                                        projectId = resolvedProjectId,
+                                    )
+                                }
                             }
 
                             Column(
@@ -5852,6 +6002,7 @@ fun ThreadWorkspaceScreen(
                                     roles = resolvedHostState?.roles.orEmpty(),
                                     onEnsureRolesLoaded = { ensureHostRolesLoaded(forceAttempt = true) },
                                     composerValueState = composerValueState,
+                                    composerExternalEditSeqState = composerExternalEditSeqState,
                                     composerAttachments = composerAttachments,
                                     attachmentError = attachmentError,
                                     dismissedAutocompleteText = dismissedAutocompleteText,
@@ -5862,6 +6013,9 @@ fun ThreadWorkspaceScreen(
                                     syncComposerDraft = { nextText, nextAtts ->
                                         syncComposerDraft(nextText, nextAtts)
                                     },
+                                    scheduleDebouncedDraftTextSync = ::scheduleDebouncedDraftTextSync,
+                                    flushUnsyncedDraftText = ::flushUnsyncedDraftText,
+                                    cancelPendingDraftSync = ::cancelPendingDraftSync,
                                     onClearAttachmentError = { attachmentError = null },
                                     onAppendPickedAttachments = ::appendPickedAttachments,
                                     onSetAttachmentError = { attachmentError = it },
@@ -5982,6 +6136,8 @@ fun ThreadWorkspaceScreen(
                     projectName.ifBlank { skeinString(SkeinStr.workspace_kind_folder_badge) }
                 },
                 hasProjects = uiState.projects.isNotEmpty(),
+                draftContextKey = composerContextKey,
+                composerExternalEditSeq = composerExternalEditSeqState.longValue,
                 composerValue = composerValueState.value,
                 attachments = composerAttachments,
                 attachmentError = attachmentError,
@@ -5992,12 +6148,13 @@ fun ThreadWorkspaceScreen(
                 worktrees = projectWorktrees,
                 dismissedAutocompleteText = dismissedAutocompleteText,
                 onDismissAutocomplete = { dismissedAutocompleteText = composerValueState.value.text },
+                onInputFocusLost = ::flushUnsyncedDraftText,
                 onValueChange = { next ->
                     val textChanged = next.text != composerValueState.value.text
                     composerValueState.value = next
                     if (textChanged) {
                         dismissedAutocompleteText = null
-                        actions.onUpdateDraftSession { d -> d.copy(prompt = next.text) }
+                        scheduleDebouncedDraftTextSync()
                     }
                 },
                 onAddAttachment = { filePath ->
@@ -6007,7 +6164,7 @@ fun ThreadWorkspaceScreen(
                     }) {
                         val att = ContextAttachment(kind = ProtocolConstants.ATTACHMENT_FILE, path = filePath)
                         composerAttachments.add(att)
-                        actions.onUpdateDraftSession { d -> d.copy(attachments = composerAttachments.toList()) }
+                        syncComposerDraft(nextAttachments = composerAttachments.toList())
                     }
                 },
                 onAddSessionAttachment = { targetSession ->
@@ -6022,7 +6179,7 @@ fun ThreadWorkspaceScreen(
                                 content = targetSession.title.trim().ifEmpty { targetSession.id },
                             ),
                         )
-                        actions.onUpdateDraftSession { d -> d.copy(attachments = composerAttachments.toList()) }
+                        syncComposerDraft(nextAttachments = composerAttachments.toList())
                     }
                 },
                 onRemoveAttachment = { att ->
@@ -6037,11 +6194,10 @@ fun ThreadWorkspaceScreen(
                             dismissedAutocompleteText = null
                         }
                         composerValueState.value = updated
-                        actions.onUpdateDraftSession { d ->
-                            d.copy(prompt = updated.text, attachments = composerAttachments.toList())
-                        }
+                        composerExternalEditSeqState.longValue++
+                        syncComposerDraft(nextText = updated.text, nextAttachments = composerAttachments.toList())
                     } else {
-                        actions.onUpdateDraftSession { d -> d.copy(attachments = composerAttachments.toList()) }
+                        syncComposerDraft(nextAttachments = composerAttachments.toList())
                     }
                 },
                 onDismissAttachmentError = { attachmentError = null },
@@ -6080,7 +6236,9 @@ fun ThreadWorkspaceScreen(
                             actions.onStartDraftSession(resolvedProject.hostId, resolvedProject.id, currentWorktreeId)
                         }
                         actions.onSubmitDraftSession(effectivePrompt, atts)
+                        cancelPendingDraftSync()
                         composerValueState.value = TextFieldValue("")
+                        composerExternalEditSeqState.longValue++
                         composerAttachments.clear()
                         attachmentError = null
                         composerExpanded = false
@@ -6090,7 +6248,10 @@ fun ThreadWorkspaceScreen(
                 onComposerExpandedChange = { composerExpanded = it },
                 hasActiveSheet = activeSheet != ActiveComposerSheet.NONE,
                 onTypingActivity = actions.onRecordComposerTyping,
-                onOpenProjectModal = actions.onOpenProjectModal,
+                onOpenProjectModal = {
+                    flushUnsyncedDraftText()
+                    actions.onOpenProjectModal()
+                },
                 onOpenAccessSheet = {
                     focusManager.clearFocus()
                     activeSheet = ActiveComposerSheet.ACCESS_PLAN
@@ -6157,6 +6318,7 @@ fun ThreadWorkspaceScreen(
                     }
                     val updated = insertAtMentionTokenValue(composerValueState.value)
                     composerValueState.value = updated
+                    composerExternalEditSeqState.longValue++
                     dismissedAutocompleteText = null
                     composerExpanded = true
                     syncComposerDraft(nextText = updated.text)
@@ -6166,6 +6328,7 @@ fun ThreadWorkspaceScreen(
                         actions.onRefreshSessionCommands(session.id)
                         val updated = insertSlashCommandTokenValue(composerValueState.value)
                         composerValueState.value = updated
+                        composerExternalEditSeqState.longValue++
                         dismissedAutocompleteText = null
                         composerExpanded = true
                         syncComposerDraft(nextText = updated.text)
@@ -6618,6 +6781,7 @@ private fun ThreadComposerInputDock(
     roles: List<ResolvedModelRole>,
     onEnsureRolesLoaded: () -> Unit = {},
     composerValueState: MutableState<TextFieldValue>,
+    composerExternalEditSeqState: MutableLongState,
     composerAttachments: androidx.compose.runtime.snapshots.SnapshotStateList<ContextAttachment>,
     attachmentError: String?,
     dismissedAutocompleteText: String?,
@@ -6626,6 +6790,9 @@ private fun ThreadComposerInputDock(
     onComposerExpandedChange: (Boolean) -> Unit,
     hasActiveSheet: Boolean,
     syncComposerDraft: (String, List<ContextAttachment>) -> Unit,
+    scheduleDebouncedDraftTextSync: () -> Unit,
+    flushUnsyncedDraftText: () -> Unit,
+    cancelPendingDraftSync: () -> Unit,
     onClearAttachmentError: () -> Unit,
     onAppendPickedAttachments: (List<ContextAttachment>) -> Unit,
     onSetAttachmentError: (String) -> Unit,
@@ -6776,6 +6943,7 @@ private fun ThreadComposerInputDock(
     ExplicitFourVerbComposer(
         value = composerValue,
         externalTextFieldState = composerTextFieldState,
+        externalEditSeq = composerExternalEditSeqState.longValue,
         attachments = composerAttachments,
         attachmentError = attachmentError,
         mentionLookup = composerMentionLookup,
@@ -6859,6 +7027,7 @@ private fun ThreadComposerInputDock(
             }
         },
         onPromptHistoryCursorMoved = { promptHistoryNav.markCursorMoved() },
+        onInputFocusLost = flushUnsyncedDraftText,
         onValueChange = { next ->
             val textChanged = next.text != composerValueState.value.text
             if (textChanged) {
@@ -6868,7 +7037,7 @@ private fun ThreadComposerInputDock(
             }
             composerValueState.value = next
             if (textChanged) {
-                syncComposerDraft(next.text, composerAttachments.toList())
+                scheduleDebouncedDraftTextSync()
             }
         },
         onRemoveAttachment = { att ->
@@ -6885,6 +7054,7 @@ private fun ThreadComposerInputDock(
                     onDismissedAutocompleteChange(null)
                 }
                 composerValueState.value = updated
+                composerExternalEditSeqState.longValue++
                 syncComposerDraft(updated.text, composerAttachments.toList())
             } else {
                 syncComposerDraft(composerValueState.value.text, composerAttachments.toList())
@@ -6909,8 +7079,10 @@ private fun ThreadComposerInputDock(
                 )
                 recordSentPrompt(trimmed)
                 promptHistoryNav.reset()
+                cancelPendingDraftSync()
                 onSubmitMessage(trimmed, atts)
                 composerValueState.value = TextFieldValue("")
+                composerExternalEditSeqState.longValue++
                 composerAttachments.clear()
                 onClearAttachmentError()
                 onComposerExpandedChange(false)
@@ -6927,8 +7099,10 @@ private fun ThreadComposerInputDock(
                 )
                 recordSentPrompt(trimmed)
                 promptHistoryNav.reset()
+                cancelPendingDraftSync()
                 onInterruptAndSend(trimmed, atts)
                 composerValueState.value = TextFieldValue("")
+                composerExternalEditSeqState.longValue++
                 composerAttachments.clear()
                 onClearAttachmentError()
                 onComposerExpandedChange(false)
@@ -6945,8 +7119,10 @@ private fun ThreadComposerInputDock(
                 )
                 recordSentPrompt(trimmed)
                 promptHistoryNav.reset()
+                cancelPendingDraftSync()
                 onQueueTurn(trimmed, atts)
                 composerValueState.value = TextFieldValue("")
+                composerExternalEditSeqState.longValue++
                 composerAttachments.clear()
                 onClearAttachmentError()
                 onComposerExpandedChange(false)
@@ -9907,6 +10083,8 @@ private fun DraftWorkspaceContent(
     hostPhase: String,
     branchLabel: String,
     hasProjects: Boolean,
+    draftContextKey: String = "draft-composer",
+    composerExternalEditSeq: Long = 0L,
     isGitProject: Boolean = true,
     isMovingWorktree: Boolean = false,
     isCreatingWorktree: Boolean = false,
@@ -9938,6 +10116,7 @@ private fun DraftWorkspaceContent(
     onComposerExpandedChange: (Boolean) -> Unit = {},
     hasActiveSheet: Boolean = false,
     onTypingActivity: () -> Unit = {},
+    onInputFocusLost: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = SkeinTheme.colors
@@ -10135,7 +10314,7 @@ private fun DraftWorkspaceContent(
             color = if (colors.isDark) colors.background else colors.surface,
         )
 
-        val composerTextFieldState = remember(projectId) {
+        val composerTextFieldState = remember(draftContextKey) {
             TextFieldState(
                 initialText = composerValue.text,
                 initialSelection = composerValue.selection,
@@ -10229,27 +10408,48 @@ private fun DraftWorkspaceContent(
             }
 
             val draftAttachmentsSnapshot = attachments.toList()
-            val draftMentionLookup = remember(
+            val lightweightDraftMentionLookup = remember(
                 projectSessions,
                 projectId,
                 roles,
-                worktreeFiles,
                 draftAttachmentsSnapshot,
             ) {
                 buildComposerMentionLookup(
                     sessions = projectSessions,
                     roles = roles,
-                    worktreeFiles = worktreeFiles,
+                    worktreeFiles = emptyList(),
                     modifiedFiles = emptySet(),
                     attachments = draftAttachmentsSnapshot,
                     currentSessionId = null,
                     projectId = projectId,
                 )
             }
+            val draftMentionLookup by produceState(
+                initialValue = lightweightDraftMentionLookup,
+                key1 = lightweightDraftMentionLookup,
+                key2 = worktreeFiles,
+            ) {
+                if (worktreeFiles.isEmpty()) {
+                    value = lightweightDraftMentionLookup
+                    return@produceState
+                }
+                value = withContext(Dispatchers.Default) {
+                    buildComposerMentionLookup(
+                        sessions = projectSessions,
+                        roles = roles,
+                        worktreeFiles = worktreeFiles,
+                        modifiedFiles = emptySet(),
+                        attachments = draftAttachmentsSnapshot,
+                        currentSessionId = null,
+                        projectId = projectId,
+                    )
+                }
+            }
 
             ExplicitFourVerbComposer(
                 value = composerValue,
                 externalTextFieldState = composerTextFieldState,
+                externalEditSeq = composerExternalEditSeq,
                 attachments = attachments,
                 attachmentError = attachmentError,
                 mentionLookup = draftMentionLookup,
@@ -10276,6 +10476,7 @@ private fun DraftWorkspaceContent(
                 onComposerExpandedChange = onComposerExpandedChange,
                 hasActiveSheet = hasActiveSheet,
                 onTypingActivity = onTypingActivity,
+                onInputFocusLost = onInputFocusLost,
                 onValueChange = onValueChange,
                 onRemoveAttachment = onRemoveAttachment,
                 onDismissAttachmentError = onDismissAttachmentError,
@@ -10354,9 +10555,33 @@ internal fun isComposerCollapsedPill(
     hasActiveSheet: Boolean,
     isSubmittingDraft: Boolean = false,
     hasAttachmentError: Boolean = false,
+    hasComposition: Boolean = false,
 ): Boolean = !composerExpanded &&
     !inputFocused &&
+    !hasComposition &&
     text.isBlank() &&
+    !hasAttachments &&
+    !hasActiveSheet &&
+    !isSubmittingDraft &&
+    !hasAttachmentError
+
+/**
+ * Pure guard for delayed auto-collapse after input focus loss so whitespace-only drafts
+ * or active IME marked-text composition never unmount `BasicTextField`.
+ */
+internal fun shouldAutoCollapseComposer(
+    inputFocused: Boolean,
+    hadFocusSinceExpand: Boolean,
+    hasText: Boolean,
+    hasComposition: Boolean,
+    hasAttachments: Boolean,
+    hasActiveSheet: Boolean,
+    isSubmittingDraft: Boolean = false,
+    hasAttachmentError: Boolean = false,
+): Boolean = !inputFocused &&
+    hadFocusSinceExpand &&
+    !hasText &&
+    !hasComposition &&
     !hasAttachments &&
     !hasActiveSheet &&
     !isSubmittingDraft &&
@@ -10456,7 +10681,9 @@ private fun ExplicitFourVerbComposer(
     onStepPromptHistoryUp: (String, TextRange) -> String? = { _, _ -> null },
     onStepPromptHistoryDown: (String, TextRange) -> String? = { _, _ -> null },
     onPromptHistoryCursorMoved: () -> Unit = {},
+    onInputFocusLost: () -> Unit = {},
     externalTextFieldState: TextFieldState? = null,
+    externalEditSeq: Long = 0L,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -10474,40 +10701,49 @@ private fun ExplicitFourVerbComposer(
         )
     }
     val currentValue by rememberUpdatedState(value)
+    val currentAttachments by rememberUpdatedState(attachments)
     val currentOnValueChange by rememberUpdatedState(onValueChange)
     val currentOnTypingActivity by rememberUpdatedState(onTypingActivity)
     val currentOnStepPromptHistoryUp by rememberUpdatedState(onStepPromptHistoryUp)
     val currentOnStepPromptHistoryDown by rememberUpdatedState(onStepPromptHistoryDown)
     val currentOnPromptHistoryCursorMoved by rememberUpdatedState(onPromptHistoryCursorMoved)
-    var lastEmitted by remember(textFieldState) { mutableStateOf<Pair<String, TextRange>?>(null) }
+    val currentOnInputFocusLost by rememberUpdatedState(onInputFocusLost)
+    var lastAppliedExternalEditSeq by remember(textFieldState) { mutableLongStateOf(externalEditSeq) }
+    var isProgrammaticEditing by remember(textFieldState) { mutableStateOf(false) }
 
-    LaunchedEffect(textFieldState, value.text, value.selection, value.composition) {
+    // One-way external edit sync: ONLY apply programmatic mutations (clear on send,
+    // explicit draft discard, failed draft restore, image-mention insert/renumber,
+    // `@`/`/` attach-sheet insert). Normal user typing NEVER echoes back through
+    // `textFieldState.edit { replace(...) }`, eliminating mid-IME marked-text corruption.
+    LaunchedEffect(textFieldState, externalEditSeq) {
+        if (externalEditSeq <= 0L || externalEditSeq == lastAppliedExternalEditSeq) {
+            return@LaunchedEffect
+        }
+        lastAppliedExternalEditSeq = externalEditSeq
+        if (isProgrammaticEditing) return@LaunchedEffect
+        val target = currentValue
         val currentText = textFieldState.text.toString()
         val currentSel = textFieldState.selection
-        val currentComp = textFieldState.composition
-        if (lastEmitted == (value.text to value.selection) && currentComp == value.composition) {
-            lastEmitted = null
+        val targetSel = TextRange(
+            target.selection.start.coerceIn(0, target.text.length),
+            target.selection.end.coerceIn(0, target.text.length),
+        )
+        if (currentText == target.text && currentSel == targetSel && textFieldState.composition == null) {
             return@LaunchedEffect
         }
-        if (value.text == currentText && value.selection == currentSel &&
-            (value.composition != null || currentComp == null)
-        ) {
-            return@LaunchedEffect
-        }
-        val textChanged = value.text != currentText
-        val clearComposition = value.composition == null && currentComp != null
-        if (!textChanged && !clearComposition && currentComp != null) {
-            return@LaunchedEffect
-        }
-        lastEmitted = null
-        textFieldState.edit {
-            if (textChanged) {
-                replace(0, length, value.text)
+        isProgrammaticEditing = true
+        try {
+            textFieldState.edit {
+                if (asCharSequence().toString() != target.text) {
+                    replace(0, length, target.text)
+                }
+                selection = TextRange(
+                    targetSel.start.coerceIn(0, length),
+                    targetSel.end.coerceIn(0, length),
+                )
             }
-            selection = TextRange(
-                value.selection.start.coerceIn(0, length),
-                value.selection.end.coerceIn(0, length),
-            )
+        } finally {
+            isProgrammaticEditing = false
         }
     }
 
@@ -10526,7 +10762,6 @@ private fun ExplicitFourVerbComposer(
                 } else if (selection != cur.selection) {
                     currentOnPromptHistoryCursorMoved()
                 }
-                lastEmitted = text to selection
                 currentOnValueChange(
                     TextFieldValue(
                         text = text,
@@ -10559,16 +10794,38 @@ private fun ExplicitFourVerbComposer(
     )
     val contextTrackColor = colors.textMuted.copy(alpha = 0.18f)
 
-    val hasPayload = value.text.isNotBlank() || attachments.isNotEmpty()
+    val liveText = textFieldState.text
+    val liveComposition = textFieldState.composition
+    val hasLivePayload = liveText.isNotEmpty() || liveComposition != null || attachments.isNotEmpty()
+    val hasPayload = liveText.isNotBlank() || attachments.isNotEmpty()
     val isCollapsedPill = isComposerCollapsedPill(
         composerExpanded = composerExpanded,
         inputFocused = inputFocused,
-        text = value.text,
+        text = liveText.toString(),
         hasAttachments = attachments.isNotEmpty(),
         hasActiveSheet = hasActiveSheet,
         isSubmittingDraft = isSubmittingDraft,
         hasAttachmentError = !attachmentError.isNullOrBlank(),
-    )
+        hasComposition = liveComposition != null,
+    ) && !hasLivePayload
+    LaunchedEffect(inputFocused, hadFocusSinceExpand, hasActiveSheet, isSubmittingDraft, attachmentError) {
+        if (!inputFocused && hadFocusSinceExpand && !hasActiveSheet && !isSubmittingDraft && attachmentError.isNullOrBlank()) {
+            delay(180L)
+            if (shouldAutoCollapseComposer(
+                    inputFocused = inputFocused,
+                    hadFocusSinceExpand = hadFocusSinceExpand,
+                    hasText = textFieldState.text.isNotEmpty(),
+                    hasComposition = textFieldState.composition != null,
+                    hasAttachments = currentAttachments.isNotEmpty(),
+                    hasActiveSheet = hasActiveSheet,
+                    isSubmittingDraft = isSubmittingDraft,
+                    hasAttachmentError = !attachmentError.isNullOrBlank(),
+                )
+            ) {
+                onComposerExpandedChange(false)
+            }
+        }
+    }
     LaunchedEffect(isCollapsedPill, pendingFocusRequest) {
         if (isCollapsedPill) {
             hadFocusSinceExpand = false
@@ -11118,26 +11375,18 @@ private fun ExplicitFourVerbComposer(
                         )
                     }
                     val composerSurfaceBg = SkeinTheme.composerBg
-                    val mentionOutputTransformation = remember(
-                        mentionLookup,
-                        tokens.statusWorking,
-                        colors.accent,
-                        tokens.colleague2,
-                        tokens.colleague4,
-                        composerSurfaceBg,
-                    ) {
-                        if (mentionLookup.isEmpty) {
-                            null
-                        } else {
-                            MentionHighlightOutputTransformation(
-                                lookup = mentionLookup,
-                                sessionColor = tokens.statusWorking,
-                                roleColor = colors.accent,
-                                fileColor = tokens.colleague2,
-                                imageColor = tokens.colleague4,
-                                surfaceBg = composerSurfaceBg,
-                            )
-                        }
+                    val mentionOutputTransformation = remember {
+                        StableMentionHighlightOutputTransformation()
+                    }
+                    SideEffect {
+                        mentionOutputTransformation.update(
+                            lookup = mentionLookup,
+                            sessionColor = tokens.statusWorking,
+                            roleColor = colors.accent,
+                            fileColor = tokens.colleague2,
+                            imageColor = tokens.colleague4,
+                            surfaceBg = composerSurfaceBg,
+                        )
                     }
                     BasicTextField(
                         state = textFieldState,
@@ -11158,16 +11407,23 @@ private fun ExplicitFourVerbComposer(
                                 }
                                 when (keyEvent.key) {
                                     Key.DirectionUp -> {
+                                        if (textFieldState.composition != null || isProgrammaticEditing) {
+                                            return@onPreviewKeyEvent false
+                                        }
                                         val recalled = currentOnStepPromptHistoryUp(
                                             textFieldState.text.toString(),
                                             textFieldState.selection,
                                         )
                                         if (recalled != null) {
                                             val end = TextRange(recalled.length)
-                                            lastEmitted = recalled to end
-                                            textFieldState.edit {
-                                                replace(0, length, recalled)
-                                                selection = end
+                                            isProgrammaticEditing = true
+                                            try {
+                                                textFieldState.edit {
+                                                    replace(0, length, recalled)
+                                                    selection = end
+                                                }
+                                            } finally {
+                                                isProgrammaticEditing = false
                                             }
                                             true
                                         } else {
@@ -11175,16 +11431,23 @@ private fun ExplicitFourVerbComposer(
                                         }
                                     }
                                     Key.DirectionDown -> {
+                                        if (textFieldState.composition != null || isProgrammaticEditing) {
+                                            return@onPreviewKeyEvent false
+                                        }
                                         val recalled = currentOnStepPromptHistoryDown(
                                             textFieldState.text.toString(),
                                             textFieldState.selection,
                                         )
                                         if (recalled != null) {
                                             val end = TextRange(recalled.length)
-                                            lastEmitted = recalled to end
-                                            textFieldState.edit {
-                                                replace(0, length, recalled)
-                                                selection = end
+                                            isProgrammaticEditing = true
+                                            try {
+                                                textFieldState.edit {
+                                                    replace(0, length, recalled)
+                                                    selection = end
+                                                }
+                                            } finally {
+                                                isProgrammaticEditing = false
                                             }
                                             true
                                         } else {
@@ -11205,17 +11468,12 @@ private fun ExplicitFourVerbComposer(
                                 }
                             }
                             .onFocusChanged { focusState ->
+                                val wasFocused = inputFocused
                                 inputFocused = focusState.isFocused
                                 if (focusState.isFocused) {
                                     hadFocusSinceExpand = true
-                                } else if (
-                                    hadFocusSinceExpand &&
-                                    !hasPayload &&
-                                    !hasActiveSheet &&
-                                    !isSubmittingDraft &&
-                                    attachmentError.isNullOrBlank()
-                                ) {
-                                    onComposerExpandedChange(false)
+                                } else if (wasFocused) {
+                                    currentOnInputFocusLost()
                                 }
                             }
                             .platformImagePasteReceiver(
@@ -12130,6 +12388,7 @@ fun ThreadTimelineScreen(
 
                     if (session != null) {
                         var legacyComposerExpanded by remember(session.id) { mutableStateOf(false) }
+                        var legacyExternalEditSeq by remember(session.id) { mutableLongStateOf(0L) }
                         val legacyContextUsage = remember(session, timeline, isTurnActive) {
                             ContextWindowFallback.computeSessionContextUsage(
                                 harness = session.harness,
@@ -12141,6 +12400,7 @@ fun ThreadTimelineScreen(
                         }
                         ExplicitFourVerbComposer(
                             value = draftValue,
+                            externalEditSeq = legacyExternalEditSeq,
                             attachments = emptyList(),
                             attachmentError = null,
                             hostName = hostLabel,
@@ -12176,6 +12436,7 @@ fun ThreadTimelineScreen(
                                         onSendOrSteer(toSend)
                                     }
                                     draftValue = TextFieldValue("")
+                                    legacyExternalEditSeq++
                                     legacyComposerExpanded = false
                                 }
                             },
@@ -12187,6 +12448,7 @@ fun ThreadTimelineScreen(
                                     autoScrollController.onUserMessageSubmitted()
                                     onQueueTurn(toSend)
                                     draftValue = TextFieldValue("")
+                                    legacyExternalEditSeq++
                                     legacyComposerExpanded = false
                                 }
                             },

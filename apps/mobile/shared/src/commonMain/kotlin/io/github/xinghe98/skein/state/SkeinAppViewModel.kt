@@ -119,6 +119,7 @@ import io.github.xinghe98.skein.protocol.SidebarGroup
 import io.github.xinghe98.skein.protocol.SidebarGroupingFallback
 import io.github.xinghe98.skein.protocol.SlashCommand
 import io.github.xinghe98.skein.protocol.StateSnapshot
+import io.github.xinghe98.skein.protocol.ThoughtBlock
 import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.TimelineRenderItemDto
 import io.github.xinghe98.skein.protocol.ToolCallState
@@ -717,6 +718,7 @@ data class SkeinUiState(
     val pairInviteRemainingSec: Long = 0L,
     val draftSession: DraftSessionState? = null,
     val sessionDrafts: Map<String, ComposerDraft> = emptyMap(),
+    val draftDiscardSeqBySession: Map<String, Long> = emptyMap(),
     val newSessionDrafts: Map<String, DraftSessionState> = emptyMap(),
     val pendingAnnotationsBySession: Map<String, List<InlineAnnotation>> = emptyMap(),
     val nonPlanAccessModeBySession: Map<String, String> = emptyMap(),
@@ -1549,6 +1551,44 @@ class SkeinAppViewModel(
         }
     }
 
+    private fun flushComposerDraftsAsync() {
+        if (draftPersistDebounceMs <= 0L) {
+            flushComposerDraftsNow(_uiState.value)
+            return
+        }
+        val gen = mapLock.withLock {
+            draftPersistGen += 1L
+            draftPersistDirty = true
+            draftPersistGen
+        }
+        draftPersistJob?.cancel()
+        draftPersistJob = vmScope.launch(platformIoDispatcher()) {
+            val stillLatestBeforeEncode = mapLock.withLock { gen == draftPersistGen }
+            if (!stillLatestBeforeEncode) return@launch
+            val snapshotState = _uiState.value
+            val payload = buildPersistedDraftsPayload(snapshotState)
+            val encoded = runCatching { encodeComposerDrafts(payload) }.getOrElse { return@launch }
+            draftWriteLock.withLock {
+                val stillLatest = mapLock.withLock {
+                    if (gen == draftPersistGen) {
+                        draftPersistDirty = false
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (stillLatest) {
+                    preferences.setComposerDraftsJson(encoded)
+                }
+            }
+        }
+    }
+
+    internal suspend fun awaitDraftPersistForTest() {
+        draftPersistJob?.join()
+        draftWriteLock.withLock { }
+    }
+
     private fun flushComposerDraftsNow(state: SkeinUiState = _uiState.value) {
         val payload = buildPersistedDraftsPayload(state)
         val encoded = runCatching { encodeComposerDrafts(payload) }.getOrElse { return }
@@ -1575,7 +1615,7 @@ class SkeinAppViewModel(
         }
         val dirty = mapLock.withLock { draftPersistDirty }
         if (changed || dirty) {
-            flushComposerDraftsNow(_uiState.value)
+            flushComposerDraftsAsync()
         }
     }
 
@@ -3533,10 +3573,14 @@ class SkeinAppViewModel(
                 } else {
                     null
                 },
-                archivedSessions = if (cur.detailRoute is DetailRoute.ArchivedSessions) {
-                    cur.archivedSessions
-                } else {
-                    emptyList()
+                archivedSessions = when (cur.detailRoute) {
+                    is DetailRoute.ArchivedSessions -> cur.archivedSessions
+                    is DetailRoute.ThreadTimeline -> if (activeSid.isNullOrBlank()) {
+                        emptyList()
+                    } else {
+                        cur.archivedSessions.filter { it.id == activeSid }
+                    }
+                    else -> emptyList()
                 },
                 timelines = if (severe) trimNonVisibleTimelines(cur.timelines, activeSid) else cur.timelines,
                 diffs = trimmedDiffs,
@@ -3560,7 +3604,8 @@ class SkeinAppViewModel(
             runCatching { WorkspaceImageBitmapCache.trimToMaxBytes(16L * 1024L * 1024L) }
             runCatching { ProjectIconBitmapCache.trimToMaxBytes(4L * 1024L * 1024L) }
         }
-        runCatching { activeClient?.trimMemory() }
+        val keepSid = (_uiState.value.detailRoute as? DetailRoute.ThreadTimeline)?.sessionId
+        runCatching { activeClient?.trimMemory(keepSid) }
     }
 
     /**
@@ -3774,6 +3819,11 @@ class SkeinAppViewModel(
                     pairedClientsByHost = cur.pairedClientsByHost - hostId - trimmed,
                     officeToolchainByHost = cur.officeToolchainByHost - hostId - trimmed,
                     sessionDrafts = nextSessionDrafts,
+                    draftDiscardSeqBySession = if (allRemovedSessionIds.isEmpty()) {
+                        cur.draftDiscardSeqBySession
+                    } else {
+                        cur.draftDiscardSeqBySession.filterKeys { it !in allRemovedSessionIds }
+                    },
                     newSessionDrafts = nextNewSessionDrafts,
                     nonPlanAccessModeBySession = cur.nonPlanAccessModeBySession.filterKeys { it !in allRemovedSessionIds },
                     pendingAnnotationsBySession = cur.pendingAnnotationsBySession.filterKeys { it !in allRemovedSessionIds },
@@ -4029,17 +4079,9 @@ class SkeinAppViewModel(
         state: SkeinUiState,
     ): List<SidebarGroup> {
         val normalizedMode = SidebarGroupingFallback.normalizeGroupMode(groupMode)
-        val client = activeClient
-        if (client != null) {
-            return SidebarGroupingFallback.sanitizeGroups(
-                runCatching {
-                    client.groupedSessions(normalizedMode, sortOrder, query)
-                }.getOrElse {
-                    SidebarGroupingFallback.groupSessions(state.toGroupingSnapshot(), normalizedMode, sortOrder, query)
-                },
-            )
-        }
-        return SidebarGroupingFallback.groupSessions(state.toGroupingSnapshot(), normalizedMode, sortOrder, query)
+        return SidebarGroupingFallback.sanitizeGroups(
+            SidebarGroupingFallback.groupSessions(state.toGroupingSnapshot(), normalizedMode, sortOrder, query),
+        )
     }
 
     fun setSidebarView(mode: SidebarViewMode) {
@@ -5685,15 +5727,16 @@ class SkeinAppViewModel(
         if (sid.isEmpty()) return
         var draftsChanged = false
         _uiState.update { cur ->
-            if (sid !in cur.sessionDrafts) {
-                draftsChanged = false
-                return@update cur
-            }
-            draftsChanged = true
-            cur.copy(sessionDrafts = cur.sessionDrafts - sid)
+            val nextDiscardSeq = (cur.draftDiscardSeqBySession[sid] ?: 0L) + 1L
+            val nextDiscardSeqMap = cur.draftDiscardSeqBySession + (sid to nextDiscardSeq)
+            draftsChanged = sid in cur.sessionDrafts
+            cur.copy(
+                sessionDrafts = if (draftsChanged) cur.sessionDrafts - sid else cur.sessionDrafts,
+                draftDiscardSeqBySession = nextDiscardSeqMap,
+            )
         }
         if (draftsChanged || mapLock.withLock { draftPersistDirty }) {
-            flushComposerDraftsNow(_uiState.value)
+            flushComposerDraftsAsync()
         }
     }
 
@@ -6110,6 +6153,7 @@ class SkeinAppViewModel(
                                 archivedSessions = nextArchived,
                                 detailRoute = nextRoute,
                                 sessionDrafts = nextSessionDrafts,
+                                draftDiscardSeqBySession = cur.draftDiscardSeqBySession - sessionId,
                                 nonPlanAccessModeBySession = cur.nonPlanAccessModeBySession - sessionId,
                                 pendingAnnotationsBySession = cur.pendingAnnotationsBySession - sessionId,
                             )
@@ -6411,6 +6455,7 @@ class SkeinAppViewModel(
                 detailRoute = nextRoute,
                 archivedSessions = cur.archivedSessions.filterNot { it.id == sessionId },
                 sessionDrafts = nextSessionDrafts,
+                draftDiscardSeqBySession = cur.draftDiscardSeqBySession - sessionId,
                 nonPlanAccessModeBySession = cur.nonPlanAccessModeBySession - sessionId,
                 pendingAnnotationsBySession = cur.pendingAnnotationsBySession - sessionId,
                 dismissedSessionErrorKeys = cur.dismissedSessionErrorKeys - sessionId,
@@ -9639,8 +9684,19 @@ class SkeinAppViewModel(
         val currentActivitySig = buildSessionActivitySignature(orderedSessions, currentApprovalIds)
         val activitySigUnchanged = lastSessionActivitySignature != null &&
             currentActivitySig == lastSessionActivitySignature
+        val hostProjectMetaUnchanged = curUiState.projects == snap.projects &&
+            curUiState.peerPresences == snap.peerPresences &&
+            curUiState.hosts.size == snap.hosts.size &&
+            curUiState.hosts.indices.all { idx ->
+                val prevH = curUiState.hosts[idx]
+                val nextH = snap.hosts[idx]
+                prevH.host.id == nextH.host.id &&
+                    prevH.host.name == nextH.host.name &&
+                    prevH.phase == nextH.phase
+            }
+        val canReuseDerived = activitySigUnchanged && (isPartial || hostProjectMetaUnchanged)
         val liveSnap = bridgeState.liveActivitySnapshot
-            ?: if (isPartial && activitySigUnchanged) {
+            ?: if (canReuseDerived) {
                 curUiState.liveActivitySnapshot
             } else {
                 LocalPresenterRules.computeLiveActivityState(snap)
@@ -9651,7 +9707,12 @@ class SkeinAppViewModel(
         val curSort = _uiState.value.sortOrder
         val precomputedGroups = bridgeState.precomputedGroupedSessions[curMode to curSort]
         val computedGroups = precomputedGroups
-            ?: if (isPartial && activitySigUnchanged && lastGroupedMode == curMode && lastGroupedSort == curSort) {
+            ?: if (
+                canReuseDerived &&
+                lastGroupedMode == curMode &&
+                lastGroupedSort == curSort &&
+                (curUiState.groupedSessions.isNotEmpty() || orderedSessions.isEmpty())
+            ) {
                 curUiState.groupedSessions
             } else {
                 SidebarGroupingFallback.sanitizeGroups(
@@ -10103,6 +10164,7 @@ class SkeinAppViewModel(
             }
             val prevSessionsById = cur.sessions.associateBy { it.id }
             fun isSessionPrunable(sid: String): Boolean {
+                if (sid == effectiveDetailSid) return false
                 if (sid in liveOrArchivedSessionIds) return false
                 val prevSess = prevSessionsById[sid]
                 if (prevSess != null) {
@@ -10125,6 +10187,11 @@ class SkeinAppViewModel(
             } else {
                 cur.sessionDrafts.filterKeys { !isSessionPrunable(it) }
             }
+            val nextDraftDiscardSeqBySession = if (cur.draftDiscardSeqBySession.isEmpty()) {
+                cur.draftDiscardSeqBySession
+            } else {
+                cur.draftDiscardSeqBySession.filterKeys { !isSessionPrunable(it) }
+            }
 
             cur.copy(
                 hosts = resolvedHosts,
@@ -10141,6 +10208,7 @@ class SkeinAppViewModel(
                 timelines = mergedTimelines,
                 dismissedSessionErrorKeys = nextDismissedSessionErrorKeys,
                 sessionDrafts = nextSessionDrafts,
+                draftDiscardSeqBySession = nextDraftDiscardSeqBySession,
                 nonPlanAccessModeBySession = nextNonPlanAccessModeBySession,
                 pendingAnnotationsBySession = nextPendingAnnotationsBySession,
                 diffs = mergedDiffs,
@@ -10738,11 +10806,17 @@ class SkeinAppViewModel(
 
             val seenMsgIds = HashSet<String>(prevTl.messages.size)
             val seenClientMsgIds = HashSet<String>(prevTl.messages.size)
+            var snapMsgSet: HashSet<TimelineMessage>? = null
+            var seenBlankMsgs: HashSet<TimelineMessage>? = null
             val olderMessages = ArrayList<TimelineMessage>()
             for (m in prevTl.messages) {
                 if (m.id.isNotBlank() && (m.id in snapMsgIds || !seenMsgIds.add(m.id))) continue
                 if (m.clientMsgId.isNotBlank() && (m.clientMsgId in snapClientMsgIds || !seenClientMsgIds.add(m.clientMsgId))) continue
-                if (m.id.isBlank() && m.clientMsgId.isBlank() && m in snapTl.messages) continue
+                if (m.id.isBlank() && m.clientMsgId.isBlank()) {
+                    val existing = snapMsgSet ?: snapTl.messages.toHashSet().also { snapMsgSet = it }
+                    val seen = seenBlankMsgs ?: HashSet<TimelineMessage>().also { seenBlankMsgs = it }
+                    if (m in existing || !seen.add(m)) continue
+                }
                 val isOlder = minSnapPositiveSeq == null || m.seq <= 0L || m.seq < minSnapPositiveSeq
                 if (isOlder) {
                     olderMessages.add(m)
@@ -10754,11 +10828,15 @@ class SkeinAppViewModel(
 
             val snapThoughtIds = snapTl.thoughts.mapNotNullTo(HashSet()) { it.thoughtId.takeIf(String::isNotBlank) }
             val seenThoughtIds = HashSet<String>(prevTl.thoughts.size)
+            var snapThoughtSet: HashSet<ThoughtBlock>? = null
+            var seenBlankThoughts: HashSet<ThoughtBlock>? = null
             val olderThoughts = prevTl.thoughts.filter { t ->
                 val notDuplicate = if (t.thoughtId.isNotBlank()) {
                     t.thoughtId !in snapThoughtIds && seenThoughtIds.add(t.thoughtId)
                 } else {
-                    t !in snapTl.thoughts
+                    val existing = snapThoughtSet ?: snapTl.thoughts.toHashSet().also { snapThoughtSet = it }
+                    val seen = seenBlankThoughts ?: HashSet<ThoughtBlock>().also { seenBlankThoughts = it }
+                    t !in existing && seen.add(t)
                 }
                 val isOlder = minSnapPositiveSeq == null || t.seq <= 0L || t.seq < minSnapPositiveSeq
                 notDuplicate && isOlder
@@ -10766,11 +10844,15 @@ class SkeinAppViewModel(
 
             val snapToolIds = snapTl.toolCalls.mapNotNullTo(HashSet()) { it.toolCallId.takeIf(String::isNotBlank) }
             val seenToolIds = HashSet<String>(prevTl.toolCalls.size)
+            var snapToolSet: HashSet<ToolCallState>? = null
+            var seenBlankTools: HashSet<ToolCallState>? = null
             val olderToolCalls = prevTl.toolCalls.filter { tc ->
                 val notDuplicate = if (tc.toolCallId.isNotBlank()) {
                     tc.toolCallId !in snapToolIds && seenToolIds.add(tc.toolCallId)
                 } else {
-                    tc !in snapTl.toolCalls
+                    val existing = snapToolSet ?: snapTl.toolCalls.toHashSet().also { snapToolSet = it }
+                    val seen = seenBlankTools ?: HashSet<ToolCallState>().also { seenBlankTools = it }
+                    tc !in existing && seen.add(tc)
                 }
                 val isOlder = minSnapPositiveSeq == null || tc.seq <= 0L || tc.seq < minSnapPositiveSeq
                 notDuplicate && isOlder
@@ -10780,11 +10862,15 @@ class SkeinAppViewModel(
             val olderTurnIds = olderMessages.mapNotNullTo(HashSet()) { it.turnId.trim().takeIf(String::isNotEmpty) }
             val snapTurnIds = snapTl.messages.mapNotNullTo(HashSet()) { it.turnId.trim().takeIf(String::isNotEmpty) }
             val seenWorkLogIds = HashSet<String>(prevTl.workLog.size)
+            var snapWorkLogSet: HashSet<WorkLogPayload>? = null
+            var seenBlankWorkLogs: HashSet<WorkLogPayload>? = null
             val olderWorkLogs = prevTl.workLog.filter { wl ->
                 val notDuplicate = if (wl.entryId.isNotBlank()) {
                     wl.entryId !in snapWorkLogIds && seenWorkLogIds.add(wl.entryId)
                 } else {
-                    wl !in snapTl.workLog
+                    val existing = snapWorkLogSet ?: snapTl.workLog.toHashSet().also { snapWorkLogSet = it }
+                    val seen = seenBlankWorkLogs ?: HashSet<WorkLogPayload>().also { seenBlankWorkLogs = it }
+                    wl !in existing && seen.add(wl)
                 }
                 val tid = wl.turnId.trim()
                 val belongsToOlderTurn = tid.isEmpty() || tid in olderTurnIds || tid !in snapTurnIds
@@ -10831,6 +10917,8 @@ class SkeinAppViewModel(
                 val snapItemIds = snapItems.mapNotNullTo(HashSet(snapItems.size)) {
                     it.id.trim().takeIf(String::isNotEmpty)
                 }
+                var snapItemSet: HashSet<ActivityItem>? = null
+                var seenBlankItems: HashSet<ActivityItem>? = null
                 val synthesizedOlder = ActivitySummaryFallback.summarize(olderToolCalls, olderWorkLogs).items
                 val seenOlderItemIds = HashSet<String>(synthesizedOlder.size)
                 val olderItems = ArrayList<ActivityItem>(synthesizedOlder.size)
@@ -10839,7 +10927,9 @@ class SkeinAppViewModel(
                     val notDuplicate = if (cleanId.isNotEmpty()) {
                         cleanId !in snapItemIds && seenOlderItemIds.add(cleanId)
                     } else {
-                        item !in snapItems
+                        val existing = snapItemSet ?: snapItems.toHashSet().also { snapItemSet = it }
+                        val seen = seenBlankItems ?: HashSet<ActivityItem>().also { seenBlankItems = it }
+                        item !in existing && seen.add(item)
                     }
                     if (notDuplicate) {
                         olderItems.add(item)
@@ -10884,13 +10974,17 @@ class SkeinAppViewModel(
             }
 
             val seenOlderItemIds = HashSet<String>(prevItems.size)
+            var snapItemSet: HashSet<ActivityItem>? = null
+            var seenBlankItems: HashSet<ActivityItem>? = null
             val olderItems = ArrayList<ActivityItem>(prevItems.size)
             for (item in prevItems) {
                 val cleanId = item.id.trim()
                 val notDuplicate = if (cleanId.isNotEmpty()) {
                     cleanId !in snapItemIds && seenOlderItemIds.add(cleanId)
                 } else {
-                    item !in snapItems
+                    val existing = snapItemSet ?: snapItems.toHashSet().also { snapItemSet = it }
+                    val seen = seenBlankItems ?: HashSet<ActivityItem>().also { seenBlankItems = it }
+                    item !in existing && seen.add(item)
                 }
                 if (!notDuplicate) continue
 

@@ -549,6 +549,7 @@ type projectionStore struct {
 	turnStreamTrack                  map[string]*turnStreamTracker
 	archivedTimelineOrder            []string
 	archivedTimelineHosts            map[string]string
+	hydratedTimelineOrder            []string
 
 	// Per-session revision counters & lazy ActivitySummary cache.
 	// Lock ordering invariant: Pool.mu -> activityCacheMu (never reverse).
@@ -573,11 +574,13 @@ type seqFingerprint struct {
 }
 
 const (
-	maxSessionAppliedSeqWindow  = 512
-	maxProjectedToolOutputRunes = 4096
-	maxProjectedToolInputBytes  = 4096
-	maxArchivedTimelines        = 2
-	maxDeltaBufChunks           = 256
+	maxSessionAppliedSeqWindow     = 512
+	maxProjectedToolOutputRunes    = 4096
+	maxProjectedToolInputBytes     = 4096
+	maxArchivedTimelines           = 2
+	mobileMaxHydratedIdleTimelines = 12
+	mobileTrimKeepIdleTimelines    = 2
+	maxDeltaBufChunks              = 256
 )
 
 type turnStreamTracker struct {
@@ -1576,6 +1579,7 @@ func (ps *projectionStore) evictSessionProjection(sessionID string) {
 		}
 	}
 	ps.removeArchivedTimelineTracking(targetID)
+	ps.removeHydratedTimelineTracking(targetID)
 	ps.activityCacheMu.Lock()
 	delete(ps.activityCache, targetID)
 	ps.activityCacheMu.Unlock()
@@ -1623,6 +1627,144 @@ func (ps *projectionStore) recordArchivedTimelineAccess(sessionID, hostID string
 	}
 }
 
+func (ps *projectionStore) removeHydratedTimelineTracking(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	if idx := slices.Index(ps.hydratedTimelineOrder, sid); idx >= 0 {
+		ps.hydratedTimelineOrder = slices.Delete(ps.hydratedTimelineOrder, idx, idx+1)
+	}
+}
+
+func (ps *projectionStore) isTimelineProtectedFromEvictionLocked(sid string) bool {
+	sess, ok := ps.sessions[sid]
+	if !ok {
+		return false
+	}
+	if sess.Status == protocol.SessionRunning || sess.Status == protocol.SessionWaitingApproval {
+		return true
+	}
+	if sess.BackgroundSubagents > 0 || sess.BackgroundTools > 0 || len(sess.BackgroundActivities) > 0 {
+		return true
+	}
+	return ps.isSessionEffectivelyRunningLocked(sid, sess, ps.timelines[sid])
+}
+
+func isTimelineHydratedBodyEmpty(tl *SessionTimeline) bool {
+	return tl == nil || (len(tl.Messages) == 0 &&
+		len(tl.Thoughts) == 0 &&
+		len(tl.ToolCalls) == 0 &&
+		len(tl.WorkLog) == 0 &&
+		len(tl.Turns) == 0 &&
+		tl.ActivitySummary == nil)
+}
+
+func (ps *projectionStore) evictIdleTimelineBodyLocked(sid string) bool {
+	tl := ps.timelines[sid]
+	if tl == nil {
+		ps.removeHydratedTimelineTracking(sid)
+		return false
+	}
+	hadBody := !isTimelineHydratedBodyEmpty(tl)
+	// Clear heavy timeline body while keeping Optimistic and QueuedTurns intact
+	// so sidebar metadata and pending local submits survive until re-hydration.
+	tl.Messages = nil
+	tl.Thoughts = nil
+	tl.ToolCalls = nil
+	tl.WorkLog = nil
+	tl.ActivitySummary = nil
+	tl.Turns = nil
+	tl.TimelineIncomplete = true
+
+	// Reset backfill/dedup state so reopening this session cleanly replays from seq 0.
+	delete(ps.sessionBackfilled, sid)
+	delete(ps.sessionBackfillCursor, sid)
+	delete(ps.sessionLastProjectedSeq, sid)
+	delete(ps.sessionAppliedSeqs, sid)
+	delete(ps.sessionAppliedFloor, sid)
+	delete(ps.sessionLiveStartSeq, sid)
+	delete(ps.sessionLiveAppliedRange, sid)
+	delete(ps.sessionFirstSeq, sid)
+	delete(ps.sessionSawCreate, sid)
+	ps.sessionMissingHistory[sid] = true
+	delete(ps.deltaBufs, sid)
+	delete(ps.dirtyDeltaSessions, sid)
+
+	ps.activityCacheMu.Lock()
+	delete(ps.activityCache, sid)
+	ps.activityCacheMu.Unlock()
+	ps.removeHydratedTimelineTracking(sid)
+	ps.bumpActivityRev(sid)
+	return hadBody
+}
+
+func (ps *projectionStore) evictExcessIdleTimelinesLocked(maxIdle int) {
+	if maxIdle < 0 {
+		maxIdle = 0
+	}
+	if len(ps.hydratedTimelineOrder) == 0 {
+		return
+	}
+	kept := make([]string, 0, len(ps.hydratedTimelineOrder))
+	var toEvict []string
+	keptIdle := 0
+	for i := len(ps.hydratedTimelineOrder) - 1; i >= 0; i-- {
+		sid := ps.hydratedTimelineOrder[i]
+		sess, active := ps.sessions[sid]
+		if !active || sess.Archived {
+			continue
+		}
+		tl := ps.timelines[sid]
+		if tl == nil {
+			continue
+		}
+		if ps.isTimelineProtectedFromEvictionLocked(sid) {
+			kept = append(kept, sid)
+			continue
+		}
+		if isTimelineHydratedBodyEmpty(tl) {
+			continue
+		}
+		if keptIdle < maxIdle {
+			keptIdle++
+			kept = append(kept, sid)
+			continue
+		}
+		toEvict = append(toEvict, sid)
+	}
+	slices.Reverse(kept)
+	ps.hydratedTimelineOrder = kept
+	for _, sid := range toEvict {
+		ps.evictIdleTimelineBodyLocked(sid)
+	}
+}
+
+func (ps *projectionStore) recordHydratedTimelineAccess(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	sess, active := ps.sessions[sid]
+	if !active || sess.Archived {
+		ps.removeHydratedTimelineTracking(sid)
+		return
+	}
+	tl := ps.timelines[sid]
+	if tl == nil || isTimelineHydratedBodyEmpty(tl) {
+		return
+	}
+	if n := len(ps.hydratedTimelineOrder); n == 0 || ps.hydratedTimelineOrder[n-1] != sid {
+		if idx := slices.Index(ps.hydratedTimelineOrder, sid); idx >= 0 {
+			ps.hydratedTimelineOrder = slices.Delete(ps.hydratedTimelineOrder, idx, idx+1)
+		}
+		ps.hydratedTimelineOrder = append(ps.hydratedTimelineOrder, sid)
+	}
+	if ps.mobileClient && ps.batchDepth == 0 {
+		ps.evictExcessIdleTimelinesLocked(mobileMaxHydratedIdleTimelines)
+	}
+}
+
 func (ps *projectionStore) trimMobileMemoryLocked() {
 	var archivedOnly []string
 	for sid := range ps.timelines {
@@ -1635,6 +1777,27 @@ func (ps *projectionStore) trimMobileMemoryLocked() {
 	}
 	ps.archivedTimelineOrder = nil
 	clear(ps.archivedTimelineHosts)
+
+	// Ensure any active hydrated timeline created outside explicit LRU recording
+	// (e.g., seeded directly in tests or before tracking) is considered oldest.
+	inOrder := make(map[string]struct{}, len(ps.hydratedTimelineOrder))
+	for _, sid := range ps.hydratedTimelineOrder {
+		inOrder[sid] = struct{}{}
+	}
+	var untracked []string
+	for sid, tl := range ps.timelines {
+		if _, active := ps.sessions[sid]; !active || tl == nil || isTimelineHydratedBodyEmpty(tl) {
+			continue
+		}
+		if _, ok := inOrder[sid]; !ok {
+			untracked = append(untracked, sid)
+		}
+	}
+	if len(untracked) > 0 {
+		sort.Strings(untracked)
+		ps.hydratedTimelineOrder = append(untracked, ps.hydratedTimelineOrder...)
+	}
+	ps.evictExcessIdleTimelinesLocked(mobileTrimKeepIdleTimelines)
 
 	ps.activityCacheMu.Lock()
 	clear(ps.activityCache)
@@ -3604,6 +3767,9 @@ func (ps *projectionStore) applyEventWithFPAndMode(hostID string, ev protocol.Ev
 		}
 		ps.setPeerPolicy(hostID, p.ProjectID, p.Policy)
 	}
+	if !isBackfill && sid != "" {
+		ps.recordHydratedTimelineAccess(sid)
+	}
 }
 
 func (ps *projectionStore) projectPeerMessage(envelopeSessionID string, msg protocol.PeerMessage) {
@@ -5200,6 +5366,7 @@ func cloneSession(s protocol.Session) protocol.Session {
 		cp.LastCompletedAt = &t
 	}
 	cp.UsedHarnesses = slices.Clone(s.UsedHarnesses)
+	cp.BackgroundActivities = slices.Clone(s.BackgroundActivities)
 	return cp
 }
 

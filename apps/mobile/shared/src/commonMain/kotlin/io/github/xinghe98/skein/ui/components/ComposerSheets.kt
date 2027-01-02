@@ -3372,6 +3372,7 @@ internal fun rankFileAutocompleteCandidates(
     modifiedFiles: Set<String>,
     query: String,
     limit: Int = 30,
+    preExtractedDirs: List<String>? = null,
 ): List<FileAutocompleteCandidate> {
     val normModified = LinkedHashSet<String>()
     modifiedFiles.forEach {
@@ -3387,7 +3388,7 @@ internal fun rankFileAutocompleteCandidates(
         val clean = normalizeMentionFilePath(it)
         if (clean.isNotEmpty()) filePaths += clean
     }
-    val dirPaths = extractWorkspaceDirectories(filePaths)
+    val dirPaths = preExtractedDirs ?: extractWorkspaceDirectories(filePaths)
     val q = query.trim().replace('\\', '/').removePrefix("./").lowercase()
 
     data class ScoredEntry(
@@ -3819,6 +3820,7 @@ internal fun buildMentionAutocompletePlan(
     worktreeFiles: List<String> = emptyList(),
     modifiedFiles: Set<String> = emptySet(),
     query: String = "",
+    preExtractedDirs: List<String>? = null,
 ): MentionAutocompletePlan = MentionAutocompletePlan(
     sessions = rankSessionAutocompleteCandidates(
         sessions = sessions,
@@ -3836,6 +3838,7 @@ internal fun buildMentionAutocompletePlan(
         worktreeFiles = worktreeFiles,
         modifiedFiles = modifiedFiles,
         query = query,
+        preExtractedDirs = preExtractedDirs,
     ),
 )
 
@@ -3934,6 +3937,16 @@ fun ComposerAutocompleteTray(
 
                 when (shownTrigger.kind) {
                     AutocompleteKind.FILES -> {
+                        val preExtractedDirs = remember(worktreeFiles, modifiedFiles) {
+                            if (worktreeFiles.isEmpty() && modifiedFiles.isEmpty()) {
+                                emptyList()
+                            } else {
+                                val all = ArrayList<String>(worktreeFiles.size + modifiedFiles.size)
+                                all.addAll(worktreeFiles)
+                                all.addAll(modifiedFiles)
+                                extractWorkspaceDirectories(all)
+                            }
+                        }
                         val mentionPlan = remember(
                             projectSessions,
                             peerPresences,
@@ -3943,6 +3956,7 @@ fun ComposerAutocompleteTray(
                             roles,
                             worktreeFiles,
                             modifiedFiles,
+                            preExtractedDirs,
                             shownTrigger.query,
                         ) {
                             buildMentionAutocompletePlan(
@@ -3955,6 +3969,7 @@ fun ComposerAutocompleteTray(
                                 worktreeFiles = worktreeFiles,
                                 modifiedFiles = modifiedFiles,
                                 query = shownTrigger.query,
+                                preExtractedDirs = preExtractedDirs,
                             )
                         }
                         val sessionMatches = mentionPlan.sessions

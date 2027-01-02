@@ -15,6 +15,17 @@ import kotlinx.coroutines.sync.withLock
  * On out-of-memory errors, proactively evicts decoded image caches before propagating so
  * transient memory spikes never leave caches pinned.
  */
+internal fun isOutOfMemoryError(err: Throwable?): Boolean {
+    var cur = err
+    var depth = 0
+    while (cur != null && depth < 8) {
+        if (cur::class.simpleName == "OutOfMemoryError") return true
+        cur = cur.cause
+        depth++
+    }
+    return false
+}
+
 internal class SingleFlightSnapshotExecutor(
     private val onMemoryPressure: () -> Unit = {
         WorkspaceImageBitmapCache.clear()
@@ -28,7 +39,7 @@ internal class SingleFlightSnapshotExecutor(
             try {
                 block()
             } catch (err: Error) {
-                if (err::class.simpleName == "OutOfMemoryError") {
+                if (isOutOfMemoryError(err)) {
                     runCatching { onMemoryPressure() }
                 }
                 throw err

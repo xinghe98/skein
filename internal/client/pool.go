@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	mathrand "math/rand/v2"
+	"os"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -26,7 +28,7 @@ import (
 
 const (
 	defaultClientName           = "skein-client"
-	defaultClientVersion        = "0.1.51"
+	defaultClientVersion        = "0.1.52"
 	defaultWSSDialTimeout       = 4 * time.Second
 	defaultResumePingTimeout    = 2 * time.Second
 	relaxedResumePingTimeout    = 4 * time.Second
@@ -363,9 +365,16 @@ func (p *Pool) notifyHostHydrationAware(hostID string) {
 	p.notifySubscribers()
 }
 
+func recoverBackgroundPanic(tag string) {
+	if r := recover(); r != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "client: panic in %s: %v\n%s\n", tag, r, debug.Stack())
+	}
+}
+
 // TrimMobileMemory evicts non-essential mobile caches (archived-only timelines,
-// cached ActivitySummary projections, and completed/idle delta buffers) while
-// retaining active sessions and their timelines.
+// excess hydrated idle timelines beyond the 2 most recent, cached ActivitySummary
+// projections, and completed/idle delta buffers) while preserving active running,
+// waiting-approval, and background-active sessions.
 func (p *Pool) TrimMobileMemory() {
 	if p == nil {
 		return
@@ -375,6 +384,31 @@ func (p *Pool) TrimMobileMemory() {
 		p.proj.trimMobileMemoryLocked()
 	}
 	p.mu.Unlock()
+}
+
+// FilterEvictedOrIncompleteSessions returns the subset of ids whose session is
+// missing, has no timeline, has an empty stub timeline, or is marked incomplete.
+func (p *Pool) FilterEvictedOrIncompleteSessions(ids []string) []string {
+	if p == nil || len(ids) == 0 {
+		return nil
+	}
+	var drop []string
+	p.mu.RLock()
+	if p.proj != nil {
+		for _, id := range ids {
+			sid := strings.TrimSpace(id)
+			if sid == "" {
+				drop = append(drop, id)
+				continue
+			}
+			tl := p.proj.timelines[sid]
+			if _, ok := p.proj.sessions[sid]; !ok || tl == nil || p.proj.isSessionTimelineIncompleteLocked(sid) || isTimelineHydratedBodyEmpty(tl) {
+				drop = append(drop, id)
+			}
+		}
+	}
+	p.mu.RUnlock()
+	return drop
 }
 
 func (p *Pool) notifySubscribersWithSource(hostID string, source PoolUpdateSource) {
@@ -1939,6 +1973,7 @@ func (p *Pool) dialWSSCandidates(
 		wg.Add(1)
 		go func(target string) {
 			defer wg.Done()
+			defer recoverBackgroundPanic("dialWSSCandidates")
 			c := baseCfg
 			c.Address = target
 			s, err := p.wssDialer.Dial(raceCtx, c)
@@ -1949,6 +1984,7 @@ func (p *Pool) dialWSSCandidates(
 	drainLosers := func() {
 		cancelRace()
 		go func() {
+			defer recoverBackgroundPanic("dialWSSCandidates.drainLosers")
 			wg.Wait()
 			close(resCh)
 			for extra := range resCh {
@@ -2133,6 +2169,7 @@ func (p *Pool) dialWithSecurityGate(
 		}
 		wssCh := make(chan wssRes, 1)
 		go func() {
+			defer recoverBackgroundPanic("dialWithFallback.wss")
 			s, addr, err := p.dialWSSCandidates(wssCtx, cfg, wssAddrs)
 			wssCh <- wssRes{stream: s, addr: addr, err: err}
 		}()
@@ -2162,6 +2199,7 @@ func (p *Pool) dialWithSecurityGate(
 			headTimer.Stop()
 			cancelWSS()
 			go func() {
+				defer recoverBackgroundPanic("dialWithFallback.drainWSSCancel")
 				if res := <-wssCh; res.stream != nil {
 					_ = res.stream.Close()
 				}
@@ -2186,6 +2224,7 @@ func (p *Pool) dialWithSecurityGate(
 		}
 		relayCh := make(chan relayRes, 1)
 		go func() {
+			defer recoverBackgroundPanic("dialWithFallback.relay")
 			s, err := p.relayDialer.Dial(relayCtx, relayCfg)
 			relayCh <- relayRes{stream: s, err: err}
 		}()
@@ -2193,6 +2232,7 @@ func (p *Pool) dialWithSecurityGate(
 		drainWSS := func() {
 			cancelWSS()
 			go func() {
+				defer recoverBackgroundPanic("dialWithFallback.drainWSS")
 				if r := <-wssCh; r.stream != nil {
 					_ = r.stream.Close()
 				}
@@ -2201,6 +2241,7 @@ func (p *Pool) dialWithSecurityGate(
 		drainRelay := func() {
 			cancelRelay()
 			go func() {
+				defer recoverBackgroundPanic("dialWithFallback.drainRelay")
 				if r := <-relayCh; r.stream != nil {
 					_ = r.stream.Close()
 				}
@@ -2407,6 +2448,7 @@ func (p *Pool) handleUnexpectedDisconnect(hostID string, conn *RPCConn, err erro
 	for _, pty := range orphanPTYs {
 		pty.markEOF()
 		go func(orphan *PTYConn) {
+			defer recoverBackgroundPanic("disconnect.closeOrphanPTY")
 			_ = orphan.Close()
 		}(pty)
 	}
@@ -2589,6 +2631,7 @@ func (p *Pool) resumeConnections(ctx context.Context, routeChangedAt time.Time) 
 				p.mu.Unlock()
 			}
 			defer clearProbe()
+			defer recoverBackgroundPanic("resumeConnections.probe")
 
 			pingCtx, cancel := context.WithTimeout(p.bgCtx, pingTimeout)
 			var pong struct {
@@ -2722,6 +2765,7 @@ func (p *Pool) effectiveReconnectSchedule() []time.Duration {
 func (p *Pool) runAutoReconnect(ctx context.Context, hostID string, seq uint64, schedule []time.Duration, wake <-chan struct{}) {
 	defer p.reconnWG.Done()
 	defer p.detachReconnectLoop(hostID, seq)
+	defer recoverBackgroundPanic("runAutoReconnect")
 	if len(schedule) == 0 {
 		schedule = defaultReconnectSchedule
 	}
@@ -3563,6 +3607,16 @@ func (p *Pool) applyAuthoritativeReplayLocked(
 
 func (p *Pool) backfillGap(hostID string, conn *RPCConn) {
 	defer p.backfillWG.Done()
+	defer func() {
+		if r := recover(); r != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "client: panic in backfillGap: %v\n%s\n", r, debug.Stack())
+			p.mu.Lock()
+			if e, exists := p.hosts[hostID]; exists && e.conn == conn {
+				e.backfilling = false
+			}
+			p.mu.Unlock()
+		}
+	}()
 
 	deliverMu, ok := p.hostDeliverMu(hostID, conn)
 	if !ok {
@@ -4184,10 +4238,12 @@ func (p *Pool) OpenProject(ctx context.Context, hostID, rootPath, name string) (
 		syncWG.Add(2)
 		go func() {
 			defer syncWG.Done()
+			defer recoverBackgroundPanic("syncBranchesBestEffort")
 			p.syncBranchesBestEffort(syncCtx, hostID, proj.ID)
 		}()
 		go func() {
 			defer syncWG.Done()
+			defer recoverBackgroundPanic("syncProjectPeersBestEffort")
 			p.syncProjectPeersBestEffort(syncCtx, hostID, proj.ID)
 		}()
 		syncWG.Wait()
@@ -5804,6 +5860,7 @@ func (p *Pool) triggerSessionTimelineBackfillAsync(hostID, sessionID string) {
 
 	go func() {
 		defer p.backfillWG.Done()
+		defer recoverBackgroundPanic("triggerSessionTimelineBackfillAsync")
 		hydrateCtx, cancel := context.WithTimeout(p.bgCtx, 45*time.Second)
 		defer cancel()
 		_ = p.HydrateSessionTimeline(hydrateCtx, trimmedHostID, trimmedSID)

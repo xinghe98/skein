@@ -391,11 +391,14 @@ func (b *acpClientBridge) SessionUpdate(ctx context.Context, params acp.SessionN
 		}
 
 	case u.UserMessageChunk != nil:
+		text := ""
+		if tb := u.UserMessageChunk.Content.Text; tb != nil {
+			text = tb.Text
+		}
+		if s.profile.kind == protocol.HarnessAntigravity && isAntigravitySystemWakeupChunk(text) {
+			s.reconcileSubagentWakeupMessageLocked(text)
+		}
 		if s.activeTurn == nil && s.bgWatchCancel != nil {
-			text := ""
-			if tb := u.UserMessageChunk.Content.Text; tb != nil {
-				text = tb.Text
-			}
 			if !isAntigravitySystemWakeupChunk(text) {
 				s.armReplayTailLocked(time.Now())
 			}

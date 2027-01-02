@@ -261,6 +261,8 @@ class AndroidPlatformCrashHardeningTest {
 
         // First save triggers simulated key invalidation, deletes alias once, and succeeds on retry
         store.saveHost(HostInfo(id = "h-1", name = "Workstation"), token = "tok-secret-1")
+        assertEquals("tok-secret-1", store.getToken("h-1"))
+        store.awaitPendingWritesForTest()
         assertEquals(1, resetKeyCalls)
         assertEquals(2, encryptCalls)
         assertEquals(0, decryptCalls)
@@ -322,6 +324,7 @@ class AndroidPlatformCrashHardeningTest {
             decryptOverride = { it.removePrefix("enc:") },
         )
         store.saveHost(HostInfo(id = "h-1", name = "Workstation"), token = "tok-seq")
+        store.awaitPendingWritesForTest()
         store.updateHostSeq("h-1", 42L)
         assertEquals(42L, store.getAllHosts().single().lastSeq)
         assertTrue(encryptEntered.await(2, TimeUnit.SECONDS))
@@ -339,6 +342,60 @@ class AndroidPlatformCrashHardeningTest {
         )
         assertEquals("tok-seq-2", coldStore.getToken("h-1"))
         assertEquals(42L, coldStore.getAllHosts().single().lastSeq)
+    }
+
+    @Test
+    fun `saveHost saveToken and removeHost publish in memory immediately and encrypt off caller thread`() {
+        val backingPrefs = createMapBackedSharedPreferences()
+        val encryptEntered = CountDownLatch(1)
+        val allowEncrypt = CountDownLatch(1)
+        val callerThread = Thread.currentThread()
+        val encryptThreads = mutableListOf<Thread>()
+        val store = KeystoreTokenStore(
+            prefs = backingPrefs,
+            keyAlias = "async_write_alias",
+            encryptOverride = { plain ->
+                synchronized(encryptThreads) { encryptThreads.add(Thread.currentThread()) }
+                if (encryptEntered.count > 0L) {
+                    encryptEntered.countDown()
+                    check(allowEncrypt.await(2, TimeUnit.SECONDS)) {
+                        "timed out waiting to release blocked async encrypt"
+                    }
+                }
+                "enc:$plain"
+            },
+            decryptOverride = { it.removePrefix("enc:") },
+        )
+
+        store.saveHost(HostInfo(id = "h-async", name = "AsyncHost"), token = "tok-1")
+        assertEquals("tok-1", store.getToken("h-async"))
+        assertTrue(encryptEntered.await(2, TimeUnit.SECONDS))
+
+        // While the first hardware encrypt is blocked, saveToken and removeHost must return
+        // immediately without stalling the caller thread.
+        store.saveToken("h-async", "tok-2")
+        assertEquals("tok-2", store.getToken("h-async"))
+        store.removeHost("h-async")
+        assertNull(store.getToken("h-async"))
+        assertTrue(store.getAllHosts().isEmpty())
+
+        allowEncrypt.countDown()
+        store.awaitPendingWritesForTest()
+
+        synchronized(encryptThreads) {
+            assertTrue("Expected at least one background encrypt call", encryptThreads.isNotEmpty())
+            assertTrue(
+                "Hardware encrypt must run off the caller thread",
+                encryptThreads.none { it === callerThread },
+            )
+        }
+        val coldStore = KeystoreTokenStore(
+            prefs = backingPrefs,
+            keyAlias = "async_write_alias",
+            encryptOverride = { "enc:$it" },
+            decryptOverride = { it.removePrefix("enc:") },
+        )
+        assertTrue(coldStore.getAllHosts().isEmpty())
     }
 
     @Test

@@ -225,7 +225,7 @@ func (b *Bridge) FormatMarkdownTableTSV(tableJSON string) (_ string, err error) 
 	if err := json.Unmarshal([]byte(tableJSON), &tbl); err != nil {
 		return "", err
 	}
-	return client.FormatMarkdownTableTSV(tbl), nil
+	return strings.ToValidUTF8(client.FormatMarkdownTableTSV(tbl), "\uFFFD"), nil
 }
 
 // FormatMarkdownTableCSV unmarshals a protocol.MarkdownTable JSON object and formats it as
@@ -236,14 +236,14 @@ func (b *Bridge) FormatMarkdownTableCSV(tableJSON string, withBOM bool) (_ strin
 	if err := json.Unmarshal([]byte(tableJSON), &tbl); err != nil {
 		return "", err
 	}
-	return client.FormatMarkdownTableCSV(tbl, withBOM), nil
+	return strings.ToValidUTF8(client.FormatMarkdownTableCSV(tbl, withBOM), "\uFFFD"), nil
 }
 
 // StripMarkdownToPlainText converts Markdown into clean plain text suitable for pasting
 // into Word, Email, WeChat, or Feishu.
 func (b *Bridge) StripMarkdownToPlainText(markdown string) (_ string) {
 	defer recoverSilent("Bridge.StripMarkdownToPlainText")
-	return client.StripMarkdownToPlainText(markdown)
+	return strings.ToValidUTF8(client.StripMarkdownToPlainText(markdown), "\uFFFD")
 }
 
 // ExtractMarkdownOutlineJSON extracts H1–H6 headings outside code fences and returns a

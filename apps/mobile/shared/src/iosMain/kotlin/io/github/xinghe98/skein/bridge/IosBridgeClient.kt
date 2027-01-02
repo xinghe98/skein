@@ -5,7 +5,9 @@ import io.github.xinghe98.skein.IosNativeBridgeDelegate
 import io.github.xinghe98.skein.IosNativeEventSink
 import io.github.xinghe98.skein.IosNotificationDriver
 import io.github.xinghe98.skein.platform.PlatformLock
+import io.github.xinghe98.skein.platform.ProjectIconBitmapCache
 import io.github.xinghe98.skein.platform.PureBase64
+import io.github.xinghe98.skein.platform.WorkspaceImageBitmapCache
 import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.AppUpdateCheckResult
 import io.github.xinghe98.skein.protocol.AppUpdateDownloadState
@@ -78,6 +80,7 @@ import io.github.xinghe98.skein.protocol.WorkspaceStageAttachmentResult
 import io.github.xinghe98.skein.protocol.WorkspaceTablePreview
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.security.StoredHostRecord
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -99,6 +102,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -304,14 +309,23 @@ class IosBridgeClient(
     private val phaseLock = PlatformLock()
     private val phaseEpochByHost = HashMap<String, Long>()
     private val snapshotSignals = Channel<Long>(Channel.CONFLATED)
-    private val snapshotSignalLock = PlatformLock()
-    private var snapshotImmediatePending: Boolean = true
+    private val revsLock = PlatformLock()
     private var storedRevsJson: String = ""
+    private var lastKeptSessionId: String? = null
+    // Bound concurrent heavy-payload FFI JSON transfers/decodes without gating interactive RPCs.
+    private val heavyFfiSemaphore = Semaphore(permits = 2)
     private val scopeExceptionHandler = CoroutineExceptionHandler { _, _ -> }
     private val clientScope = CoroutineScope(
         SupervisorJob() + ioDispatcher + scopeExceptionHandler,
     )
-    private val snapshotExecutor = SingleFlightSnapshotExecutor()
+    private val snapshotExecutor = SingleFlightSnapshotExecutor(
+        onMemoryPressure = {
+            WorkspaceImageBitmapCache.clear()
+            ProjectIconBitmapCache.clear()
+            setStoredRevsJson("")
+            trimMemory(getLastKeptSessionId())
+        },
+    )
     private val closeLock = PlatformLock()
     private var closed: Boolean = false
     private val hydrateLock = PlatformLock()
@@ -498,7 +512,24 @@ class IosBridgeClient(
         clientScope.launch {
             for (@Suppress("UNUSED_VARIABLE") signal in snapshotSignals) {
                 if (isClosed()) break
-                runCatching { refreshSnapshotInternal(forceFull = false) }
+                try {
+                    refreshSnapshotInternal(forceFull = false)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Error) {
+                    if (isOutOfMemoryError(err)) {
+                        runCatching {
+                            WorkspaceImageBitmapCache.clear()
+                            ProjectIconBitmapCache.clear()
+                            setStoredRevsJson("")
+                            trimMemory(getLastKeptSessionId())
+                        }
+                    } else {
+                        throw err
+                    }
+                } catch (_: Exception) {
+                    // Keep the snapshot loop alive across transient bridge/decode errors.
+                }
             }
         }
     }
@@ -630,31 +661,33 @@ class IosBridgeClient(
         if (isClosed()) return
         snapshotExecutor.runExclusive {
             if (isClosed()) return@runExclusive
-            val wantsFull = forceFull || storedRevsJson.isEmpty()
+            val currentRevs = getStoredRevsJson()
+            val wantsFull = forceFull || currentRevs.isEmpty()
             if (!wantsFull) {
                 val epochAtStart = copyPhaseEpochs()
-                val deltaRaw = runCatching {
-                    invokeString("SnapshotDeltaJSON", arg(storedRevsJson))
-                }.getOrNull()
-                if (!deltaRaw.isNullOrBlank()) {
-                    val decoded = runCatching { decodeSnapshotDeltaEnvelope(deltaRaw) }.getOrNull()
-                    if (decoded != null) {
-                        storedRevsJson = if (decoded.revsJson == "{}") "" else decoded.revsJson
-                        val needsBackfill = applySnapshot(
-                            decoded.snapshot,
-                            partial = decoded.partial,
-                            changedSessionIds = decoded.changedSessionIds,
-                            epochAtStart = epochAtStart,
-                        )
-                        if (needsBackfill && !isClosed()) {
-                            storedRevsJson = ""
-                            pullFullSnapshotLocked()
-                        }
-                        return@runExclusive
+                val decoded = heavyFfiSemaphore.withPermit {
+                    val deltaRaw = runCatching {
+                        invokeString("SnapshotDeltaJSON", arg(currentRevs))
+                    }.getOrNull()
+                    if (deltaRaw.isNullOrBlank()) null
+                    else runCatching { decodeSnapshotDeltaEnvelope(deltaRaw) }.getOrNull()
+                }
+                if (decoded != null) {
+                    setStoredRevsJson(if (decoded.revsJson == "{}") "" else decoded.revsJson)
+                    val needsBackfill = applySnapshot(
+                        decoded.snapshot,
+                        partial = decoded.partial,
+                        changedSessionIds = decoded.changedSessionIds,
+                        epochAtStart = epochAtStart,
+                    )
+                    if (needsBackfill && !isClosed()) {
+                        setStoredRevsJson("")
+                        pullFullSnapshotLocked()
                     }
+                    return@runExclusive
                 }
                 if (isClosed()) return@runExclusive
-                storedRevsJson = ""
+                setStoredRevsJson("")
                 pullFullSnapshotLocked()
                 return@runExclusive
             }
@@ -662,20 +695,25 @@ class IosBridgeClient(
         }
     }
 
-    private fun pullFullSnapshotLocked() {
+    private suspend fun pullFullSnapshotLocked() {
         if (isClosed()) return
         val epochAtStart = copyPhaseEpochs()
-        val fullEnvelope = runCatching {
-            val raw = invokeString("SnapshotDeltaJSON", arg("{}"))
-            if (raw.isBlank()) null else decodeSnapshotDeltaEnvelope(raw)
-        }.getOrNull()
+        val fullEnvelope = heavyFfiSemaphore.withPermit {
+            runCatching {
+                val raw = invokeString("SnapshotDeltaJSON", arg("{}"))
+                if (raw.isBlank()) null else decodeSnapshotDeltaEnvelope(raw)
+            }.getOrNull()
+        }
         if (fullEnvelope != null) {
-            storedRevsJson = if (fullEnvelope.revsJson == "{}") "" else fullEnvelope.revsJson
+            setStoredRevsJson(if (fullEnvelope.revsJson == "{}") "" else fullEnvelope.revsJson)
             applySnapshot(fullEnvelope.snapshot, partial = false, epochAtStart = epochAtStart)
         } else {
-            storedRevsJson = ""
+            setStoredRevsJson("")
+            val decoded = heavyFfiSemaphore.withPermit {
+                ProtocolJson.decodeFromString<StateSnapshot>(invokeString("SnapshotJSON"))
+            }
             applySnapshot(
-                ProtocolJson.decodeFromString<StateSnapshot>(invokeString("SnapshotJSON")),
+                decoded,
                 partial = false,
                 epochAtStart = epochAtStart,
             )
@@ -869,6 +907,9 @@ class IosBridgeClient(
         withContext(ioDispatcher) {
             runCatching {
                 if (isClosed()) return@runCatching
+                sessionId.trim().takeIf { it.isNotEmpty() }?.let { sid ->
+                    revsLock.withLock { lastKeptSessionId = sid }
+                }
                 invokeUnit("HydrateSessionTimeline", arg(hostId), arg(sessionId))
                 refreshSnapshotInternal(forceFull = false)
             }
@@ -1178,7 +1219,11 @@ class IosBridgeClient(
 
     override suspend fun diffWorktree(hostId: String, worktreeId: String): Result<DiffUpdatedPayload> =
         withContext(ioDispatcher) {
-            runCatching { ProtocolJson.decodeFromString(invokeString("DiffWorktreeJSON", arg(hostId), arg(worktreeId))) }
+            runCatching {
+                heavyFfiSemaphore.withPermit {
+                    ProtocolJson.decodeFromString(invokeString("DiffWorktreeJSON", arg(hostId), arg(worktreeId)))
+                }
+            }
         }
 
     override suspend fun mergeWorktreeJSON(
@@ -1227,9 +1272,11 @@ class IosBridgeClient(
     override suspend fun listWorktreeFiles(hostId: String, worktreeId: String, query: String, limit: Int): Result<ListWorktreeFilesResult> =
         withContext(ioDispatcher) {
             runCatching {
-                val res = ProtocolJson.decodeFromString<ListWorktreeFilesResult>(
-                    invokeString("ListWorktreeFilesJSON", arg(hostId), arg(worktreeId), arg(query), arg(limit.toLong())),
-                )
+                val res = heavyFfiSemaphore.withPermit {
+                    ProtocolJson.decodeFromString<ListWorktreeFilesResult>(
+                        invokeString("ListWorktreeFilesJSON", arg(hostId), arg(worktreeId), arg(query), arg(limit.toLong())),
+                    )
+                }
                 if (query.isBlank() && worktreeId.isNotBlank()) {
                     _state.update { cur ->
                         cur.copy(snapshot = cur.snapshot.copy(worktreeFiles = cur.snapshot.worktreeFiles + (worktreeId to res.files)))
@@ -1469,8 +1516,8 @@ class IosBridgeClient(
                         }
                     }
                 }
-                // Pin/mute/archive must not ride the next partial delta.
-                snapshotSignalLock.withLock { snapshotImmediatePending = true }
+                // Signal delta refresh; mergePartialBridgeSnapshot preserves untouched timelines
+                // and backfills automatically on missing delta base.
                 snapshotSignals.trySend(-1L)
                 sess
             }
@@ -1705,16 +1752,18 @@ class IosBridgeClient(
     ): Result<WorkspaceArtifactsResult> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = invokeString(
-                    "ListWorkspaceArtifactsJSON",
-                    arg(hostId),
-                    arg(projectId),
-                    arg(worktreeId),
-                    arg(query),
-                    arg(category),
-                    arg(limit.toLong()),
-                )
-                ProtocolJson.decodeFromString<WorkspaceArtifactsResult>(raw)
+                heavyFfiSemaphore.withPermit {
+                    val raw = invokeString(
+                        "ListWorkspaceArtifactsJSON",
+                        arg(hostId),
+                        arg(projectId),
+                        arg(worktreeId),
+                        arg(query),
+                        arg(category),
+                        arg(limit.toLong()),
+                    )
+                    ProtocolJson.decodeFromString<WorkspaceArtifactsResult>(raw)
+                }
             }
         }
 
@@ -1728,16 +1777,18 @@ class IosBridgeClient(
     ): Result<WorkspaceReadFileResult> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = invokeString(
-                    "ReadWorkspaceFileChunkJSON",
-                    arg(hostId),
-                    arg(projectId),
-                    arg(worktreeId),
-                    arg(filePath),
-                    arg(offset),
-                    arg(maxBytes.toLong()),
-                )
-                ProtocolJson.decodeFromString<WorkspaceReadFileResult>(raw)
+                heavyFfiSemaphore.withPermit {
+                    val raw = invokeString(
+                        "ReadWorkspaceFileChunkJSON",
+                        arg(hostId),
+                        arg(projectId),
+                        arg(worktreeId),
+                        arg(filePath),
+                        arg(offset),
+                        arg(maxBytes.toLong()),
+                    )
+                    ProtocolJson.decodeFromString<WorkspaceReadFileResult>(raw)
+                }
             }
         }
 
@@ -1753,18 +1804,20 @@ class IosBridgeClient(
     ): Result<WorkspaceTablePreview> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = invokeString(
-                    "PreviewWorkspaceTableJSON",
-                    arg(hostId),
-                    arg(projectId),
-                    arg(worktreeId),
-                    arg(filePath),
-                    arg(sheet),
-                    arg(offsetRow.toLong()),
-                    arg(maxRows.toLong()),
-                    arg(maxCols.toLong()),
-                )
-                ProtocolJson.decodeFromString<WorkspaceTablePreview>(raw)
+                heavyFfiSemaphore.withPermit {
+                    val raw = invokeString(
+                        "PreviewWorkspaceTableJSON",
+                        arg(hostId),
+                        arg(projectId),
+                        arg(worktreeId),
+                        arg(filePath),
+                        arg(sheet),
+                        arg(offsetRow.toLong()),
+                        arg(maxRows.toLong()),
+                        arg(maxCols.toLong()),
+                    )
+                    ProtocolJson.decodeFromString<WorkspaceTablePreview>(raw)
+                }
             }
         }
 
@@ -2015,16 +2068,32 @@ class IosBridgeClient(
         }.getOrElse { LocalProtocolRules.stripMarkdownToPlainText(markdown) }
 
     override fun extractMarkdownOutline(markdown: String): List<OutlineHeadingDto> =
-        runCatching {
-            ProtocolJson.decodeFromString<List<OutlineHeadingDto>>(
-                invokeString("ExtractMarkdownOutlineJSON", arg(markdown)),
-            )
-        }.getOrElse { LocalProtocolRules.extractMarkdownOutline(markdown) }
+        if (!heavyFfiSemaphore.tryAcquire()) {
+            LocalProtocolRules.extractMarkdownOutline(markdown)
+        } else {
+            try {
+                runCatching {
+                    ProtocolJson.decodeFromString<List<OutlineHeadingDto>>(
+                        invokeString("ExtractMarkdownOutlineJSON", arg(markdown)),
+                    )
+                }.getOrElse { LocalProtocolRules.extractMarkdownOutline(markdown) }
+            } finally {
+                heavyFfiSemaphore.release()
+            }
+        }
 
     override fun parseUnifiedPatch(patch: String): List<ParsedDiffFile> =
-        runCatching {
-            ProtocolJson.decodeFromString<List<ParsedDiffFile>>(invokeString("ParseUnifiedPatchJSON", arg(patch)))
-        }.getOrElse { LocalProtocolRules.parseUnifiedPatch(patch) }
+        if (!heavyFfiSemaphore.tryAcquire()) {
+            LocalProtocolRules.parseUnifiedPatch(patch)
+        } else {
+            try {
+                runCatching {
+                    ProtocolJson.decodeFromString<List<ParsedDiffFile>>(invokeString("ParseUnifiedPatchJSON", arg(patch)))
+                }.getOrElse { LocalProtocolRules.parseUnifiedPatch(patch) }
+            } finally {
+                heavyFfiSemaphore.release()
+            }
+        }
 
     override fun formatSingleHunkPatch(file: ParsedDiffFile, hunkIndex: Int): Result<String> =
         runCatching {
@@ -2034,9 +2103,17 @@ class IosBridgeClient(
     // Layer 1 Shared Go Presenter APIs
     override fun buildInterleavedTimeline(sessionId: String): List<TimelineRenderItemDto> =
         LocalPresenterRules.ensureUniqueTimelineRenderKeys(
-            runCatching {
-                ProtocolJson.decodeFromString<List<TimelineRenderItemDto>>(invokeString("BuildInterleavedTimelineJSON", arg(sessionId)))
-            }.getOrElse { LocalPresenterRules.buildInterleavedTimeline(state.value.snapshot, sessionId) },
+            if (!heavyFfiSemaphore.tryAcquire()) {
+                LocalPresenterRules.buildInterleavedTimeline(state.value.snapshot, sessionId)
+            } else {
+                try {
+                    runCatching {
+                        ProtocolJson.decodeFromString<List<TimelineRenderItemDto>>(invokeString("BuildInterleavedTimelineJSON", arg(sessionId)))
+                    }.getOrElse { LocalPresenterRules.buildInterleavedTimeline(state.value.snapshot, sessionId) }
+                } finally {
+                    heavyFfiSemaphore.release()
+                }
+            },
         )
 
     override fun buildAttentionBuckets(): AttentionBucketsDto =
@@ -2277,13 +2354,36 @@ class IosBridgeClient(
     override fun parsePairingPreview(rawJson: String): Result<PairingBundle> =
         parsePairingPreviewBundleJson(rawJson)
 
-    override fun trimMemory() {
+    override fun trimMemory() = trimMemory(null)
+
+    override fun trimMemory(keepSessionId: String?) {
         if (isClosed()) return
+        val normalizedKeep = keepSessionId?.trim()?.takeIf { it.isNotEmpty() }
+        revsLock.withLock { lastKeptSessionId = normalizedKeep }
+        var trimmedIds: Set<String> = emptySet()
+        _state.update { cur ->
+            val result = trimBridgeSnapshotMemory(cur.snapshot, keepSessionId)
+            trimmedIds = result.trimmedSessionIds
+            if (result.snapshot === cur.snapshot) cur else cur.copy(snapshot = result.snapshot)
+        }
+        if (trimmedIds.isNotEmpty()) {
+            revsLock.withLock {
+                storedRevsJson = removeSessionIdsFromRevsJson(storedRevsJson, trimmedIds)
+            }
+        }
         clientScope.launch {
             if (isClosed()) return@launch
             runCatching { invokeUnit("TrimMemory") }
         }
     }
+
+    private fun getStoredRevsJson(): String = revsLock.withLock { storedRevsJson }
+
+    private fun setStoredRevsJson(value: String) {
+        revsLock.withLock { storedRevsJson = value }
+    }
+
+    private fun getLastKeptSessionId(): String? = revsLock.withLock { lastKeptSessionId }
 
     override fun close() {
         val shouldClose = closeLock.withLock {

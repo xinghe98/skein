@@ -51,7 +51,7 @@ class KeystoreTokenStore internal constructor(
 
     override fun saveHost(host: HostInfo, token: String) {
         if (host.id.isBlank()) return
-        synchronized(lock) {
+        val pending = synchronized(lock) {
             val records = loadRecordsLocked().associateBy { it.host.id }.toMutableMap()
             val existing = records[host.id]
             val resolvedToken = token.ifBlank { existing?.token.orEmpty() }
@@ -61,13 +61,14 @@ class KeystoreTokenStore internal constructor(
                 token = resolvedToken,
                 lastSeq = resolvedSeq,
             )
-            persistRecordsLocked(records.values.sortedBy { it.host.name.lowercase() })
+            enqueuePersistLocked(records.values.sortedBy { it.host.name.lowercase() })
         }
+        dispatchPersist(pending)
     }
 
     override fun saveToken(hostId: String, token: String) {
         if (hostId.isBlank() || token.isBlank()) return
-        synchronized(lock) {
+        val pending = synchronized(lock) {
             val records = loadRecordsLocked().associateBy { it.host.id }.toMutableMap()
             val existing = records[hostId]
             if (existing != null) {
@@ -78,8 +79,9 @@ class KeystoreTokenStore internal constructor(
                     token = token,
                 )
             }
-            persistRecordsLocked(records.values.sortedBy { it.host.name.lowercase() })
+            enqueuePersistLocked(records.values.sortedBy { it.host.name.lowercase() })
         }
+        dispatchPersist(pending)
     }
 
     override fun updateHostSeq(hostId: String, lastSeq: Long) {
@@ -89,20 +91,9 @@ class KeystoreTokenStore internal constructor(
             val existing = records[hostId] ?: return@synchronized null
             if (existing.lastSeq == lastSeq) return@synchronized null
             records[hostId] = existing.copy(lastSeq = lastSeq)
-            val snapshot = records.values.sortedBy { it.host.name.lowercase() }
-            cachedRecords = snapshot
-            val serialized = try {
-                ProtocolJson.encodeToString(snapshot)
-            } catch (_: Throwable) {
-                persistGeneration += 1L
-                return@synchronized null
-            }
-            serialized to ++persistGeneration
-        } ?: return
-        val (serialized, generation) = pending
-        seqWriteExecutor.execute {
-            persistSerializedPayload(serialized, generation)
+            enqueuePersistLocked(records.values.sortedBy { it.host.name.lowercase() })
         }
+        dispatchPersist(pending)
     }
 
     override fun getToken(hostId: String): String? {
@@ -122,12 +113,13 @@ class KeystoreTokenStore internal constructor(
 
     override fun removeHost(hostId: String) {
         if (hostId.isBlank()) return
-        synchronized(lock) {
+        val pending = synchronized(lock) {
             val current = loadRecordsLocked()
             val remaining = current.filterNot { it.host.id == hostId }
-            if (remaining.size == current.size) return
-            persistRecordsLocked(remaining)
+            if (remaining.size == current.size) return@synchronized null
+            enqueuePersistLocked(remaining)
         }
+        dispatchPersist(pending)
     }
 
     private fun loadRecordsLocked(): List<StoredHostRecord> {
@@ -145,18 +137,22 @@ class KeystoreTokenStore internal constructor(
         return loaded
     }
 
-    private fun persistRecordsLocked(records: List<StoredHostRecord>) {
+    private fun enqueuePersistLocked(records: List<StoredHostRecord>): Pair<String, Long>? {
         val snapshot = records.toList()
         cachedRecords = snapshot
-        val generation = ++persistGeneration
-        try {
-            val serialized = ProtocolJson.encodeToString(snapshot)
-            val encrypted = encryptPayloadWithKeyReset(serialized) ?: return
-            if (generation != persistGeneration) return
-            prefs.edit().putString(KEY_ENCRYPTED_HOSTS, encrypted).apply()
+        val serialized = try {
+            ProtocolJson.encodeToString(snapshot)
         } catch (_: Throwable) {
-            // Swallow unrecoverable hardware Keystore / SharedPreferences errors after key-reset
-            // retry so credential writes never crash the app; cachedRecords remains valid in RAM.
+            persistGeneration += 1L
+            return null
+        }
+        return serialized to ++persistGeneration
+    }
+
+    private fun dispatchPersist(pending: Pair<String, Long>?) {
+        val (serialized, generation) = pending ?: return
+        seqWriteExecutor.execute {
+            persistSerializedPayload(serialized, generation)
         }
     }
 
@@ -224,6 +220,8 @@ class KeystoreTokenStore internal constructor(
         return String(plainBytes, StandardCharsets.UTF_8)
     }
     private fun persistSerializedPayload(serialized: String, generation: Long) {
+        val isCurrent = synchronized(lock) { generation == persistGeneration }
+        if (!isCurrent) return
         val encrypted = encryptPayloadWithKeyReset(serialized) ?: return
         synchronized(lock) {
             if (generation != persistGeneration) return

@@ -73,6 +73,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.xinghe98.skein.bridge.LocalProtocolRules
 import io.github.xinghe98.skein.i18n.SkeinStr
 import io.github.xinghe98.skein.i18n.skeinString
 import io.github.xinghe98.skein.protocol.InlineAnnotation
@@ -196,7 +197,7 @@ fun DiffReviewPane(
         if (stats.isEmpty() || baseList.size <= 1) {
             baseList
         } else {
-            val orderedPaths = actions.onOrderDiffFilesForWorkspace(stats, uiState.diffOrder, workspaceKind)
+            val orderedPaths = LocalProtocolRules.orderDiffFilesForWorkspace(stats, uiState.diffOrder.id, workspaceKind)
                 .map { it.stat.path }
             if (orderedPaths.isEmpty()) {
                 baseList

@@ -5166,24 +5166,21 @@ private fun MarkdownTableGridContent(
                             .fillMaxWidth()
                             .horizontalScroll(hScrollState),
                     ) {
-                        val lazyBody: @Composable () -> Unit = {
-                            LazyColumn(modifier = Modifier.width(resolvedTableWidth)) {
-                                itemsIndexed(block.rows) { rowIdx, row ->
+                        LazyColumn(modifier = Modifier.width(resolvedTableWidth)) {
+                            itemsIndexed(block.rows) { rowIdx, row ->
+                                if (insideSelectionContainer) {
                                     BodyRowContent(row)
-                                    if (rowIdx < block.rows.lastIndex) {
-                                        HorizontalDivider(
-                                            thickness = 0.5.dp,
-                                            color = tokens.hairlineBorder.copy(alpha = 0.65f),
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                    }
+                                } else {
+                                    SelectionContainer { BodyRowContent(row) }
+                                }
+                                if (rowIdx < block.rows.lastIndex) {
+                                    HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = tokens.hairlineBorder.copy(alpha = 0.65f),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
                                 }
                             }
-                        }
-                        if (insideSelectionContainer) {
-                            lazyBody()
-                        } else {
-                            SelectionContainer { lazyBody() }
                         }
                     }
                 }

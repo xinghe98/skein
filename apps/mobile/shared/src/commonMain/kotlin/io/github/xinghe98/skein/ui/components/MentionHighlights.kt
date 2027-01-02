@@ -14,6 +14,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -1555,32 +1558,64 @@ class MentionHighlightOutputTransformation(
     private val imageColor: Color = fileColor,
 ) : OutputTransformation {
 
+    private class SpanCacheEntry(
+        val raw: String,
+        val lookup: MentionLookup,
+        val styles: List<AnnotatedString.Range<SpanStyle>>,
+    )
+
+    @kotlin.concurrent.Volatile
+    private var spanCache: SpanCacheEntry? = null
+
+    internal fun matches(
+        lookup: MentionLookup,
+        sessionColor: Color,
+        roleColor: Color,
+        fileColor: Color,
+        surfaceBg: Color,
+        imageColor: Color,
+    ): Boolean = this.lookup === lookup &&
+        this.sessionColor == sessionColor &&
+        this.roleColor == roleColor &&
+        this.fileColor == fileColor &&
+        this.imageColor == imageColor &&
+        this.surfaceBg == surfaceBg
+
     internal fun computeSpanStyles(raw: String): List<AnnotatedString.Range<SpanStyle>> {
-        if (raw.isEmpty() || !textMayContainMention(raw) || lookup.isEmpty) {
+        if (raw.isEmpty() || lookup.isEmpty || !textMayContainMention(raw)) {
             return emptyList()
+        }
+        val cached = spanCache
+        if (cached != null && cached.raw == raw && cached.lookup === lookup) {
+            return cached.styles
         }
         val spans = findMentionSpans(raw, lookup)
-        if (spans.isEmpty()) {
-            return emptyList()
+        val styles = if (spans.isEmpty()) {
+            emptyList()
+        } else {
+            spans.map { span ->
+                AnnotatedString.Range(
+                    item = mentionSpanStyle(
+                        kind = span.kind,
+                        sessionColor = sessionColor,
+                        roleColor = roleColor,
+                        fileColor = fileColor,
+                        imageColor = imageColor,
+                        surfaceBg = surfaceBg,
+                    ),
+                    start = span.start,
+                    end = span.end,
+                )
+            }
         }
-        return spans.map { span ->
-            AnnotatedString.Range(
-                item = mentionSpanStyle(
-                    kind = span.kind,
-                    sessionColor = sessionColor,
-                    roleColor = roleColor,
-                    fileColor = fileColor,
-                    imageColor = imageColor,
-                    surfaceBg = surfaceBg,
-                ),
-                start = span.start,
-                end = span.end,
-            )
-        }
+        spanCache = SpanCacheEntry(raw = raw, lookup = lookup, styles = styles)
+        return styles
     }
 
     override fun TextFieldBuffer.transformOutput() {
+        if (lookup.isEmpty) return
         val raw = asCharSequence().toString()
+        if (raw.isEmpty() || !textMayContainMention(raw)) return
         for (range in computeSpanStyles(raw)) {
             addStyle(range.item, range.start, range.end)
         }
@@ -1605,6 +1640,56 @@ class MentionHighlightOutputTransformation(
         result = 31 * result + imageColor.hashCode()
         result = 31 * result + surfaceBg.hashCode()
         return result
+    }
+}
+
+/**
+ * Stable [OutputTransformation] wrapper whose instance identity never flips between `null`
+ * and non-`null` during active IME composition when [MentionLookup] or theme tokens update.
+ */
+class StableMentionHighlightOutputTransformation : OutputTransformation {
+    private var delegate by mutableStateOf<MentionHighlightOutputTransformation?>(null)
+
+    fun update(
+        lookup: MentionLookup,
+        sessionColor: Color,
+        roleColor: Color,
+        fileColor: Color,
+        surfaceBg: Color,
+        imageColor: Color = fileColor,
+    ) {
+        if (lookup.isEmpty) {
+            delegate = null
+            return
+        }
+        val current = delegate
+        if (current != null &&
+            current.matches(
+                lookup = lookup,
+                sessionColor = sessionColor,
+                roleColor = roleColor,
+                fileColor = fileColor,
+                surfaceBg = surfaceBg,
+                imageColor = imageColor,
+            )
+        ) {
+            return
+        }
+        delegate = MentionHighlightOutputTransformation(
+            lookup = lookup,
+            sessionColor = sessionColor,
+            roleColor = roleColor,
+            fileColor = fileColor,
+            surfaceBg = surfaceBg,
+            imageColor = imageColor,
+        )
+    }
+
+    override fun TextFieldBuffer.transformOutput() {
+        val current = delegate ?: return
+        with(current) {
+            transformOutput()
+        }
     }
 }
 

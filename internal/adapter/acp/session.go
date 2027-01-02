@@ -142,6 +142,7 @@ type sessionHandle struct {
 	seenToolTerminal        map[string]acp.ToolCallStatus
 	pendingSubagentWakeups  int
 	pendingBgSubagents      []protocol.BackgroundActivity
+	knownSwarmWorkers       map[string]struct{}
 	lastEmittedBgSubagents  int
 	lastEmittedBgTools      int
 	lastEmittedBgItems      []protocol.BackgroundActivity
@@ -751,9 +752,7 @@ func (s *sessionHandle) runTurn(ts *turnState, blocks []acp.ContentBlock) {
 				finalToolStatus = "failed"
 			}
 			if wasCancelled {
-				clear(s.activeBgTools)
-				s.pendingSubagentWakeups = 0
-				s.pendingBgSubagents = nil
+				s.clearPendingBackgroundLocked()
 			} else if promptErr == nil && resp.StopReason == acp.StopReasonEndTurn && s.canWatchAntigravityBackgroundLocked() {
 				openBgTools = s.mergeAndCollectActiveBgToolsLocked()
 				pendingSubagentWakeups = s.pendingSubagentWakeups
@@ -1107,8 +1106,7 @@ func (s *sessionHandle) CancelTurn(ctx context.Context, turnID string) error {
 	s.mu.Lock()
 	ts := s.activeTurn
 	if ts == nil {
-		clear(s.activeBgTools)
-		s.pendingSubagentWakeups = 0
+		s.clearPendingBackgroundLocked()
 		s.mu.Unlock()
 		s.stopBackgroundWatchAndWait(ctx)
 		s.emitBackgroundState(0, 0)
@@ -1569,8 +1567,7 @@ func (s *sessionHandle) Close() error {
 			s.unsolicitedIdleTimer = nil
 		}
 		s.unsolicitedTurn = nil
-		clear(s.activeBgTools)
-		s.pendingSubagentWakeups = 0
+		s.clearPendingBackgroundLocked()
 		cancels := make([]context.CancelFunc, 0, len(s.pendingPerms))
 		for id, fn := range s.pendingPerms {
 			cancels = append(cancels, fn)
@@ -1665,8 +1662,7 @@ func (s *sessionHandle) watchDisconnect() {
 		s.unsolicitedIdleTimer = nil
 	}
 	s.unsolicitedTurn = nil
-	clear(s.activeBgTools)
-	s.pendingSubagentWakeups = 0
+	s.clearPendingBackgroundLocked()
 	closedToolEvents := s.finalizeOpenToolsLocked("", "failed")
 	snap := s.sessionSnapshotLocked()
 	snap.Status = protocol.SessionStopped

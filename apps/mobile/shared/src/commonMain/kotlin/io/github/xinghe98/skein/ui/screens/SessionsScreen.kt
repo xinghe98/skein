@@ -627,9 +627,8 @@ fun SessionsScreen(
             uiState.groupMode,
             uiState.sortOrder,
             uiState.groupedSessions,
-            actions.groupedSessions,
         ) {
-            resolvePrecomputedOrFallbackGroups(uiState, actions.groupedSessions)
+            resolvePrecomputedOrFallbackGroups(uiState, null)
         }
     }
 
@@ -684,13 +683,23 @@ fun SessionsScreen(
     )
     ReportListScrollInProgress(listState, onScrollInProgressChanged)
     val latestOnSaveScrollPosition by rememberUpdatedState(actions.onSaveSessionsScrollPosition)
-    val captureScrollPosition: () -> Unit = {
-        latestOnSaveScrollPosition(
+    var lastSavedScrollPosition by remember(listState) {
+        mutableStateOf(
             SessionsScrollPosition(
                 firstVisibleItemIndex = listState.firstVisibleItemIndex,
                 firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
             ),
         )
+    }
+    val captureScrollPosition: () -> Unit = {
+        val currentPos = SessionsScrollPosition(
+            firstVisibleItemIndex = listState.firstVisibleItemIndex,
+            firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+        )
+        if (currentPos != lastSavedScrollPosition) {
+            lastSavedScrollPosition = currentPos
+            latestOnSaveScrollPosition(currentPos)
+        }
     }
     val latestCaptureScrollPosition by rememberUpdatedState(captureScrollPosition)
     val scrollSavingActions = remember(actions, listState) {
@@ -750,6 +759,7 @@ fun SessionsScreen(
         if (lastScrollScope != currentScope) {
             lastScrollScope = currentScope
             listState.scrollToItem(0)
+            lastSavedScrollPosition = SessionsScrollPosition(0, 0)
         }
     }
 

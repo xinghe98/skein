@@ -107,6 +107,35 @@ func (b *Bridge) finishMobileSnapshotDelta(snap *client.StateSnapshot, partial b
 	}
 }
 
+// pruneEvictedDeltaTrackers drops delta tracker entries for sessions whose timelines
+// were evicted or marked incomplete (e.g., after TrimMobileMemory), avoiding stale
+// streaming/hash state and ensuring subsequent SnapshotDeltaJSON calls stay consistent.
+func (b *Bridge) pruneEvictedDeltaTrackers() {
+	if b == nil || b.pool == nil {
+		return
+	}
+	b.snapDeltaMu.Lock()
+	if len(b.deltaTracker) == 0 {
+		b.snapDeltaMu.Unlock()
+		return
+	}
+	tracked := make([]string, 0, len(b.deltaTracker))
+	for sid := range b.deltaTracker {
+		tracked = append(tracked, sid)
+	}
+	b.snapDeltaMu.Unlock()
+
+	drop := b.pool.FilterEvictedOrIncompleteSessions(tracked)
+	if len(drop) == 0 {
+		return
+	}
+	b.snapDeltaMu.Lock()
+	for _, sid := range drop {
+		delete(b.deltaTracker, sid)
+	}
+	b.snapDeltaMu.Unlock()
+}
+
 func revOf(revs map[string]uint64, sid string) uint64 {
 	if revs == nil {
 		return 0

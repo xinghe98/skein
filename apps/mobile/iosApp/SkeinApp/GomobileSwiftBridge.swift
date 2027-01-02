@@ -542,10 +542,10 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "BuildAttentionBucketsJSON":
-                return encodeResult(try callGoString { bridge.buildAttentionBucketsJSON($0) })
+                return encodeRawStringResult(try callGoString { bridge.buildAttentionBucketsJSON($0) })
 
             case "BuildInterleavedTimelineJSON":
-                return encodeResult(try callGoString { try bridge.buildInterleavedTimelineJSON(stringArg(args, 0), error: $0) })
+                return encodeRawStringResult(try callGoString { try bridge.buildInterleavedTimelineJSON(stringArg(args, 0), error: $0) })
 
             case "CancelAppUpdateDownload":
                 bridge.cancelAppUpdateDownload()
@@ -704,10 +704,10 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 return encodeResult(try bridge.dismissOptimistic(stringArg(args, 0)))
 
             case "ExtractMarkdownOutlineJSON":
-                return encodeResult(try callGoString { try bridge.extractMarkdownOutlineJSON(stringArg(args, 0), error: $0) })
+                return encodeRawStringResult(try callGoString { try bridge.extractMarkdownOutlineJSON(stringArg(args, 0), error: $0) })
 
             case "ExtractMarkdownTablesJSON":
-                return encodeResult(try callGoString { try bridge.extractMarkdownTablesJSON(stringArg(args, 0), error: $0) })
+                return encodeRawStringResult(try callGoString { try bridge.extractMarkdownTablesJSON(stringArg(args, 0), error: $0) })
 
             case "FormatMarkdownTableCSV":
                 return encodeResult(
@@ -779,7 +779,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "GetUsageQuotasJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.getUsageQuotasJSON(
                             stringArg(args, 0),
@@ -790,7 +790,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "GetUsageSummaryJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.getUsageSummaryJSON(
                             stringArg(args, 0),
@@ -844,7 +844,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 return encodeResult(try bridge.isSyncing(stringArg(args, 0)))
 
             case "ListApprovalsJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.listApprovalsJSON(
                             stringArg(args, 0),
@@ -855,7 +855,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "ListBranchesJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.listBranchesJSON(
                             stringArg(args, 0),
@@ -869,7 +869,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 return encodeResult(try callGoString { bridge.listHostsJSON($0) })
 
             case "ListMemoriesJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.listMemoriesJSON(
                             stringArg(args, 0),
@@ -885,7 +885,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 return encodeResult(try callGoString { try bridge.listPairedClientsJSON(stringArg(args, 0), error: $0) })
 
             case "ListPeerMessagesJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.listPeerMessagesJSON(
                             stringArg(args, 0),
@@ -897,7 +897,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "ListPeerMessagesParamsJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.listPeerMessagesParamsJSON(
                             stringArg(args, 0),
@@ -908,7 +908,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "ListPeersJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.listPeersJSON(
                             stringArg(args, 0),
@@ -919,7 +919,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "ListProjectsJSON":
-                return encodeResult(try callGoString { try bridge.listProjectsJSON(stringArg(args, 0), error: $0) })
+                return encodeRawStringResult(try callGoString { try bridge.listProjectsJSON(stringArg(args, 0), error: $0) })
 
             case "ListRoles":
                 return encodeResult(
@@ -933,7 +933,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "ListSessionCommandsJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.listSessionCommandsJSON(
                             stringArg(args, 0),
@@ -966,7 +966,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "ListWorkspaceArtifactsJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.listWorkspaceArtifactsJSON(
                             stringArg(args, 0),
@@ -981,7 +981,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "ListWorkspaceBackupsJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.listWorkspaceBackupsJSON(
                             stringArg(args, 0),
@@ -994,7 +994,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "ListWorktreeFilesJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.listWorktreeFilesJSON(
                             stringArg(args, 0),
@@ -1007,7 +1007,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "ListWorktreesJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.listWorktreesJSON(
                             stringArg(args, 0),
@@ -1085,7 +1085,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "OrderDiffFilesForWorkspaceJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.orderDiffFiles(
                             forWorkspaceJSON: stringArg(args, 0),
@@ -1097,7 +1097,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "OrderDiffFilesJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.orderDiffFilesJSON(
                             stringArg(args, 0),
@@ -1111,7 +1111,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 return encodeResult(try callGoString { try bridge.parsePairingPreviewJSON(stringArg(args, 0), error: $0) })
 
             case "ParseUnifiedPatchJSON":
-                return encodeResult(try callGoString { try bridge.parseUnifiedPatchJSON(stringArg(args, 0), error: $0) })
+                return encodeRawStringResult(try callGoString { try bridge.parseUnifiedPatchJSON(stringArg(args, 0), error: $0) })
 
             case "PendingOneTimeCode":
                 return encodeResult(try bridge.pendingOneTimeCode(stringArg(args, 0)))
@@ -1132,7 +1132,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "PreviewWorkspaceTableJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.previewWorkspaceTableJSON(
                             stringArg(args, 0),
@@ -1187,7 +1187,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "RankWorktreeFilesJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.rankWorktreeFilesJSON(
                             stringArg(args, 0),
@@ -1200,7 +1200,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "ReadWorkspaceFileChunkJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.readWorkspaceFileChunkJSON(
                             stringArg(args, 0),
@@ -1660,7 +1660,7 @@ public final class GomobileSwiftBridge: NSObject, IosNativeBridgeDelegate, @unch
                 )
 
             case "WindowPlanStepsJSON":
-                return encodeResult(
+                return encodeRawStringResult(
                     try callGoString {
                         try bridge.windowPlanStepsJSON(
                             stringArg(args, 0),

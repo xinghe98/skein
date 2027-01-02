@@ -530,34 +530,195 @@ func intFieldCI(m map[string]any, keys ...string) int {
 	return 0
 }
 
-func parseRunningSubagentCountFromListOutput(output string) (int, bool) {
+func isTerminalSubagentState(state string) bool {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "idle", "killed", "stopped", "completed", "done", "failed":
+		return true
+	default:
+		return false
+	}
+}
+
+type parsedSubagentListResult struct {
+	running      int
+	completedIDs map[string]struct{}
+}
+
+func parseSubagentListOutput(output string) (parsedSubagentListResult, bool) {
 	trimmed := strings.TrimSpace(output)
 	if trimmed == "" {
-		return 0, false
+		return parsedSubagentListResult{}, false
 	}
 	lower := strings.ToLower(trimmed)
 	if strings.Contains(lower, "0 active subagent") || strings.Contains(lower, "no active subagent") {
-		return 0, true
+		return parsedSubagentListResult{running: 0}, true
 	}
 	start := strings.IndexByte(trimmed, '[')
 	end := strings.LastIndexByte(trimmed, ']')
 	if start < 0 || end <= start {
-		return 0, false
+		return parsedSubagentListResult{}, false
 	}
 	var items []map[string]any
 	if err := json.Unmarshal([]byte(trimmed[start:end+1]), &items); err != nil {
-		return 0, false
+		return parsedSubagentListResult{}, false
 	}
-	running := 0
+	res := parsedSubagentListResult{}
 	for _, item := range items {
-		state := strings.ToLower(stringFieldCI(item, "state", "status"))
-		switch state {
-		case "idle", "killed", "stopped", "completed", "done", "failed":
-		default:
-			running++
+		state := stringFieldCI(item, "state", "status")
+		if isTerminalSubagentState(state) {
+			if cid := stringFieldCI(item, "conversationId", "conversation_id", "id"); cid != "" {
+				if res.completedIDs == nil {
+					res.completedIDs = make(map[string]struct{})
+				}
+				res.completedIDs[cid] = struct{}{}
+			}
+			continue
+		}
+		res.running++
+	}
+	return res, true
+}
+
+func parseRunningSubagentCountFromListOutput(output string) (int, bool) {
+	res, ok := parseSubagentListOutput(output)
+	return res.running, ok
+}
+
+func isSwarmMonitorWorker(name, brief string) bool {
+	if strings.EqualFold(strings.TrimSpace(name), "monitor") {
+		return true
+	}
+	return strings.Contains(strings.ToLower(brief), "swarm_monitor")
+}
+
+func isMentionIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+func isMentionPrefixBoundary(b byte) bool {
+	return !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9'))
+}
+
+func extractSwarmMentions(text string) []string {
+	var out []string
+	var seen map[string]struct{}
+	for i := 0; i < len(text); i++ {
+		if text[i] != '@' {
+			continue
+		}
+		if i > 0 && !isMentionPrefixBoundary(text[i-1]) {
+			continue
+		}
+		j := i + 1
+		for j < len(text) && isMentionIdentByte(text[j]) {
+			j++
+		}
+		if j == i+1 {
+			continue
+		}
+		name := strings.ToLower(text[i+1 : j])
+		if seen == nil {
+			seen = make(map[string]struct{})
+		}
+		if _, dup := seen[name]; !dup {
+			seen[name] = struct{}{}
+			out = append(out, name)
+		}
+		i = j - 1
+	}
+	return out
+}
+
+func isSwarmDonePost(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if len(trimmed) < len("[done]") || !strings.EqualFold(trimmed[:len("[done]")], "[done]") {
+		return false
+	}
+	return len(extractSwarmMentions(trimmed)) == 0
+}
+
+func swarmActivityMatchesWorker(it protocol.BackgroundActivity, workerName string) bool {
+	if it.Kind != protocol.BackgroundActivitySwarm {
+		return false
+	}
+	w := strings.ToLower(strings.TrimSpace(workerName))
+	if w == "" {
+		return false
+	}
+	if strings.EqualFold(it.ID, "swarm:"+w) {
+		return true
+	}
+	t := strings.ToLower(strings.TrimSpace(it.Title))
+	if t == w || strings.HasPrefix(t, w+":") {
+		return true
+	}
+	// Handle sharded worker roster names ("worker-1") spawned via tasks[] where Title is "worker: <task>".
+	if dash := strings.LastIndexByte(w, '-'); dash > 0 && dash+1 < len(w) {
+		allDigits := true
+		for i := dash + 1; i < len(w); i++ {
+			if w[i] < '0' || w[i] > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			base := w[:dash]
+			if strings.HasPrefix(t, base+":") {
+				return true
+			}
 		}
 	}
-	return running, true
+	return false
+}
+
+type swarmStatusMember struct {
+	Name   string `json:"name"`
+	Role   string `json:"role"`
+	State  string `json:"state"`
+	Killed bool   `json:"killed"`
+}
+
+func parseSwarmStatusOutput(output string) ([]swarmStatusMember, bool) {
+	trimmed := strings.TrimSpace(output)
+	if trimmed == "" {
+		return nil, false
+	}
+	start := strings.IndexByte(trimmed, '{')
+	end := strings.LastIndexByte(trimmed, '}')
+	if start < 0 || end <= start {
+		return nil, false
+	}
+	var obj struct {
+		Members *[]swarmStatusMember `json:"members"`
+	}
+	if err := json.Unmarshal([]byte(trimmed[start:end+1]), &obj); err != nil || obj.Members == nil {
+		return nil, false
+	}
+	return *obj.Members, true
+}
+
+func extractAntigravitySubagentSenderID(text string) string {
+	if strings.Contains(text, "[swarm]") {
+		return ""
+	}
+	idx := strings.Index(text, "sender=")
+	if idx < 0 {
+		return ""
+	}
+	rest := text[idx+len("sender="):]
+	end := 0
+	for end < len(rest) {
+		c := rest[end]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ']' || c == '>' || c == '"' || c == '\'' {
+			break
+		}
+		end++
+	}
+	senderID := strings.TrimSpace(rest[:end])
+	if senderID == "" || strings.Contains(senderID, "/task-") {
+		return ""
+	}
+	return senderID
 }
 
 func classifyBgToolKind(name, title string) protocol.BackgroundActivityKind {
@@ -599,8 +760,15 @@ func shortenBgTitle(raw string, maxRunes int) string {
 	return string(runes[:maxRunes-1]) + "…"
 }
 
+func (s *sessionHandle) clearPendingBackgroundLocked() {
+	clear(s.activeBgTools)
+	s.pendingSubagentWakeups = 0
+	s.pendingBgSubagents = nil
+}
+
 func (s *sessionHandle) removePendingBgSubagentLocked(match func(protocol.BackgroundActivity) bool) bool {
 	if len(s.pendingBgSubagents) == 0 {
+		s.pendingSubagentWakeups = 0
 		return false
 	}
 	removed := false
@@ -617,18 +785,57 @@ func (s *sessionHandle) removePendingBgSubagentLocked(match func(protocol.Backgr
 	} else {
 		s.pendingBgSubagents = kept
 	}
+	s.pendingSubagentWakeups = len(s.pendingBgSubagents)
+	return removed
+}
+
+func (s *sessionHandle) removeAllPendingBgMatchingLocked(match func(protocol.BackgroundActivity) bool) bool {
+	if len(s.pendingBgSubagents) == 0 {
+		s.pendingSubagentWakeups = 0
+		return false
+	}
+	removed := false
+	kept := s.pendingBgSubagents[:0]
+	for _, it := range s.pendingBgSubagents {
+		if match(it) {
+			removed = true
+			continue
+		}
+		kept = append(kept, it)
+	}
+	if len(kept) == 0 {
+		s.pendingBgSubagents = nil
+	} else {
+		s.pendingBgSubagents = kept
+	}
+	s.pendingSubagentWakeups = len(s.pendingBgSubagents)
 	return removed
 }
 
 func (s *sessionHandle) popOldestPendingBgSubagentLocked() {
 	if len(s.pendingBgSubagents) == 0 {
+		s.pendingSubagentWakeups = 0
 		return
 	}
 	if len(s.pendingBgSubagents) == 1 {
 		s.pendingBgSubagents = nil
+		s.pendingSubagentWakeups = 0
 		return
 	}
 	s.pendingBgSubagents = append([]protocol.BackgroundActivity(nil), s.pendingBgSubagents[1:]...)
+	s.pendingSubagentWakeups = len(s.pendingBgSubagents)
+}
+
+func (s *sessionHandle) reconcileSubagentWakeupMessageLocked(text string) {
+	senderID := extractAntigravitySubagentSenderID(text)
+	if senderID == "" {
+		return
+	}
+	s.removePendingBgSubagentLocked(func(it protocol.BackgroundActivity) bool {
+		return it.Kind == protocol.BackgroundActivitySubagent &&
+			it.ChildSessionID != "" &&
+			it.ChildSessionID == senderID
+	})
 }
 
 func (s *sessionHandle) buildBgActivityItemsLocked(openBgTools map[string]*trackedToolCall) []protocol.BackgroundActivity {
@@ -674,7 +881,7 @@ func (s *sessionHandle) observeBgControlToolLocked(
 	}
 	toolName := canonicalAntigravityToolName(name, title)
 	switch toolName {
-	case "invoke_subagent", "send_message", "manage_subagents", "swarm":
+	case "invoke_subagent", "send_message", "manage_subagents", "swarm", "post_message":
 	default:
 		return
 	}
@@ -684,13 +891,24 @@ func (s *sessionHandle) observeBgControlToolLocked(
 	if _, already := s.processedBgControlTools[toolID]; already {
 		return
 	}
+	m := parseJSONObjectMap(rawInput)
+	// Read-only status calls often omit output in live ACP streams while replay carries it.
+	// Defer processedBgControlTools recording until output is populated so replay can parse it.
+	if toolName == "manage_subagents" {
+		if strings.EqualFold(stringFieldCI(m, "Action", "action"), "list") && strings.TrimSpace(output) == "" {
+			return
+		}
+	}
+	if toolName == "swarm" {
+		if strings.EqualFold(stringFieldCI(m, "action", "Action"), "status") && strings.TrimSpace(output) == "" {
+			return
+		}
+	}
 	s.processedBgControlTools[toolID] = struct{}{}
 	nowMs := time.Now().UnixMilli()
 
 	switch toolName {
 	case "invoke_subagent":
-		s.pendingSubagentWakeups++
-		m := parseJSONObjectMap(rawInput)
 		convID := extractConversationIDFromOutput(output)
 		entryID := nonEmpty(convID, toolID)
 		label := shortenBgTitle(nonEmpty(stringFieldCI(m, "Role", "role"), stringFieldCI(m, "Prompt", "prompt"), title, toolName), 64)
@@ -702,10 +920,9 @@ func (s *sessionHandle) observeBgControlToolLocked(
 			ChildSessionID: convID,
 			StartedAtMs:    nowMs,
 		})
+		s.pendingSubagentWakeups = len(s.pendingBgSubagents)
 
 	case "send_message":
-		s.pendingSubagentWakeups++
-		m := parseJSONObjectMap(rawInput)
 		recipient := stringFieldCI(m, "Recipient", "recipient")
 		label := shortenBgTitle(nonEmpty(recipient, stringFieldCI(m, "Message", "message"), title, toolName), 64)
 		s.pendingBgSubagents = append(s.pendingBgSubagents, protocol.BackgroundActivity{
@@ -716,9 +933,9 @@ func (s *sessionHandle) observeBgControlToolLocked(
 			ChildSessionID: recipient,
 			StartedAtMs:    nowMs,
 		})
+		s.pendingSubagentWakeups = len(s.pendingBgSubagents)
 
 	case "manage_subagents":
-		m := parseJSONObjectMap(rawInput)
 		action := strings.ToLower(stringFieldCI(m, "Action", "action"))
 		switch action {
 		case "kill_all":
@@ -726,8 +943,6 @@ func (s *sessionHandle) observeBgControlToolLocked(
 			s.pendingBgSubagents = nil
 		case "kill":
 			ids := stringSliceFieldCI(m, "ConversationIds", "conversationIds", "conversation_ids")
-			killed := max(1, len(ids))
-			s.pendingSubagentWakeups = max(0, s.pendingSubagentWakeups-killed)
 			if len(ids) > 0 {
 				for _, cid := range ids {
 					if !s.removePendingBgSubagentLocked(func(it protocol.BackgroundActivity) bool {
@@ -739,29 +954,109 @@ func (s *sessionHandle) observeBgControlToolLocked(
 			} else {
 				s.popOldestPendingBgSubagentLocked()
 			}
+			s.pendingSubagentWakeups = len(s.pendingBgSubagents)
 		case "list":
-			// Only clamp downward when list output proves 0 subagents are still running
-			// (a subagent that just messaged the parent can transiently still appear as
-			// state="running" during the parent's immediate list call).
-			if running, ok := parseRunningSubagentCountFromListOutput(output); ok && running == 0 {
-				s.pendingSubagentWakeups = 0
-				s.pendingBgSubagents = nil
+			if parsed, ok := parseSubagentListOutput(output); ok {
+				if parsed.running == 0 {
+					s.pendingSubagentWakeups = 0
+					s.pendingBgSubagents = nil
+				} else if len(parsed.completedIDs) > 0 {
+					s.removeAllPendingBgMatchingLocked(func(it protocol.BackgroundActivity) bool {
+						if it.Kind != protocol.BackgroundActivitySubagent || it.ChildSessionID == "" {
+							return false
+						}
+						_, done := parsed.completedIDs[it.ChildSessionID]
+						return done
+					})
+				}
 			}
 		}
 
+	case "post_message":
+		text := stringFieldCI(m, "text", "Text")
+		if isSwarmDonePost(text) {
+			s.removeAllPendingBgMatchingLocked(func(it protocol.BackgroundActivity) bool {
+				return it.Kind == protocol.BackgroundActivitySwarm
+			})
+			return
+		}
+		if len(s.knownSwarmWorkers) == 0 {
+			return
+		}
+		mentions := extractSwarmMentions(text)
+		var toWake []string
+		wakeSet := make(map[string]struct{})
+		for _, mention := range mentions {
+			if mention == "coordinator" {
+				continue
+			}
+			if mention == "all" {
+				for w := range s.knownSwarmWorkers {
+					if _, dup := wakeSet[w]; !dup {
+						wakeSet[w] = struct{}{}
+						toWake = append(toWake, w)
+					}
+				}
+				continue
+			}
+			if _, known := s.knownSwarmWorkers[mention]; known {
+				if _, dup := wakeSet[mention]; !dup {
+					wakeSet[mention] = struct{}{}
+					toWake = append(toWake, mention)
+				}
+			}
+		}
+		if len(toWake) == 0 {
+			return
+		}
+		slices.Sort(toWake)
+		for _, w := range toWake {
+			exists := false
+			for _, it := range s.pendingBgSubagents {
+				if swarmActivityMatchesWorker(it, w) {
+					exists = true
+					break
+				}
+			}
+			if exists {
+				continue
+			}
+			s.pendingBgSubagents = append(s.pendingBgSubagents, protocol.BackgroundActivity{
+				ID:           "swarm:" + w,
+				Kind:         protocol.BackgroundActivitySwarm,
+				Title:        w,
+				SourceToolID: toolID,
+				StartedAtMs:  nowMs,
+			})
+		}
+		s.pendingSubagentWakeups = len(s.pendingBgSubagents)
+
 	case "swarm":
-		m := parseJSONObjectMap(rawInput)
 		action := strings.ToLower(stringFieldCI(m, "action", "Action"))
 		switch action {
 		case "add":
 			workerName := stringFieldCI(m, "name", "Name")
+			brief := stringFieldCI(m, "brief", "Brief")
+			if isSwarmMonitorWorker(workerName, brief) {
+				return
+			}
 			tasks := stringSliceFieldCI(m, "tasks", "Tasks")
 			added := len(tasks)
 			if added <= 0 {
 				added = max(1, intFieldCI(m, "n", "N"))
 			}
-			s.pendingSubagentWakeups += added
+			baseLower := strings.ToLower(strings.TrimSpace(workerName))
 			for i := 0; i < added; i++ {
+				if baseLower != "" {
+					if s.knownSwarmWorkers == nil {
+						s.knownSwarmWorkers = make(map[string]struct{})
+					}
+					rosterName := baseLower
+					if added > 1 {
+						rosterName = fmt.Sprintf("%s-%d", baseLower, i+1)
+					}
+					s.knownSwarmWorkers[rosterName] = struct{}{}
+				}
 				entryID := toolID
 				if added > 1 {
 					entryID = fmt.Sprintf("%s#%d", toolID, i+1)
@@ -780,14 +1075,70 @@ func (s *sessionHandle) observeBgControlToolLocked(
 					StartedAtMs:  nowMs,
 				})
 			}
+			s.pendingSubagentWakeups = len(s.pendingBgSubagents)
+
 		case "kill":
-			s.pendingSubagentWakeups = max(0, s.pendingSubagentWakeups-1)
 			workerName := stringFieldCI(m, "name", "Name")
+			if workerName != "" {
+				delete(s.knownSwarmWorkers, strings.ToLower(workerName))
+			}
+			if isSwarmMonitorWorker(workerName, "") {
+				return
+			}
 			if workerName == "" || !s.removePendingBgSubagentLocked(func(it protocol.BackgroundActivity) bool {
-				return it.Kind == protocol.BackgroundActivitySwarm &&
-					(strings.EqualFold(it.Title, workerName) || strings.HasPrefix(strings.ToLower(it.Title), strings.ToLower(workerName)+":"))
+				return swarmActivityMatchesWorker(it, workerName)
 			}) {
 				s.popOldestPendingBgSubagentLocked()
+			}
+			s.pendingSubagentWakeups = len(s.pendingBgSubagents)
+
+		case "status":
+			members, ok := parseSwarmStatusOutput(output)
+			if !ok {
+				return
+			}
+			workingCount := 0
+			var nonWorking []string
+			for _, mem := range members {
+				nameLower := strings.ToLower(strings.TrimSpace(mem.Name))
+				if strings.EqualFold(strings.TrimSpace(mem.Role), "coordinator") || nameLower == "coordinator" {
+					continue
+				}
+				if isSwarmMonitorWorker(nameLower, "") {
+					continue
+				}
+				if mem.Killed {
+					delete(s.knownSwarmWorkers, nameLower)
+				} else if nameLower != "" {
+					if s.knownSwarmWorkers == nil {
+						s.knownSwarmWorkers = make(map[string]struct{})
+					}
+					s.knownSwarmWorkers[nameLower] = struct{}{}
+				}
+				if !mem.Killed && strings.EqualFold(strings.TrimSpace(mem.State), "working") {
+					workingCount++
+				} else if nameLower != "" {
+					nonWorking = append(nonWorking, nameLower)
+				}
+			}
+			if workingCount == 0 {
+				s.removeAllPendingBgMatchingLocked(func(it protocol.BackgroundActivity) bool {
+					return it.Kind == protocol.BackgroundActivitySwarm
+				})
+				return
+			}
+			if len(nonWorking) > 0 {
+				s.removeAllPendingBgMatchingLocked(func(it protocol.BackgroundActivity) bool {
+					if it.Kind != protocol.BackgroundActivitySwarm {
+						return false
+					}
+					for _, name := range nonWorking {
+						if swarmActivityMatchesWorker(it, name) {
+							return true
+						}
+					}
+					return false
+				})
 			}
 		}
 	}
@@ -1019,11 +1370,8 @@ func (s *sessionHandle) runBackgroundReconciler(
 			reactiveCompleted = false
 			s.mu.Lock()
 			if !completedPendingToolInCycle && pendingSubagents > 0 {
-				pendingSubagents--
-				if s.pendingSubagentWakeups > 0 {
-					s.pendingSubagentWakeups--
-				}
 				s.popOldestPendingBgSubagentLocked()
+				pendingSubagents = s.pendingSubagentWakeups
 			}
 			if !s.closed && s.activeTurn == nil && s.status != protocol.SessionWaitingApproval {
 				s.status = protocol.SessionRunning
@@ -1113,11 +1461,7 @@ func (s *sessionHandle) runBackgroundReconciler(
 
 		if time.Now().After(maxDeadline) {
 			s.mu.Lock()
-			for id := range pendingTools {
-				delete(s.activeBgTools, id)
-			}
-			s.pendingSubagentWakeups = 0
-			s.pendingBgSubagents = nil
+			s.clearPendingBackgroundLocked()
 			s.mu.Unlock()
 			return
 		}
@@ -1583,8 +1927,7 @@ func (s *sessionHandle) runBackgroundReconciler(
 			}
 			if now.After(subagentDeadline) {
 				s.mu.Lock()
-				s.pendingSubagentWakeups = 0
-				s.pendingBgSubagents = nil
+				s.clearPendingBackgroundLocked()
 				s.mu.Unlock()
 				return
 			}

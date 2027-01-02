@@ -245,7 +245,10 @@ func (c *PTYConn) wsReadLoop() {
 	loopDone := make(chan struct{})
 	defer cancel()
 	defer close(loopDone)
+	defer c.markEOF()
+	defer recoverBackgroundPanic("PTYConn.wsReadLoop")
 	go func() {
+		defer recoverBackgroundPanic("PTYConn.wsReadLoop.cancelWatcher")
 		select {
 		case <-c.closed:
 			cancel()

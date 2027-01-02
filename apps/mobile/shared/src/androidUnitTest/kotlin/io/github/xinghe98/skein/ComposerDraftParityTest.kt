@@ -298,6 +298,7 @@ class ComposerDraftParityTest {
         vm1.startDraftSession(hostId = project.hostId, projectId = project.id)
         vm1.updateDraftSession { it.copy(prompt = "Persist new thread", attachments = listOf(inlineImage)) }
         vm1.closeDetail()
+        vm1.awaitDraftPersistForTest()
 
         val rawJson = sharedPrefs.getComposerDraftsJson()
         assertTrue("Persisted JSON must be non-empty", rawJson.isNotBlank())
@@ -329,6 +330,7 @@ class ComposerDraftParityTest {
         val actions = vm2.toUiActions()
         actions.onDiscardSessionDraft(sessionId)
         actions.onDiscardNewSessionDraft(projectKey)
+        vm2.awaitDraftPersistForTest()
         assertTrue(vm2.uiState.value.sessionDrafts.isEmpty())
         assertTrue(vm2.uiState.value.newSessionDrafts.isEmpty())
         assertEquals("", sharedPrefs.getComposerDraftsJson())

@@ -448,6 +448,7 @@ func (p *Pool) hydrateSessionTimelineLeader(ctx context.Context, trimmedHostID, 
 
 	anyChanged := false
 	anyInsertedOlder := false
+	firstPageNotified := false
 	flushDeferredSort := func() {
 		if !anyInsertedOlder {
 			return
@@ -546,7 +547,18 @@ func (p *Pool) hydrateSessionTimelineLeader(ctx context.Context, trimmedHostID, 
 			p.proj.bumpSessionRev(trimmedSID)
 			anyChanged = true
 		}
+		if !archivedHistoryOnly && (changed || reachedEnd) {
+			p.proj.recordHydratedTimelineAccess(trimmedSID)
+		}
+		shouldNotifyFirstPage := !reachedEnd && anyChanged && !firstPageNotified
+		if shouldNotifyFirstPage {
+			firstPageNotified = true
+		}
 		p.mu.Unlock()
+
+		if shouldNotifyFirstPage {
+			p.notifySubscribersWithSource(trimmedHostID, PoolUpdateHydration)
+		}
 
 		if reachedEnd {
 			break

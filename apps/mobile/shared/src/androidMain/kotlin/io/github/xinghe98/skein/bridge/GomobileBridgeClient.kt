@@ -78,8 +78,11 @@ import io.github.xinghe98.skein.protocol.WorkspaceTablePreview
 import io.github.xinghe98.skein.protocol.WorktreeInfo
 import io.github.xinghe98.skein.security.StoredHostRecord
 import io.github.xinghe98.skein.platform.PlatformLock
+import io.github.xinghe98.skein.platform.ProjectIconBitmapCache
+import io.github.xinghe98.skein.platform.WorkspaceImageBitmapCache
 import io.github.xinghe98.skein.protocol.HostState
 import io.github.xinghe98.skein.protocol.SessionTimeline
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -99,6 +102,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -165,9 +170,21 @@ class GomobileBridgeClient(
     private val scopeExceptionHandler = CoroutineExceptionHandler { _, _ -> }
     private val clientScope = CoroutineScope(SupervisorJob() + snapshotDispatcher + scopeExceptionHandler)
     private val snapshotSignals = Channel<Long>(Channel.CONFLATED)
-    private val snapshotImmediatePending = AtomicBoolean(true)
+    private val revsLock = PlatformLock()
     private var storedRevsJson: String = ""
-    private val snapshotExecutor = SingleFlightSnapshotExecutor()
+    @Volatile
+    private var lastKeptSessionId: String? = null
+    // Bound concurrent heavy-payload FFI JSON transfers/decodes (4x C.malloc / ART spikes)
+    // without gating interactive network RPCs (connectHost, sendMessage, openPty, etc.).
+    private val heavyFfiSemaphore = Semaphore(permits = 2)
+    private val snapshotExecutor = SingleFlightSnapshotExecutor(
+        onMemoryPressure = {
+            WorkspaceImageBitmapCache.clear()
+            ProjectIconBitmapCache.clear()
+            setStoredRevsJson("")
+            trimMemory(lastKeptSessionId)
+        },
+    )
     // Do NOT serialize bridge calls behind a global JNI monitor: blocking network RPCs
     // (connectHost, hydrateHostWorkspace, hydrateSessionTimeline, openProject, etc.) can run
     // for tens of seconds and would starve SnapshotDeltaJSON pulls and freeze main-thread
@@ -292,7 +309,6 @@ class GomobileBridgeClient(
                     hydratedHosts.remove(hostID)
                 } else if (phase == ProtocolConstants.PHASE_LIVE) {
                     triggerAutoHydrateOnce(hostID)
-                    snapshotImmediatePending.set(true)
                     snapshotSignals.trySend(-1L)
                 }
             } catch (_: Throwable) {
@@ -338,11 +354,8 @@ class GomobileBridgeClient(
     }
 
     private val snapshotListener = object : SnapshotListener {
-        override fun onSnapshotUpdated(revision: Long, immediate: Boolean) {
+        override fun onSnapshotUpdated(revision: Long, @Suppress("UNUSED_PARAMETER") immediate: Boolean) {
             try {
-                if (immediate) {
-                    snapshotImmediatePending.set(true)
-                }
                 snapshotSignals.trySend(revision)
             } catch (_: Throwable) {
             }
@@ -383,8 +396,24 @@ class GomobileBridgeClient(
         startEventPumps()
         clientScope.launch {
             for (@Suppress("UNUSED_VARIABLE") revision in snapshotSignals) {
-                snapshotImmediatePending.set(false)
-                runCatching { refreshSnapshotInternal(forceFull = false) }
+                try {
+                    refreshSnapshotInternal(forceFull = false)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Error) {
+                    if (isOutOfMemoryError(err)) {
+                        runCatching {
+                            WorkspaceImageBitmapCache.clear()
+                            ProjectIconBitmapCache.clear()
+                            setStoredRevsJson("")
+                            trimMemory(lastKeptSessionId)
+                        }
+                    } else {
+                        throw err
+                    }
+                } catch (_: Exception) {
+                    // Keep the snapshot loop alive across transient bridge/decode errors.
+                }
             }
         }
     }
@@ -463,6 +492,7 @@ class GomobileBridgeClient(
         withContext(ioDispatcher) {
             runCatching {
                 if (closed.get()) return@runCatching
+                sessionId.trim().takeIf { it.isNotEmpty() }?.let { lastKeptSessionId = it }
                 bridge.hydrateSessionTimeline(hostId, sessionId)
                 refreshSnapshotInternal(forceFull = false)
             }
@@ -743,8 +773,10 @@ class GomobileBridgeClient(
     override suspend fun diffWorktree(hostId: String, worktreeId: String): Result<DiffUpdatedPayload> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.diffWorktreeJSON(hostId, worktreeId)
-                ProtocolJson.decodeFromString<DiffUpdatedPayload>(raw)
+                heavyFfiSemaphore.withPermit {
+                    val raw = bridge.diffWorktreeJSON(hostId, worktreeId)
+                    ProtocolJson.decodeFromString<DiffUpdatedPayload>(raw)
+                }
             }
         }
 
@@ -943,9 +975,8 @@ class GomobileBridgeClient(
                         }
                     }
                 }
-                // Pin/mute/archive must not ride the next partial delta: that envelope
-                // omits timelines, and a conflated StateFlow would publish the hole.
-                snapshotImmediatePending.set(true)
+                // Signal delta refresh; mergePartialBridgeSnapshot preserves untouched timelines
+                // and backfills automatically on missing delta base.
                 snapshotSignals.trySend(-1L)
                 sess
             }
@@ -1042,15 +1073,17 @@ class GomobileBridgeClient(
     ): Result<WorkspaceArtifactsResult> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.listWorkspaceArtifactsJSON(
-                    hostId,
-                    projectId,
-                    worktreeId,
-                    query,
-                    category,
-                    limit.toLong(),
-                )
-                ProtocolJson.decodeFromString<WorkspaceArtifactsResult>(raw)
+                heavyFfiSemaphore.withPermit {
+                    val raw = bridge.listWorkspaceArtifactsJSON(
+                        hostId,
+                        projectId,
+                        worktreeId,
+                        query,
+                        category,
+                        limit.toLong(),
+                    )
+                    ProtocolJson.decodeFromString<WorkspaceArtifactsResult>(raw)
+                }
             }
         }
 
@@ -1064,15 +1097,17 @@ class GomobileBridgeClient(
     ): Result<WorkspaceReadFileResult> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.readWorkspaceFileChunkJSON(
-                    hostId,
-                    projectId,
-                    worktreeId,
-                    filePath,
-                    offset,
-                    maxBytes.toLong(),
-                )
-                ProtocolJson.decodeFromString<WorkspaceReadFileResult>(raw)
+                heavyFfiSemaphore.withPermit {
+                    val raw = bridge.readWorkspaceFileChunkJSON(
+                        hostId,
+                        projectId,
+                        worktreeId,
+                        filePath,
+                        offset,
+                        maxBytes.toLong(),
+                    )
+                    ProtocolJson.decodeFromString<WorkspaceReadFileResult>(raw)
+                }
             }
         }
 
@@ -1088,17 +1123,19 @@ class GomobileBridgeClient(
     ): Result<WorkspaceTablePreview> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.previewWorkspaceTableJSON(
-                    hostId,
-                    projectId,
-                    worktreeId,
-                    filePath,
-                    sheet,
-                    offsetRow.toLong(),
-                    maxRows.toLong(),
-                    maxCols.toLong(),
-                )
-                ProtocolJson.decodeFromString<WorkspaceTablePreview>(raw)
+                heavyFfiSemaphore.withPermit {
+                    val raw = bridge.previewWorkspaceTableJSON(
+                        hostId,
+                        projectId,
+                        worktreeId,
+                        filePath,
+                        sheet,
+                        offsetRow.toLong(),
+                        maxRows.toLong(),
+                        maxCols.toLong(),
+                    )
+                    ProtocolJson.decodeFromString<WorkspaceTablePreview>(raw)
+                }
             }
         }
 
@@ -1225,8 +1262,10 @@ class GomobileBridgeClient(
     ): Result<ListWorktreeFilesResult> =
         withContext(ioDispatcher) {
             runCatching {
-                val raw = bridge.listWorktreeFilesJSON(hostId, worktreeId, query, limit.toLong())
-                val result = ProtocolJson.decodeFromString<ListWorktreeFilesResult>(raw)
+                val result = heavyFfiSemaphore.withPermit {
+                    val raw = bridge.listWorktreeFilesJSON(hostId, worktreeId, query, limit.toLong())
+                    ProtocolJson.decodeFromString<ListWorktreeFilesResult>(raw)
+                }
                 if (query.isBlank() && worktreeId.isNotBlank()) {
                     _state.update { cur ->
                         cur.copy(
@@ -1747,19 +1786,35 @@ class GomobileBridgeClient(
         }
 
     override fun extractMarkdownOutline(markdown: String): List<OutlineHeadingDto> =
-        runCatching {
-            val raw = bridge.extractMarkdownOutlineJSON(markdown)
-            ProtocolJson.decodeFromString<List<OutlineHeadingDto>>(raw)
-        }.getOrElse {
+        if (!heavyFfiSemaphore.tryAcquire()) {
             LocalProtocolRules.extractMarkdownOutline(markdown)
+        } else {
+            try {
+                runCatching {
+                    val raw = bridge.extractMarkdownOutlineJSON(markdown)
+                    ProtocolJson.decodeFromString<List<OutlineHeadingDto>>(raw)
+                }.getOrElse {
+                    LocalProtocolRules.extractMarkdownOutline(markdown)
+                }
+            } finally {
+                heavyFfiSemaphore.release()
+            }
         }
 
     override fun parseUnifiedPatch(patch: String): List<ParsedDiffFile> =
-        runCatching {
-            val raw = bridge.parseUnifiedPatchJSON(patch)
-            ProtocolJson.decodeFromString<List<ParsedDiffFile>>(raw)
-        }.getOrElse {
+        if (!heavyFfiSemaphore.tryAcquire()) {
             LocalProtocolRules.parseUnifiedPatch(patch)
+        } else {
+            try {
+                runCatching {
+                    val raw = bridge.parseUnifiedPatchJSON(patch)
+                    ProtocolJson.decodeFromString<List<ParsedDiffFile>>(raw)
+                }.getOrElse {
+                    LocalProtocolRules.parseUnifiedPatch(patch)
+                }
+            } finally {
+                heavyFfiSemaphore.release()
+            }
         }
 
     override fun formatSingleHunkPatch(file: ParsedDiffFile, hunkIndex: Int): Result<String> =
@@ -1770,11 +1825,19 @@ class GomobileBridgeClient(
 
     // Layer 1 Shared Go Presenter APIs
     override fun buildInterleavedTimeline(sessionId: String): List<TimelineRenderItemDto> =
-        runCatching {
-            val raw = bridge.buildInterleavedTimelineJSON(sessionId)
-            ProtocolJson.decodeFromString<List<TimelineRenderItemDto>>(raw)
-        }.getOrElse {
+        if (!heavyFfiSemaphore.tryAcquire()) {
             LocalPresenterRules.buildInterleavedTimeline(state.value.snapshot, sessionId)
+        } else {
+            try {
+                runCatching {
+                    val raw = bridge.buildInterleavedTimelineJSON(sessionId)
+                    ProtocolJson.decodeFromString<List<TimelineRenderItemDto>>(raw)
+                }.getOrElse {
+                    LocalPresenterRules.buildInterleavedTimeline(state.value.snapshot, sessionId)
+                }
+            } finally {
+                heavyFfiSemaphore.release()
+            }
         }
 
     override fun buildAttentionBuckets(): AttentionBucketsDto =
@@ -2013,13 +2076,37 @@ class GomobileBridgeClient(
     override fun parsePairingPreview(rawJson: String): Result<PairingBundle> =
         parsePairingPreviewBundleJson(rawJson)
 
-    override fun trimMemory() {
+    override fun trimMemory() = trimMemory(null)
+
+    override fun trimMemory(keepSessionId: String?) {
         if (closed.get()) return
+        lastKeptSessionId = keepSessionId?.trim()?.takeIf { it.isNotEmpty() }
+        var trimmedIds: Set<String> = emptySet()
+        _state.update { cur ->
+            val result = trimBridgeSnapshotMemory(cur.snapshot, keepSessionId)
+            trimmedIds = result.trimmedSessionIds
+            if (result.snapshot === cur.snapshot) cur else cur.copy(snapshot = result.snapshot)
+        }
+        if (trimmedIds.isNotEmpty()) {
+            revsLock.withLock {
+                storedRevsJson = removeSessionIdsFromRevsJson(storedRevsJson, trimmedIds)
+            }
+        }
         clientScope.launch(ioDispatcher) {
             if (closed.get()) return@launch
             runCatching { bridge.trimMemory() }
         }
     }
+
+    private fun getStoredRevsJson(): String = revsLock.withLock { storedRevsJson }
+
+    private fun setStoredRevsJson(value: String) {
+        revsLock.withLock { storedRevsJson = value }
+    }
+
+    internal fun storedRevsJsonForTest(): String = getStoredRevsJson()
+
+    internal fun seedStoredRevsForTest(revsJson: String) = setStoredRevsJson(revsJson)
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
@@ -2085,31 +2172,33 @@ class GomobileBridgeClient(
         if (closed.get()) return
         snapshotExecutor.runExclusive {
             if (closed.get()) return@runExclusive
-            val wantsFull = forceFull || storedRevsJson.isEmpty()
+            val currentRevs = getStoredRevsJson()
+            val wantsFull = forceFull || currentRevs.isEmpty()
             if (!wantsFull) {
                 val epochAtStart = copyPhaseEpochs()
-                val deltaRaw = runCatching {
-                    bridge.snapshotDeltaJSON(storedRevsJson)
-                }.getOrNull()
-                if (!deltaRaw.isNullOrBlank()) {
-                    val decoded = runCatching { decodeSnapshotDeltaEnvelope(deltaRaw) }.getOrNull()
-                    if (decoded != null) {
-                        storedRevsJson = if (decoded.revsJson == "{}") "" else decoded.revsJson
-                        val needsBackfill = applySnapshot(
-                            decoded.snapshot,
-                            partial = decoded.partial,
-                            changedSessionIds = decoded.changedSessionIds,
-                            epochAtStart = epochAtStart,
-                        )
-                        if (needsBackfill && !closed.get()) {
-                            storedRevsJson = ""
-                            pullFullSnapshotLocked()
-                        }
-                        return@runExclusive
+                val decoded = heavyFfiSemaphore.withPermit {
+                    val deltaRaw = runCatching {
+                        bridge.snapshotDeltaJSON(currentRevs)
+                    }.getOrNull()
+                    if (deltaRaw.isNullOrBlank()) null
+                    else runCatching { decodeSnapshotDeltaEnvelope(deltaRaw) }.getOrNull()
+                }
+                if (decoded != null) {
+                    setStoredRevsJson(if (decoded.revsJson == "{}") "" else decoded.revsJson)
+                    val needsBackfill = applySnapshot(
+                        decoded.snapshot,
+                        partial = decoded.partial,
+                        changedSessionIds = decoded.changedSessionIds,
+                        epochAtStart = epochAtStart,
+                    )
+                    if (needsBackfill && !closed.get()) {
+                        setStoredRevsJson("")
+                        pullFullSnapshotLocked()
                     }
+                    return@runExclusive
                 }
                 if (closed.get()) return@runExclusive
-                storedRevsJson = ""
+                setStoredRevsJson("")
                 pullFullSnapshotLocked()
                 return@runExclusive
             }
@@ -2117,21 +2206,26 @@ class GomobileBridgeClient(
         }
     }
 
-    private fun pullFullSnapshotLocked() {
+    private suspend fun pullFullSnapshotLocked() {
         if (closed.get()) return
         val epochAtStart = copyPhaseEpochs()
-        val fullEnvelope = runCatching {
-            val raw = bridge.snapshotDeltaJSON("{}")
-            if (raw.isBlank()) null else decodeSnapshotDeltaEnvelope(raw)
-        }.getOrNull()
+        val fullEnvelope = heavyFfiSemaphore.withPermit {
+            runCatching {
+                val raw = bridge.snapshotDeltaJSON("{}")
+                if (raw.isBlank()) null else decodeSnapshotDeltaEnvelope(raw)
+            }.getOrNull()
+        }
         if (fullEnvelope != null) {
-            storedRevsJson = if (fullEnvelope.revsJson == "{}") "" else fullEnvelope.revsJson
+            setStoredRevsJson(if (fullEnvelope.revsJson == "{}") "" else fullEnvelope.revsJson)
             applySnapshot(fullEnvelope.snapshot, partial = false, epochAtStart = epochAtStart)
         } else {
-            storedRevsJson = ""
-            val fullRaw = bridge.snapshotJSON()
+            setStoredRevsJson("")
+            val decoded = heavyFfiSemaphore.withPermit {
+                val fullRaw = bridge.snapshotJSON()
+                ProtocolJson.decodeFromString<StateSnapshot>(fullRaw)
+            }
             applySnapshot(
-                ProtocolJson.decodeFromString<StateSnapshot>(fullRaw),
+                decoded,
                 partial = false,
                 epochAtStart = epochAtStart,
             )

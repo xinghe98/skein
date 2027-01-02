@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 	"github.com/xinghe98/skein/internal/client"
@@ -732,5 +733,193 @@ func TestBridgeSnapshotDeltaJSONOmitsUnchangedTimelines(t *testing.T) {
 	}
 	if len(envIdle.Changed) != 0 {
 		t.Fatalf("expected no changed sessions on idle delta, got %v", envIdle.Changed)
+	}
+}
+
+func TestBridgeTrimMemoryPrunesDeltaTrackerAndEvictsIdleTimelines(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	var (
+		subMu   sync.Mutex
+		subStr  transport.Stream
+		writeMu sync.Mutex
+	)
+	writeFrame := func(ctx context.Context, s transport.Stream, payload []byte) {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = s.WriteFrame(ctx, payload)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer ws.CloseNow()
+		stream := transport.NewWSStream(ws, protocol.TransportLocal, nil)
+		ctx := r.Context()
+		for {
+			raw, err := stream.ReadFrame(ctx)
+			if err != nil {
+				return
+			}
+			var req protocol.Request
+			if json.Unmarshal(raw, &req) != nil || req.ID == nil {
+				continue
+			}
+			var resp *protocol.Response
+			switch req.Method {
+			case protocol.MethodAuthHandshake:
+				resp, _ = protocol.NewResponse(*req.ID, protocol.AuthHandshakeResponse{
+					HostID: "host-bt", HostName: "bt-box", DaemonVersion: "0.2.0",
+					SchemaVersion: protocol.SchemaVersion, CurrentSeq: 1, ZeroTelemetry: true,
+				})
+			case protocol.MethodEventsSubscribe:
+				subMu.Lock()
+				subStr = stream
+				subMu.Unlock()
+				resp, _ = protocol.NewResponse(*req.ID, map[string]any{"ok": true})
+			case protocol.MethodSessionList:
+				var list []protocol.Session
+				for i := 1; i <= 4; i++ {
+					list = append(list, protocol.Session{
+						ID: fmt.Sprintf("sess-bt-%d", i), ProjectID: "p1", HostID: "host-bt",
+						Status: protocol.SessionIdle, LastSeq: 1,
+						UpdatedAt: now.Add(time.Duration(i) * time.Second),
+					})
+				}
+				resp, _ = protocol.NewResponse(*req.ID, list)
+			case protocol.MethodEventsReplay:
+				var p protocol.ReplayEventsParams
+				_ = json.Unmarshal(req.Params, &p)
+				if p.SessionID == "" {
+					resp, _ = protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{CurrentSeq: 1})
+				} else {
+					ev, _ := protocol.NewEventEnvelope(1, 1, p.SessionID, "t1", now, protocol.EventMessageCompleted, protocol.MessageCompletedPayload{
+						MessageID: "m-" + p.SessionID, Role: protocol.RoleAssistant, Content: "msg " + p.SessionID,
+					})
+					resp, _ = protocol.NewResponse(*req.ID, protocol.ReplayEventsResult{
+						Events: []protocol.EventEnvelope{*ev}, CurrentSeq: 1, HasMore: false,
+					})
+				}
+			default:
+				resp = protocol.NewErrorResponse(*req.ID, protocol.NewRPCError(protocol.CodeMethodNotFound, protocol.ErrMethodNotFound, req.Method, nil))
+			}
+			out, _ := json.Marshal(resp)
+			writeFrame(ctx, stream, out)
+		}
+	}))
+	defer srv.Close()
+	_ = subStr
+
+	bridge := mobile.NewBridge(&captureListener{})
+	defer bridge.Close()
+	wsAddr := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws"
+	hostBytes, _ := json.Marshal(protocol.HostInfo{
+		ID: "host-bt", Name: "bt-box", Mode: protocol.TransportLocal, Address: wsAddr,
+	})
+	if err := bridge.AddLocalOrSSHHostJSON(string(hostBytes), "tok"); err != nil {
+		t.Fatalf("AddLocalOrSSHHostJSON: %v", err)
+	}
+	if err := bridge.ConnectHost("host-bt"); err != nil {
+		t.Fatalf("ConnectHost: %v", err)
+	}
+	if _, err := bridge.ListSessionsJSON("host-bt", ""); err != nil {
+		t.Fatalf("ListSessionsJSON: %v", err)
+	}
+	for i := 1; i <= 4; i++ {
+		if err := bridge.HydrateSessionTimeline("host-bt", fmt.Sprintf("sess-bt-%d", i)); err != nil {
+			t.Fatalf("HydrateSessionTimeline(%d): %v", i, err)
+		}
+	}
+
+	type deltaEnvelope struct {
+		Snapshot client.StateSnapshot `json:"snapshot"`
+		Revs     map[string]uint64    `json:"revs"`
+		Partial  bool                 `json:"partial"`
+	}
+	fullRaw, err := bridge.SnapshotDeltaJSON("")
+	if err != nil {
+		t.Fatalf("SnapshotDeltaJSON(full): %v", err)
+	}
+	var env0 deltaEnvelope
+	if err := json.Unmarshal([]byte(fullRaw), &env0); err != nil {
+		t.Fatalf("unmarshal env0: %v", err)
+	}
+	revs0Bytes, _ := json.Marshal(env0.Revs)
+
+	// Rapid double TrimMemory must evict sess-bt-1 and sess-bt-2 while preserving sess-bt-3 and sess-bt-4.
+	bridge.TrimMemory()
+	bridge.TrimMemory()
+
+	afterRaw, err := bridge.SnapshotDeltaJSON(string(revs0Bytes))
+	if err != nil {
+		t.Fatalf("SnapshotDeltaJSON(after trim): %v", err)
+	}
+	var envAfter deltaEnvelope
+	if err := json.Unmarshal([]byte(afterRaw), &envAfter); err != nil {
+		t.Fatalf("unmarshal envAfter: %v", err)
+	}
+	for _, evicted := range []string{"sess-bt-1", "sess-bt-2"} {
+		tl := envAfter.Snapshot.Timelines[evicted]
+		if tl == nil || !tl.TimelineIncomplete || len(tl.Messages) != 0 || tl.MessagesDeltaOnly {
+			t.Fatalf("expected evicted %s returned as full incomplete stub after TrimMemory, got %+v", evicted, tl)
+		}
+	}
+	if tl := envAfter.Snapshot.Timelines["sess-bt-3"]; tl != nil {
+		t.Fatalf("expected untouched retained sess-bt-3 omitted from partial delta, got %+v", tl)
+	}
+}
+
+func TestBridgeSanitizesInvalidUTF8Returns(t *testing.T) {
+	bridge := mobile.NewBridge(&captureListener{})
+	defer bridge.Close()
+
+	// Raw invalid UTF-8 bytes passed directly across FFI string boundary.
+	rawInvalidMD := "\xff\xfe# Title \x80 body"
+	plain := bridge.StripMarkdownToPlainText(rawInvalidMD)
+	if !utf8.ValidString(plain) {
+		t.Fatalf("StripMarkdownToPlainText returned invalid UTF-8: %q", plain)
+	}
+	if !strings.Contains(plain, "\uFFFD") || !strings.Contains(plain, "Title") {
+		t.Fatalf("expected replacement rune and preserved content, got %q", plain)
+	}
+
+	patchFile := protocol.ParsedDiffFile{
+		Path: "a.txt",
+		Hunks: []protocol.ParsedDiffHunk{{
+			Header:   "@@ -1 +1 @@",
+			OldStart: 1,
+			OldLines: 1,
+			NewStart: 1,
+			NewLines: 1,
+			Lines: []protocol.ParsedDiffLine{
+				{Kind: protocol.DiffLineDel, Text: "old\x80line"},
+				{Kind: protocol.DiffLineAdd, Text: "new\xffline"},
+			},
+		}},
+	}
+	patchJSON, err := json.Marshal(patchFile)
+	if err != nil {
+		t.Fatalf("marshal patchFile: %v", err)
+	}
+	singlePatch, err := bridge.FormatSingleHunkPatchJSON(string(patchJSON), 0)
+	if err != nil {
+		t.Fatalf("FormatSingleHunkPatchJSON: %v", err)
+	}
+	if !utf8.ValidString(singlePatch) {
+		t.Fatalf("FormatSingleHunkPatchJSON returned invalid UTF-8: %q", singlePatch)
+	}
+
+	tblJSON, err := json.Marshal(protocol.MarkdownTable{
+		Headers: []string{"H\xff"},
+		Rows:    [][]string{{"V\x80"}},
+	})
+	if err != nil {
+		t.Fatalf("marshal table: %v", err)
+	}
+	if tsv, err := bridge.FormatMarkdownTableTSV(string(tblJSON)); err != nil || !utf8.ValidString(tsv) {
+		t.Fatalf("FormatMarkdownTableTSV invalid UTF-8 or err: %q err=%v", tsv, err)
+	}
+	if csvOut, err := bridge.FormatMarkdownTableCSV(string(tblJSON), true); err != nil || !utf8.ValidString(csvOut) {
+		t.Fatalf("FormatMarkdownTableCSV invalid UTF-8 or err: %q err=%v", csvOut, err)
 	}
 }

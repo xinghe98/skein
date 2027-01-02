@@ -5,12 +5,16 @@ import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.colorspace.ColorSpace
 import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import io.github.xinghe98.skein.bridge.ClientBridgeState
+import io.github.xinghe98.skein.bridge.GomobileBridgeClient
 import io.github.xinghe98.skein.bridge.IssuedTokenEvent
 import io.github.xinghe98.skein.bridge.SecurityAlertEvent
 import io.github.xinghe98.skein.bridge.SingleFlightSnapshotExecutor
 import io.github.xinghe98.skein.bridge.SkeinMobileClient
+import io.github.xinghe98.skein.bridge.removeSessionIdsFromRevsJson
+import io.github.xinghe98.skein.bridge.trimBridgeSnapshotMemory
 import io.github.xinghe98.skein.platform.ProjectIconBitmapCache
 import io.github.xinghe98.skein.platform.WorkspaceImageBitmapCache
+import io.github.xinghe98.skein.protocol.ActivitySummary
 import io.github.xinghe98.skein.protocol.ActivitySummaryFallback
 import io.github.xinghe98.skein.protocol.AppUpdateDownloadState
 import io.github.xinghe98.skein.protocol.AppUpdateRelease
@@ -27,18 +31,23 @@ import io.github.xinghe98.skein.protocol.MAX_PERSISTED_NEW_SESSION_DRAFTS
 import io.github.xinghe98.skein.protocol.MAX_PERSISTED_SESSION_DRAFTS
 import io.github.xinghe98.skein.protocol.MemoryRecord
 import io.github.xinghe98.skein.protocol.OfficeToolchainReport
+import io.github.xinghe98.skein.protocol.OptimisticMessage
 import io.github.xinghe98.skein.protocol.PairedClient
 import io.github.xinghe98.skein.protocol.PairingBundle
 import io.github.xinghe98.skein.protocol.PersistedComposerDrafts
 import io.github.xinghe98.skein.protocol.PersistedNewSessionDraft
 import io.github.xinghe98.skein.protocol.Project
 import io.github.xinghe98.skein.protocol.ProtocolConstants
+import io.github.xinghe98.skein.protocol.QueuedTurn
 import io.github.xinghe98.skein.protocol.Session
 import io.github.xinghe98.skein.protocol.SessionDigest
 import io.github.xinghe98.skein.protocol.SessionTimeline
 import io.github.xinghe98.skein.protocol.StateSnapshot
+import io.github.xinghe98.skein.protocol.ThoughtBlock
 import io.github.xinghe98.skein.protocol.TimelineMessage
 import io.github.xinghe98.skein.protocol.ToolCallState
+import io.github.xinghe98.skein.protocol.TurnSummary
+import io.github.xinghe98.skein.protocol.WorkLogPayload
 import io.github.xinghe98.skein.protocol.WorkspaceArtifactsResult
 import io.github.xinghe98.skein.protocol.WorkspaceBackupEntry
 import io.github.xinghe98.skein.protocol.WorkspaceBackupsResult
@@ -834,5 +843,133 @@ class AndroidOomHardeningTest {
             assertTrue("Truncated flag must be true when row cap is hit", preview.truncated)
 
             vm.close()
+        }
+
+    @Test
+    fun `trimBridgeSnapshotMemory evicts idle non-kept timelines diffs and files while protecting active sessions`() {
+        val sKept = Session(id = "s-kept", worktreeId = "wt-kept", status = ProtocolConstants.SESSION_IDLE)
+        val sRunning = Session(id = "s-run", worktreeId = "wt-run", status = ProtocolConstants.SESSION_RUNNING)
+        val sWaiting = Session(id = "s-wait", worktreeId = "wt-wait", status = ProtocolConstants.SESSION_WAITING_APPROVAL)
+        val sIdle = Session(id = "s-idle", worktreeId = "wt-idle", status = ProtocolConstants.SESSION_IDLE)
+
+        fun heavyTimeline(sid: String) = SessionTimeline(
+            sessionId = sid,
+            messages = listOf(TimelineMessage(id = "m-$sid", content = "hello $sid")),
+            thoughts = listOf(ThoughtBlock(thoughtId = "th-$sid", content = "thinking")),
+            toolCalls = listOf(ToolCallState(toolCallId = "tc-$sid", name = "bash")),
+            workLog = listOf(WorkLogPayload(entryId = "wl-$sid", title = "edited")),
+            activitySummary = ActivitySummary(totalCount = 1),
+            turns = mapOf("t-$sid" to TurnSummary(turnId = "t-$sid", completed = true)),
+            optimistic = listOf(OptimisticMessage(clientMsgId = "opt-$sid", sessionId = sid, text = "pending")),
+            queuedTurns = listOf(QueuedTurn(queueId = "q-$sid", sessionId = sid, prompt = "queued")),
+        )
+
+        val snap = StateSnapshot(
+            sessions = mapOf(
+                sKept.id to sKept,
+                sRunning.id to sRunning,
+                sWaiting.id to sWaiting,
+                sIdle.id to sIdle,
+            ),
+            timelines = mapOf(
+                sKept.id to heavyTimeline(sKept.id),
+                sRunning.id to heavyTimeline(sRunning.id),
+                sWaiting.id to heavyTimeline(sWaiting.id),
+                sIdle.id to heavyTimeline(sIdle.id),
+            ),
+            diffs = mapOf(
+                "wt-kept" to DiffUpdatedPayload(worktreeId = "wt-kept", patch = "diff-kept"),
+                "wt-run" to DiffUpdatedPayload(worktreeId = "wt-run", patch = "diff-run"),
+                "wt-idle" to DiffUpdatedPayload(worktreeId = "wt-idle", patch = "diff-idle"),
+            ),
+            worktreeFiles = mapOf(
+                "wt-kept" to listOf("Kept.kt"),
+                "wt-run" to listOf("Run.kt"),
+                "wt-idle" to listOf("Idle.kt"),
+            ),
+        )
+
+        val result = trimBridgeSnapshotMemory(snap, keepSessionId = sKept.id)
+        assertEquals(setOf("s-idle"), result.trimmedSessionIds)
+
+        val keptTl = result.snapshot.timelines["s-kept"]!!
+        assertEquals(1, keptTl.messages.size)
+        assertFalse(keptTl.timelineIncomplete)
+
+        assertEquals(1, result.snapshot.timelines["s-run"]!!.messages.size)
+        assertEquals(1, result.snapshot.timelines["s-wait"]!!.messages.size)
+
+        val idleTl = result.snapshot.timelines["s-idle"]!!
+        assertTrue(idleTl.messages.isEmpty())
+        assertTrue(idleTl.thoughts.isEmpty())
+        assertTrue(idleTl.toolCalls.isEmpty())
+        assertTrue(idleTl.workLog.isEmpty())
+        assertNull(idleTl.activitySummary)
+        assertTrue(idleTl.turns.isEmpty())
+        assertTrue(idleTl.timelineIncomplete)
+        assertEquals("opt-s-idle", idleTl.optimistic.single().clientMsgId)
+        assertEquals("q-s-idle", idleTl.queuedTurns.single().queueId)
+
+        assertEquals("diff-kept", result.snapshot.diffs["wt-kept"]?.patch)
+        assertEquals("diff-run", result.snapshot.diffs["wt-run"]?.patch)
+        assertEquals("", result.snapshot.diffs["wt-idle"]?.patch)
+
+        assertEquals(listOf("Kept.kt"), result.snapshot.worktreeFiles["wt-kept"])
+        assertEquals(listOf("Run.kt"), result.snapshot.worktreeFiles["wt-run"])
+        assertFalse(result.snapshot.worktreeFiles.containsKey("wt-idle"))
+
+        val prunedRevs = removeSessionIdsFromRevsJson(
+            """{"s-kept":10,"s-run":12,"s-idle":7}""",
+            result.trimmedSessionIds,
+        )
+        assertTrue(prunedRevs.contains("\"s-kept\":10"))
+        assertTrue(prunedRevs.contains("\"s-run\":12"))
+        assertFalse(prunedRevs.contains("s-idle"))
+        assertEquals("", removeSessionIdsFromRevsJson("""{"s-idle":7}""", setOf("s-idle")))
+    }
+
+    @Test
+    fun `GomobileBridgeClient trimMemory frees non-kept timelines immediately and resets revision tracking`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val testDispatcher = UnconfinedTestDispatcher(testScheduler)
+            val client = GomobileBridgeClient(
+                ioDispatcher = testDispatcher,
+                snapshotDispatcher = testDispatcher,
+            )
+            try {
+                val host = client.addHostManually(
+                    HostInfo(id = "h-trim", name = "trimbox", mode = "local"),
+                    token = "tok-trim",
+                ).getOrThrow()
+                client.connectHost(host.id).getOrThrow()
+                val project = client.openProject(host.id, "/tmp/trim-repo").getOrThrow()
+                val kept = client.createSession(host.id, project.id, title = "kept").getOrThrow()
+                val idle = client.createSession(host.id, project.id, title = "idle").getOrThrow()
+
+                client.startTurn(host.id, kept.id, "kept prompt").getOrThrow()
+                client.startTurn(host.id, idle.id, "idle prompt").getOrThrow()
+                client.refreshSnapshot().getOrThrow()
+
+                assertEquals(1, client.state.value.snapshot.timelines[kept.id]?.messages?.size)
+                assertEquals(1, client.state.value.snapshot.timelines[idle.id]?.messages?.size)
+
+                client.seedStoredRevsForTest("""{"${kept.id}":5,"${idle.id}":8}""")
+                client.trimMemory(keepSessionId = kept.id)
+
+                val keptAfter = client.state.value.snapshot.timelines[kept.id]
+                val idleAfter = client.state.value.snapshot.timelines[idle.id]
+                assertNotNull(keptAfter)
+                assertNotNull(idleAfter)
+                assertEquals(1, keptAfter!!.messages.size)
+                assertFalse(keptAfter.timelineIncomplete)
+                assertTrue(idleAfter!!.messages.isEmpty())
+                assertTrue(idleAfter.timelineIncomplete)
+
+                val revsAfter = client.storedRevsJsonForTest()
+                assertTrue("Expected kept session revision preserved", revsAfter.contains("\"${kept.id}\":5"))
+                assertFalse("Expected trimmed session revision removed", revsAfter.contains(idle.id))
+            } finally {
+                client.close()
+            }
         }
 }

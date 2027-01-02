@@ -211,7 +211,9 @@ fun SkeinRootViewController(
     nativeTabBarDriver: IosNativeTabBarDriver? = null,
 ): UIViewController = ComposeUIViewController(
     configure = {
-        parallelRendering = true
+        // Disable experimental multi-threaded Metal rendering to prevent Skiko render
+        // race crashes during navigation transitions and Liquid Glass compositing.
+        parallelRendering = false
     },
 ) {
     var viewModel by remember { mutableStateOf<SkeinAppViewModel?>(null) }

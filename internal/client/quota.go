@@ -110,6 +110,7 @@ func (p *Pool) GetAllHostsUsageQuotas(
 		wg.Add(1)
 		go func(idx int, id string) {
 			defer wg.Done()
+			defer recoverBackgroundPanic("GetAllHostsUsageQuotas")
 			select {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()

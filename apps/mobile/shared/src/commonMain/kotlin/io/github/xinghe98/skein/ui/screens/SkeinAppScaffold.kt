@@ -1104,6 +1104,11 @@ private fun CompactPhoneShell(
                                     direction = 0,
                                     reducedMotion = reducedMotion,
                                 )
+                            from is CompactRoute.Thread &&
+                                to is CompactRoute.Thread &&
+                                from.sessionId != null &&
+                                to.sessionId != null ->
+                                EnterTransition.None togetherWith ExitTransition.None
                             else ->
                                 SkeinMotion.screenPushTransition(
                                     forward = true,

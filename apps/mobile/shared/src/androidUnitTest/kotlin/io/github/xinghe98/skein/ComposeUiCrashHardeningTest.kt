@@ -22,14 +22,19 @@ import io.github.xinghe98.skein.ui.components.INLINE_MARKDOWN_CACHE_MAX_INPUT_CH
 import io.github.xinghe98.skein.ui.components.MarkdownLinkContext
 import io.github.xinghe98.skein.ui.components.MarkdownLinkTarget
 import io.github.xinghe98.skein.ui.components.MarkdownParser
+import io.github.xinghe98.skein.ui.components.MentionHighlightOutputTransformation
+import io.github.xinghe98.skein.ui.components.MentionLookup
+import io.github.xinghe98.skein.ui.components.MentionRoleRef
 import io.github.xinghe98.skein.ui.components.QuestionDraftState
 import io.github.xinghe98.skein.ui.components.buildInlineMarkdownAnnotated
 import io.github.xinghe98.skein.ui.components.buildUniqueLazyKeys
 import io.github.xinghe98.skein.ui.components.clearCodeHighlightCache
 import io.github.xinghe98.skein.ui.components.clearInlineMarkdownCache
 import io.github.xinghe98.skein.ui.components.codeHighlightCacheSize
+import io.github.xinghe98.skein.ui.components.extractWorkspaceDirectories
 import io.github.xinghe98.skein.ui.components.highlightMarkdownCodeLine
 import io.github.xinghe98.skein.ui.components.inlineMarkdownCacheSize
+import io.github.xinghe98.skein.ui.components.rankFileAutocompleteCandidates
 import io.github.xinghe98.skein.ui.mobileUiCacheClearEpoch
 import io.github.xinghe98.skein.ui.screens.MAX_SAVEABLE_COMPOSER_CHARS
 import io.github.xinghe98.skein.ui.screens.TIMELINE_BOTTOM_ANCHOR_KEY
@@ -37,15 +42,18 @@ import io.github.xinghe98.skein.ui.screens.ThreadSessionUiState
 import io.github.xinghe98.skein.ui.screens.TimelineDisplayItem
 import io.github.xinghe98.skein.ui.screens.boundedTextFieldValueSaver
 import io.github.xinghe98.skein.ui.screens.buildInterleavedTimelineItems
+import io.github.xinghe98.skein.ui.screens.buildVirtualizedTimelineProjection
 import io.github.xinghe98.skein.ui.screens.clearThreadTimelineUiCaches
 import io.github.xinghe98.skein.ui.screens.computeCacheHitPercent
 import io.github.xinghe98.skein.ui.screens.ensureUniqueTimelineDisplayKeys
 import io.github.xinghe98.skein.ui.screens.getCachedUnifiedPatchStats
+import io.github.xinghe98.skein.ui.screens.isComposerCollapsedPill
 import io.github.xinghe98.skein.ui.screens.patchStatsCacheKeyOf
 import io.github.xinghe98.skein.ui.screens.pty.AnsiScreenBuffer
 import io.github.xinghe98.skein.ui.screens.putCachedUnifiedPatchStats
 import io.github.xinghe98.skein.ui.screens.replaceAutocompleteToken
 import io.github.xinghe98.skein.ui.screens.review.EditablePlanRowsState
+import io.github.xinghe98.skein.ui.screens.shouldAutoCollapseComposer
 import io.github.xinghe98.skein.ui.screens.unifiedPatchStatsCacheSize
 import io.github.xinghe98.skein.ui.theme.markdownPaletteFor
 import io.github.xinghe98.skein.ui.theme.skeinColorsFor
@@ -55,6 +63,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class ComposeUiCrashHardeningTest {
@@ -429,5 +438,153 @@ class ComposeUiCrashHardeningTest {
 
         clearThreadTimelineUiCaches()
         assertEquals(0, unifiedPatchStatsCacheSize())
+    }
+
+    @Test
+    fun buildVirtualizedTimelineProjectionDeduplicatesAllRowBranchesAndReservedKeys() {
+        clearThreadTimelineUiCaches()
+        val msg = TimelineMessage(id = "m-dup", role = ProtocolConstants.ROLE_USER, content = "hi")
+        val largeSingleSliceMsg = TimelineMessage(
+            id = "m-asst",
+            role = ProtocolConstants.ROLE_ASSISTANT,
+            content = "A".repeat(4_000),
+        )
+        val raw = listOf(
+            TimelineDisplayItem.UserTurnItem(key = "hydrating-timeline", message = msg),
+            TimelineDisplayItem.UserTurnItem(key = "empty-timeline", message = msg),
+            TimelineDisplayItem.UserTurnItem(key = "hydrating-older-history", message = msg),
+            TimelineDisplayItem.UserTurnItem(key = TIMELINE_BOTTOM_ANCHOR_KEY, message = msg),
+            TimelineDisplayItem.UserTurnItem(key = "dup-row", message = msg),
+            TimelineDisplayItem.UserTurnItem(key = "dup-row", message = msg),
+            TimelineDisplayItem.AssistantTurnBlock(key = "dup-row", message = largeSingleSliceMsg, isStreaming = false),
+            TimelineDisplayItem.AssistantTurnBlock(key = "dup-row", message = largeSingleSliceMsg, isStreaming = false),
+        )
+
+        val projection = buildVirtualizedTimelineProjection(items = raw, hasImageLoader = false)
+        val keys = projection.rows.map { it.key }
+        assertEquals(keys.size, keys.toSet().size, "Expected unique LazyColumn row keys: $keys")
+        assertFalse("hydrating-timeline" in keys)
+        assertFalse("empty-timeline" in keys)
+        assertFalse("hydrating-older-history" in keys)
+        assertFalse(TIMELINE_BOTTOM_ANCHOR_KEY in keys)
+    }
+
+    @Test
+    fun buildVirtualizedTimelineProjectionCapsColdSyncParsingOfGiantTailTurn() {
+        clearThreadTimelineUiCaches()
+        val hugeTailContent = buildString {
+            repeat(600) { idx ->
+                append("## Section $idx\n\nParagraph content for section $idx with enough words to grow large.\n\n")
+            }
+        }
+        assertTrue(hugeTailContent.length > 16_384)
+        val hugeBlock = TimelineDisplayItem.AssistantTurnBlock(
+            key = "tail-huge",
+            message = TimelineMessage(
+                id = "m-tail",
+                role = ProtocolConstants.ROLE_ASSISTANT,
+                content = hugeTailContent,
+            ),
+            isStreaming = false,
+        )
+
+        val projection = buildVirtualizedTimelineProjection(
+            items = listOf(hugeBlock),
+            hasImageLoader = false,
+        )
+        assertTrue(projection.hasPendingColdSegments, "Giant cold tail turn must defer full AST parse off Frame 1")
+        assertTrue(projection.rows.isNotEmpty())
+        assertTrue(
+            projection.rows.all { it.segmentedDocument?.isComplete == false },
+            "Giant cold tail turn must emit an incomplete fast preview window on Frame 1",
+        )
+    }
+
+    @Test
+    fun mentionHighlightOutputTransformationCachesRepeatedCallsAndShortCircuitsPlainText() {
+        val colors = skeinColorsFor(SkeinThemeId.SKEIN_DARK)
+        val lookup = MentionLookup(
+            roles = mapOf("task" to MentionRoleRef(name = "task", targetSummary = "default")),
+        )
+        val ot = MentionHighlightOutputTransformation(
+            lookup = lookup,
+            sessionColor = colors.tokens.statusWorking,
+            roleColor = colors.accent,
+            fileColor = colors.tokens.colleague2,
+            surfaceBg = colors.composerBg,
+            imageColor = colors.tokens.colleague4,
+        )
+
+        val prompt = "Ask @task to review this diff"
+        val first = ot.computeSpanStyles(prompt)
+        val second = ot.computeSpanStyles(prompt)
+        assertEquals(1, first.size)
+        assertSame(first, second, "Repeated computeSpanStyles with identical text and lookup must hit single-entry cache")
+
+        val plain = ot.computeSpanStyles("Plain message without any mention tokens")
+        assertTrue(plain.isEmpty())
+    }
+
+    @Test
+    fun rankFileAutocompleteCandidatesReusesPreExtractedDirectories() {
+        val files = listOf("apps/mobile/shared/A.kt", "apps/mobile/shared/B.kt", "internal/client/pool.go")
+        val modified = setOf("apps/mobile/shared/A.kt")
+        val preDirs = extractWorkspaceDirectories(files + modified)
+        val computed = rankFileAutocompleteCandidates(
+            worktreeFiles = files,
+            modifiedFiles = modified,
+            query = "shared",
+        )
+        val cached = rankFileAutocompleteCandidates(
+            worktreeFiles = files,
+            modifiedFiles = modified,
+            query = "shared",
+            preExtractedDirs = preDirs,
+        )
+        assertEquals(computed, cached)
+    }
+
+    @Test
+    fun composerCollapseGuardsPreventUnmountDuringCompositionOrWhitespace() {
+        assertFalse(
+            isComposerCollapsedPill(
+                composerExpanded = false,
+                inputFocused = false,
+                text = "",
+                hasAttachments = false,
+                hasActiveSheet = false,
+                hasComposition = true,
+            ),
+        )
+        assertFalse(
+            shouldAutoCollapseComposer(
+                inputFocused = false,
+                hadFocusSinceExpand = true,
+                hasText = false,
+                hasComposition = true,
+                hasAttachments = false,
+                hasActiveSheet = false,
+            ),
+        )
+        assertFalse(
+            shouldAutoCollapseComposer(
+                inputFocused = false,
+                hadFocusSinceExpand = true,
+                hasText = true,
+                hasComposition = false,
+                hasAttachments = false,
+                hasActiveSheet = false,
+            ),
+        )
+        assertTrue(
+            shouldAutoCollapseComposer(
+                inputFocused = false,
+                hadFocusSinceExpand = true,
+                hasText = false,
+                hasComposition = false,
+                hasAttachments = false,
+                hasActiveSheet = false,
+            ),
+        )
     }
 }

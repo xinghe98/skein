@@ -103,6 +103,7 @@ func (p *Pool) GetAllHostsUsageSummary(
 		wg.Add(1)
 		go func(idx int, id string) {
 			defer wg.Done()
+			defer recoverBackgroundPanic("GetAllHostsUsageSummary")
 			select {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()

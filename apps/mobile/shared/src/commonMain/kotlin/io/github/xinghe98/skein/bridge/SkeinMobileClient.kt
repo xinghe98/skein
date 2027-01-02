@@ -963,6 +963,9 @@ interface SkeinMobileClient {
     fun setLocale(localeTag: String)
     fun parsePairingPreview(rawJson: String): Result<PairingBundle>
     fun trimMemory() = Unit
+    fun trimMemory(keepSessionId: String?) {
+        trimMemory()
+    }
     fun close()
 }
 
@@ -1089,6 +1092,147 @@ internal fun mergePartialDigests(
         }
     }
     return out
+}
+
+internal data class TrimmedBridgeSnapshot(
+    val snapshot: StateSnapshot,
+    val trimmedSessionIds: Set<String>,
+)
+
+/**
+ * Evicts heavy timeline transcripts, non-kept diff patch bodies, and non-kept worktree file lists
+ * from bridge-layer snapshot state while preserving the active session (`keepSessionId`), running /
+ * waiting-approval sessions, optimistic messages, and queued turns.
+ */
+internal fun trimBridgeSnapshotMemory(
+    snapshot: StateSnapshot,
+    keepSessionId: String?,
+): TrimmedBridgeSnapshot {
+    val keptSid = keepSessionId?.trim()?.takeIf { it.isNotEmpty() }
+    val protectedSessionIds = HashSet<String>()
+    val keptWorktreeIds = HashSet<String>()
+    if (keptSid != null) {
+        protectedSessionIds.add(keptSid)
+        snapshot.sessions[keptSid]?.worktreeId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            keptWorktreeIds.add(it)
+        }
+    }
+    for ((sid, sess) in snapshot.sessions) {
+        val isActive = sess.status == ProtocolConstants.SESSION_RUNNING ||
+            sess.status == ProtocolConstants.SESSION_WAITING_APPROVAL
+        if (isActive) {
+            protectedSessionIds.add(sid)
+            sess.worktreeId.trim().takeIf { it.isNotEmpty() }?.let {
+                keptWorktreeIds.add(it)
+            }
+        }
+    }
+
+    val trimmedSessionIds = LinkedHashSet<String>()
+    var timelinesChanged = false
+    val nextTimelines = if (snapshot.timelines.isEmpty()) {
+        snapshot.timelines
+    } else {
+        val out = LinkedHashMap<String, SessionTimeline>(snapshot.timelines.size)
+        for ((sid, tl) in snapshot.timelines) {
+            if (sid in protectedSessionIds) {
+                out[sid] = tl
+                continue
+            }
+            val hasHeavyData = tl.messages.isNotEmpty() ||
+                tl.thoughts.isNotEmpty() ||
+                tl.toolCalls.isNotEmpty() ||
+                tl.workLog.isNotEmpty() ||
+                tl.activitySummary != null ||
+                tl.turns.isNotEmpty()
+            if (hasHeavyData || !tl.timelineIncomplete) {
+                timelinesChanged = true
+                trimmedSessionIds.add(sid)
+                out[sid] = tl.copy(
+                    messages = emptyList(),
+                    thoughts = emptyList(),
+                    toolCalls = emptyList(),
+                    workLog = emptyList(),
+                    activitySummary = null,
+                    turns = emptyMap(),
+                    timelineIncomplete = true,
+                    messagesDeltaOnly = false,
+                    thoughtsDeltaOnly = false,
+                    contentAppends = emptyMap(),
+                )
+            } else {
+                out[sid] = tl
+            }
+        }
+        if (timelinesChanged) out else snapshot.timelines
+    }
+
+    var diffsChanged = false
+    val nextDiffs = if (snapshot.diffs.isEmpty()) {
+        snapshot.diffs
+    } else {
+        val out = LinkedHashMap<String, DiffUpdatedPayload>(snapshot.diffs.size)
+        for ((key, diff) in snapshot.diffs) {
+            val wt = diff.worktreeId.trim().ifEmpty { key }
+            val keepDiff = key in protectedSessionIds || key in keptWorktreeIds || wt in keptWorktreeIds
+            if (!keepDiff && diff.patch.isNotEmpty()) {
+                diffsChanged = true
+                out[key] = diff.copy(patch = "")
+            } else {
+                out[key] = diff
+            }
+        }
+        if (diffsChanged) out else snapshot.diffs
+    }
+
+    var filesChanged = false
+    val nextWorktreeFiles = if (snapshot.worktreeFiles.isEmpty()) {
+        snapshot.worktreeFiles
+    } else {
+        val out = LinkedHashMap<String, List<String>>()
+        for ((wt, files) in snapshot.worktreeFiles) {
+            if (wt in keptWorktreeIds) {
+                out[wt] = files
+            } else {
+                filesChanged = true
+            }
+        }
+        if (filesChanged) out else snapshot.worktreeFiles
+    }
+
+    val nextSnapshot = if (!timelinesChanged && !diffsChanged && !filesChanged) {
+        snapshot
+    } else {
+        snapshot.copy(
+            timelines = nextTimelines,
+            diffs = nextDiffs,
+            worktreeFiles = nextWorktreeFiles,
+        )
+    }
+    return TrimmedBridgeSnapshot(
+        snapshot = nextSnapshot,
+        trimmedSessionIds = trimmedSessionIds,
+    )
+}
+
+internal fun removeSessionIdsFromRevsJson(
+    revsJson: String,
+    removeIds: Set<String>,
+): String {
+    if (revsJson.isBlank() || revsJson == "{}" || removeIds.isEmpty()) return revsJson
+    val parsed = runCatching { ProtocolJson.parseToJsonElement(revsJson) as? JsonObject }.getOrNull()
+        ?: return ""
+    var changed = false
+    val filtered = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>(parsed.size)
+    for ((k, v) in parsed) {
+        if (k in removeIds) {
+            changed = true
+        } else {
+            filtered[k] = v
+        }
+    }
+    if (!changed) return revsJson
+    return if (filtered.isEmpty()) "" else JsonObject(filtered).toString()
 }
 
 /**
