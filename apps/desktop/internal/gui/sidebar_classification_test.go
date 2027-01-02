@@ -41,7 +41,7 @@ func TestSidebarClassificationDefaultsPopoverBoundsAndIMENormalPreservation(t *t
 			groupHeader:   "Group by",
 			sortHeader:    "Sort by",
 			modeLabels:    []string{"Projects", "Attention", "Status", "Harness", "Recent"},
-			sortLabels:    []string{"Last updated", "Created"},
+			sortLabels:    []string{"Last updated", "Created", "Manual"},
 			targetMode:    "Harness",
 			targetSort:    "Created",
 			wantModeAfter: "harness",
@@ -56,7 +56,7 @@ func TestSidebarClassificationDefaultsPopoverBoundsAndIMENormalPreservation(t *t
 			groupHeader:   "分组方式",
 			sortHeader:    "排序方式",
 			modeLabels:    []string{"按项目", "注意力", "按状态", "按引擎", "最近"},
-			sortLabels:    []string{"最近更新", "创建时间"},
+			sortLabels:    []string{"最近更新", "创建时间", "手动排序"},
 			targetMode:    "按引擎",
 			targetSort:    "创建时间",
 			wantModeAfter: "harness",
@@ -72,7 +72,7 @@ func TestSidebarClassificationDefaultsPopoverBoundsAndIMENormalPreservation(t *t
 			groupHeader:   "Group by",
 			sortHeader:    "Sort by",
 			modeLabels:    []string{"Projects", "Attention", "Status", "Harness", "Recent"},
-			sortLabels:    []string{"Last updated", "Created"},
+			sortLabels:    []string{"Last updated", "Created", "Manual"},
 			targetMode:    "Recent",
 			targetSort:    "Created",
 			wantModeAfter: "recent",
@@ -88,7 +88,7 @@ func TestSidebarClassificationDefaultsPopoverBoundsAndIMENormalPreservation(t *t
 			groupHeader:   "分组方式",
 			sortHeader:    "排序方式",
 			modeLabels:    []string{"按项目", "注意力", "按状态", "按引擎", "最近"},
-			sortLabels:    []string{"最近更新", "创建时间"},
+			sortLabels:    []string{"最近更新", "创建时间", "手动排序"},
 			targetMode:    "最近",
 			targetSort:    "创建时间",
 			wantModeAfter: "recent",
@@ -364,12 +364,13 @@ func TestSidebarAllSixModesSortOrdersCollapseSearchAndEmptyProjects(t *testing.T
 		t.Fatalf("projects/updated FlatThreadIDs = %v, want %v", got, wantProjectsUpdated)
 	}
 
-	// Switch sort to "created" -> flips thread order inside BOTH proj-alpha and proj-beta!
+	// Switch sort to "created" -> flips thread order inside projects AND moves proj-beta
+	// (sess-b-agy created -5m) ahead of proj-alpha (sess-a-new-created created -10m)!
 	if err := app.Vim().Registry().Execute(vim.ActionSidebarSortCreated, nil); err != nil {
 		t.Fatalf("execute ActionSidebarSortCreated: %v", err)
 	}
 	tt.Frame()
-	wantProjectsCreated := []string{"sess-a-new-created", "sess-a-old-created", "sess-b-agy", "sess-b-settled"}
+	wantProjectsCreated := []string{"sess-b-agy", "sess-b-settled", "sess-a-new-created", "sess-a-old-created"}
 	if got := app.FlatThreadIDs(); !slices.Equal(got, wantProjectsCreated) {
 		t.Fatalf("projects/created FlatThreadIDs = %v, want %v", got, wantProjectsCreated)
 	}
@@ -529,8 +530,10 @@ func TestSidebarHostGroupingOrderAndSmokeTimestamps(t *testing.T) {
 		t.Fatalf("smoke recent/created FlatThreadIDs = %v, want %v", got, wantCreated)
 	}
 
-	// 2. Legacy ActionSidebarViewHost upgrades cleanly to All Hosts + Host-Partitioned Projects
-	//    putting Local first, then remotes sorted alphabetically (devbox < lab), with transport badges.
+	// 2. Legacy ActionSidebarViewHost upgrades cleanly to All Hosts + Host-Partitioned Projects.
+	//    While sort="created", hosts sort globally by newest CreatedAt (Local < lab < devbox).
+	//    Switching to "updated" sorts globally by newest UpdatedAt (devbox < Local < lab).
+	//    Switching to "manual" restores local-first alphabetical order (Local < devbox < lab).
 	if err := app.Vim().Registry().Execute(vim.ActionSidebarViewHost, nil); err != nil {
 		t.Fatalf("switch to host: %v", err)
 	}
@@ -539,9 +542,25 @@ func TestSidebarHostGroupingOrderAndSmokeTimestamps(t *testing.T) {
 		t.Fatalf("ActionSidebarViewHost got view=%q hostFilter=%q, want projects / empty",
 			app.SidebarView(), app.SidebarHostFilter())
 	}
+	wantHostCreated := []string{"sess-mygo-smoke", "sess-agy-acp", "sess-ssh-pinning"}
+	if got := app.FlatThreadIDs(); !slices.Equal(got, wantHostCreated) {
+		t.Fatalf("host-partitioned projects/created FlatThreadIDs = %v, want %v", got, wantHostCreated)
+	}
+	if err := app.Vim().Registry().Execute(vim.ActionSidebarSortUpdated, nil); err != nil {
+		t.Fatalf("switch sort to updated: %v", err)
+	}
+	tt.Frame()
+	wantHostUpdated := []string{"sess-ssh-pinning", "sess-mygo-smoke", "sess-agy-acp"}
+	if got := app.FlatThreadIDs(); !slices.Equal(got, wantHostUpdated) {
+		t.Fatalf("host-partitioned projects/updated FlatThreadIDs = %v, want %v", got, wantHostUpdated)
+	}
+	if err := app.Vim().Registry().Execute(vim.ActionSidebarSortManual, nil); err != nil {
+		t.Fatalf("switch sort to manual: %v", err)
+	}
+	tt.Frame()
 	wantHostOrder := []string{"sess-mygo-smoke", "sess-ssh-pinning", "sess-agy-acp"}
 	if got := app.FlatThreadIDs(); !slices.Equal(got, wantHostOrder) {
-		t.Fatalf("host-partitioned projects FlatThreadIDs = %v, want %v", got, wantHostOrder)
+		t.Fatalf("host-partitioned projects/manual FlatThreadIDs = %v, want %v", got, wantHostOrder)
 	}
 
 	// Collapsed by default: top header switcher sits inside the 44px bar showing "All Hosts" + "1/3"

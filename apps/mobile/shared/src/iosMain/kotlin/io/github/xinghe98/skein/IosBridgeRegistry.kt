@@ -64,3 +64,26 @@ interface IosNotificationDriver {
 interface IosAppearanceCallback {
     fun onThemeDarkChanged(isDark: Boolean)
 }
+
+interface IosNativeTabBarActionSink {
+    fun onSelectTab(index: Int)
+    fun onFootprintChanged(footprintAboveSafeAreaDp: Float)
+}
+
+interface IosNativeTabBarDriver {
+    val isSupported: Boolean
+    fun setActionSink(sink: IosNativeTabBarActionSink?)
+    fun syncState(
+        visible: Boolean,
+        selectedIndex: Int,
+        sessionsTitle: String,
+        hostsTitle: String,
+        usageTitle: String,
+        settingsTitle: String,
+        sessionsBadgeCount: Int,
+        isDark: Boolean,
+        focusedInkArgb: Long,
+        badgeColorArgb: Long,
+        reducedMotion: Boolean,
+    )
+}

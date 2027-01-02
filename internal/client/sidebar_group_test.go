@@ -85,22 +85,34 @@ func TestGroupSessionsAllSixModesAndTwoSortOrders(t *testing.T) {
 		},
 	}
 
-	// 1. By Project (default): preserves empty project, sorts threads by UpdatedAt desc.
+	// 1. By Project (default): preserves empty project, sorts projects AND sessions globally by UpdatedAt desc.
 	projGroups := GroupSessions(snap, SidebarGroupProjects, SidebarSortUpdated, "")
 	if len(projGroups) != 3 {
 		t.Fatalf("projects groups = %d, want 3: %+v", len(projGroups), projGroups)
 	}
-	if projGroups[0].ProjectID != "proj-a" || len(projGroups[0].SessionIDs) != 2 || projGroups[0].SessionIDs[0] != "s-work" {
-		t.Fatalf("unexpected proj-a updated order: %+v", projGroups[0])
+	if projGroups[0].ProjectID != "proj-b" || projGroups[0].SessionIDs[0] != "s-appr" {
+		t.Fatalf("expected proj-b first under global updated sort: %+v", projGroups)
+	}
+	if projGroups[1].ProjectID != "proj-a" || len(projGroups[1].SessionIDs) != 2 || projGroups[1].SessionIDs[0] != "s-work" {
+		t.Fatalf("unexpected proj-a updated order: %+v", projGroups[1])
 	}
 	if projGroups[2].ProjectID != "proj-empty" || projGroups[2].TotalCount != 0 {
-		t.Fatalf("expected empty project retained in projects view: %+v", projGroups[2])
+		t.Fatalf("expected empty project retained last in projects view: %+v", projGroups[2])
 	}
 
-	// Sort by CreatedAt desc flips proj-a order (s-idle created newer than s-work).
+	// Sort by CreatedAt desc globally reorders BOTH projects (proj-a has s-idle -10m > proj-b -3h) AND threads!
 	projCreated := GroupSessions(snap, SidebarGroupProjects, SidebarSortCreated, "")
-	if projCreated[0].SessionIDs[0] != "s-idle" || projCreated[0].SessionIDs[1] != "s-work" {
-		t.Fatalf("expected created_at desc [s-idle, s-work], got %v", projCreated[0].SessionIDs)
+	if projCreated[0].ProjectID != "proj-a" || projCreated[0].SessionIDs[0] != "s-idle" || projCreated[0].SessionIDs[1] != "s-work" {
+		t.Fatalf("expected proj-a first with created_at desc [s-idle, s-work], got %+v", projCreated)
+	}
+	if projCreated[1].ProjectID != "proj-b" || projCreated[2].ProjectID != "proj-empty" {
+		t.Fatalf("unexpected project order under created sort: %+v", projCreated)
+	}
+
+	// Sort by Manual preserves snapshot/manual project order (proj-a, proj-b, proj-empty).
+	projManual := GroupSessions(snap, SidebarGroupProjects, SidebarSortManual, "")
+	if projManual[0].ProjectID != "proj-a" || projManual[1].ProjectID != "proj-b" || projManual[2].ProjectID != "proj-empty" {
+		t.Fatalf("unexpected project order under manual sort: %+v", projManual)
 	}
 
 	// 2. By Status: Needs You -> Working -> Settled.
@@ -1090,5 +1102,112 @@ func TestBuildHostSwitcherSummary(t *testing.T) {
 	allOffline := BuildHostSwitcherSummary(multiEntries[:2], allOfflineHosts, "")
 	if allOffline.Mode != HostSwitcherModeAllHosts || allOffline.Tone != HostSwitcherToneOffline || allOffline.ReconnectHostID != "host-local" {
 		t.Fatalf("multi all offline summary = %+v", allOffline)
+	}
+}
+
+func TestGlobalSidebarSortScopeHostsAndWorkspaces(t *testing.T) {
+	t0 := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	snap := StateSnapshot{
+		Hosts: []HostState{
+			{Host: protocol.HostInfo{ID: "host-local", Name: "local", Mode: protocol.TransportLocal}},
+			{Host: protocol.HostInfo{ID: "host-remote-a", Name: "alpha", Mode: protocol.TransportSSH}},
+			{Host: protocol.HostInfo{ID: "host-remote-b", Name: "beta", Mode: protocol.TransportWSS}},
+			{Host: protocol.HostInfo{ID: "host-empty", Name: "zeta", Mode: protocol.TransportSSH}},
+		},
+		Projects: []protocol.Project{
+			{ID: "proj-local-old", HostID: "host-local", Name: "local-old", SortOrder: 1, CreatedAt: t0.Add(-5 * time.Hour), UpdatedAt: t0.Add(-4 * time.Hour)},
+			{ID: "proj-local-empty", HostID: "host-local", Name: "local-empty", SortOrder: 2, CreatedAt: t0.Add(-20 * time.Minute), UpdatedAt: t0.Add(-25 * time.Minute)},
+			{ID: "proj-remote-a", HostID: "host-remote-a", Name: "remote-a", SortOrder: 1, CreatedAt: t0.Add(-6 * time.Hour), UpdatedAt: t0.Add(-6 * time.Hour)},
+			{ID: "proj-remote-b", HostID: "host-remote-b", Name: "remote-b", SortOrder: 1, CreatedAt: t0.Add(-2 * time.Hour), UpdatedAt: t0.Add(-2 * time.Hour)},
+		},
+		Sessions: map[string]protocol.Session{
+			"s-local": {
+				ID: "s-local", ProjectID: "proj-local-old", HostID: "host-local",
+				Title: "local task", CreatedAt: t0.Add(-2 * time.Hour), UpdatedAt: t0.Add(-30 * time.Minute),
+			},
+			// Archived session is newest, must NOT promote proj-local-old or host-local.
+			"s-local-arch": {
+				ID: "s-local-arch", ProjectID: "proj-local-old", HostID: "host-local",
+				Title: "archived newest", Archived: true, CreatedAt: t0.Add(-1 * time.Second), UpdatedAt: t0.Add(-1 * time.Second),
+			},
+			// Ephemeral session is newest, must NOT promote proj-remote-b or host-remote-b.
+			"s-remote-b-eph": {
+				ID: "s-remote-b-eph", ProjectID: "proj-remote-b", HostID: "host-remote-b",
+				Title: "ephemeral newest", Ephemeral: true, CreatedAt: t0.Add(-1 * time.Second), UpdatedAt: t0.Add(-1 * time.Second),
+			},
+			// Remote A has the newest UpdatedAt (even though CreatedAt is oldest),
+			// AND is pinned so we verify pinned sessions still contribute to project/host aggregation.
+			"s-remote-a": {
+				ID: "s-remote-a", ProjectID: "proj-remote-a", HostID: "host-remote-a",
+				Title: "remote-a pinned", Pinned: true, CreatedAt: t0.Add(-10 * time.Hour), UpdatedAt: t0.Add(-2 * time.Minute),
+			},
+			// Remote B has the newest CreatedAt (older UpdatedAt than local).
+			"s-remote-b": {
+				ID: "s-remote-b", ProjectID: "proj-remote-b", HostID: "host-remote-b",
+				Title: "remote-b created newest", CreatedAt: t0.Add(-5 * time.Minute), UpdatedAt: t0.Add(-50 * time.Minute),
+			},
+		},
+	}
+
+	// Host sorting: global time desc across all hosts (local NOT pinned above newer remote).
+	hostsUpdated := BuildSidebarHostScopeEntriesSorted(snap, SidebarSortUpdated)
+	wantHostsUpdated := []string{"host-remote-a", "host-local", "host-remote-b", "host-empty"}
+	for i, want := range wantHostsUpdated {
+		if hostsUpdated[i].HostID != want {
+			t.Fatalf("hostsUpdated[%d] = %q, want %q (all=%+v)", i, hostsUpdated[i].HostID, want, hostsUpdated)
+		}
+	}
+
+	hostsCreated := BuildSidebarHostScopeEntriesSorted(snap, SidebarSortCreated)
+	wantHostsCreated := []string{"host-remote-b", "host-local", "host-remote-a", "host-empty"}
+	for i, want := range wantHostsCreated {
+		if hostsCreated[i].HostID != want {
+			t.Fatalf("hostsCreated[%d] = %q, want %q (all=%+v)", i, hostsCreated[i].HostID, want, hostsCreated)
+		}
+	}
+
+	hostsManual := BuildSidebarHostScopeEntriesSorted(snap, SidebarSortManual)
+	wantHostsManual := []string{"host-local", "host-remote-a", "host-remote-b", "host-empty"}
+	for i, want := range wantHostsManual {
+		if hostsManual[i].HostID != want {
+			t.Fatalf("hostsManual[%d] = %q, want %q (all=%+v)", i, hostsManual[i].HostID, want, hostsManual)
+		}
+	}
+
+	// Project sorting overrides manual SortOrder in updated/created modes and falls back to project timestamps.
+	projUpdated := GroupSessions(snap, SidebarGroupProjects, SidebarSortUpdated, "")
+	var gotProjUpdated []string
+	for _, g := range projUpdated {
+		if g.Kind == "project" {
+			gotProjUpdated = append(gotProjUpdated, g.ProjectID)
+		}
+	}
+	wantProjUpdated := []string{"proj-remote-a", "proj-local-empty", "proj-local-old", "proj-remote-b"}
+	if strings.Join(gotProjUpdated, ",") != strings.Join(wantProjUpdated, ",") {
+		t.Fatalf("projUpdated = %v, want %v", gotProjUpdated, wantProjUpdated)
+	}
+
+	projCreated := GroupSessions(snap, SidebarGroupProjects, SidebarSortCreated, "")
+	var gotProjCreated []string
+	for _, g := range projCreated {
+		if g.Kind == "project" {
+			gotProjCreated = append(gotProjCreated, g.ProjectID)
+		}
+	}
+	wantProjCreated := []string{"proj-remote-b", "proj-local-empty", "proj-local-old", "proj-remote-a"}
+	if strings.Join(gotProjCreated, ",") != strings.Join(wantProjCreated, ",") {
+		t.Fatalf("projCreated = %v, want %v", gotProjCreated, wantProjCreated)
+	}
+
+	// Manual mode honors SortOrder (1 before 2).
+	projManual := append([]protocol.Project(nil), snap.Projects...)
+	SortProjectsBySidebarOrder(projManual, nil, SidebarSortManual)
+	if projManual[0].SortOrder != 1 || projManual[len(projManual)-1].ID != "proj-local-empty" {
+		t.Fatalf("projManual unexpected: %+v", projManual)
+	}
+
+	// Manual sort order is valid and included in AllSidebarSortOrders.
+	if !IsValidSidebarSortOrder("manual") || NormalizeSidebarSortOrder("MANUAL") != SidebarSortManual {
+		t.Fatal("expected manual recognized as valid SidebarSortOrder")
 	}
 }

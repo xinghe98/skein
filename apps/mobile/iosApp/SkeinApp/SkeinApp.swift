@@ -71,6 +71,29 @@ public protocol IosNotificationDriver: AnyObject {
 public protocol IosAppearanceCallback: AnyObject {
     func onThemeDarkChanged(isDark: Bool)
 }
+
+public protocol IosNativeTabBarActionSink: AnyObject {
+    func onSelectTab(index: Int32)
+    func onFootprintChanged(footprintAboveSafeAreaDp: Float)
+}
+
+public protocol IosNativeTabBarDriver: AnyObject {
+    var isSupported: Bool { get }
+    func setActionSink(sink: IosNativeTabBarActionSink?)
+    func syncState(
+        visible: Bool,
+        selectedIndex: Int32,
+        sessionsTitle: String,
+        hostsTitle: String,
+        usageTitle: String,
+        settingsTitle: String,
+        sessionsBadgeCount: Int32,
+        isDark: Bool,
+        focusedInkArgb: Int64,
+        badgeColorArgb: Int64,
+        reducedMotion: Bool
+    )
+}
 #endif
 
 // MARK: - Theme Appearance Bridge (Status Bar Synchronization)
@@ -115,6 +138,7 @@ public struct SkeinApp: App {
     private let liveActivityDriver: SwiftLiveActivityDriver
     private let networkMonitor: SkeinNetworkMonitor
     private let appearanceBridge: SwiftAppearanceBridge
+    private let nativeTabBarDriver: SwiftNativeTabBarDriver
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var preferredColorScheme: ColorScheme?
@@ -128,6 +152,7 @@ public struct SkeinApp: App {
         self.bridge = GomobileSwiftBridge()
         self.tokenStore = KeychainTokenStore()
         self.appearanceBridge = SwiftAppearanceBridge()
+        self.nativeTabBarDriver = SwiftNativeTabBarDriver()
         self.notificationDriver = SwiftNotificationDriver { rawURL in
             #if canImport(SkeinShared)
             MainViewControllerKt.handleSkeinDeepLink(url: rawURL)
@@ -171,7 +196,8 @@ public struct SkeinApp: App {
             tokenStore: tokenStore,
             liveActivityDriver: liveActivityDriver,
             notificationDriver: notificationDriver,
-            appearanceCallback: appearanceBridge
+            appearanceCallback: appearanceBridge,
+            nativeTabBarDriver: nativeTabBarDriver
         )
         #else
         ComposeRootView(
@@ -263,16 +289,25 @@ private struct ComposeRootView: UIViewControllerRepresentable {
     let liveActivityDriver: SwiftLiveActivityDriver
     let notificationDriver: SwiftNotificationDriver
     let appearanceCallback: IosAppearanceCallback
+    let nativeTabBarDriver: SwiftNativeTabBarDriver
 
     func makeUIViewController(context: Context) -> UIViewController {
-        MainViewControllerKt.SkeinRootViewController(
+        let composeVC = MainViewControllerKt.SkeinRootViewController(
             bridgeDelegate: bridge,
             tokenStoreDriver: tokenStore,
             liveActivityDriver: liveActivityDriver,
             notificationDriver: notificationDriver,
             initialDeepLink: nil,
-            appearanceCallback: appearanceCallback
+            appearanceCallback: appearanceCallback,
+            nativeTabBarDriver: nativeTabBarDriver
         )
+        if #available(iOS 26.0, *) {
+            return SkeinLiquidTabRootViewController(
+                composeViewController: composeVC,
+                tabBarDriver: nativeTabBarDriver
+            )
+        }
+        return composeVC
     }
 
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}

@@ -2,6 +2,7 @@ package io.github.xinghe98.skein
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -10,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.window.ComposeUIViewController
 import io.github.xinghe98.skein.audio.SkeinSoundPlayer
 import io.github.xinghe98.skein.bridge.DemoPreviewBridgeClient
@@ -24,10 +26,19 @@ import io.github.xinghe98.skein.platform.PlatformLock
 import io.github.xinghe98.skein.protocol.ProtocolConstants
 import io.github.xinghe98.skein.security.IosTokenStore
 import io.github.xinghe98.skein.state.IosAppPreferences
+import io.github.xinghe98.skein.state.MainTab
 import io.github.xinghe98.skein.state.SkeinAppViewModel
 import io.github.xinghe98.skein.ui.SkeinAppRoot
 import io.github.xinghe98.skein.ui.clearAllMobileUiCaches
+import io.github.xinghe98.skein.ui.components.LocalNativeBottomTabBarHost
+import io.github.xinghe98.skein.ui.components.NativeBottomTabBarHost
+import io.github.xinghe98.skein.ui.components.NativeBottomTabBarState
+import io.github.xinghe98.skein.ui.components.SkeinBottomNavBarFootprint
+import io.github.xinghe98.skein.ui.components.clampNativeTabBarFootprintDp
+import io.github.xinghe98.skein.ui.components.mainTabToNativeIndex
+import io.github.xinghe98.skein.ui.components.nativeIndexToMainTab
 import io.github.xinghe98.skein.ui.theme.skeinColorsFor
+import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -35,8 +46,11 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
+import platform.Foundation.NSThread
 import platform.UIKit.UIApplicationDidReceiveMemoryWarningNotification
 import platform.UIKit.UIViewController
+import platform.darwin.dispatch_async
+import platform.darwin.dispatch_get_main_queue
 
 private val iosDeepLinkEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
 private val iosForegroundEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
@@ -122,6 +136,70 @@ fun updateSkeinLiveActivityStartToken(
     )
 }
 
+@OptIn(ExperimentalForeignApi::class)
+private class IosNativeBottomTabBarHostAdapter(
+    private val driver: IosNativeTabBarDriver,
+) : NativeBottomTabBarHost {
+    override val isActive: Boolean = driver.isSupported
+    private var footprintState by mutableStateOf(SkeinBottomNavBarFootprint)
+    private var onTabSelected: ((MainTab) -> Unit)? = null
+
+    override val footprintAboveSafeAreaDp: Dp
+        get() = footprintState
+
+    override fun sync(state: NativeBottomTabBarState) {
+        if (!isActive) return
+        driver.syncState(
+            visible = state.visible,
+            selectedIndex = mainTabToNativeIndex(state.selectedTab),
+            sessionsTitle = state.sessionsTitle,
+            hostsTitle = state.hostsTitle,
+            usageTitle = state.usageTitle,
+            settingsTitle = state.settingsTitle,
+            sessionsBadgeCount = state.sessionsBadgeCount,
+            isDark = state.isDark,
+            focusedInkArgb = state.focusedInkArgb,
+            badgeColorArgb = state.badgeColorArgb,
+            reducedMotion = state.reducedMotion,
+        )
+    }
+
+    override fun bindTabSelected(onSelectTab: (MainTab) -> Unit) {
+        if (!isActive) return
+        onTabSelected = onSelectTab
+        driver.setActionSink(
+            object : IosNativeTabBarActionSink {
+                override fun onSelectTab(index: Int) {
+                    val target = nativeIndexToMainTab(index)
+                    if (NSThread.isMainThread) {
+                        onTabSelected?.invoke(target)
+                    } else {
+                        dispatch_async(dispatch_get_main_queue()) {
+                            onTabSelected?.invoke(target)
+                        }
+                    }
+                }
+
+                override fun onFootprintChanged(footprintAboveSafeAreaDp: Float) {
+                    val clamped = clampNativeTabBarFootprintDp(footprintAboveSafeAreaDp)
+                    if (NSThread.isMainThread) {
+                        footprintState = clamped
+                    } else {
+                        dispatch_async(dispatch_get_main_queue()) {
+                            footprintState = clamped
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    override fun unbind() {
+        onTabSelected = null
+        driver.setActionSink(null)
+    }
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 fun SkeinRootViewController(
     bridgeDelegate: IosNativeBridgeDelegate? = null,
@@ -130,6 +208,7 @@ fun SkeinRootViewController(
     notificationDriver: IosNotificationDriver? = null,
     initialDeepLink: String? = null,
     appearanceCallback: IosAppearanceCallback? = null,
+    nativeTabBarDriver: IosNativeTabBarDriver? = null,
 ): UIViewController = ComposeUIViewController(
     configure = {
         parallelRendering = true
@@ -286,6 +365,12 @@ fun SkeinRootViewController(
             }
         }
 
-        SkeinAppRoot(viewModel = activeVm)
+        val nativeTabBarHost = remember(nativeTabBarDriver) {
+            nativeTabBarDriver?.takeIf { it.isSupported }?.let(::IosNativeBottomTabBarHostAdapter)
+        }
+
+        CompositionLocalProvider(LocalNativeBottomTabBarHost provides nativeTabBarHost) {
+            SkeinAppRoot(viewModel = activeVm)
+        }
     }
 }

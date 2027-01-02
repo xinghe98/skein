@@ -353,7 +353,21 @@ auto_approve_workspace_writes = false
 		t.Fatalf("unexpected custom config values: %+v", snapCustom.Config)
 	}
 
-	// Invalid enum values for sidebar_view, sidebar_sort, diff_order, and approval.mode fail validation & retain snapCustom.
+	// Verify sidebar_sort = "manual" is accepted.
+	manualTOML := `language = "en-US"
+
+[layout]
+sidebar_sort = "manual"
+`
+	if err := os.WriteFile(cfgPath, []byte(manualTOML), 0o600); err != nil {
+		t.Fatalf("write manual sort config: %v", err)
+	}
+	snapManual, diags, err := mgr.Reload()
+	if err != nil || len(diags) != 0 || snapManual.Config.Layout.SidebarSort != "manual" {
+		t.Fatalf("expected manual sidebar_sort valid, got sort=%q err=%v diags=%+v", snapManual.Config.Layout.SidebarSort, err, diags)
+	}
+
+	// Invalid enum values for sidebar_view, sidebar_sort, diff_order, and approval.mode fail validation & retain snapManual.
 	invalidTOML := `language = "en-US"
 
 [layout]
@@ -380,7 +394,7 @@ mode = "yolo"
 		diags[3].Line != 9 || diags[3].Code != config.DiagCodeInvalidEnum {
 		t.Fatalf("unexpected enum diagnostic coordinates: %+v", diags)
 	}
-	if snapAfterInvalid != snapCustom || mgr.Current() != snapCustom {
+	if snapAfterInvalid != snapManual || mgr.Current() != snapManual {
 		t.Fatal("expected Manager to preserve previous valid Snapshot on invalid new enum fields")
 	}
 }

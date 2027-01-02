@@ -24,13 +24,14 @@ const (
 	SidebarGroupRecent  SidebarGroupMode = "recent"  // Flat chronological list
 )
 
-// SidebarSortOrder controls thread ordering within sidebar groups and flat lists
-// (updated_at vs created_at).
+// SidebarSortOrder controls global ordering across hosts, workspaces (projects),
+// and sessions inside sidebar groups and flat lists (updated_at vs created_at vs manual).
 type SidebarSortOrder string
 
 const (
-	SidebarSortUpdated SidebarSortOrder = "updated" // Default: recent activity (UpdatedAt desc)
-	SidebarSortCreated SidebarSortOrder = "created" // Stable creation order (CreatedAt desc)
+	SidebarSortUpdated SidebarSortOrder = "updated" // Default: global recent activity (UpdatedAt desc)
+	SidebarSortCreated SidebarSortOrder = "created" // Global creation order (CreatedAt desc)
+	SidebarSortManual  SidebarSortOrder = "manual"  // Manual host order (local-first alpha) & project sort_order
 )
 
 // AllSidebarGroupModes returns all user-selectable classification modes in canonical display order.
@@ -50,6 +51,7 @@ func AllSidebarSortOrders() []SidebarSortOrder {
 	return []SidebarSortOrder{
 		SidebarSortUpdated,
 		SidebarSortCreated,
+		SidebarSortManual,
 	}
 }
 
@@ -97,7 +99,7 @@ func NextSidebarGroupMode(current string) SidebarGroupMode {
 // IsValidSidebarSortOrder reports whether raw is a recognized sort order.
 func IsValidSidebarSortOrder(raw string) bool {
 	switch SidebarSortOrder(strings.ToLower(strings.TrimSpace(raw))) {
-	case SidebarSortUpdated, SidebarSortCreated:
+	case SidebarSortUpdated, SidebarSortCreated, SidebarSortManual:
 		return true
 	default:
 		return false
@@ -664,6 +666,7 @@ func GroupSessions(snap StateSnapshot, mode SidebarGroupMode, sortOrder SidebarS
 	}
 
 	sessions := make([]protocol.Session, 0, len(snap.Sessions))
+	allVisibleSessions := make([]protocol.Session, 0, len(snap.Sessions))
 	for mapKey, sess := range snap.Sessions {
 		if strings.TrimSpace(sess.ID) == "" {
 			sess.ID = strings.TrimSpace(mapKey)
@@ -673,6 +676,9 @@ func GroupSessions(snap StateSnapshot, mode SidebarGroupMode, sortOrder SidebarS
 		}
 		if sess.Ephemeral {
 			continue
+		}
+		if !sess.Archived {
+			allVisibleSessions = append(allVisibleSessions, sess)
 		}
 		if q != "" && !sessionMatchesSidebarQuery(sess, projectByID[sess.ProjectID], hostByID[sess.HostID], q) {
 			continue
@@ -685,7 +691,7 @@ func GroupSessions(snap StateSnapshot, mode SidebarGroupMode, sortOrder SidebarS
 	switch mode {
 	case SidebarGroupProjects:
 		pinned, unpinned := splitPinnedSessions(sessions)
-		return prependPinnedGroup(pinned, groupSessionsByProject(snap, unpinned, projectByID, hostByID, q))
+		return prependPinnedGroup(pinned, groupSessionsByProject(snap, unpinned, allVisibleSessions, projectByID, hostByID, q, sortOrder))
 	case SidebarGroupAttention:
 		return groupSessionsForAttention(snap, sessions)
 	case SidebarGroupStatus:
@@ -711,7 +717,7 @@ func GroupSessions(snap StateSnapshot, mode SidebarGroupMode, sortOrder SidebarS
 		}}
 	default:
 		pinned, unpinned := splitPinnedSessions(sessions)
-		return prependPinnedGroup(pinned, groupSessionsByProject(snap, unpinned, projectByID, hostByID, q))
+		return prependPinnedGroup(pinned, groupSessionsByProject(snap, unpinned, allVisibleSessions, projectByID, hostByID, q, sortOrder))
 	}
 }
 
@@ -746,9 +752,11 @@ func prependPinnedGroup(pinned []protocol.Session, groups []SidebarGroup) []Side
 func groupSessionsByProject(
 	snap StateSnapshot,
 	sessions []protocol.Session,
+	allVisibleSessions []protocol.Session,
 	projectByID map[string]protocol.Project,
 	hostByID map[string]HostState,
 	query string,
+	sortOrder SidebarSortOrder,
 ) []SidebarGroup {
 	byProj := make(map[string][]protocol.Session)
 	for _, sess := range sessions {
@@ -761,9 +769,34 @@ func groupSessionsByProject(
 
 	orderedProjects := make([]protocol.Project, len(snap.Projects))
 	copy(orderedProjects, snap.Projects)
-	SortProjectsByManualOrderStable(orderedProjects)
+	if NormalizeSidebarSortOrder(string(sortOrder)) == SidebarSortManual {
+		SortProjectsByManualOrderStable(orderedProjects)
+	}
 
-	var out []SidebarGroup
+	type projectGroupCandidate struct {
+		group     SidebarGroup
+		sortOrder int
+		effTS     time.Time
+	}
+
+	maxSessionTS := make(map[string]time.Time)
+	if NormalizeSidebarSortOrder(string(sortOrder)) != SidebarSortManual {
+		for _, sess := range allVisibleSessions {
+			if sess.Ephemeral || sess.Archived {
+				continue
+			}
+			pid := strings.TrimSpace(sess.ProjectID)
+			if pid == "" {
+				pid = "unassigned"
+			}
+			ts := SessionSortTimestamp(sess, sortOrder)
+			if !ts.IsZero() && (maxSessionTS[pid].IsZero() || ts.After(maxSessionTS[pid])) {
+				maxSessionTS[pid] = ts
+			}
+		}
+	}
+
+	var candidates []projectGroupCandidate
 	seen := make(map[string]bool, len(orderedProjects))
 	for _, proj := range orderedProjects {
 		if seen[proj.ID] {
@@ -779,15 +812,23 @@ func groupSessionsByProject(
 			hostLabel = hs.Host.Name
 		}
 		ids := extractSessionIDs(OrderSessionsWithChildren(list))
-		out = append(out, SidebarGroup{
-			Key:        "project:" + proj.ID,
-			Kind:       "project",
-			Label:      nonEmptyString(proj.Name, proj.ID),
-			Subtitle:   hostLabel,
-			ProjectID:  proj.ID,
-			HostID:     proj.HostID,
-			SessionIDs: ids,
-			TotalCount: len(ids),
+		effTS := maxSessionTS[strings.TrimSpace(proj.ID)]
+		if effTS.IsZero() {
+			effTS = ProjectSortTimestamp(proj, sortOrder)
+		}
+		candidates = append(candidates, projectGroupCandidate{
+			group: SidebarGroup{
+				Key:        "project:" + proj.ID,
+				Kind:       "project",
+				Label:      nonEmptyString(proj.Name, proj.ID),
+				Subtitle:   hostLabel,
+				ProjectID:  proj.ID,
+				HostID:     proj.HostID,
+				SessionIDs: ids,
+				TotalCount: len(ids),
+			},
+			sortOrder: proj.SortOrder,
+			effTS:     effTS,
 		})
 	}
 
@@ -802,20 +843,60 @@ func groupSessionsByProject(
 		list := byProj[pid]
 		ids := extractSessionIDs(OrderSessionsWithChildren(list))
 		label := pid
-		if p, ok := projectByID[pid]; ok && strings.TrimSpace(p.Name) != "" {
-			label = p.Name
+		var proj protocol.Project
+		if p, ok := projectByID[pid]; ok {
+			proj = p
+			if strings.TrimSpace(p.Name) != "" {
+				label = p.Name
+			}
 		}
-		out = append(out, SidebarGroup{
-			Key:        "project:" + pid,
-			Kind:       "project",
-			Label:      label,
-			ProjectID:  pid,
-			SessionIDs: ids,
-			TotalCount: len(ids),
+		effTS := maxSessionTS[pid]
+		if effTS.IsZero() {
+			effTS = ProjectSortTimestamp(proj, sortOrder)
+		}
+		candidates = append(candidates, projectGroupCandidate{
+			group: SidebarGroup{
+				Key:        "project:" + pid,
+				Kind:       "project",
+				Label:      label,
+				ProjectID:  pid,
+				SessionIDs: ids,
+				TotalCount: len(ids),
+			},
+			sortOrder: proj.SortOrder,
+			effTS:     effTS,
 		})
 	}
-	if out == nil {
+
+	if NormalizeSidebarSortOrder(string(sortOrder)) != SidebarSortManual && len(candidates) > 1 {
+		sort.SliceStable(candidates, func(i, j int) bool {
+			a, b := candidates[i], candidates[j]
+			if cmp := CompareTimestampsDescZeroLast(a.effTS, b.effTS); cmp != 0 {
+				return cmp < 0
+			}
+			aManual := a.sortOrder > 0
+			bManual := b.sortOrder > 0
+			if aManual != bManual {
+				return aManual
+			}
+			if aManual && a.sortOrder != b.sortOrder {
+				return a.sortOrder < b.sortOrder
+			}
+			li := strings.ToLower(strings.TrimSpace(a.group.Label))
+			lj := strings.ToLower(strings.TrimSpace(b.group.Label))
+			if li != lj {
+				return li < lj
+			}
+			return a.group.ProjectID < b.group.ProjectID
+		})
+	}
+
+	if len(candidates) == 0 {
 		return []SidebarGroup{}
+	}
+	out := make([]SidebarGroup, len(candidates))
+	for i, c := range candidates {
+		out[i] = c.group
 	}
 	return out
 }
@@ -1364,11 +1445,211 @@ func IsLocalHostIdentity(hostID, hostName, transport string) bool {
 	return id == "host-local" || id == "local" || strings.EqualFold(name, "local")
 }
 
-// BuildSidebarHostScopeEntries builds the canonical, deterministically ordered
-// list of hosts for top-level sidebar host scoping (local host first, then remote
-// hosts alphabetically by name, tie-breaking by host ID). Includes hosts with
-// zero projects so newly paired remote servers are immediately selectable.
+// CompareTimestampsDescZeroLast compares timestamps in descending order with
+// zero timestamps placed last. Returns -1 if a precedes b, 1 if b precedes a.
+func CompareTimestampsDescZeroLast(a, b time.Time) int {
+	aZero, bZero := a.IsZero(), b.IsZero()
+	if aZero && bZero {
+		return 0
+	}
+	if aZero {
+		return 1
+	}
+	if bZero {
+		return -1
+	}
+	if a.After(b) {
+		return -1
+	}
+	if b.After(a) {
+		return 1
+	}
+	return 0
+}
+
+// SessionSortTimestamp returns the timestamp used to sort sess under order
+// (CreatedAt falling back to UpdatedAt for created; UpdatedAt falling back to
+// CreatedAt for updated/manual).
+func SessionSortTimestamp(sess protocol.Session, order SidebarSortOrder) time.Time {
+	if NormalizeSidebarSortOrder(string(order)) == SidebarSortCreated {
+		if !sess.CreatedAt.IsZero() {
+			return sess.CreatedAt
+		}
+		return sess.UpdatedAt
+	}
+	if !sess.UpdatedAt.IsZero() {
+		return sess.UpdatedAt
+	}
+	return sess.CreatedAt
+}
+
+// ProjectSortTimestamp returns the fallback timestamp used for a project with
+// no unarchived, non-ephemeral sessions under order.
+func ProjectSortTimestamp(proj protocol.Project, order SidebarSortOrder) time.Time {
+	if NormalizeSidebarSortOrder(string(order)) == SidebarSortCreated {
+		if !proj.CreatedAt.IsZero() {
+			return proj.CreatedAt
+		}
+		return proj.UpdatedAt
+	}
+	if !proj.UpdatedAt.IsZero() {
+		return proj.UpdatedAt
+	}
+	return proj.CreatedAt
+}
+
+func normalizeScopeHostID(raw string) string {
+	hid := strings.TrimSpace(raw)
+	if hid == "" {
+		return "host-local"
+	}
+	return hid
+}
+
+// SortSidebarHostScopeEntries orders host scope entries according to order:
+//   - SidebarSortManual: local host first, then name asc, then HostID asc.
+//   - SidebarSortUpdated / SidebarSortCreated: global descending order by the
+//     latest timestamp across each host's unarchived, non-ephemeral sessions
+//     (falling back to the latest project timestamp when no visible sessions
+//     exist), with zero timestamps placed last; ties break by local-first,
+//     lowercase name asc, then HostID asc.
+func SortSidebarHostScopeEntries(
+	entries []SidebarHostScopeEntry,
+	projects []protocol.Project,
+	sessions []protocol.Session,
+	order SidebarSortOrder,
+) {
+	if len(entries) <= 1 {
+		return
+	}
+	norm := NormalizeSidebarSortOrder(string(order))
+	var maxSessionTS, maxProjectTS map[string]time.Time
+	if norm != SidebarSortManual {
+		maxSessionTS = make(map[string]time.Time)
+		for _, sess := range sessions {
+			if sess.Ephemeral || sess.Archived {
+				continue
+			}
+			ts := SessionSortTimestamp(sess, norm)
+			if ts.IsZero() {
+				continue
+			}
+			hid := normalizeScopeHostID(sess.HostID)
+			if cur := maxSessionTS[hid]; cur.IsZero() || ts.After(cur) {
+				maxSessionTS[hid] = ts
+			}
+		}
+		maxProjectTS = make(map[string]time.Time)
+		for _, proj := range projects {
+			ts := ProjectSortTimestamp(proj, norm)
+			if ts.IsZero() {
+				continue
+			}
+			hid := normalizeScopeHostID(proj.HostID)
+			if cur := maxProjectTS[hid]; cur.IsZero() || ts.After(cur) {
+				maxProjectTS[hid] = ts
+			}
+		}
+	}
+	effTS := func(hostID string) time.Time {
+		hid := normalizeScopeHostID(hostID)
+		if ts := maxSessionTS[hid]; !ts.IsZero() {
+			return ts
+		}
+		return maxProjectTS[hid]
+	}
+
+	sort.SliceStable(entries, func(i, j int) bool {
+		if norm != SidebarSortManual {
+			if cmp := CompareTimestampsDescZeroLast(effTS(entries[i].HostID), effTS(entries[j].HostID)); cmp != 0 {
+				return cmp < 0
+			}
+		}
+		if entries[i].IsLocal != entries[j].IsLocal {
+			return entries[i].IsLocal
+		}
+		ni := strings.ToLower(strings.TrimSpace(entries[i].Name))
+		nj := strings.ToLower(strings.TrimSpace(entries[j].Name))
+		if ni != nj {
+			return ni < nj
+		}
+		return entries[i].HostID < entries[j].HostID
+	})
+}
+
+// SortProjectsBySidebarOrder orders projects according to order:
+//   - SidebarSortManual: preserves stable manual SortOrder semantics.
+//   - SidebarSortUpdated / SidebarSortCreated: global descending order by the
+//     latest timestamp across each project's unarchived, non-ephemeral sessions
+//     (falling back to the project's own timestamp when no visible sessions
+//     exist), with zero timestamps placed last; ties break by manual SortOrder,
+//     lowercase name asc, then ID asc.
+func SortProjectsBySidebarOrder(
+	projects []protocol.Project,
+	sessions []protocol.Session,
+	order SidebarSortOrder,
+) {
+	if len(projects) <= 1 {
+		return
+	}
+	norm := NormalizeSidebarSortOrder(string(order))
+	if norm == SidebarSortManual {
+		SortProjectsByManualOrderStable(projects)
+		return
+	}
+	maxSessionTS := make(map[string]time.Time)
+	for _, sess := range sessions {
+		if sess.Ephemeral || sess.Archived {
+			continue
+		}
+		pid := strings.TrimSpace(sess.ProjectID)
+		if pid == "" {
+			continue
+		}
+		ts := SessionSortTimestamp(sess, norm)
+		if !ts.IsZero() && (maxSessionTS[pid].IsZero() || ts.After(maxSessionTS[pid])) {
+			maxSessionTS[pid] = ts
+		}
+	}
+	effTS := func(proj protocol.Project) time.Time {
+		if ts := maxSessionTS[strings.TrimSpace(proj.ID)]; !ts.IsZero() {
+			return ts
+		}
+		return ProjectSortTimestamp(proj, norm)
+	}
+	sort.SliceStable(projects, func(i, j int) bool {
+		a, b := projects[i], projects[j]
+		if cmp := CompareTimestampsDescZeroLast(effTS(a), effTS(b)); cmp != 0 {
+			return cmp < 0
+		}
+		aManual := a.SortOrder > 0
+		bManual := b.SortOrder > 0
+		if aManual != bManual {
+			return aManual
+		}
+		if aManual && a.SortOrder != b.SortOrder {
+			return a.SortOrder < b.SortOrder
+		}
+		ni := strings.ToLower(strings.TrimSpace(a.Name))
+		nj := strings.ToLower(strings.TrimSpace(b.Name))
+		if ni != nj {
+			return ni < nj
+		}
+		return a.ID < b.ID
+	})
+}
+
+// BuildSidebarHostScopeEntries builds the canonical list of hosts in manual
+// order (local host first, then remote hosts alphabetically by name,
+// tie-breaking by host ID). Includes hosts with zero projects so newly paired
+// remote servers are immediately selectable.
 func BuildSidebarHostScopeEntries(snap StateSnapshot) []SidebarHostScopeEntry {
+	return BuildSidebarHostScopeEntriesSorted(snap, SidebarSortManual)
+}
+
+// BuildSidebarHostScopeEntriesSorted builds the list of hosts for top-level
+// sidebar host scoping ordered according to sortOrder.
+func BuildSidebarHostScopeEntriesSorted(snap StateSnapshot, sortOrder SidebarSortOrder) []SidebarHostScopeEntry {
 	byID := make(map[string]*SidebarHostScopeEntry, len(snap.Hosts))
 	ensure := func(rawID string) *SidebarHostScopeEntry {
 		hid := strings.TrimSpace(rawID)
@@ -1419,10 +1700,12 @@ func BuildSidebarHostScopeEntries(snap StateSnapshot) []SidebarHostScopeEntry {
 		e.ProjectCount++
 	}
 
+	sessions := make([]protocol.Session, 0, len(snap.Sessions))
 	for _, sess := range snap.Sessions {
 		if sess.Ephemeral || sess.Archived {
 			continue
 		}
+		sessions = append(sessions, sess)
 		e := ensure(sess.HostID)
 		e.SessionCount++
 	}
@@ -1431,17 +1714,7 @@ func BuildSidebarHostScopeEntries(snap StateSnapshot) []SidebarHostScopeEntry {
 	for _, e := range byID {
 		out = append(out, *e)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].IsLocal != out[j].IsLocal {
-			return out[i].IsLocal
-		}
-		ni := strings.ToLower(strings.TrimSpace(out[i].Name))
-		nj := strings.ToLower(strings.TrimSpace(out[j].Name))
-		if ni != nj {
-			return ni < nj
-		}
-		return out[i].HostID < out[j].HostID
-	})
+	SortSidebarHostScopeEntries(out, snap.Projects, sessions, sortOrder)
 	return out
 }
 

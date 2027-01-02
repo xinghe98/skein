@@ -1351,7 +1351,7 @@ func (b *Bridge) SessionActivitySummaryJSON(sessionID string) (_ string, err err
 // GroupedSessionsJSON returns a serialized JSON array of client.SidebarGroup
 // entries classifying all projected sessions by groupMode ("projects" default,
 // "attention", "status", "host", "harness", "recent") and sortOrder ("updated"
-// default, "created"), optionally filtered by query.
+// default, "created", "manual"), optionally filtered by query.
 func (b *Bridge) GroupedSessionsJSON(groupMode, sortOrder, query string) (_ string, err error) {
 	defer recoverErr(&err, "Bridge.GroupedSessionsJSON")
 	groups := b.pool.GroupedSessions(

@@ -28,7 +28,7 @@ const (
 	settingsPageUsage      = "usage"
 	settingsPageAbout      = "about"
 
-	desktopAppVersion = "0.1.50"
+	desktopAppVersion = "0.1.51"
 )
 
 type segmentedOption struct {
@@ -1119,7 +1119,7 @@ func (app *App) settingsSearchCatalog() []settingsSearchEntry {
 		{
 			ID:       "sidebar-sort",
 			Page:     m.SettingsPageAppearance(),
-			Keywords: m.SettingsPageAppearance() + " " + m.SettingsRowSidebarSort() + " " + m.SettingsRowSidebarSortDesc() + " sidebar sort updated created order 侧栏 排序 更新 创建",
+			Keywords: m.SettingsPageAppearance() + " " + m.SettingsRowSidebarSort() + " " + m.SettingsRowSidebarSortDesc() + " sidebar sort updated created manual order 侧栏 排序 更新 创建 手动",
 			Render:   app.renderSettingRowSidebarSort,
 		},
 		{

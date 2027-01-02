@@ -207,6 +207,7 @@ object ProtocolConstants {
 
     const val SIDEBAR_SORT_UPDATED = "updated"
     const val SIDEBAR_SORT_CREATED = "created"
+    const val SIDEBAR_SORT_MANUAL = "manual"
 
     const val SIDEBAR_STATUS_NEEDS_YOU = "needs_you"
     const val SIDEBAR_STATUS_WORKING = "working"
@@ -1907,7 +1908,8 @@ enum class SessionGroupMode(val wireValue: String) {
  */
 enum class SessionSortOrder(val wireValue: String) {
     UPDATED(ProtocolConstants.SIDEBAR_SORT_UPDATED),
-    CREATED(ProtocolConstants.SIDEBAR_SORT_CREATED);
+    CREATED(ProtocolConstants.SIDEBAR_SORT_CREATED),
+    MANUAL(ProtocolConstants.SIDEBAR_SORT_MANUAL);
 
     companion object {
         fun fromWireValue(raw: String?): SessionSortOrder {

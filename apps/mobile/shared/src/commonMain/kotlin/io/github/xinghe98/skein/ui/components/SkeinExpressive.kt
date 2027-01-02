@@ -1317,7 +1317,9 @@ internal fun shouldEnableNavBackdropBlur(
     detailTransitionActive: Boolean,
     interactivePopDragging: Boolean,
     mainTabScrollInProgress: Boolean = false,
+    nativeBottomTabBarActive: Boolean = false,
 ): Boolean = platformBlurSupported &&
+    !nativeBottomTabBarActive &&
     !inDetail &&
     !detailTransitionActive &&
     !interactivePopDragging &&

@@ -112,7 +112,7 @@ import io.github.xinghe98.skein.ui.components.ReportListScrollInProgress
 import io.github.xinghe98.skein.ui.components.SkeinActionPill
 import io.github.xinghe98.skein.ui.components.SkeinBrandId
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
-import io.github.xinghe98.skein.ui.components.SkeinFloatingChromeBottomPadding
+import io.github.xinghe98.skein.ui.components.LocalSkeinFloatingChromeBottomPadding
 import io.github.xinghe98.skein.ui.components.SkeinOutlinedCard
 import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.SkeinProjectTile
@@ -753,7 +753,7 @@ fun UsageScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 top = topInset + 8.dp,
-                bottom = SkeinFloatingChromeBottomPadding + bottomInset,
+                bottom = LocalSkeinFloatingChromeBottomPadding.current + bottomInset,
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {

@@ -308,6 +308,7 @@ private fun LazyListScope.appearanceCategoryItems(
         val sortOptions = listOf(
             SessionSortOrder.UPDATED to settingsSortOrderLabel(SessionSortOrder.UPDATED),
             SessionSortOrder.CREATED to settingsSortOrderLabel(SessionSortOrder.CREATED),
+            SessionSortOrder.MANUAL to settingsSortOrderLabel(SessionSortOrder.MANUAL),
         )
         val diffOrderOptions = listOf(
             DiffOrderMode.SMART to skeinString(SkeinStr.diff_order_smart),
@@ -2864,6 +2865,7 @@ internal fun settingsGroupModeLabel(mode: SessionGroupMode): String = when (mode
 internal fun settingsSortOrderLabel(order: SessionSortOrder): String = when (order) {
     SessionSortOrder.UPDATED -> skeinString(SkeinStr.sidebar_sort_updated)
     SessionSortOrder.CREATED -> skeinString(SkeinStr.sidebar_sort_created)
+    SessionSortOrder.MANUAL -> skeinString(SkeinStr.sidebar_sort_manual)
 }
 
 @Composable

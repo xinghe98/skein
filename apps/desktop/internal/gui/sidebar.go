@@ -655,9 +655,10 @@ func (app *App) renderSidebar(_ ThemeSpec) {
 									app.shellRev.Get()
 									rawQuery := ensureString(&app.sidebarQuery).Get()
 									hasQuery := strings.TrimSpace(rawQuery) != ""
-									ids := make([]string, 0, len(app.projects))
-									seen := make(map[string]bool, len(app.projects))
-									for _, pg := range app.projects {
+									orderedProjects := app.orderedProjectsForSidebar(client.NormalizeSidebarSortOrder(app.sidebarSort))
+									ids := make([]string, 0, len(orderedProjects))
+									seen := make(map[string]bool, len(orderedProjects))
+									for _, pg := range orderedProjects {
 										if pg == nil || seen[pg.ID] || !app.matchesSidebarHostFilter(pg.HostID) {
 											continue
 										}
@@ -1163,9 +1164,10 @@ func (app *App) renderSidebarHostProjectSection(hostID string, shortcutSlots *ui
 		return hostID
 	}
 	hostProjectIDs := func(hasQuery bool) []string {
-		ids := make([]string, 0, len(app.projects))
-		seen := make(map[string]bool, len(app.projects))
-		for _, pg := range app.projects {
+		orderedProjects := app.orderedProjectsForSidebar(client.NormalizeSidebarSortOrder(app.sidebarSort))
+		ids := make([]string, 0, len(orderedProjects))
+		seen := make(map[string]bool, len(orderedProjects))
+		for _, pg := range orderedProjects {
 			if pg == nil || seen[pg.ID] || normalizeSidebarHostID(pg.HostID) != hostID {
 				continue
 			}
@@ -3707,7 +3709,7 @@ func (app *App) renderProjectGroupByID(projID string, shortcutSlots *ui.Memo[map
 				if pg == nil {
 					return
 				}
-				ids := app.hostProjectIDsInOrder(pg.HostID)
+				ids := app.orderedHostProjectIDs(pg.HostID, client.NormalizeSidebarSortOrder(app.sidebarSort))
 				idx := slices.Index(ids, projID)
 				canMoveUp := idx > 0
 				canMoveDown := idx >= 0 && idx < len(ids)-1

@@ -201,8 +201,10 @@ class SidebarGroupingTest {
         assertEquals(SessionSortOrder.UPDATED, SessionSortOrder.fromWireValue(null))
         assertEquals(SessionSortOrder.UPDATED, SessionSortOrder.fromWireValue("invalid"))
         assertEquals(SessionSortOrder.CREATED, SessionSortOrder.fromWireValue("CREATED"))
+        assertEquals(SessionSortOrder.MANUAL, SessionSortOrder.fromWireValue("MANUAL"))
         assertFalse(SessionSortOrder.isValid("invalid"))
         assertTrue(SessionSortOrder.isValid("created"))
+        assertTrue(SessionSortOrder.isValid("manual"))
 
         var cur = SessionGroupMode.PROJECTS
         val visited = mutableListOf<SessionGroupMode>()
@@ -274,29 +276,46 @@ class SidebarGroupingTest {
             query = "",
         )
         assertEquals(3, groupsUpdated.size)
-        assertEquals("project:proj-a", groupsUpdated[0].key)
-        assertEquals("skein", groupsUpdated[0].label)
-        assertEquals("local", groupsUpdated[0].subtitle)
-        assertEquals(listOf("s-work", "s-idle"), groupsUpdated[0].sessionIds)
+        // proj-b has s-appr (09:59Z) > proj-a s-work (09:55Z) > proj-empty (none).
+        assertEquals("project:proj-b", groupsUpdated[0].key)
+        assertEquals(listOf("s-appr", "s-opencode"), groupsUpdated[0].sessionIds)
 
-        assertEquals("project:proj-b", groupsUpdated[1].key)
-        assertEquals(listOf("s-appr", "s-opencode"), groupsUpdated[1].sessionIds)
+        assertEquals("project:proj-a", groupsUpdated[1].key)
+        assertEquals("skein", groupsUpdated[1].label)
+        assertEquals("local", groupsUpdated[1].subtitle)
+        assertEquals(listOf("s-work", "s-idle"), groupsUpdated[1].sessionIds)
 
-        // Empty project retained when query is blank.
+        // Empty project retained last when query is blank.
         assertEquals("project:proj-empty", groupsUpdated[2].key)
         assertEquals("empty-repo", groupsUpdated[2].label)
         assertTrue(groupsUpdated[2].sessionIds.isEmpty())
         assertEquals(0, groupsUpdated[2].totalCount)
 
-        // Sort by Created flips proj-a order (s-idle created newer than s-work).
+        // Sort by Created flips BOTH project order (proj-a s-idle 09:50Z > proj-b s-opencode 09:00Z)
+        // AND thread order inside each project!
         val groupsCreated = SidebarGroupingFallback.groupSessions(
             snap = snap,
             mode = SessionGroupMode.PROJECTS,
             sortOrder = SessionSortOrder.CREATED,
             query = "",
         )
+        assertEquals("project:proj-a", groupsCreated[0].key)
         assertEquals(listOf("s-idle", "s-work"), groupsCreated[0].sessionIds)
+        assertEquals("project:proj-b", groupsCreated[1].key)
         assertEquals(listOf("s-opencode", "s-appr"), groupsCreated[1].sessionIds)
+        assertEquals("project:proj-empty", groupsCreated[2].key)
+
+        // Sort by Manual preserves snapshot/manual project order.
+        val groupsManual = SidebarGroupingFallback.groupSessions(
+            snap = snap,
+            mode = SessionGroupMode.PROJECTS,
+            sortOrder = SessionSortOrder.MANUAL,
+            query = "",
+        )
+        assertEquals(
+            listOf("project:proj-a", "project:proj-b", "project:proj-empty"),
+            groupsManual.map { it.key },
+        )
 
         // Non-blank query filters out empty projects cleanly (including branch match).
         val filtered = SidebarGroupingFallback.groupSessions(
@@ -2503,5 +2522,123 @@ class SidebarGroupingTest {
         assertEquals("host-local", allOffline.reconnectHostId)
         assertEquals(0, allOffline.liveCount)
         assertEquals(2, allOffline.totalCount)
+    }
+
+    @Test
+    fun `global sort applies to hosts and workspaces while excluding archived and ephemeral sessions`() {
+        val snap = StateSnapshot(
+            hosts = listOf(
+                HostState(host = HostInfo(id = "host-local", name = "local", mode = ProtocolConstants.TRANSPORT_LOCAL)),
+                HostState(host = HostInfo(id = "host-remote-a", name = "alpha", mode = ProtocolConstants.TRANSPORT_SSH)),
+                HostState(host = HostInfo(id = "host-remote-b", name = "beta", mode = ProtocolConstants.TRANSPORT_WSS)),
+                HostState(host = HostInfo(id = "host-empty", name = "zeta", mode = ProtocolConstants.TRANSPORT_SSH)),
+            ),
+            projects = listOf(
+                Project(
+                    id = "proj-local-old",
+                    hostId = "host-local",
+                    name = "local-old",
+                    sortOrder = 1,
+                    createdAt = "2026-12-06T07:00:00Z",
+                    updatedAt = "2026-12-06T08:00:00Z",
+                ),
+                Project(
+                    id = "proj-local-empty",
+                    hostId = "host-local",
+                    name = "local-empty",
+                    sortOrder = 2,
+                    createdAt = "2026-12-06T11:40:00Z",
+                    updatedAt = "2026-12-06T11:35:00Z",
+                ),
+                Project(
+                    id = "proj-remote-a",
+                    hostId = "host-remote-a",
+                    name = "remote-a",
+                    sortOrder = 1,
+                    createdAt = "2026-12-06T06:00:00Z",
+                    updatedAt = "2026-12-06T06:00:00Z",
+                ),
+                Project(
+                    id = "proj-remote-b",
+                    hostId = "host-remote-b",
+                    name = "remote-b",
+                    sortOrder = 1,
+                    createdAt = "2026-12-06T10:00:00Z",
+                    updatedAt = "2026-12-06T10:00:00Z",
+                ),
+            ),
+            sessions = mapOf(
+                "s-local" to Session(
+                    id = "s-local",
+                    projectId = "proj-local-old",
+                    hostId = "host-local",
+                    createdAt = "2026-12-06T10:00:00Z",
+                    updatedAt = "2026-12-06T11:30:00Z",
+                ),
+                "s-local-arch" to Session(
+                    id = "s-local-arch",
+                    projectId = "proj-local-old",
+                    hostId = "host-local",
+                    archived = true,
+                    createdAt = "2026-12-06T11:59:59Z",
+                    updatedAt = "2026-12-06T11:59:59Z",
+                ),
+                "s-remote-b-eph" to Session(
+                    id = "s-remote-b-eph",
+                    projectId = "proj-remote-b",
+                    hostId = "host-remote-b",
+                    ephemeral = true,
+                    createdAt = "2026-12-06T11:59:59Z",
+                    updatedAt = "2026-12-06T11:59:59Z",
+                ),
+                "s-remote-a" to Session(
+                    id = "s-remote-a",
+                    projectId = "proj-remote-a",
+                    hostId = "host-remote-a",
+                    pinned = true,
+                    createdAt = "2026-12-06T02:00:00Z",
+                    updatedAt = "2026-12-06T11:58:00Z",
+                ),
+                "s-remote-b" to Session(
+                    id = "s-remote-b",
+                    projectId = "proj-remote-b",
+                    hostId = "host-remote-b",
+                    createdAt = "2026-12-06T11:55:00Z",
+                    updatedAt = "2026-12-06T11:10:00Z",
+                ),
+            ),
+        )
+
+        assertEquals(
+            listOf("host-remote-a", "host-local", "host-remote-b", "host-empty"),
+            SidebarGroupingFallback.buildSidebarHostScopeEntries(snap, SessionSortOrder.UPDATED).map { it.hostId },
+        )
+        assertEquals(
+            listOf("host-remote-b", "host-local", "host-remote-a", "host-empty"),
+            SidebarGroupingFallback.buildSidebarHostScopeEntries(snap, SessionSortOrder.CREATED).map { it.hostId },
+        )
+        assertEquals(
+            listOf("host-local", "host-remote-a", "host-remote-b", "host-empty"),
+            SidebarGroupingFallback.buildSidebarHostScopeEntries(snap, SessionSortOrder.MANUAL).map { it.hostId },
+        )
+
+        assertEquals(
+            listOf("proj-remote-a", "proj-local-empty", "proj-local-old", "proj-remote-b"),
+            SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.PROJECTS, SessionSortOrder.UPDATED)
+                .filter { it.kind == "project" }.map { it.projectId },
+        )
+        assertEquals(
+            listOf("proj-remote-b", "proj-local-empty", "proj-local-old", "proj-remote-a"),
+            SidebarGroupingFallback.groupSessions(snap, SessionGroupMode.PROJECTS, SessionSortOrder.CREATED)
+                .filter { it.kind == "project" }.map { it.projectId },
+        )
+        assertEquals(
+            listOf("proj-remote-a", "proj-local-empty", "proj-local-old", "proj-remote-b"),
+            SidebarGroupingFallback.sortProjectsForSidebar(
+                snap.projects,
+                snap.sessions.values.toList(),
+                SessionSortOrder.UPDATED,
+            ).map { it.id },
+        )
     }
 }

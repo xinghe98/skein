@@ -2015,6 +2015,8 @@ func (app *App) syncFromPool() {
 			IconPNGBase64: proj.IconPNGBase64,
 			IconHash:      proj.IconHash,
 			SortOrder:     proj.SortOrder,
+			CreatedAt:     proj.CreatedAt,
+			UpdatedAt:     proj.UpdatedAt,
 			Worktrees:     append([]protocol.WorktreeInfo(nil), snap.Worktrees[proj.ID]...),
 			Branches:      append([]protocol.BranchRef(nil), snap.Branches[proj.ID]...),
 		}

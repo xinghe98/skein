@@ -242,7 +242,7 @@ class ProjectReorderAndScrollStateParityTest {
         val groups = SidebarGroupingFallback.groupSessions(
             snap = snap,
             mode = SessionGroupMode.PROJECTS,
-            sortOrder = SessionSortOrder.UPDATED,
+            sortOrder = SessionSortOrder.MANUAL,
         )
         assertEquals(
             listOf("pinned", "project:p-first", "project:p-second", "project:p-un"),
@@ -487,6 +487,7 @@ class ProjectReorderAndScrollStateParityTest {
                 .filter { it.kind == "project" && it.hostId == "host-a" }
                 .map { it.projectId }
             assertEquals(listOf("pa-3", "pa-1", "pa-2"), groupedProjectIds)
+            assertEquals(SessionSortOrder.MANUAL, vm.uiState.value.sortOrder)
             assertEquals(listOf("host-a" to listOf("pa-3", "pa-1", "pa-2")), fakeClient.reorderCalls)
 
             // Complete RPC with authoritative ordered projects

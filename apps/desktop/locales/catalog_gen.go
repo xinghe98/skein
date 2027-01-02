@@ -4288,11 +4288,11 @@ func (msgs Messages) SettingsRowSidebarSort() string {
 	return Catalog.Format(msgs.locale, "settingsRowSidebarSort", nil)
 }
 
-// SettingsRowSidebarSortDesc says "Order sessions inside sidebar groups and lists by last updated time or creation time."
+// SettingsRowSidebarSortDesc says "Order hosts, workspaces, and sessions globally by last updated time, creation time, or manual order."
 // in the language the app shows.
 func SettingsRowSidebarSortDesc() string { return In(i18n.Locale()).SettingsRowSidebarSortDesc() }
 
-// SettingsRowSidebarSortDesc says "Order sessions inside sidebar groups and lists by last updated time or creation time."
+// SettingsRowSidebarSortDesc says "Order hosts, workspaces, and sessions globally by last updated time, creation time, or manual order."
 // in the language of msgs.
 func (msgs Messages) SettingsRowSidebarSortDesc() string {
 	return Catalog.Format(msgs.locale, "settingsRowSidebarSortDesc", nil)
@@ -8414,6 +8414,16 @@ func (msgs Messages) SidebarSortCreated() string {
 	return Catalog.Format(msgs.locale, "sidebarSortCreated", nil)
 }
 
+// SidebarSortManual says "Manual"
+// in the language the app shows.
+func SidebarSortManual() string { return In(i18n.Locale()).SidebarSortManual() }
+
+// SidebarSortManual says "Manual"
+// in the language of msgs.
+func (msgs Messages) SidebarSortManual() string {
+	return Catalog.Format(msgs.locale, "sidebarSortManual", nil)
+}
+
 // SidebarGroupMenuLabel says "Group & sort sessions"
 // in the language the app shows.
 func SidebarGroupMenuLabel() string { return In(i18n.Locale()).SidebarGroupMenuLabel() }
@@ -8580,24 +8590,34 @@ func (msgs Messages) ActionDescSidebarViewRecent() string {
 	return Catalog.Format(msgs.locale, "actionDescSidebarViewRecent", nil)
 }
 
-// ActionDescSidebarSortUpdated says "Sort sidebar sessions by last updated"
+// ActionDescSidebarSortUpdated says "Sort hosts, workspaces, and sessions by last updated"
 // in the language the app shows.
 func ActionDescSidebarSortUpdated() string { return In(i18n.Locale()).ActionDescSidebarSortUpdated() }
 
-// ActionDescSidebarSortUpdated says "Sort sidebar sessions by last updated"
+// ActionDescSidebarSortUpdated says "Sort hosts, workspaces, and sessions by last updated"
 // in the language of msgs.
 func (msgs Messages) ActionDescSidebarSortUpdated() string {
 	return Catalog.Format(msgs.locale, "actionDescSidebarSortUpdated", nil)
 }
 
-// ActionDescSidebarSortCreated says "Sort sidebar sessions by created time"
+// ActionDescSidebarSortCreated says "Sort hosts, workspaces, and sessions by created time"
 // in the language the app shows.
 func ActionDescSidebarSortCreated() string { return In(i18n.Locale()).ActionDescSidebarSortCreated() }
 
-// ActionDescSidebarSortCreated says "Sort sidebar sessions by created time"
+// ActionDescSidebarSortCreated says "Sort hosts, workspaces, and sessions by created time"
 // in the language of msgs.
 func (msgs Messages) ActionDescSidebarSortCreated() string {
 	return Catalog.Format(msgs.locale, "actionDescSidebarSortCreated", nil)
+}
+
+// ActionDescSidebarSortManual says "Sort sidebar manually (local host & drag order)"
+// in the language the app shows.
+func ActionDescSidebarSortManual() string { return In(i18n.Locale()).ActionDescSidebarSortManual() }
+
+// ActionDescSidebarSortManual says "Sort sidebar manually (local host & drag order)"
+// in the language of msgs.
+func (msgs Messages) ActionDescSidebarSortManual() string {
+	return Catalog.Format(msgs.locale, "actionDescSidebarSortManual", nil)
 }
 
 // ActionDescSidebarToggleGroupMenu says "Toggle sidebar group and sort menu"

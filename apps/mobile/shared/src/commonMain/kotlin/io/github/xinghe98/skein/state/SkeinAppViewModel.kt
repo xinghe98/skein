@@ -5163,6 +5163,8 @@ class SkeinAppViewModel(
         val normalizedHostId = targetHostId.ifEmpty { "host-local" }
         val previousProjects = curState.projects
         val previousGrouped = curState.groupedSessions
+        val previousSortOrder = curState.sortOrder
+        val switchedToManual = previousSortOrder != SessionSortOrder.MANUAL
 
         fun normalizeProjectHost(raw: String): String = raw.trim().ifEmpty { "host-local" }
 
@@ -5189,11 +5191,19 @@ class SkeinAppViewModel(
         }
 
         val optimisticProjects = applyOptimisticOrder(previousProjects)
-        if (optimisticProjects == previousProjects) return
+        if (!switchedToManual && optimisticProjects == previousProjects) return
+
+        if (switchedToManual) {
+            preferences.setSessionSortOrder(SessionSortOrder.MANUAL)
+            activeClient?.setPreferredSessionGrouping(curState.groupMode, SessionSortOrder.MANUAL)
+        }
 
         _uiState.update { cur ->
             val nextProjects = applyOptimisticOrder(cur.projects)
-            val updatedState = cur.copy(projects = nextProjects)
+            val updatedState = cur.copy(
+                projects = nextProjects,
+                sortOrder = SessionSortOrder.MANUAL,
+            )
             updatedState.copy(
                 groupedSessions = SidebarGroupingFallback.sanitizeGroups(
                     SidebarGroupingFallback.groupSessions(
@@ -5234,11 +5244,21 @@ class SkeinAppViewModel(
                 }
                 .onFailure { err ->
                     if (activeClient !== client) return@onFailure
+                    var restorePrevSort = false
                     updateStateWithToast(
                         title = SkeinErrorLocalizer.fromThrowable(err),
                         tone = SkeinToastTone.DANGER,
                     ) { cur ->
-                        val rolledBackState = cur.copy(projects = previousProjects)
+                        val nextSortOrder = if (switchedToManual && cur.sortOrder == SessionSortOrder.MANUAL) {
+                            restorePrevSort = true
+                            previousSortOrder
+                        } else {
+                            cur.sortOrder
+                        }
+                        val rolledBackState = cur.copy(
+                            projects = previousProjects,
+                            sortOrder = nextSortOrder,
+                        )
                         val recomputed = SidebarGroupingFallback.sanitizeGroups(
                             SidebarGroupingFallback.groupSessions(
                                 snap = rolledBackState.toGroupingSnapshot(),
@@ -5248,6 +5268,10 @@ class SkeinAppViewModel(
                             ),
                         ).ifEmpty { previousGrouped }
                         rolledBackState.copy(groupedSessions = recomputed)
+                    }
+                    if (restorePrevSort) {
+                        preferences.setSessionSortOrder(previousSortOrder)
+                        activeClient?.setPreferredSessionGrouping(_uiState.value.groupMode, previousSortOrder)
                     }
                 }
         }
@@ -9973,6 +9997,7 @@ class SkeinAppViewModel(
                 hosts = resolvedHosts,
                 projects = snap.projects,
                 sessions = finalOrderedSessions,
+                sortOrder = cur.sortOrder,
             )
             val nextSelectedHostFilterId = SidebarGroupingFallback.normalizeSidebarHostFilter(
                 hostId = cur.selectedHostFilterId,

@@ -106,7 +106,7 @@ import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.ReportListScrollInProgress
 import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
-import io.github.xinghe98.skein.ui.components.SkeinFloatingChromeBottomPadding
+import io.github.xinghe98.skein.ui.components.LocalSkeinFloatingChromeBottomPadding
 import io.github.xinghe98.skein.ui.components.SkeinIconTile
 import io.github.xinghe98.skein.ui.components.SkeinPill
 import io.github.xinghe98.skein.ui.components.SkeinQrCodeBox
@@ -178,7 +178,7 @@ fun HostsScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 top = topInset + 6.dp,
-                bottom = SkeinFloatingChromeBottomPadding + bottomInset,
+                bottom = LocalSkeinFloatingChromeBottomPadding.current + bottomInset,
             ),
         ) {
             item(key = "hosts-header") {

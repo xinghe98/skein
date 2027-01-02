@@ -782,25 +782,32 @@ object SidebarGroupingFallback {
 
     /**
      * Builds the canonical, deterministically ordered list of hosts for top-level sidebar
-     * host scoping (local host first, then remote hosts alphabetically by name, tie-breaking
-     * by host ID). Includes hosts with zero projects so newly paired remote servers are
-     * immediately selectable. Mirrors Go `client.BuildSidebarHostScopeEntries`.
+     * host scoping. Defaults to [SessionSortOrder.MANUAL] (local host first, then remote
+     * hosts alphabetically by name, tie-breaking by host ID); when given [SessionSortOrder.UPDATED]
+     * or [SessionSortOrder.CREATED], sorts hosts globally descending by the latest timestamp
+     * across each host's unarchived, non-ephemeral sessions (falling back to project timestamps).
+     * Mirrors Go `client.BuildSidebarHostScopeEntries` / `BuildSidebarHostScopeEntriesSorted`.
      */
-    fun buildSidebarHostScopeEntries(snap: StateSnapshot): List<SidebarHostScopeEntry> =
+    fun buildSidebarHostScopeEntries(
+        snap: StateSnapshot,
+        sortOrder: SessionSortOrder = SessionSortOrder.MANUAL,
+    ): List<SidebarHostScopeEntry> =
         buildSidebarHostScopeEntries(
             hosts = snap.hosts,
             projects = snap.projects,
             sessions = snap.sessions.values.toList(),
+            sortOrder = sortOrder,
         )
 
     /**
      * Direct UI overload of [buildSidebarHostScopeEntries] mirroring Go
-     * `client.BuildSidebarHostScopeEntries`.
+     * `client.BuildSidebarHostScopeEntriesSorted`.
      */
     fun buildSidebarHostScopeEntries(
         hosts: List<HostState>,
         projects: List<Project>,
         sessions: List<Session>,
+        sortOrder: SessionSortOrder = SessionSortOrder.MANUAL,
     ): List<SidebarHostScopeEntry> {
         class MutableHostScopeEntry(
             val hostId: String,
@@ -861,23 +868,113 @@ object SidebarGroupingFallback {
             ensure(sess.hostId).sessionCount += 1
         }
 
-        return byId.values
-            .map { e ->
-                SidebarHostScopeEntry(
-                    hostId = e.hostId,
-                    name = e.name,
-                    transport = e.transport,
-                    isLocal = e.isLocal,
-                    connected = e.connected,
-                    projectCount = e.projectCount,
-                    sessionCount = e.sessionCount,
-                )
-            }
-            .sortedWith(
-                compareByDescending<SidebarHostScopeEntry> { it.isLocal }
-                    .thenBy { it.name.trim().lowercase() }
-                    .thenBy { it.hostId },
+        val entries = byId.values.map { e ->
+            SidebarHostScopeEntry(
+                hostId = e.hostId,
+                name = e.name,
+                transport = e.transport,
+                isLocal = e.isLocal,
+                connected = e.connected,
+                projectCount = e.projectCount,
+                sessionCount = e.sessionCount,
             )
+        }
+        return sortSidebarHostScopeEntries(
+            entries = entries,
+            projects = projects,
+            sessions = sessions,
+            sortOrder = sortOrder,
+        )
+    }
+
+    /**
+     * Orders host scope entries according to [sortOrder], mirroring Go
+     * `client.SortSidebarHostScopeEntries`.
+     */
+    fun sortSidebarHostScopeEntries(
+        entries: List<SidebarHostScopeEntry>,
+        projects: List<Project>,
+        sessions: List<Session>,
+        sortOrder: SessionSortOrder,
+    ): List<SidebarHostScopeEntry> {
+        if (entries.size <= 1) return entries.toList()
+        val maxSessionTS = HashMap<String, Long>()
+        val maxProjectTS = HashMap<String, Long>()
+        if (sortOrder != SessionSortOrder.MANUAL) {
+            for (sess in sessions) {
+                if (sess.ephemeral || sess.archived) continue
+                val ts = resolveSortEpochMillis(sess, sortOrder) ?: continue
+                val hid = sess.hostId.trim().ifEmpty { "host-local" }
+                val prev = maxSessionTS[hid]
+                if (prev == null || ts > prev) {
+                    maxSessionTS[hid] = ts
+                }
+            }
+            for (proj in projects) {
+                val ts = resolveProjectSortEpochMillis(proj, sortOrder) ?: continue
+                val hid = proj.hostId.trim().ifEmpty { "host-local" }
+                val prev = maxProjectTS[hid]
+                if (prev == null || ts > prev) {
+                    maxProjectTS[hid] = ts
+                }
+            }
+        }
+        fun effectiveHostTS(hostId: String): Long? {
+            val hid = hostId.trim().ifEmpty { "host-local" }
+            return maxSessionTS[hid] ?: maxProjectTS[hid]
+        }
+        return entries.sortedWith(
+            Comparator { a, b ->
+                if (sortOrder != SessionSortOrder.MANUAL) {
+                    val timeCmp = compareEpochDesc(effectiveHostTS(a.hostId), effectiveHostTS(b.hostId))
+                    if (timeCmp != 0) return@Comparator timeCmp
+                }
+                if (a.isLocal != b.isLocal) return@Comparator if (a.isLocal) -1 else 1
+                val nameCmp = a.name.trim().lowercase().compareTo(b.name.trim().lowercase())
+                if (nameCmp != 0) return@Comparator nameCmp
+                a.hostId.compareTo(b.hostId)
+            },
+        )
+    }
+
+    /**
+     * Orders projects according to [sortOrder], mirroring Go `client.SortProjectsBySidebarOrder`.
+     */
+    fun sortProjectsForSidebar(
+        projects: List<Project>,
+        sessions: List<Session>,
+        sortOrder: SessionSortOrder,
+    ): List<Project> {
+        if (projects.size <= 1) return projects.toList()
+        if (sortOrder == SessionSortOrder.MANUAL) {
+            return sortProjectsByManualOrderStable(projects)
+        }
+        val maxSessionTS = HashMap<String, Long>()
+        for (sess in sessions) {
+            if (sess.ephemeral || sess.archived) continue
+            val pid = sess.projectId.trim()
+            if (pid.isEmpty()) continue
+            val ts = resolveSortEpochMillis(sess, sortOrder) ?: continue
+            val prev = maxSessionTS[pid]
+            if (prev == null || ts > prev) {
+                maxSessionTS[pid] = ts
+            }
+        }
+        fun effectiveProjTS(proj: Project): Long? =
+            maxSessionTS[proj.id.trim()] ?: resolveProjectSortEpochMillis(proj, sortOrder)
+        return projects.sortedWith(
+            Comparator { a, b ->
+                val timeCmp = compareEpochDesc(effectiveProjTS(a), effectiveProjTS(b))
+                if (timeCmp != 0) return@Comparator timeCmp
+                val aManual = a.sortOrder > 0
+                val bManual = b.sortOrder > 0
+                if (aManual != bManual) return@Comparator if (aManual) -1 else 1
+                if (aManual && a.sortOrder != b.sortOrder) return@Comparator a.sortOrder.compareTo(b.sortOrder)
+                val nameCmp = a.name.trim().lowercase().compareTo(b.name.trim().lowercase())
+                if (nameCmp != 0) return@Comparator nameCmp
+                a.id.compareTo(b.id)
+            },
+        )
     }
 
     /**
@@ -1348,6 +1445,7 @@ object SidebarGroupingFallback {
 
         val seenSessionIds = HashSet<String>(snap.sessions.size)
         val sessions = ArrayList<Session>(snap.sessions.size)
+        val allVisibleSessions = ArrayList<Session>(snap.sessions.size)
         for (sess in snap.sessions.values) {
             val sid = sess.id.trim()
             if (sid.isEmpty() || !seenSessionIds.add(sid)) {
@@ -1357,6 +1455,9 @@ object SidebarGroupingFallback {
                 continue
             }
             val normalizedSess = if (sid == sess.id) sess else sess.copy(id = sid)
+            if (!normalizedSess.archived) {
+                allVisibleSessions.add(normalizedSess)
+            }
             if (q.isNotEmpty() &&
                 !sessionMatchesSidebarQuery(
                     normalizedSess,
@@ -1377,7 +1478,10 @@ object SidebarGroupingFallback {
             SessionGroupMode.HOST,
             -> {
                 val (pinned, unpinned) = splitPinnedSessions(sessions)
-                prependPinnedGroup(pinned, groupSessionsByProject(snap, unpinned, projectById, hostById, q))
+                prependPinnedGroup(
+                    pinned,
+                    groupSessionsByProject(snap, unpinned, allVisibleSessions, projectById, hostById, q, sortOrder),
+                )
             }
             SessionGroupMode.ATTENTION -> groupSessionsForAttention(snap, sessions)
             SessionGroupMode.STATUS -> {
@@ -1487,9 +1591,11 @@ object SidebarGroupingFallback {
     private fun groupSessionsByProject(
         snap: StateSnapshot,
         sessions: List<Session>,
+        allVisibleSessions: List<Session>,
         projectById: Map<String, Project>,
         hostById: Map<String, HostState>,
         query: String,
+        sortOrder: SessionSortOrder,
     ): List<SidebarGroup> {
         val byProj = LinkedHashMap<String, MutableList<Session>>()
         for (sess in sessions) {
@@ -1497,8 +1603,31 @@ object SidebarGroupingFallback {
             byProj.getOrPut(pid) { mutableListOf() }.add(sess)
         }
 
-        val orderedProjects = sortProjectsByManualOrderStable(snap.projects)
-        val out = ArrayList<SidebarGroup>(orderedProjects.size)
+        val maxSessionTS = HashMap<String, Long>()
+        if (sortOrder != SessionSortOrder.MANUAL) {
+            for (sess in allVisibleSessions) {
+                if (sess.ephemeral || sess.archived) continue
+                val pid = sess.projectId.trim().ifEmpty { "unassigned" }
+                val ts = resolveSortEpochMillis(sess, sortOrder) ?: continue
+                val prev = maxSessionTS[pid]
+                if (prev == null || ts > prev) {
+                    maxSessionTS[pid] = ts
+                }
+            }
+        }
+
+        data class ProjectGroupCandidate(
+            val group: SidebarGroup,
+            val sortOrder: Int,
+            val effTS: Long?,
+        )
+
+        val orderedProjects = if (sortOrder == SessionSortOrder.MANUAL) {
+            sortProjectsByManualOrderStable(snap.projects)
+        } else {
+            snap.projects
+        }
+        val candidates = ArrayList<ProjectGroupCandidate>(orderedProjects.size)
         val seen = HashSet<String>(orderedProjects.size)
 
         for (proj in orderedProjects) {
@@ -1512,16 +1641,21 @@ object SidebarGroupingFallback {
             }
             val hostLabel = hostById[proj.hostId.trim()]?.host?.name?.trim()?.takeIf { it.isNotEmpty() } ?: proj.hostId
             val ids = orderSessionsWithChildren(list).map { it.id }.distinct()
-            out.add(
-                SidebarGroup(
-                    key = "project:$projId",
-                    kind = "project",
-                    label = proj.name.trim().ifEmpty { projId },
-                    subtitle = hostLabel,
-                    projectId = projId,
-                    hostId = proj.hostId,
-                    sessionIds = ids,
-                    totalCount = ids.size,
+            val effTS = maxSessionTS[projId] ?: resolveProjectSortEpochMillis(proj, sortOrder)
+            candidates.add(
+                ProjectGroupCandidate(
+                    group = SidebarGroup(
+                        key = "project:$projId",
+                        kind = "project",
+                        label = proj.name.trim().ifEmpty { projId },
+                        subtitle = hostLabel,
+                        projectId = projId,
+                        hostId = proj.hostId,
+                        sessionIds = ids,
+                        totalCount = ids.size,
+                    ),
+                    sortOrder = proj.sortOrder,
+                    effTS = effTS,
                 ),
             )
         }
@@ -1530,19 +1664,43 @@ object SidebarGroupingFallback {
         for (pid in orphanIds) {
             val list = byProj[pid].orEmpty()
             val ids = orderSessionsWithChildren(list).map { it.id }.distinct()
-            val label = projectById[pid]?.name?.trim()?.takeIf { it.isNotEmpty() } ?: pid
-            out.add(
-                SidebarGroup(
-                    key = "project:$pid",
-                    kind = "project",
-                    label = label,
-                    projectId = pid,
-                    sessionIds = ids,
-                    totalCount = ids.size,
+            val proj = projectById[pid]
+            val label = proj?.name?.trim()?.takeIf { it.isNotEmpty() } ?: pid
+            val effTS = maxSessionTS[pid] ?: proj?.let { resolveProjectSortEpochMillis(it, sortOrder) }
+            candidates.add(
+                ProjectGroupCandidate(
+                    group = SidebarGroup(
+                        key = "project:$pid",
+                        kind = "project",
+                        label = label,
+                        projectId = pid,
+                        sessionIds = ids,
+                        totalCount = ids.size,
+                    ),
+                    sortOrder = proj?.sortOrder ?: 0,
+                    effTS = effTS,
                 ),
             )
         }
-        return out
+
+        val finalCandidates = if (sortOrder != SessionSortOrder.MANUAL && candidates.size > 1) {
+            candidates.sortedWith(
+                Comparator { a, b ->
+                    val timeCmp = compareEpochDesc(a.effTS, b.effTS)
+                    if (timeCmp != 0) return@Comparator timeCmp
+                    val aManual = a.sortOrder > 0
+                    val bManual = b.sortOrder > 0
+                    if (aManual != bManual) return@Comparator if (aManual) -1 else 1
+                    if (aManual && a.sortOrder != b.sortOrder) return@Comparator a.sortOrder.compareTo(b.sortOrder)
+                    val labelCmp = a.group.label.trim().lowercase().compareTo(b.group.label.trim().lowercase())
+                    if (labelCmp != 0) return@Comparator labelCmp
+                    a.group.projectId.compareTo(b.group.projectId)
+                },
+            )
+        } else {
+            candidates
+        }
+        return finalCandidates.map { it.group }
     }
 
     private fun groupSessionsForAttention(
@@ -1769,6 +1927,13 @@ object SidebarGroupingFallback {
             parseNonZeroEpochMillis(sess.createdAt) ?: parseNonZeroEpochMillis(sess.updatedAt)
         } else {
             parseNonZeroEpochMillis(sess.updatedAt) ?: parseNonZeroEpochMillis(sess.createdAt)
+        }
+
+    private fun resolveProjectSortEpochMillis(proj: Project, order: SessionSortOrder): Long? =
+        if (order == SessionSortOrder.CREATED) {
+            parseNonZeroEpochMillis(proj.createdAt) ?: parseNonZeroEpochMillis(proj.updatedAt)
+        } else {
+            parseNonZeroEpochMillis(proj.updatedAt) ?: parseNonZeroEpochMillis(proj.createdAt)
         }
 
     private fun compareEpochDesc(a: Long?, b: Long?): Int = when {

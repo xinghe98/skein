@@ -71,6 +71,7 @@ func makeProjectReorderTestApp(t *testing.T) *App {
 		},
 	}
 	app.sidebarView = string(client.SidebarGroupProjects)
+	app.sidebarSort = string(client.SidebarSortManual)
 	app.selectedProjectID = "proj-b"
 	app.selectedProjIdx = 1
 	app.activeThreadID = "sess-b1"
@@ -721,5 +722,37 @@ func TestOpenNewProjectPrependsBeforeExistingProjectsOffline(t *testing.T) {
 	}
 	if app.selectedProjIdx != 0 || app.selectedProjectID != app.projects[0].ID {
 		t.Fatalf("selected project = (idx=%d, id=%q), want (0, %q)", app.selectedProjIdx, app.selectedProjectID, app.projects[0].ID)
+	}
+}
+
+func TestReorderProjectInUpdatedModeSeedsFromVisualOrderAndSwitchesToManual(t *testing.T) {
+	app := makeProjectReorderTestApp(t)
+	// Start in global "updated" mode where proj-c (-1m) < proj-b (-2m) < proj-a (-3m),
+	// overriding stored SortOrder (proj-a=1, proj-b=2, proj-c=3).
+	app.projectByID("proj-a").SortOrder = 1
+	app.projectByID("proj-b").SortOrder = 2
+	app.projectByID("proj-c").SortOrder = 3
+	app.sidebarSort = string(client.SidebarSortUpdated)
+	app.rebuildFlatThreads()
+
+	wantVisual := []string{"proj-c", "proj-b", "proj-a"}
+	if got := app.orderedHostProjectIDs("host-local", client.SidebarSortUpdated); !slices.Equal(got, wantVisual) {
+		t.Fatalf("visual updated order = %v, want %v", got, wantVisual)
+	}
+
+	// Moving proj-b up 1 slot from visual order [c, b, a] should yield [b, c, a]
+	// and automatically switch sidebarSort to "manual".
+	if !app.moveProjectByDelta("proj-b", -1) {
+		t.Fatal("expected moveProjectByDelta(proj-b, -1) to succeed from updated mode")
+	}
+	if app.SidebarSort() != string(client.SidebarSortManual) {
+		t.Fatalf("SidebarSort = %q, want %q after manual reorder", app.SidebarSort(), client.SidebarSortManual)
+	}
+	wantManual := []string{"proj-b", "proj-c", "proj-a"}
+	if got := app.hostProjectIDsInOrder("host-local"); !slices.Equal(got, wantManual) {
+		t.Fatalf("manual order after reorder = %v, want %v", got, wantManual)
+	}
+	if gotThreads := threadIDsOf(app.flatThreads); !slices.Equal(gotThreads, []string{"sess-b1", "sess-c1", "sess-a1"}) {
+		t.Fatalf("flatThreads after reorder = %v, want [sess-b1 sess-c1 sess-a1]", gotThreads)
 	}
 }

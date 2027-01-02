@@ -748,6 +748,7 @@ func (app *App) commandCompletionCandidates(seed string) []string {
 		"recent",
 		"sort-updated",
 		"sort-created",
+		"sort-manual",
 		"theme",
 		"locale",
 		"preset",
@@ -898,6 +899,10 @@ func (app *App) executeCommandLine(raw string) {
 		return
 	case "sort-created":
 		app.setSidebarSortPreference(string(client.SidebarSortCreated))
+		app.closeCommandBar()
+		return
+	case "sort-manual":
+		app.setSidebarSortPreference(string(client.SidebarSortManual))
 		app.closeCommandBar()
 		return
 	case "difforder":

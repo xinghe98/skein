@@ -81,7 +81,7 @@ import io.github.xinghe98.skein.state.SkeinThemeId
 import io.github.xinghe98.skein.state.SkeinUiActions
 import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.ReportListScrollInProgress
-import io.github.xinghe98.skein.ui.components.SkeinFloatingChromeBottomPadding
+import io.github.xinghe98.skein.ui.components.LocalSkeinFloatingChromeBottomPadding
 import io.github.xinghe98.skein.ui.components.SkeinScreenHeader
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedGroup
 import io.github.xinghe98.skein.ui.components.SkeinSegmentedRow
@@ -626,7 +626,7 @@ private fun SettingsCategoryIndexList(
             contentPadding = PaddingValues(
                 top = topInset + 8.dp,
                 bottom = if (reserveFloatingNavBar) {
-                    SkeinFloatingChromeBottomPadding + bottomInset
+                    LocalSkeinFloatingChromeBottomPadding.current + bottomInset
                 } else {
                     bottomInset + 24.dp
                 },

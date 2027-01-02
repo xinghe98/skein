@@ -22,6 +22,8 @@ type projectGroup struct {
 	IconPNGBase64 string
 	IconHash      string
 	SortOrder     int
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 	Worktrees     []protocol.WorktreeInfo
 	Branches      []protocol.BranchRef
 	Threads       []*threadItem

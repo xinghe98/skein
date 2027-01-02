@@ -172,6 +172,7 @@ const (
 	ActionSidebarViewRecent      = "sidebar.view_recent"
 	ActionSidebarSortUpdated     = "sidebar.sort_updated"
 	ActionSidebarSortCreated     = "sidebar.sort_created"
+	ActionSidebarSortManual      = "sidebar.sort_manual"
 	ActionSidebarToggleGroupMenu = "sidebar.toggle_group_menu"
 	ActionSidebarCycleView       = "sidebar.cycle_view"
 	ActionJumpNextNeedsYou       = "nav.next_needs_you"

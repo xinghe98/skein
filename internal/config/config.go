@@ -968,7 +968,7 @@ func validateAppConfig(file, raw string, cfg AppConfig) []Diagnostic {
 	}
 
 	switch cfg.Layout.SidebarSort {
-	case "", "updated", "created":
+	case "", "updated", "created", "manual":
 		if cfg.Layout.SidebarSort == "" {
 			cfg.Layout.SidebarSort = "updated"
 		}
@@ -979,7 +979,7 @@ func validateAppConfig(file, raw string, cfg AppConfig) []Diagnostic {
 			Line:    line,
 			Column:  col,
 			Code:    DiagCodeInvalidEnum,
-			Message: fmt.Sprintf("invalid layout.sidebar_sort %q (allowed: updated, created)", cfg.Layout.SidebarSort),
+			Message: fmt.Sprintf("invalid layout.sidebar_sort %q (allowed: updated, created, manual)", cfg.Layout.SidebarSort),
 		})
 	}
 

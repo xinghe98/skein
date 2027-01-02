@@ -938,6 +938,7 @@ enum class SkeinStringKey(val id: String) {
     SIDEBAR_SHOW_ARCHIVED("sidebar_show_archived"),
     SIDEBAR_SORT_BY_LABEL("sidebar_sort_by_label"),
     SIDEBAR_SORT_CREATED("sidebar_sort_created"),
+    SIDEBAR_SORT_MANUAL("sidebar_sort_manual"),
     SIDEBAR_SORT_UPDATED("sidebar_sort_updated"),
     SIDEBAR_STATUS_DOT_COMPLETED_UNREAD("sidebar_status_dot_completed_unread"),
     SIDEBAR_STATUS_DOT_NEEDS_INPUT("sidebar_status_dot_needs_input"),
@@ -2245,6 +2246,7 @@ object SkeinStr {
     const val sidebar_show_archived: String = "sidebar_show_archived"
     const val sidebar_sort_by_label: String = "sidebar_sort_by_label"
     const val sidebar_sort_created: String = "sidebar_sort_created"
+    const val sidebar_sort_manual: String = "sidebar_sort_manual"
     const val sidebar_sort_updated: String = "sidebar_sort_updated"
     const val sidebar_status_dot_completed_unread: String = "sidebar_status_dot_completed_unread"
     const val sidebar_status_dot_needs_input: String = "sidebar_status_dot_needs_input"
@@ -2696,7 +2698,7 @@ object SkeinStringCatalog {
         return out.toString()
     }
 
-    private fun buildEnUs(): Map<String, String> = buildMap(1295) {
+    private fun buildEnUs(): Map<String, String> = buildMap(1296) {
         put("access_mode_ask", "Supervised")
         put("access_mode_ask_hint", "Ask before commands and file changes.")
         put("access_mode_auto_edit", "Auto-accept edits")
@@ -3547,7 +3549,7 @@ object SkeinStringCatalog {
         put("settings_section_collaboration", "Collaboration & Safety")
         put("settings_section_general", "General")
         put("settings_section_projects", "Projects")
-        put("settings_sidebar_sort_desc", "Order sessions within groups by last activity or creation time.")
+        put("settings_sidebar_sort_desc", "Order hosts, workspaces, and sessions globally by last activity, creation time, or manual order.")
         put("settings_sidebar_sort_label", "Default Thread Sort")
         put("settings_sidebar_view_desc", "Group threads by project, attention, status, harness, or recent activity.")
         put("settings_sidebar_view_label", "Default Threads View")
@@ -3631,6 +3633,7 @@ object SkeinStringCatalog {
         put("sidebar_show_archived", "Show archived")
         put("sidebar_sort_by_label", "Sort by")
         put("sidebar_sort_created", "Created")
+        put("sidebar_sort_manual", "Manual")
         put("sidebar_sort_updated", "Last updated")
         put("sidebar_status_dot_completed_unread", "Completed (unread)")
         put("sidebar_status_dot_needs_input", "Needs input")
@@ -3994,7 +3997,7 @@ object SkeinStringCatalog {
         put("worktree_new_create_btn", "Create & Move")
     }
 
-    private fun buildZhCn(): Map<String, String> = buildMap(1295) {
+    private fun buildZhCn(): Map<String, String> = buildMap(1296) {
         put("access_mode_ask", "需批准")
         put("access_mode_ask_hint", "运行命令和更改文件前先询问。")
         put("access_mode_auto_edit", "自动接受编辑")
@@ -4845,7 +4848,7 @@ object SkeinStringCatalog {
         put("settings_section_collaboration", "协同与安全")
         put("settings_section_general", "通用")
         put("settings_section_projects", "项目")
-        put("settings_sidebar_sort_desc", "控制分组内会话按最近更新时间或创建时间排序。")
+        put("settings_sidebar_sort_desc", "按最近更新时间、创建时间或手动顺序对主机、工作区与会话进行全局排序。")
         put("settings_sidebar_sort_label", "默认会话排序")
         put("settings_sidebar_view_desc", "按项目、注意力、状态、引擎或最近活动分组显示会话。")
         put("settings_sidebar_view_label", "默认会话视图")
@@ -4929,6 +4932,7 @@ object SkeinStringCatalog {
         put("sidebar_show_archived", "显示已归档")
         put("sidebar_sort_by_label", "排序方式")
         put("sidebar_sort_created", "创建时间")
+        put("sidebar_sort_manual", "手动排序")
         put("sidebar_sort_updated", "最近更新")
         put("sidebar_status_dot_completed_unread", "完成未读")
         put("sidebar_status_dot_needs_input", "待输入")

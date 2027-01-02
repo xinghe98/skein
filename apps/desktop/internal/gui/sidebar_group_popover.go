@@ -84,6 +84,8 @@ func (app *App) localizedSidebarSortOrder(order client.SidebarSortOrder) string 
 	switch client.NormalizeSidebarSortOrder(string(order)) {
 	case client.SidebarSortCreated:
 		return m.SidebarSortCreated()
+	case client.SidebarSortManual:
+		return m.SidebarSortManual()
 	default:
 		return m.SidebarSortUpdated()
 	}
@@ -462,7 +464,7 @@ func (app *App) buildProjectGroups(threads []*threadItem, sortOrder client.Sideb
 		groups = append(groups, *pinnedGrp)
 	}
 	seen := make(map[string]bool, len(app.projects))
-	for _, pg := range app.projects {
+	for _, pg := range app.orderedProjectsForSidebar(sortOrder) {
 		if pg == nil || seen[pg.ID] {
 			continue
 		}
@@ -689,18 +691,111 @@ func (app *App) sidebarHostScopeEntries() []client.SidebarHostScopeEntry {
 	for _, e := range byID {
 		out = append(out, *e)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].IsLocal != out[j].IsLocal {
-			return out[i].IsLocal
-		}
-		ni := strings.ToLower(strings.TrimSpace(out[i].Name))
-		nj := strings.ToLower(strings.TrimSpace(out[j].Name))
-		if ni != nj {
-			return ni < nj
-		}
-		return out[i].HostID < out[j].HostID
-	})
+	projs, sessions := app.projectAndSessionSortProtos()
+	client.SortSidebarHostScopeEntries(out, projs, sessions, client.NormalizeSidebarSortOrder(app.sidebarSort))
 	return out
+}
+
+func (app *App) projectAndSessionSortProtos() ([]protocol.Project, []protocol.Session) {
+	if app == nil || len(app.projects) == 0 {
+		return nil, nil
+	}
+	projs := make([]protocol.Project, 0, len(app.projects))
+	sessCap := 0
+	for _, pg := range app.projects {
+		if pg != nil {
+			sessCap += len(pg.Threads)
+		}
+	}
+	sessions := make([]protocol.Session, 0, sessCap)
+	for _, pg := range app.projects {
+		if pg == nil {
+			continue
+		}
+		hid := normalizeSidebarHostID(pg.HostID)
+		projs = append(projs, protocol.Project{
+			ID:        pg.ID,
+			HostID:    hid,
+			Name:      pg.Name,
+			SortOrder: pg.SortOrder,
+			CreatedAt: pg.CreatedAt,
+			UpdatedAt: pg.UpdatedAt,
+		})
+		for _, th := range pg.Threads {
+			if th == nil || th.Ephemeral || th.Archived {
+				continue
+			}
+			sessions = append(sessions, protocol.Session{
+				ID:        th.ID,
+				ProjectID: pg.ID,
+				HostID:    hid,
+				Ephemeral: th.Ephemeral,
+				Archived:  th.Archived,
+				CreatedAt: th.CreatedAt,
+				UpdatedAt: th.UpdatedAt,
+			})
+		}
+	}
+	return projs, sessions
+}
+
+func (app *App) orderedProjectsForSidebar(sortOrder client.SidebarSortOrder) []*projectGroup {
+	if app == nil || len(app.projects) == 0 {
+		return nil
+	}
+	norm := client.NormalizeSidebarSortOrder(string(sortOrder))
+	if norm == client.SidebarSortManual {
+		out := make([]*projectGroup, 0, len(app.projects))
+		for _, pg := range app.projects {
+			if pg != nil {
+				out = append(out, pg)
+			}
+		}
+		return out
+	}
+	projs, sessions := app.projectAndSessionSortProtos()
+	client.SortProjectsBySidebarOrder(projs, sessions, norm)
+	byID := make(map[string]*projectGroup, len(app.projects))
+	for _, pg := range app.projects {
+		if pg != nil && pg.ID != "" {
+			if _, dup := byID[pg.ID]; !dup {
+				byID[pg.ID] = pg
+			}
+		}
+	}
+	out := make([]*projectGroup, 0, len(projs))
+	seen := make(map[string]bool, len(projs))
+	for _, p := range projs {
+		if p.ID == "" || seen[p.ID] {
+			continue
+		}
+		if pg := byID[p.ID]; pg != nil {
+			seen[p.ID] = true
+			out = append(out, pg)
+		}
+	}
+	return out
+}
+
+func (app *App) orderedHostProjectIDs(hostID string, sortOrder client.SidebarSortOrder) []string {
+	if app == nil || len(app.projects) == 0 {
+		return nil
+	}
+	targetHost := normalizeSidebarHostID(hostID)
+	ordered := app.orderedProjectsForSidebar(sortOrder)
+	ids := make([]string, 0, len(ordered))
+	seen := make(map[string]bool, len(ordered))
+	for _, pg := range ordered {
+		if pg == nil || pg.ID == "" || seen[pg.ID] {
+			continue
+		}
+		if normalizeSidebarHostID(pg.HostID) != targetHost {
+			continue
+		}
+		seen[pg.ID] = true
+		ids = append(ids, pg.ID)
+	}
+	return ids
 }
 
 func (app *App) effectiveSidebarHostFilter() string {

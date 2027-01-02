@@ -218,8 +218,8 @@ import io.github.xinghe98.skein.ui.components.SkeinApprovalQuestionCircle
 import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
 import io.github.xinghe98.skein.ui.components.SkeinDoneCheckCircle
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
-import io.github.xinghe98.skein.ui.components.SkeinBottomNavBarFootprint
-import io.github.xinghe98.skein.ui.components.SkeinFloatingChromeBottomPadding
+import io.github.xinghe98.skein.ui.components.LocalSkeinBottomNavBarFootprint
+import io.github.xinghe98.skein.ui.components.LocalSkeinFloatingChromeBottomPadding
 import io.github.xinghe98.skein.ui.components.SkeinMascot
 import io.github.xinghe98.skein.ui.components.SkeinMascotImage
 import io.github.xinghe98.skein.ui.components.SkeinNestedTreeConnector
@@ -496,11 +496,12 @@ fun SessionsScreen(
     val sessionById = remember(uiState.sessions) {
         uiState.sessions.associateBy { it.id }
     }
-    val hostScopeEntries = remember(uiState.hosts, uiState.projects, uiState.sessions) {
+    val hostScopeEntries = remember(uiState.hosts, uiState.projects, uiState.sessions, uiState.sortOrder) {
         SidebarGroupingFallback.buildSidebarHostScopeEntries(
             hosts = uiState.hosts,
             projects = uiState.projects,
             sessions = uiState.sessions,
+            sortOrder = uiState.sortOrder,
         )
     }
     val canExpandHosts = uiState.hosts.isNotEmpty()
@@ -769,7 +770,7 @@ fun SessionsScreen(
     val bottomContentPadding = if (compactPane) {
         60.dp
     } else {
-        SkeinFloatingChromeBottomPadding + 50.dp + navBarBottom
+        LocalSkeinFloatingChromeBottomPadding.current + 50.dp + navBarBottom
     }
 
     LaunchedEffect(effectiveGroupMode, isAppLocked, uiState.sessionFilter, effectiveHostFilter) {
@@ -895,6 +896,8 @@ fun SessionsScreen(
     val latestReorderPartitions by rememberUpdatedState(reorderablePartitions)
     val latestProjectMap by rememberUpdatedState(projectMap)
     val latestProjects by rememberUpdatedState(uiState.projects)
+    val latestSessions by rememberUpdatedState(uiState.sessions)
+    val latestSortOrder by rememberUpdatedState(uiState.sortOrder)
     val latestCollapsedKeys by rememberUpdatedState(uiState.collapsedGroupKeys)
     val latestOnReorderProjects by rememberUpdatedState(actions.onReorderProjects)
     val latestTrailingButtonsWidthPx by rememberUpdatedState(trailingButtonsWidthPx)
@@ -1155,7 +1158,11 @@ fun SessionsScreen(
                                     finalDrag.currentVisibleOrder != finalDrag.initialVisibleOrder
                                 ) {
                                     val allHostIds = SidebarGroupingFallback
-                                        .sortProjectsByManualOrderStable(latestProjects)
+                                        .sortProjectsForSidebar(
+                                            projects = latestProjects,
+                                            sessions = latestSessions,
+                                            sortOrder = latestSortOrder,
+                                        )
                                         .filter { it.hostId.trim().ifEmpty { "host-local" } == finalDrag.hostId }
                                         .map { it.id }
                                     val nextFullOrder = resolveFinalHostProjectOrderAfterDrag(
@@ -2042,7 +2049,7 @@ fun SessionsScreen(
                     } else {
                         Modifier
                             .navigationBarsPadding()
-                            .padding(bottom = SkeinBottomNavBarFootprint + SearchActionBarNavGap)
+                            .padding(bottom = LocalSkeinBottomNavBarFootprint.current + SearchActionBarNavGap)
                     },
                 )
                 .skeinDisabledGrayscale(disabled = isAppLocked),
@@ -2276,7 +2283,11 @@ private fun LazyListScope.skeinProjectGroupItems(
     val allHostProjectIdsCache = HashMap<String, List<String>>()
     fun fullHostProjectIds(normHostId: String): List<String> =
         allHostProjectIdsCache.getOrPut(normHostId) {
-            SidebarGroupingFallback.sortProjectsByManualOrderStable(uiState.projects)
+            SidebarGroupingFallback.sortProjectsForSidebar(
+                projects = uiState.projects,
+                sessions = uiState.sessions,
+                sortOrder = uiState.sortOrder,
+            )
                 .filter { it.hostId.trim().ifEmpty { "host-local" } == normHostId }
                 .map { it.id }
         }
@@ -3564,6 +3575,7 @@ private fun localizedGroupModeLabel(mode: SessionGroupMode): String = when (mode
 private fun localizedSortOrderLabel(order: SessionSortOrder): String = when (order) {
     SessionSortOrder.UPDATED -> skeinString(SkeinStr.sidebar_sort_updated)
     SessionSortOrder.CREATED -> skeinString(SkeinStr.sidebar_sort_created)
+    SessionSortOrder.MANUAL -> skeinString(SkeinStr.sidebar_sort_manual)
 }
 
 @Composable

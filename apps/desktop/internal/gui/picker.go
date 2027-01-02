@@ -1040,6 +1040,8 @@ func (app *App) localizedActionDesc(actionID, fallback string) string {
 		return m.ActionDescSidebarSortUpdated()
 	case vim.ActionSidebarSortCreated:
 		return m.ActionDescSidebarSortCreated()
+	case vim.ActionSidebarSortManual:
+		return m.ActionDescSidebarSortManual()
 	case vim.ActionSidebarToggleGroupMenu:
 		return m.ActionDescSidebarToggleGroupMenu()
 	case vim.ActionSidebarCycleView:

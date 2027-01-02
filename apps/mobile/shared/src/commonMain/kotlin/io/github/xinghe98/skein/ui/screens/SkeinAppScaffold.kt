@@ -85,6 +85,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -121,9 +122,15 @@ import io.github.xinghe98.skein.state.SkeinUiState
 import io.github.xinghe98.skein.ui.components.ApprovalPeekSheet
 import io.github.xinghe98.skein.ui.components.IosSwipeBackDefaults
 import io.github.xinghe98.skein.ui.components.IosSwipeBackDismissBox
+import io.github.xinghe98.skein.ui.components.LocalNativeBottomTabBarHost
+import io.github.xinghe98.skein.ui.components.LocalSkeinBottomNavBarFootprint
+import io.github.xinghe98.skein.ui.components.LocalSkeinFloatingChromeBottomPadding
 import io.github.xinghe98.skein.ui.components.LocalSkeinWindowHeightDp
+import io.github.xinghe98.skein.ui.components.NativeBottomTabBarState
+import io.github.xinghe98.skein.ui.components.SkeinBottomNavBarFootprint
 import io.github.xinghe98.skein.ui.components.SkeinCompactSurface
 import io.github.xinghe98.skein.ui.components.SkeinEmptyState
+import io.github.xinghe98.skein.ui.components.SkeinFloatingChromeBottomPadding
 import io.github.xinghe98.skein.ui.components.SkeinFloatingNavBar
 import io.github.xinghe98.skein.ui.components.SkeinFloatingNavItem
 import io.github.xinghe98.skein.ui.components.SkeinMascot
@@ -131,8 +138,10 @@ import io.github.xinghe98.skein.ui.components.SkeinNavIconKind
 import io.github.xinghe98.skein.ui.components.SkeinNavTabGlyph
 import io.github.xinghe98.skein.ui.components.SkeinToastHost
 import io.github.xinghe98.skein.ui.components.SkeinTonalCircleButton
+import io.github.xinghe98.skein.ui.components.computeFloatingChromeBottomPadding
 import io.github.xinghe98.skein.ui.components.computeSwipeBackProgressVelocity
 import io.github.xinghe98.skein.ui.components.iosEdgeSwipeBack
+import io.github.xinghe98.skein.ui.components.shouldShowNativeBottomTabBar
 import io.github.xinghe98.skein.ui.components.skeinDisabledGrayscale
 import io.github.xinghe98.skein.ui.components.skeinNavTabStyle
 import io.github.xinghe98.skein.ui.components.shouldEnableNavBackdropBlur
@@ -260,6 +269,19 @@ fun SkeinAppScaffold(
     }
     val bannerUpdateState = lastUpdateRef[0]
 
+    val activeNativeTabBarHost = LocalNativeBottomTabBarHost.current?.takeIf { it.isActive }
+    val useNativeBottomTabBar = activeNativeTabBarHost != null
+    val effectiveBottomNavFootprint = activeNativeTabBarHost?.footprintAboveSafeAreaDp
+        ?: SkeinBottomNavBarFootprint
+    val effectiveFloatingChromeBottomPadding = if (useNativeBottomTabBar) {
+        computeFloatingChromeBottomPadding(effectiveBottomNavFootprint)
+    } else {
+        SkeinFloatingChromeBottomPadding
+    }
+    var compactNativeTabSettled by remember {
+        mutableStateOf(uiState.detailRoute == null && uiState.draftSession == null)
+    }
+
     CompositionLocalProvider(LocalSkeinAnimationsActive provides isAppLifecycleStarted) {
     // Root canvas is always the pure page background; only ExpandedSkeinShell paints the grey
     // inset frame behind its white pane cards (desktop sidebar/canvas hierarchy).
@@ -269,6 +291,49 @@ fun SkeinAppScaffold(
             .background(colors.background),
     ) {
         val isExpandedLayout = maxWidth >= ExpandedLayoutBreakpoint
+
+        if (activeNativeTabBarHost != null) {
+            LaunchedEffect(isExpandedLayout) {
+                if (isExpandedLayout) {
+                    compactNativeTabSettled = uiState.detailRoute == null && uiState.draftSession == null
+                }
+            }
+            val latestOnSelectTab by rememberUpdatedState(actions.onSelectTab)
+            DisposableEffect(activeNativeTabBarHost) {
+                activeNativeTabBarHost.bindTabSelected { tab ->
+                    latestOnSelectTab(tab)
+                }
+                onDispose {
+                    activeNativeTabBarHost.unbind()
+                }
+            }
+            val navStyle = remember(colors) { skeinNavTabStyle(colors) }
+            val nativeTabVisible = shouldShowNativeBottomTabBar(
+                isExpandedLayout = isExpandedLayout,
+                inDetail = uiState.detailRoute != null || uiState.draftSession != null,
+                hasMountedDetailRoute = !compactNativeTabSettled,
+                detailTransitionActive = false,
+                interactivePopDragging = false,
+                quickPickerOpen = uiState.quickPickerOpen,
+                hasSecurityAlert = uiState.securityAlert != null,
+            )
+            val nativeTabBarState = NativeBottomTabBarState(
+                visible = nativeTabVisible,
+                selectedTab = uiState.currentTab,
+                sessionsTitle = skeinString(SkeinStr.nav_sessions),
+                hostsTitle = skeinString(SkeinStr.nav_hosts),
+                usageTitle = skeinString(SkeinStr.nav_usage),
+                settingsTitle = skeinString(SkeinStr.nav_settings),
+                sessionsBadgeCount = uiState.approvals.size,
+                isDark = colors.isDark,
+                focusedInkArgb = navStyle.focusedInk.toArgb().toLong() and 0xFFFFFFFFL,
+                badgeColorArgb = tokens.statusApproval.toArgb().toLong() and 0xFFFFFFFFL,
+                reducedMotion = reducedMotion,
+            )
+            LaunchedEffect(activeNativeTabBarHost, nativeTabBarState) {
+                activeNativeTabBarHost.sync(nativeTabBarState)
+            }
+        }
 
         val hasBackTarget = uiState.securityAlert == null && (
             uiState.activePty != null ||
@@ -291,7 +356,11 @@ fun SkeinAppScaffold(
             }
         }
 
-        CompositionLocalProvider(LocalSkeinWindowHeightDp provides maxHeight.value) {
+        CompositionLocalProvider(
+            LocalSkeinWindowHeightDp provides maxHeight.value,
+            LocalSkeinBottomNavBarFootprint provides effectiveBottomNavFootprint,
+            LocalSkeinFloatingChromeBottomPadding provides effectiveFloatingChromeBottomPadding,
+        ) {
             if (isExpandedLayout) {
                 ExpandedSkeinShell(
                     uiState = uiState,
@@ -305,6 +374,8 @@ fun SkeinAppScaffold(
                     uiState = uiState,
                     actions = actions,
                     onCloseWorkspace = onCloseWorkspace,
+                    useNativeBottomTabBar = useNativeBottomTabBar,
+                    onNativeTabSettledChanged = { compactNativeTabSettled = it },
                 )
             }
 
@@ -335,7 +406,7 @@ fun SkeinAppScaffold(
             // Global Zeron-aligned Toast Stack (bottom-end on tablet, bottom-center above chrome on phone)
             val toastBottomInset = when {
                 isExpandedLayout -> Space4
-                uiState.detailRoute == null && uiState.draftSession == null -> 84.dp
+                uiState.detailRoute == null && uiState.draftSession == null -> effectiveBottomNavFootprint + 18.dp
                 uiState.detailRoute is DetailRoute.ThreadTimeline || uiState.draftSession != null -> 92.dp
                 else -> Space4
             }
@@ -504,6 +575,8 @@ private fun CompactPhoneShell(
     uiState: SkeinUiState,
     actions: SkeinUiActions,
     onCloseWorkspace: () -> Unit,
+    useNativeBottomTabBar: Boolean = false,
+    onNativeTabSettledChanged: (Boolean) -> Unit = {},
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -626,7 +699,19 @@ private fun CompactPhoneShell(
     val onSessionsScrollChanged = remember { { scrolling: Boolean -> onScrollInProgressForTab(MainTab.SESSIONS, scrolling) } }
     val onUsageScrollChanged = remember { { scrolling: Boolean -> onScrollInProgressForTab(MainTab.USAGE, scrolling) } }
     val onSettingsScrollChanged = remember { { scrolling: Boolean -> onScrollInProgressForTab(MainTab.SETTINGS, scrolling) } }
-    val structuralBlurBlocked = inDetail ||
+    val compactSettledForNativeTab = !inDetail &&
+        activeDetailRoute == null &&
+        !isDetailTransitionActive &&
+        !isInteractivePopDragging
+    val latestOnNativeTabSettledChanged by rememberUpdatedState(onNativeTabSettledChanged)
+    LaunchedEffect(useNativeBottomTabBar, compactSettledForNativeTab) {
+        if (useNativeBottomTabBar) {
+            latestOnNativeTabSettledChanged(compactSettledForNativeTab)
+        }
+    }
+
+    val structuralBlurBlocked = useNativeBottomTabBar ||
+        inDetail ||
         isDetailTransitionActive ||
         isInteractivePopDragging ||
         !platformBackdropBlurSupported
@@ -865,45 +950,48 @@ private fun CompactPhoneShell(
             }
 
             // Floating frosted-glass bottom tab pill (lives inside Layer 0 so push/pop glides
-            // smoothly over it without real-time full-screen blur churn).
-            SkeinFloatingNavBar(
-                hazeState = navBackdropState,
-                blurEnabledState = navBlurGate.blurEnabledState,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth(),
-                items = listOf(
-                    SkeinFloatingNavItem(
-                        label = skeinString(SkeinStr.nav_sessions),
-                        icon = Icons.Outlined.Forum,
-                        selected = mainTabsUiState.currentTab == MainTab.SESSIONS,
-                        badgeCount = mainTabsUiState.approvals.size,
-                        onClick = { actions.onSelectTab(MainTab.SESSIONS) },
-                        iconKind = SkeinNavIconKind.SESSIONS,
+            // smoothly over it without real-time full-screen blur churn). Omitted on iOS 26+
+            // when the native Liquid Glass UITabBarController overlay owns the bottom tab bar.
+            if (!useNativeBottomTabBar) {
+                SkeinFloatingNavBar(
+                    hazeState = navBackdropState,
+                    blurEnabledState = navBlurGate.blurEnabledState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth(),
+                    items = listOf(
+                        SkeinFloatingNavItem(
+                            label = skeinString(SkeinStr.nav_sessions),
+                            icon = Icons.Outlined.Forum,
+                            selected = mainTabsUiState.currentTab == MainTab.SESSIONS,
+                            badgeCount = mainTabsUiState.approvals.size,
+                            onClick = { actions.onSelectTab(MainTab.SESSIONS) },
+                            iconKind = SkeinNavIconKind.SESSIONS,
+                        ),
+                        SkeinFloatingNavItem(
+                            label = skeinString(SkeinStr.nav_hosts),
+                            icon = Icons.Outlined.Dns,
+                            selected = mainTabsUiState.currentTab == MainTab.HOSTS,
+                            onClick = { actions.onSelectTab(MainTab.HOSTS) },
+                            iconKind = SkeinNavIconKind.HOSTS,
+                        ),
+                        SkeinFloatingNavItem(
+                            label = skeinString(SkeinStr.nav_usage),
+                            icon = Icons.Outlined.BarChart,
+                            selected = mainTabsUiState.currentTab == MainTab.USAGE,
+                            onClick = { actions.onSelectTab(MainTab.USAGE) },
+                            iconKind = SkeinNavIconKind.USAGE,
+                        ),
+                        SkeinFloatingNavItem(
+                            label = skeinString(SkeinStr.nav_settings),
+                            icon = Icons.Outlined.Settings,
+                            selected = mainTabsUiState.currentTab == MainTab.SETTINGS,
+                            onClick = { actions.onSelectTab(MainTab.SETTINGS) },
+                            iconKind = SkeinNavIconKind.SETTINGS,
+                        ),
                     ),
-                    SkeinFloatingNavItem(
-                        label = skeinString(SkeinStr.nav_hosts),
-                        icon = Icons.Outlined.Dns,
-                        selected = mainTabsUiState.currentTab == MainTab.HOSTS,
-                        onClick = { actions.onSelectTab(MainTab.HOSTS) },
-                        iconKind = SkeinNavIconKind.HOSTS,
-                    ),
-                    SkeinFloatingNavItem(
-                        label = skeinString(SkeinStr.nav_usage),
-                        icon = Icons.Outlined.BarChart,
-                        selected = mainTabsUiState.currentTab == MainTab.USAGE,
-                        onClick = { actions.onSelectTab(MainTab.USAGE) },
-                        iconKind = SkeinNavIconKind.USAGE,
-                    ),
-                    SkeinFloatingNavItem(
-                        label = skeinString(SkeinStr.nav_settings),
-                        icon = Icons.Outlined.Settings,
-                        selected = mainTabsUiState.currentTab == MainTab.SETTINGS,
-                        onClick = { actions.onSelectTab(MainTab.SETTINGS) },
-                        iconKind = SkeinNavIconKind.SETTINGS,
-                    ),
-                ),
-            )
+                )
+            }
             }
         }
 

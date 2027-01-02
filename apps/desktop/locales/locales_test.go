@@ -397,6 +397,9 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 	if got := en.SidebarSortCreated(); got != "Created" || zh.SidebarSortCreated() != "创建时间" {
 		t.Fatalf("SidebarSortCreated unexpected: en=%q zh=%q", en.SidebarSortCreated(), zh.SidebarSortCreated())
 	}
+	if got := en.SidebarSortManual(); got != "Manual" || zh.SidebarSortManual() != "手动排序" {
+		t.Fatalf("SidebarSortManual unexpected: en=%q zh=%q", en.SidebarSortManual(), zh.SidebarSortManual())
+	}
 	if got := en.SidebarGroupMenuLabel(); got != "Group & sort sessions" || zh.SidebarGroupMenuLabel() != "会话分组与排序" {
 		t.Fatalf("SidebarGroupMenuLabel unexpected: en=%q zh=%q", en.SidebarGroupMenuLabel(), zh.SidebarGroupMenuLabel())
 	}
@@ -427,6 +430,7 @@ func TestGeneratedCatalogSwitching(t *testing.T) {
 		{en.ActionDescSidebarViewRecent(), zh.ActionDescSidebarViewRecent()},
 		{en.ActionDescSidebarSortUpdated(), zh.ActionDescSidebarSortUpdated()},
 		{en.ActionDescSidebarSortCreated(), zh.ActionDescSidebarSortCreated()},
+		{en.ActionDescSidebarSortManual(), zh.ActionDescSidebarSortManual()},
 		{en.ActionDescSidebarToggleGroupMenu(), zh.ActionDescSidebarToggleGroupMenu()},
 		{en.ActionDescSidebarCycleView(), zh.ActionDescSidebarCycleView()},
 	} {

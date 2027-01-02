@@ -2449,7 +2449,7 @@ func (app *App) DesktopNotifier() *DesktopNotifier { return app.desktopNotifier 
 // ("projects", "attention", "status", "harness", or "recent").
 func (app *App) SidebarView() string { return app.sidebarView }
 
-// SidebarSort returns the active sidebar thread sort order ("updated" or "created").
+// SidebarSort returns the active global sidebar sort order ("updated", "created", or "manual").
 func (app *App) SidebarSort() string { return app.sidebarSort }
 
 // SidebarHostFilter returns the active top-level host scope filter ID ("" = All Hosts).
@@ -2958,12 +2958,13 @@ func (app *App) rebuildFlatThreads() {
 			projMatched = orderThreadsWithChildren(projMatched)
 			app.flatThreads = append(app.flatThreads, projMatched...)
 		}
+		orderedProjects := app.orderedProjectsForSidebar(sortOrder)
 		if len(hostEntries) >= 2 && effHostFilter == "" {
 			for _, entry := range hostEntries {
 				if q == "" && app.collapsedGroups["host:"+entry.HostID] {
 					continue
 				}
-				for _, pg := range app.projects {
+				for _, pg := range orderedProjects {
 					if pg == nil || normalizeSidebarHostID(pg.HostID) != entry.HostID {
 						continue
 					}
@@ -2971,7 +2972,7 @@ func (app *App) rebuildFlatThreads() {
 				}
 			}
 		} else {
-			for _, pg := range app.projects {
+			for _, pg := range orderedProjects {
 				if pg == nil || !matchesHost(pg.HostID) {
 					continue
 				}
@@ -4208,13 +4209,18 @@ func (app *App) registerActions() {
 		return nil
 	})
 
-	reg.Register(vim.ActionSidebarSortUpdated, "Sort sidebar threads by last updated", func(map[string]string) error {
+	reg.Register(vim.ActionSidebarSortUpdated, "Sort hosts, workspaces, and sessions by last updated", func(map[string]string) error {
 		app.setSidebarSortPreference(string(client.SidebarSortUpdated))
 		return nil
 	})
 
-	reg.Register(vim.ActionSidebarSortCreated, "Sort sidebar threads by created time", func(map[string]string) error {
+	reg.Register(vim.ActionSidebarSortCreated, "Sort hosts, workspaces, and sessions by created time", func(map[string]string) error {
 		app.setSidebarSortPreference(string(client.SidebarSortCreated))
+		return nil
+	})
+
+	reg.Register(vim.ActionSidebarSortManual, "Sort sidebar manually (local host & drag order)", func(map[string]string) error {
+		app.setSidebarSortPreference(string(client.SidebarSortManual))
 		return nil
 	})
 

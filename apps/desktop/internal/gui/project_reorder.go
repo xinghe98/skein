@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -125,7 +126,9 @@ func (app *App) reorderHostProjects(hostID string, orderedIDs []string) bool {
 		}
 	}
 
-	curIDs := app.hostProjectIDsInOrder(normHost)
+	curSort := client.NormalizeSidebarSortOrder(app.sidebarSort)
+	switchedToManual := curSort != client.SidebarSortManual
+	curIDs := app.orderedHostProjectIDs(normHost, curSort)
 	if slices.Equal(curIDs, finalIDs) {
 		return false
 	}
@@ -141,10 +144,20 @@ func (app *App) reorderHostProjects(hostID string, orderedIDs []string) bool {
 		}
 	}
 
+	if switchedToManual {
+		app.sidebarSort = string(client.SidebarSortManual)
+		app.persistConfigUpdates([]configFieldUpdate{
+			{Section: "layout", Key: "sidebar_sort", Value: strconv.Quote(string(client.SidebarSortManual))},
+		})
+	}
+
 	sortProjectGroupsForDisplay(app.projects)
 	app.syncSelectedProjectIndex()
 	app.rebuildFlatThreads()
 	app.notifySidebar()
+	if switchedToManual {
+		app.notifySettings()
+	}
 
 	if app.projectReorderSeqByHost == nil {
 		app.projectReorderSeqByHost = make(map[string]uint64)
@@ -196,7 +209,7 @@ func (app *App) reorderProjectRelative(hostID, draggedID, targetID string, inser
 	if normalizeSidebarHostID(dragged.HostID) != normHost || normalizeSidebarHostID(target.HostID) != normHost {
 		return false
 	}
-	allHostIDs := app.hostProjectIDsInOrder(normHost)
+	allHostIDs := app.orderedHostProjectIDs(normHost, client.NormalizeSidebarSortOrder(app.sidebarSort))
 	nextIDs := client.ReorderVisibleProjectIDs(allHostIDs, nil, dragged.ID, target.ID, insertAfter)
 	if len(nextIDs) < 2 {
 		return false
@@ -216,7 +229,7 @@ func (app *App) moveProjectByDelta(projID string, delta int) bool {
 	if pg == nil {
 		return false
 	}
-	allHostIDs := app.hostProjectIDsInOrder(pg.HostID)
+	allHostIDs := app.orderedHostProjectIDs(pg.HostID, client.NormalizeSidebarSortOrder(app.sidebarSort))
 	fromIdx := slices.Index(allHostIDs, pg.ID)
 	if fromIdx < 0 {
 		return false
@@ -236,7 +249,7 @@ func (app *App) moveProjectToTop(projID string) bool {
 	if pg == nil {
 		return false
 	}
-	allHostIDs := app.hostProjectIDsInOrder(pg.HostID)
+	allHostIDs := app.orderedHostProjectIDs(pg.HostID, client.NormalizeSidebarSortOrder(app.sidebarSort))
 	fromIdx := slices.Index(allHostIDs, pg.ID)
 	if fromIdx <= 0 {
 		return false
