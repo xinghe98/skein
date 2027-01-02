@@ -13,6 +13,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -100,7 +101,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -264,7 +264,14 @@ import io.github.xinghe98.skein.ui.components.CrossSessionApprovalPeekChip
 import io.github.xinghe98.skein.ui.components.DiffStatsText
 import io.github.xinghe98.skein.ui.components.LARGE_MARKDOWN_SLICE_THRESHOLD_CHARS
 import io.github.xinghe98.skein.ui.components.LocalSkeinWindowHeightDp
+import io.github.xinghe98.skein.ui.components.MASCOT_COMPACT_WINDOW_HEIGHT_DP
+import io.github.xinghe98.skein.ui.components.MASCOT_EMPTY_MIN_HEIGHT_DP
 import io.github.xinghe98.skein.ui.components.MASCOT_TIMELINE_HEIGHT_DP
+import io.github.xinghe98.skein.ui.components.MascotStartingButtonSize
+import io.github.xinghe98.skein.ui.components.MascotStartingChipSize
+import io.github.xinghe98.skein.ui.components.MascotStartingStageCompactSize
+import io.github.xinghe98.skein.ui.components.MascotStartingStageSize
+import io.github.xinghe98.skein.ui.components.MascotWorkingLoadingIndicator
 import io.github.xinghe98.skein.ui.components.MarkdownLinkContext
 import io.github.xinghe98.skein.ui.components.MarkdownLinkTarget
 import io.github.xinghe98.skein.ui.components.MarkdownSegmentedDocument
@@ -368,6 +375,7 @@ import io.github.xinghe98.skein.ui.theme.SkeinTokens
 import io.github.xinghe98.skein.ui.theme.SkeinTypographyTokens
 import io.github.xinghe98.skein.ui.theme.Space1
 import io.github.xinghe98.skein.ui.theme.Space2
+import io.github.xinghe98.skein.ui.theme.Space3
 import io.github.xinghe98.skein.ui.theme.Space4
 import io.github.xinghe98.skein.ui.theme.SpaceTight
 import io.github.xinghe98.skein.ui.theme.glyphStrokeWeight
@@ -10273,75 +10281,96 @@ private fun DraftWorkspaceContent(
                         availableHeightDp = localMaxHeight,
                         windowHeightDp = windowHeightDp,
                     )
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(Space4),
-                    ) {
-                        if (showDraftMascot) {
-                            SkeinMascotImage(
-                                mascot = SkeinMascot.Welcome,
-                                height = MASCOT_TIMELINE_HEIGHT_DP.dp,
+                    if (draft?.isSubmitting == true) {
+                        val compactStage = (windowHeightDp != null && windowHeightDp > 0f && windowHeightDp < MASCOT_COMPACT_WINDOW_HEIGHT_DP) ||
+                            (localMaxHeight != null && localMaxHeight > 0f && localMaxHeight < MASCOT_EMPTY_MIN_HEIGHT_DP)
+                        val stageMascotSize = if (compactStage) {
+                            MascotStartingStageCompactSize
+                        } else {
+                            MascotStartingStageSize
+                        }
+                        val statusText = if (isGitProject && draft.createWorktree) {
+                            val branchName = draft.branch.trim()
+                            if (branchName.isNotBlank()) {
+                                skeinString(SkeinStr.draft_creating_named_worktree_status, branchName)
+                            } else {
+                                skeinString(SkeinStr.draft_creating_worktree_status)
+                            }
+                        } else {
+                            skeinString(SkeinStr.draft_starting_session, harnessShortName(harness))
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = statusText
+                                },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(Space3),
+                        ) {
+                            MascotWorkingLoadingIndicator(
+                                size = stageMascotSize,
+                                contentDescription = null,
+                            )
+                            Text(
+                                text = statusText,
+                                color = colors.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                textAlign = TextAlign.Center,
                             )
                         }
-                        Surface(
+                    } else {
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                            color = SkeinTheme.cardBg,
-                            border = BorderStroke(0.5.dp, tokens.hairlineBorder),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(Space4),
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            if (showDraftMascot) {
+                                SkeinMascotImage(
+                                    mascot = SkeinMascot.Welcome,
+                                    height = MASCOT_TIMELINE_HEIGHT_DP.dp,
+                                )
+                            }
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                color = SkeinTheme.cardBg,
+                                border = BorderStroke(0.5.dp, tokens.hairlineBorder),
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    SkeinHarnessTile(
-                                        harness = harness,
-                                        projectName = projectName.ifBlank { harnessShortName(harness) },
-                                        size = 32.dp,
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = skeinString(SkeinStr.draft_thread_title),
-                                            color = colors.text,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold,
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        SkeinHarnessTile(
+                                            harness = harness,
+                                            projectName = projectName.ifBlank { harnessShortName(harness) },
+                                            size = 32.dp,
                                         )
-                                        if (hostName.isNotBlank()) {
+                                        Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = "${skeinString(SkeinStr.where_host_label)}: $hostName",
-                                                color = colors.textMuted,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
+                                                text = skeinString(SkeinStr.draft_thread_title),
+                                                color = colors.text,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.SemiBold,
                                             )
+                                            if (hostName.isNotBlank()) {
+                                                Text(
+                                                    text = "${skeinString(SkeinStr.where_host_label)}: $hostName",
+                                                    color = colors.textMuted,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
                                         }
                                     }
-                                }
-                                if (draft?.isSubmitting == true) {
-                                    if (isGitProject && draft.createWorktree) {
-                                        DraftCreatingWorktreePill(branchName = draft.branch.trim())
-                                    } else {
-                                        Text(
-                                            text = skeinString(SkeinStr.draft_starting_session, harnessShortName(harness)),
-                                            color = colors.text,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                        )
-                                    }
-                                    LinearProgressIndicator(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(3.dp)
-                                            .clip(CircleShape),
-                                        color = tokens.primaryBtnBg,
-                                        trackColor = tokens.hairlineBorder,
-                                    )
-                                } else {
                                     val resolvedProjectName = projectName.ifBlank { skeinString(SkeinStr.sidebar_no_project) }
                                     val readyHintText = if (isGitProject) {
                                         skeinString(
@@ -10681,10 +10710,9 @@ private fun DraftCreatingWorktreePill(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(13.dp),
-                strokeWidth = 1.8.dp,
-                color = colors.activeControlTint,
+            MascotWorkingLoadingIndicator(
+                size = MascotStartingChipSize,
+                contentDescription = null,
             )
             Text(
                 text = label,
@@ -11126,6 +11154,7 @@ private fun ExplicitFourVerbComposer(
             isMovingWorktree = isMovingWorktree,
             isCreatingWorktree = isCreatingWorktree,
             movingBranchLabel = movingBranchLabel,
+            isStartingSessionWorktree = isDraftMode && isSubmittingDraft && isCreatingWorktree,
         )
 
         // 2. Expanded Composer Card (SkeinTokens.RadiusComposer = 16.dp, OMP-in-Term top-edge context bar)
@@ -11397,17 +11426,12 @@ private fun ExplicitFourVerbComposer(
                 }
 
                 AnimatedVisibility(
-                    visible = (presentation.showAutoSteerHint && hasPayload) || isSubmittingDraft,
+                    visible = presentation.showAutoSteerHint && hasPayload && !isSubmittingDraft,
                     enter = SkeinMotion.expandEnter(reducedMotion),
                     exit = SkeinMotion.collapseExit(reducedMotion),
                 ) {
-                    val hintText = if (isSubmittingDraft) {
-                        skeinString(SkeinStr.draft_starting_session, harnessShortName(harness))
-                    } else {
-                        skeinString(SkeinStr.queue_tray_auto_steer_hint)
-                    }
                     Text(
-                        text = hintText,
+                        text = skeinString(SkeinStr.queue_tray_auto_steer_hint),
                         color = colors.textMuted,
                         style = SkeinChatTypography.metaMono,
                         maxLines = 1,
@@ -11729,6 +11753,7 @@ private fun ExplicitFourVerbComposer(
                         ComposerButtonVisual.SEND -> skeinString(SkeinStr.timeline_action_send)
                     }
                     val targetActionBg = when (buttonVisual) {
+                        ComposerButtonVisual.STARTING -> tokens.secondaryBtnBg
                         ComposerButtonVisual.INTERRUPT -> colors.statusSteer
                         else -> tokens.primaryBtnBg
                     }
@@ -11775,7 +11800,7 @@ private fun ExplicitFourVerbComposer(
                         contentAlignment = Alignment.Center,
                     ) {
                         val actionAlpha by animateFloatAsState(
-                            targetValue = if (actionEnabled) 1f else 0.4f,
+                            targetValue = if (actionEnabled || buttonVisual == ComposerButtonVisual.STARTING) 1f else 0.4f,
                             animationSpec = SkeinMotion.microEffectsSpec(reducedMotion),
                             label = "composer-action-alpha",
                         )
@@ -11785,7 +11810,14 @@ private fun ExplicitFourVerbComposer(
                                 .skeinPressScale(actionInteraction, pressedScale = 0.92f)
                                 .alpha(actionAlpha)
                                 .clip(CircleShape)
-                                .background(actionBg),
+                                .background(actionBg)
+                                .then(
+                                    if (buttonVisual == ComposerButtonVisual.STARTING) {
+                                        Modifier.border(0.5.dp, tokens.hairlineBorder, CircleShape)
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
                             contentAlignment = Alignment.Center,
                         ) {
                             AnimatedContent(
@@ -11797,11 +11829,9 @@ private fun ExplicitFourVerbComposer(
                             ) { state ->
                                 when (state) {
                                     ComposerButtonVisual.STARTING -> {
-                                        BraidedThinkingIndicator(
-                                            color = tokens.primaryBtnText,
-                                            mutedColor = tokens.primaryBtnText.copy(alpha = 0.55f),
-                                            strokeWidthDp = glyphStrokeWeight(!colors.isDark),
-                                            modifier = Modifier.size(width = 15.dp, height = 11.dp),
+                                        MascotWorkingLoadingIndicator(
+                                            size = MascotStartingButtonSize,
+                                            contentDescription = null,
                                         )
                                     }
                                     ComposerButtonVisual.STOP -> {

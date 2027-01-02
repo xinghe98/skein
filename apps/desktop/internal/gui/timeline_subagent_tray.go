@@ -542,6 +542,7 @@ func (app *App) openChildSubagentThread(childSessionID string) bool {
 
 	app.saveCurrentComposerDraft()
 	app.draftProjectMode = false
+	app.draftProjectExplicit = false
 	app.viewingArchivedThread = nil
 	app.viewingEphemeralThread = eph
 	app.subagentTrayExpanded = false

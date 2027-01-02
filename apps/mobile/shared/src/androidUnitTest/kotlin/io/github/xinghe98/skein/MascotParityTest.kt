@@ -15,6 +15,12 @@ import io.github.xinghe98.skein.ui.components.MASCOT_EMPTY_MIN_HEIGHT_DP
 import io.github.xinghe98.skein.ui.components.MASCOT_TIMELINE_HEIGHT_DP
 import io.github.xinghe98.skein.ui.components.MASCOT_WELCOME_HEIGHT_DP
 import io.github.xinghe98.skein.ui.components.MASCOT_WELCOME_MIN_HEIGHT_DP
+import io.github.xinghe98.skein.ui.components.MASCOT_WORKING_STAGE_BOB_PERIOD_MS
+import io.github.xinghe98.skein.ui.components.MascotStartingButtonSize
+import io.github.xinghe98.skein.ui.components.MascotStartingChipSize
+import io.github.xinghe98.skein.ui.components.MascotStartingInlineSize
+import io.github.xinghe98.skein.ui.components.MascotStartingStageCompactSize
+import io.github.xinghe98.skein.ui.components.MascotStartingStageSize
 import io.github.xinghe98.skein.ui.components.SIDEBAR_MASCOT_FRAME_COUNT
 import io.github.xinghe98.skein.ui.components.SIDEBAR_NEEDS_INPUT_FRAME_MS
 import io.github.xinghe98.skein.ui.components.SIDEBAR_WORKING_FRAME_MS
@@ -25,6 +31,8 @@ import io.github.xinghe98.skein.ui.components.SidebarUnreadBadgeCompactSize
 import io.github.xinghe98.skein.ui.components.SidebarUnreadBadgeSize
 import io.github.xinghe98.skein.ui.components.SkeinMascot
 import io.github.xinghe98.skein.ui.components.drawableResource
+import io.github.xinghe98.skein.ui.components.mascotWorkingLoaderFrameIndex
+import io.github.xinghe98.skein.ui.components.mascotWorkingLoaderVerticalBobDp
 import io.github.xinghe98.skein.ui.components.shouldShowMascot
 import io.github.xinghe98.skein.ui.components.sidebarMascotCompositeWidth
 import io.github.xinghe98.skein.ui.components.sidebarMascotFrameIndex
@@ -688,6 +696,162 @@ class MascotParityTest {
             wantNeedsBob,
             sidebarMascotVerticalBobDp(SessionCardStatusDot.NEEDS_INPUT, phasedId, 250L, false),
             1e-5f,
+        )
+    }
+
+    @Test
+    fun `session launch loading surfaces use MascotWorkingLoadingIndicator exclusively with desktop parity`() {
+        // 1. Reusable MascotWorkingLoadingIndicator constants & pure helpers match Desktop 1:1
+        assertEquals(1120L, MASCOT_WORKING_STAGE_BOB_PERIOD_MS)
+        assertEquals(76.dp, MascotStartingStageSize)
+        assertEquals(48.dp, MascotStartingStageCompactSize)
+        assertEquals(20.dp, MascotStartingInlineSize)
+        assertEquals(18.dp, MascotStartingChipSize)
+        assertEquals(22.dp, MascotStartingButtonSize)
+        assertEquals(0, mascotWorkingLoaderFrameIndex(280L, reducedMotion = true))
+        assertEquals(2, mascotWorkingLoaderFrameIndex(280L, reducedMotion = false))
+        assertEquals(0f, mascotWorkingLoaderVerticalBobDp(76f, 280L, reducedMotion = true), 1e-5f)
+        assertEquals((76.0 * 0.028).toFloat(), mascotWorkingLoaderVerticalBobDp(76f, 280L, reducedMotion = false), 1e-4f)
+        assertEquals(0.55f, mascotWorkingLoaderVerticalBobDp(22f, 70L, reducedMotion = false), 1e-4f)
+
+        val mascotIndicatorSrc = locateRepoPath(
+            "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/SidebarMascotIndicator.kt",
+        ).readText(Charsets.UTF_8)
+        val loaderFnStart = mascotIndicatorSrc.indexOf("fun MascotWorkingLoadingIndicator(")
+        assertTrue("Expected MascotWorkingLoadingIndicator in SidebarMascotIndicator.kt", loaderFnStart >= 0)
+        val loaderFnBody = mascotIndicatorSrc.substring(loaderFnStart)
+        assertTrue(
+            "MascotWorkingLoadingIndicator must reuse Res.drawable.mascot_sidebar_working",
+            loaderFnBody.contains("Res.drawable.mascot_sidebar_working"),
+        )
+        assertTrue(
+            "MascotWorkingLoadingIndicator must honor sidebarMascotSpriteAnimationEnabled",
+            loaderFnBody.contains("sidebarMascotSpriteAnimationEnabled(reducedMotion, animationsActive)"),
+        )
+        assertTrue(
+            "MascotWorkingLoadingIndicator must only attach contentDescription semantics when non-null",
+            loaderFnBody.contains("if (contentDescription != null)"),
+        )
+
+        val timelineSrc = locateRepoPath(
+            "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/screens/ThreadTimelineScreen.kt",
+        ).readText(Charsets.UTF_8)
+
+        // 2. DraftWorkspaceContent promptless starting stage uses borderless mascot stage and removes LinearProgressIndicator
+        assertFalse(
+            "ThreadTimelineScreen.kt must remove unused LinearProgressIndicator",
+            timelineSrc.contains("LinearProgressIndicator"),
+        )
+        val draftStart = timelineSrc.indexOf("private fun DraftWorkspaceContent(")
+        val draftScrimEnd = timelineSrc.indexOf("SkeinBottomGradientScrim(", draftStart)
+        assertTrue("Expected DraftWorkspaceContent body", draftStart in 0 until draftScrimEnd)
+        val draftBody = timelineSrc.substring(draftStart, draftScrimEnd)
+        assertTrue(
+            "DraftWorkspaceContent must render MascotWorkingLoadingIndicator when submitting",
+            draftBody.contains("MascotWorkingLoadingIndicator(") &&
+                draftBody.contains("MascotStartingStageSize") &&
+                draftBody.contains("MascotStartingStageCompactSize") &&
+                draftBody.contains("MASCOT_COMPACT_WINDOW_HEIGHT_DP") &&
+                draftBody.contains("MASCOT_EMPTY_MIN_HEIGHT_DP"),
+        )
+
+        // 3. DraftCreatingWorktreePill uses MascotWorkingLoadingIndicator(MascotStartingChipSize) without CircularProgressIndicator
+        val pillStart = timelineSrc.indexOf("private fun DraftCreatingWorktreePill(")
+        val pillEnd = timelineSrc.indexOf("private fun ExplicitFourVerbComposer(", pillStart)
+        assertTrue("Expected DraftCreatingWorktreePill body", pillStart in 0 until pillEnd)
+        val pillBody = timelineSrc.substring(pillStart, pillEnd)
+        assertTrue(
+            "DraftCreatingWorktreePill must use MascotWorkingLoadingIndicator at MascotStartingChipSize",
+            pillBody.contains("MascotWorkingLoadingIndicator(") && pillBody.contains("MascotStartingChipSize"),
+        )
+        assertFalse(
+            "DraftCreatingWorktreePill must not use CircularProgressIndicator",
+            pillBody.contains("CircularProgressIndicator"),
+        )
+
+        // 4. ExplicitFourVerbComposer: no composer-inline starting hint banner, mascot button for STARTING, starting worktree flag wired
+        val composerStart = timelineSrc.indexOf("private fun ExplicitFourVerbComposer(")
+        val composerEnd = timelineSrc.indexOf("private fun SkeinContextChip(", composerStart)
+        assertTrue("Expected ExplicitFourVerbComposer body", composerStart in 0 until composerEnd)
+        val composerBody = timelineSrc.substring(composerStart, composerEnd)
+        assertTrue(
+            "ExplicitFourVerbComposer must suppress auto-steer hint banner during draft submission",
+            composerBody.contains("visible = presentation.showAutoSteerHint && hasPayload && !isSubmittingDraft"),
+        )
+        assertFalse(
+            "ExplicitFourVerbComposer must not show draft_starting_session inside the composer hint banner",
+            composerBody.contains("visible = (presentation.showAutoSteerHint && hasPayload) || isSubmittingDraft"),
+        )
+        assertTrue(
+            "ExplicitFourVerbComposer must pass isStartingSessionWorktree to ComposerTopMetaRow",
+            composerBody.contains("isStartingSessionWorktree = isDraftMode && isSubmittingDraft && isCreatingWorktree"),
+        )
+        assertTrue(
+            "ExplicitFourVerbComposer STARTING button must use neutral secondaryBtnBg + hairlineBorder + full opacity",
+            composerBody.contains("ComposerButtonVisual.STARTING -> tokens.secondaryBtnBg") &&
+                composerBody.contains("actionEnabled || buttonVisual == ComposerButtonVisual.STARTING") &&
+                composerBody.contains("Modifier.border(0.5.dp, tokens.hairlineBorder, CircleShape)"),
+        )
+        val actionBtnSwitchStart = composerBody.indexOf("label = \"composer-action-btn\"")
+        assertTrue("Expected composer-action-btn AnimatedContent", actionBtnSwitchStart >= 0)
+        val actionBtnSwitchBody = composerBody.substring(actionBtnSwitchStart)
+        assertTrue(
+            "ComposerButtonVisual.STARTING must render MascotWorkingLoadingIndicator at MascotStartingButtonSize",
+            actionBtnSwitchBody.contains("MascotWorkingLoadingIndicator(") &&
+                actionBtnSwitchBody.contains("MascotStartingButtonSize"),
+        )
+        assertFalse(
+            "ComposerButtonVisual.STARTING must not use BraidedThinkingIndicator",
+            actionBtnSwitchBody.contains("BraidedThinkingIndicator"),
+        )
+
+        // 5. ComposerTopMetaRow (ComposerContextBar.kt) uses MascotWorkingLoadingIndicator ONLY during session startup
+        val contextBarSrc = locateRepoPath(
+            "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/ComposerContextBar.kt",
+        ).readText(Charsets.UTF_8)
+        assertTrue(
+            "ComposerTopMetaRow must accept isStartingSessionWorktree defaulting to false",
+            contextBarSrc.contains("isStartingSessionWorktree: Boolean = false"),
+        )
+        val movingIdx = contextBarSrc.indexOf("if (isMovingWorktree) {")
+        assertTrue("Expected isMovingWorktree branch in ComposerContextBar.kt", movingIdx >= 0)
+        val movingBranch = contextBarSrc.substring(movingIdx, (movingIdx + 650).coerceAtMost(contextBarSrc.length))
+        assertTrue(
+            "ComposerTopMetaRow must render MascotWorkingLoadingIndicator(16.dp) only when isStartingSessionWorktree",
+            movingBranch.contains("if (isStartingSessionWorktree)") &&
+                movingBranch.contains("MascotWorkingLoadingIndicator(") &&
+                movingBranch.contains("size = 16.dp") &&
+                movingBranch.contains("CircularProgressIndicator("),
+        )
+
+        // 6. TimelineLiveStatusBar uses MascotWorkingLoadingIndicator for STARTING and keeps BraidedThinkingIndicator for THINKING/STREAMING/WORKING
+        val liveStatusSrc = locateRepoPath(
+            "apps/mobile/shared/src/commonMain/kotlin/io/github/xinghe98/skein/ui/components/TimelineLiveStatusBar.kt",
+        ).readText(Charsets.UTF_8)
+        assertTrue(
+            "TimelineLiveStatusBar must size leading Box to MascotStartingInlineSize for STARTING",
+            liveStatusSrc.contains("phase == TimelineLivePhase.STARTING") &&
+                liveStatusSrc.contains("Modifier.size(MascotStartingInlineSize)"),
+        )
+        val startingCaseIdx = liveStatusSrc.indexOf("TimelineLivePhase.STARTING -> {")
+        val thinkingCaseIdx = liveStatusSrc.indexOf("TimelineLivePhase.THINKING,", startingCaseIdx)
+        assertTrue("Expected separated STARTING and THINKING cases in TimelineLiveStatusBar.kt", startingCaseIdx in 0 until thinkingCaseIdx)
+        val startingCaseBody = liveStatusSrc.substring(startingCaseIdx, thinkingCaseIdx)
+        assertTrue(
+            "TimelineLivePhase.STARTING must render MascotWorkingLoadingIndicator at MascotStartingInlineSize",
+            startingCaseBody.contains("MascotWorkingLoadingIndicator(") &&
+                startingCaseBody.contains("MascotStartingInlineSize"),
+        )
+        assertFalse(
+            "TimelineLivePhase.STARTING must not use BraidedThinkingIndicator",
+            startingCaseBody.contains("BraidedThinkingIndicator"),
+        )
+        val thinkingTailBody = liveStatusSrc.substring(thinkingCaseIdx, (thinkingCaseIdx + 450).coerceAtMost(liveStatusSrc.length))
+        assertTrue(
+            "TimelineLiveStatusBar must keep BraidedThinkingIndicator for THINKING/STREAMING/WORKING",
+            thinkingTailBody.contains("TimelineLivePhase.STREAMING,") &&
+                thinkingTailBody.contains("TimelineLivePhase.WORKING,") &&
+                thinkingTailBody.contains("BraidedThinkingIndicator("),
         )
     }
 }

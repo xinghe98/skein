@@ -500,6 +500,7 @@ func (app *App) openDraftProjectMode(projIdx int) {
 		app.collapsedProjects[pg.ID] = false
 	}
 	app.draftProjectMode = true
+	app.draftProjectExplicit = true
 	app.viewingArchivedThread = nil
 	app.viewingEphemeralThread = nil
 	app.subagentTrayExpanded = false

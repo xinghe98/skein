@@ -314,6 +314,7 @@ type App struct {
 	preferredHarness            protocol.HarnessKind
 	draftAccessMode             protocol.AccessMode
 	draftProjectMode               bool
+	draftProjectExplicit           bool
 	sessionCreateInFlight          bool
 	sessionCreateUserNavigatedAway bool
 	draftStartingHarness           protocol.HarnessKind
@@ -1818,6 +1819,7 @@ func (app *App) selectActiveThread(th *threadItem) {
 	prevHasDraft := prevActiveID != "" && app.hasSessionDraft(prevActiveID)
 	nextHadDraft := app.hasSessionDraft(th.ID)
 	app.draftProjectMode = false
+	app.draftProjectExplicit = false
 	app.viewingEphemeralThread = nil
 	if th.Archived {
 		app.viewingArchivedThread = th
@@ -5651,6 +5653,7 @@ func (app *App) reactivateViewingArchivedThreadOffline(th *threadItem) *threadIt
 		app.viewingArchivedThread = nil
 	}
 	app.draftProjectMode = false
+	app.draftProjectExplicit = false
 	app.activeThreadID = active.ID
 	app.rebuildFlatThreads()
 	for i, item := range app.flatThreads {
@@ -5981,8 +5984,72 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 	if app.pool != nil {
 		hostID := app.resolvePoolHostID(pg.HostID)
 		projID := pg.ID
-		if app.activeThread() == nil {
-			app.draftProjectMode = true
+		leavingSession := !app.draftProjectMode || app.activeThreadID != "" || app.viewingArchivedThread != nil || app.viewingEphemeralThread != nil
+		app.draftProjectMode = true
+		app.draftProjectExplicit = true
+		app.viewingArchivedThread = nil
+		app.viewingEphemeralThread = nil
+		app.subagentTrayExpanded = false
+		app.activeThreadID = ""
+		app.syncActiveThreadIDSig()
+		if leavingSession {
+			if trimmedPrompt == "" && len(attsCopy) == 0 {
+				if app.composerCtrl != nil {
+					app.composerCtrl.disarmDoubleCtrlC()
+				}
+				app.resetComposerPromptHistory()
+				app.composerDraft = ""
+				clear(app.composerPickedFiles)
+				clear(app.composerPickedSessions)
+				app.clearComposerAttachments()
+				app.syncComposerFromDraft()
+			}
+			app.awaitingNewThreadID = ""
+			app.awaitingNewThreadUntil = time.Time{}
+			app.setFocusedMsgIdx(-1)
+			app.syncFocusToViewport = false
+			app.timelineVisualMsgIdx = -1
+			app.timelineVisualCtrl = nil
+			app.resetTimelineViewportForSwitch(false)
+			app.timelineSearchOpen = false
+			app.timelineSearchFocusPending = false
+			app.timelineSearchWasFocused = false
+			app.timelineSearchConfirmed = ""
+			app.timelineSearchMatchIdx = 0
+			ensureString(&app.timelineSearchQuery).Set("")
+			ensureBool(&app.commitPopoverOpen).Set(false)
+			ensureBool(&app.accessPopoverOpen).Set(false)
+			ensureBool(&app.sidebarGroupMenuOpen).Set(false)
+			ensureBool(&app.sidebarHostPanelOpen).Set(false)
+			app.resetNewThreadProjectPickerForDismiss()
+			ensureBool(&app.wherePopoverOpen).Set(false)
+			app.whereSubmenu = ""
+			app.resetWhereCreateState()
+			ensureString(&app.whereBranchQuery).Set("")
+			app.whereProjectQuery = ""
+			ensureString(&app.whereProjectQuerySig).Set("")
+			app.whereSearchWasFocused = false
+			app.whereSearchFocusPending = false
+			app.resetWhereKeyboardState()
+			app.worktreeSwitcherErr = ""
+			ensureBool(&app.modelPickerOpen).Set(false)
+			ensureString(&app.modelPickerQuery).Set("")
+			app.resetComposerAutocompleteForContextSwitch()
+			app.resetOfficePanelForSwitch()
+			app.applyDefaultRightTabForProject(pg)
+			app.invalidatePendingDiffParse()
+			app.diffFiles = nil
+			app.diffFilesRev++
+			app.parsedPatches = nil
+			app.diffPatchParsed = true
+			app.planSteps = nil
+			app.lastSyncedThreadID = ""
+			app.lastSyncedPatch = ""
+			if app.diffState != nil {
+				app.diffState.SetPatch(editor.FilePatch{})
+				app.diffState.Refresh()
+			}
+			app.vim.SetActiveTarget("")
 		}
 		app.sessionCreateInFlight = true
 		app.sessionCreateUserNavigatedAway = false
@@ -5993,9 +6060,8 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 		app.draftPendingAttachments = formatTimelineAttachmentChips(attsCopy, nil)
 		app.draftPendingRawAttachments = slices.Clone(attsCopy)
 		app.draftPendingSessionID = ""
-		app.notifySidebar()
-		app.notifyComposer()
-		app.notifyTimeline()
+		app.notifyWorkspace()
+		app.notifyOverlay()
 		app.bgWG.Add(1)
 		go func() {
 			defer app.bgWG.Done()
@@ -6069,6 +6135,7 @@ func (app *App) createNewThreadWithOptionsAndAttachments(
 	}
 
 	app.draftProjectMode = false
+	app.draftProjectExplicit = false
 	app.nextMsgID++
 	var wtID, wtName, wtPath, branchName string
 	var isMainWT bool

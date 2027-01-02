@@ -1048,15 +1048,29 @@ func TestWorktreeDraftStartingAnimatedStatusBilingual(t *testing.T) {
 				t.Fatalf("[%s] submit custom draft worktree: %v", tc.locale, err)
 			}
 
-			// Trigger session creation without prompt so draft-starting-status & composer-starting-status both show.
+			// Trigger session creation without prompt so centered draft-starting-status & chip mascot show (no composer-starting-status).
 			if err := app.Vim().Registry().Execute(vim.ActionNewThread, nil); err != nil {
 				t.Fatalf("[%s] execute new thread: %v", tc.locale, err)
 			}
 			tt.Frame()
 
-			if _, ok := tt.AccessByRole(ui.RoleStatus, tc.wantStartStatus); !ok {
+			startAcc, ok := tt.AccessByRole(ui.RoleStatus, tc.wantStartStatus)
+			if !ok {
 				t.Fatalf("[%s] expected RoleStatus %q while creating draft worktree session; texts=%v access=%+v",
 					tc.locale, tc.wantStartStatus, tt.Texts(), tt.AccessAll())
+			}
+			startMatches := 0
+			for _, acc := range tt.AccessAll() {
+				if acc.Role == ui.RoleStatus && acc.Name == tc.wantStartStatus {
+					startMatches++
+				}
+			}
+			if startMatches != 1 {
+				t.Fatalf("[%s] expected exactly 1 RoleStatus %q (centered stage only, no composer-starting-status), got %d; access=%+v",
+					tc.locale, tc.wantStartStatus, startMatches, tt.AccessAll())
+			}
+			if startAcc.Bounds.H < 80 {
+				t.Fatalf("[%s] expected centered mascot + label stage height >= 80dp, got %+v", tc.locale, startAcc.Bounds)
 			}
 			busyChip, ok := tt.AccessByRole(ui.RoleButton, tc.wantChipCreating)
 			if !ok || !busyChip.Disabled || busyChip.Description != tc.wantChipTip {
@@ -1064,7 +1078,7 @@ func TestWorktreeDraftStartingAnimatedStatusBilingual(t *testing.T) {
 					tc.locale, tc.wantChipCreating, tc.wantChipTip, ok, busyChip)
 			}
 			if !hasDrawnSpinnerPixels(tt, busyChip.Bounds) {
-				t.Fatalf("[%s] expected animated spinner drawn inside composer chip during draft worktree creation; chip=%+v", tc.locale, busyChip.Bounds)
+				t.Fatalf("[%s] expected animated mascot pixels drawn inside composer chip during draft worktree creation; chip=%+v", tc.locale, busyChip.Bounds)
 			}
 
 			// Release CreateSession and verify state settles cleanly.

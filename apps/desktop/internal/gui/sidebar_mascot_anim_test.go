@@ -167,6 +167,78 @@ func TestSidebarMascotPhaseOffsetAndFrameTiming(t *testing.T) {
 	}
 }
 
+func TestSidebarMascotWorkingLoaderFrameAndBob(t *testing.T) {
+	baseNow := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	// 1. Static / ReduceMotion / zero time deterministically freeze at Frame 0, dy=0.
+	if f, dy := mascotWorkingLoaderFrameAndBob(mascotStartingStageSize, baseNow.Add(280*time.Millisecond), false, false); f != 0 || dy != 0 {
+		t.Fatalf("animate=false got (%d, %v), want (0, 0)", f, dy)
+	}
+	if f, dy := mascotWorkingLoaderFrameAndBob(mascotStartingStageSize, baseNow.Add(280*time.Millisecond), true, true); f != 0 || dy != 0 {
+		t.Fatalf("reduceMotion=true got (%d, %v), want (0, 0)", f, dy)
+	}
+	if f, dy := mascotWorkingLoaderFrameAndBob(mascotStartingInlineSize, time.Time{}, true, false); f != 0 || dy != 0 {
+		t.Fatalf("zero now got (%d, %v), want (0, 0)", f, dy)
+	}
+
+	// 2. 4-frame progression at 140ms per frame (560ms cycle), no phase offset.
+	for step := 0; step < 8; step++ {
+		now := baseNow.Add(time.Duration(step) * sidebarWorkingFrameDuration)
+		f, _ := mascotWorkingLoaderFrameAndBob(mascotStartingStageSize, now, true, false)
+		wantF := step % sidebarMascotFrameCount
+		if f != wantF {
+			t.Fatalf("step %d: frame = %d, want %d", step, f, wantF)
+		}
+	}
+
+	// 3. Large sizes (>= 40): bobAmp = clamp(size*0.028, 1.2, 2.2), bobPeriod = 1.12s (2x of 560ms).
+	largeCases := []struct {
+		size    float32
+		wantAmp float64
+	}{
+		{size: 40, wantAmp: 1.2}, // 40 * 0.028 = 1.12 -> clamped to 1.2
+		{size: mascotStartingStageCompactSize, wantAmp: 48 * 0.028},
+		{size: mascotStartingStageSize, wantAmp: 76 * 0.028},
+		{size: 100, wantAmp: 2.2}, // 100 * 0.028 = 2.8 -> clamped to 2.2
+	}
+	for _, tc := range largeCases {
+		// Peak at quarter period: 1.12s / 4 = 280ms.
+		_, dyPeak := mascotWorkingLoaderFrameAndBob(tc.size, baseNow.Add(280*time.Millisecond), true, false)
+		if math.Abs(float64(dyPeak)-tc.wantAmp) > 1e-3 {
+			t.Fatalf("size=%.0f quarter-period dy=%.4f, want %.4f", tc.size, dyPeak, tc.wantAmp)
+		}
+		// Trough at three-quarter period: 840ms.
+		_, dyTrough := mascotWorkingLoaderFrameAndBob(tc.size, baseNow.Add(840*time.Millisecond), true, false)
+		if math.Abs(float64(dyTrough)+tc.wantAmp) > 1e-3 {
+			t.Fatalf("size=%.0f three-quarter-period dy=%.4f, want %.4f", tc.size, dyTrough, -tc.wantAmp)
+		}
+		// Full period (1120ms) returns cleanly to 0.
+		_, dyFull := mascotWorkingLoaderFrameAndBob(tc.size, baseNow.Add(1120*time.Millisecond), true, false)
+		if math.Abs(float64(dyFull)) > 1e-3 {
+			t.Fatalf("size=%.0f full-period dy=%.4f, want ~0", tc.size, dyFull)
+		}
+	}
+
+	// 4. Small sizes (< 40): bobAmp = 0.55, bobPeriod = 0.28s (0.5x of 560ms).
+	for _, sz := range []float32{mascotStartingChipSize, mascotStartingInlineSize, mascotStartingButtonSize, 39} {
+		// Quarter period: 0.28s / 4 = 70ms.
+		_, dyPeak := mascotWorkingLoaderFrameAndBob(sz, baseNow.Add(70*time.Millisecond), true, false)
+		if math.Abs(float64(dyPeak)-0.55) > 1e-3 {
+			t.Fatalf("small size=%.0f quarter-period dy=%.4f, want 0.55", sz, dyPeak)
+		}
+		// Three-quarter period: 210ms.
+		_, dyTrough := mascotWorkingLoaderFrameAndBob(sz, baseNow.Add(210*time.Millisecond), true, false)
+		if math.Abs(float64(dyTrough)+0.55) > 1e-3 {
+			t.Fatalf("small size=%.0f three-quarter-period dy=%.4f, want -0.55", sz, dyTrough)
+		}
+		// Full period: 280ms.
+		_, dyFull := mascotWorkingLoaderFrameAndBob(sz, baseNow.Add(280*time.Millisecond), true, false)
+		if math.Abs(float64(dyFull)) > 1e-3 {
+			t.Fatalf("small size=%.0f full-period dy=%.4f, want ~0", sz, dyFull)
+		}
+	}
+}
+
 // TestSidebarMascotTypingMotionHoldsBodyStill verifies the reply-streaming
 // variant: WORKING + typing selects the dedicated typing sheet, cycles frames at
 // the working cadence, and never applies the vertical bob; tool runs (bounce)

@@ -336,8 +336,20 @@ func (app *App) renderTimelineBottomLiveStatus(_ ThemeSpec, threadID string) {
 							loaderBox := ui.Box().Key("timeline-bottom-live-status-loader").
 								AccessHidden(true).
 								Style(
-									style.Width(assistantMetaSlot),
-									style.Height(assistantMetaSlot),
+									style.Width(func() style.Length {
+										st, _, _, _ := readLiveStatus()
+										if st.Phase == client.TimelineLivePhaseStarting {
+											return style.Px(mascotStartingInlineSize)
+										}
+										return style.Px(assistantMetaSlot)
+									}),
+									style.Height(func() style.Length {
+										st, _, _, _ := readLiveStatus()
+										if st.Phase == client.TimelineLivePhaseStarting {
+											return style.Px(mascotStartingInlineSize)
+										}
+										return style.Px(assistantMetaSlot)
+									}),
 									style.NoShrink(true),
 								)
 
@@ -374,6 +386,8 @@ func (app *App) renderTimelineBottomLiveStatus(_ ThemeSpec, threadID string) {
 							})
 							loaderBox.Draw(func(p *ui.Painter, r ui.Rect) {
 								switch phase {
+								case client.TimelineLivePhaseStarting:
+									drawWorkingMascotLoader(p, r, statusCol, anim, rm)
 								case client.TimelineLivePhaseWaitingApproval, client.TimelineLivePhaseWaitingQuestion:
 									drawGentleEllipsisLoader(p, r, statusCol, anim, rm)
 								case client.TimelineLivePhaseWaitingBackground:

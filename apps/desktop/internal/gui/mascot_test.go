@@ -694,7 +694,9 @@ func TestTimelineEmptyStateMascotVisibilityAndHygiene(t *testing.T) {
 			// 1. At 1280x800 (>= mascotLandingMinHeightDp): welcome mascot renders centered above hint and above composer.
 			assertMascotVisibleCentered("initial-1280x800")
 
-			// 2. For draft-ready state, verify sessionCreateInFlight hides the mascot so it doesn't clutter the starting spinner.
+			// 2. For draft-ready state, verify sessionCreateInFlight hides the static welcome mascot,
+			//    renders the centered animated chibi mascot starting stage (with no duplicate composer-starting-status),
+			//    and compacts cleanly when window height drops below mascotPanelMinHeightDp.
 			if !tc.withThread {
 				app.sessionCreateInFlight = true
 				app.notifyTimeline()
@@ -707,6 +709,7 @@ func TestTimelineEmptyStateMascotVisibilityAndHygiene(t *testing.T) {
 					t.Fatalf("expected RoleStatus %q when sessionCreateInFlight is true; access=%+v", statusText, tt.AccessAll())
 				}
 				var logBounds ui.Rect
+				statusMatches := 0
 				for _, acc := range tt.AccessAll() {
 					if acc.Role == ui.RoleImage {
 						t.Fatalf("found unexpected RoleImage while sessionCreateInFlight: %+v", acc)
@@ -714,7 +717,15 @@ func TestTimelineEmptyStateMascotVisibilityAndHygiene(t *testing.T) {
 					if acc.Role == ui.RoleLog {
 						logBounds = acc.Bounds
 					}
+					if acc.Role == ui.RoleStatus && acc.Name == statusText {
+						statusMatches++
+					}
 				}
+				if statusMatches != 1 {
+					t.Fatalf("expected exactly 1 RoleStatus %q (centered stage only, no composer-starting-status), got %d; access=%+v",
+						statusText, statusMatches, tt.AccessAll())
+				}
+				// Static welcome mascot above draft-starting-status must remain hidden.
 				aboveStatus := image.Rect(
 					int(logBounds.X+logBounds.W*0.20),
 					int(logBounds.Y)+4,
@@ -722,8 +733,37 @@ func TestTimelineEmptyStateMascotVisibilityAndHygiene(t *testing.T) {
 					max(int(logBounds.Y)+8, int(statusAcc.Bounds.Y)-8),
 				)
 				if distinct := countDistinctColorsInRect(tt.Image(), aboveStatus); distinct > 8 {
-					t.Fatalf("expected welcome mascot hidden above draft-starting-status in %v, got %d distinct colors", aboveStatus, distinct)
+					t.Fatalf("expected static welcome mascot hidden above draft-starting-status in %v, got %d distinct colors", aboveStatus, distinct)
 				}
+				// Inside draft-starting-status (76dp mascot stage + Space3 + status text), the chibi logo mascot renders centered.
+				if statusAcc.Bounds.H < mascotStartingStageSize+Space3 {
+					t.Fatalf("expected draft-starting-status height >= %.1f for 76dp mascot + text, got %+v",
+						mascotStartingStageSize+Space3, statusAcc.Bounds)
+				}
+				stageCenterX := statusAcc.Bounds.X + statusAcc.Bounds.W/2
+				mascotRect := image.Rect(
+					int(stageCenterX-mascotStartingStageSize/2),
+					int(statusAcc.Bounds.Y),
+					int(stageCenterX+mascotStartingStageSize/2),
+					int(statusAcc.Bounds.Y+mascotStartingStageSize),
+				)
+				if distinct := countDistinctColorsInRect(tt.Image(), mascotRect); distinct < 24 {
+					t.Fatalf("expected centered 76dp starting mascot artwork inside draft-starting-status %v, got only %d distinct colors",
+						mascotRect, distinct)
+				}
+
+				// Compact viewport (< mascotPanelMinHeightDp = 260dp) shrinks stage mascot to 48dp.
+				tt.Resize(1280, 240)
+				tt.Frame()
+				compactAcc, okCompact := tt.AccessByRole(ui.RoleStatus, statusText)
+				if !okCompact {
+					t.Fatalf("expected RoleStatus %q at compact height 240dp", statusText)
+				}
+				if compactAcc.Bounds.H >= statusAcc.Bounds.H-10 {
+					t.Fatalf("expected compact starting stage height to shrink for 48dp mascot: full=%+v compact=%+v",
+						statusAcc.Bounds, compactAcc.Bounds)
+				}
+				tt.Resize(1280, 800)
 
 				app.sessionCreateInFlight = false
 				app.notifyTimeline()

@@ -2960,31 +2960,38 @@ func (app *App) renderChatPane(_ ThemeSpec) {
 											}
 											statusText := app.composerStartingStatusText(startHarness)
 											c := ui.Current()
-											ui.Row().
+											stageSize := mascotStartingStageSize
+											if c != nil {
+												if winH := c.Size().Get().Height; winH > 0 && winH < mascotPanelMinHeightDp {
+													stageSize = mascotStartingStageCompactSize
+												}
+											}
+											spec := app.currentTheme()
+											ui.Column().
 												Key("draft-starting-status").
 												Role(ui.RoleStatus).
 												Label(statusText).
 												Style(
 													style.Align(style.Center),
-													style.Gap(SpaceTight),
-													style.Background(style.Palette.Accent.Alpha(0.14)),
-													style.Padding(4, 10),
-													style.Radius(RadiusMD),
+													style.Justify(style.Center),
+													style.Gap(Space3),
 												).
 												Children(func() {
-													renderInlineSpinnerBox(
-														"draft-starting-spinner",
-														14,
-														style.Palette.Accent,
-														style.Palette.TextMuted,
+													renderWorkingMascotLoaderBox(
+														"draft-starting-mascot",
+														stageSize,
+														spec.Tokens.StatusWorking,
 														"",
 														app.shouldAnimateThinkingIn(c),
 														c != nil && c.Preferences().ReduceMotion,
 													)
 													ui.Text(statusText).Style(
-														style.FontSize(12),
-														style.FontWeight(style.Bold),
-														style.TextColor(style.Palette.Accent),
+														style.Font(platformChatFont()),
+														style.FontSize(13),
+														style.FontWeight(style.Medium),
+														style.TextColor(style.Palette.Text),
+														style.MaxWidth(520),
+														style.TextAlign(style.Center),
 													)
 												})
 											return
@@ -7419,13 +7426,8 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 				app.renderComposerAttachButtonAndMenu()
 
 				type leadingStatusKey struct {
-					mode         int // 0=none, 1=starting, 2=auto-steer, 3=enter-hint, 4=ctrl-c-clear
-					startHarness protocol.HarnessKind
-					creatingWT   bool
-					wtBranch     string
-					animate      bool
-					reduceMotion bool
-					themeRev     uint64
+					mode     int // 0=none, 2=auto-steer, 3=enter-hint, 4=ctrl-c-clear, 5=background-hint
+					themeRev uint64
 				}
 				ui.DynamicOn(func() leadingStatusKey {
 					app.composerRev.Get()
@@ -7444,19 +7446,7 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 					hideEnterHint := app.vimEnabled && inComposer && (mode == vim.ModeVisual || mode == vim.ModeOpPending || ctrl.buf.Visual() != vim.VisualNone || ctrl.buf.PendingOp() != "")
 
 					if starting {
-						sh := app.draftStartingHarness
-						if sh == "" {
-							sh = app.effectiveComposerHarness()
-						}
-						return leadingStatusKey{
-							mode:         1,
-							startHarness: sh,
-							creatingWT:   app.draftStartingCreatingWorktree,
-							wtBranch:     app.draftStartingWorktreeBranch,
-							animate:      app.shouldAnimateThinkingIn(c),
-							reduceMotion: c != nil && c.Preferences().ReduceMotion,
-							themeRev:     tRev,
-						}
+						return leadingStatusKey{mode: 0, themeRev: tRev}
 					}
 					if ctrl != nil && ctrl.isDoubleCtrlCArmed(app.clockNow()) {
 						return leadingStatusKey{mode: 4, themeRev: tRev}
@@ -7474,38 +7464,6 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 				}, func(k leadingStatusKey) {
 					m := app.msgs()
 					switch k.mode {
-					case 1:
-						statusText := app.composerStartingStatusText(k.startHarness)
-						ui.Row().
-							Key("composer-starting-status").
-							Role(ui.RoleStatus).
-							Label(statusText).
-							Style(
-								style.Align(style.Center),
-								style.Gap(SpaceTight),
-								style.MinWidth(0),
-								style.Background(style.Palette.Accent.Alpha(0.14)),
-								style.Padding(SpaceHair, Space2),
-								style.Radius(RadiusMD),
-							).
-							Children(func() {
-								renderInlineSpinnerBox(
-									"composer-starting-spinner",
-									14,
-									style.Palette.Accent,
-									style.Palette.TextMuted,
-									"",
-									k.animate,
-									k.reduceMotion,
-								)
-								ui.Text(statusText).Style(
-									style.FontSize(11),
-									style.FontWeight(style.Bold),
-									style.SingleLine(true),
-									style.MinWidth(0),
-									style.TextColor(style.Palette.Accent),
-								).TruncateMiddle()
-							})
 					case 2:
 						ui.Text(m.QueueTrayAutoSteerHint()).
 							Key("composer-auto-steer-hint").
@@ -7721,15 +7679,44 @@ func (app *App) renderFloatingComposer(_ ThemeSpec, _ *threadItem) {
 						sendTip = app.composerStartingStatusText(k.startHarness)
 						sendLabel = sendTip
 					}
-					sendDisabled := !k.hasDraft || k.syncing || k.starting
-					strokeW := GlyphStrokeWeight(!spec.Dark)
-					sendBtn := composerPrimaryCircle(spec, "btn-send-turn", sendLabel, sendTip, sendDisabled, func(ink style.Color) {
-						if k.starting {
-							ui.Box().Key("btn-send-turn-loader").Style(style.Width(14), style.Height(14), transitionComposerGlyph().attr()).Draw(func(p *ui.Painter, r ui.Rect) {
-								drawThinkingWeaveLoader(p, r, ink, ink.Alpha(0.55), strokeW, k.animateLoader, k.reduceMotion, false)
-							})
-							return
+					if k.starting {
+						btn := ui.ButtonBase().Key("btn-send-turn").
+							Role(ui.RoleButton).
+							Label(sendLabel).
+							KeepFocus().
+							Disabled(true).
+							DimDisabled(false).
+							Style(
+								style.Width(composerControlH),
+								style.Height(composerControlH),
+								style.NoShrink(true),
+								style.Radius(RadiusPill),
+								style.Align(style.Center),
+								style.Justify(style.Center),
+								style.Background(spec.Tokens.SecondaryBtnBg),
+								style.BorderWidth(1),
+								style.BorderColor(spec.Tokens.HairlineBorder),
+								transitionComposerActionPrimary(composerPrimaryActionMatchKey{}).attr(),
+								ui.LiveOpacity(1.0),
+							)
+						if sendTip != "" {
+							btn.Tooltip(sendTip)
 						}
+						btn.Children(func() {
+							ui.Box().Key("btn-send-turn-loader").
+								Style(
+									style.Width(mascotStartingButtonSize),
+									style.Height(mascotStartingButtonSize),
+									transitionComposerGlyph().attr(),
+								).
+								Draw(func(p *ui.Painter, r ui.Rect) {
+									drawWorkingMascotLoader(p, r, spec.Tokens.StatusWorking, k.animateLoader, k.reduceMotion)
+								})
+						})
+						return
+					}
+					sendDisabled := !k.hasDraft || k.syncing
+					sendBtn := composerPrimaryCircle(spec, "btn-send-turn", sendLabel, sendTip, sendDisabled, func(ink style.Color) {
 						ui.Icon(iconArrowUp).Key("composer-glyph-send").Style(style.Width(14), style.Height(14), style.TextColor(ink), transitionComposerGlyph().attr())
 					})
 					sendBtn.OnClick(func() {

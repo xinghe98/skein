@@ -713,15 +713,16 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 		}
 
 		type whereChipSnap struct {
-			isMain       bool
-			isFolder     bool
-			display      string
-			full         string
-			disabled     bool
-			tip          string
-			busyWorktree bool
-			animate      bool
-			reduceMotion bool
+			isMain           bool
+			isFolder         bool
+			display          string
+			full             string
+			disabled         bool
+			tip              string
+			busyWorktree     bool
+			startingWorktree bool
+			animate          bool
+			reduceMotion     bool
 		}
 
 		readChip := func() whereChipSnap {
@@ -737,14 +738,14 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 			syncing := app.isActiveHostSyncing()
 			running := app.isThreadRunning(curTh)
 			starting := app.sessionCreateInFlight
-			busyWorktree := app.worktreeMoveInFlight || (starting && app.draftStartingCreatingWorktree)
+			startingWorktree := !app.worktreeMoveInFlight && starting && app.draftStartingCreatingWorktree
+			busyWorktree := app.worktreeMoveInFlight || startingWorktree
 			wtDisabled := running || syncing || app.worktreeMoveInFlight || starting
 			isFolder := !app.activeProjectIsGit()
 			isMainWT, display, full := app.formatWhereChipSegments(curTh, isCompact, isUltra)
 
 			if busyWorktree {
-				creating := (app.worktreeMoveInFlight && app.worktreeMoveCreating) ||
-					(!app.worktreeMoveInFlight && starting && app.draftStartingCreatingWorktree)
+				creating := (app.worktreeMoveInFlight && app.worktreeMoveCreating) || startingWorktree
 				branch := strings.TrimSpace(app.worktreeMoveTargetBranch)
 				if !app.worktreeMoveInFlight {
 					branch = strings.TrimSpace(app.draftStartingWorktreeBranch)
@@ -777,15 +778,16 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 				wtTip = app.composerStartingStatusText(app.effectiveComposerHarness())
 			}
 			return whereChipSnap{
-				isMain:       isMainWT,
-				isFolder:     isFolder,
-				display:      display,
-				full:         full,
-				disabled:     wtDisabled,
-				tip:          wtTip,
-				busyWorktree: busyWorktree,
-				animate:      app.shouldAnimateThinkingIn(c),
-				reduceMotion: c != nil && c.Preferences().ReduceMotion,
+				isMain:           isMainWT,
+				isFolder:         isFolder,
+				display:          display,
+				full:             full,
+				disabled:         wtDisabled,
+				tip:              wtTip,
+				busyWorktree:     busyWorktree,
+				startingWorktree: startingWorktree,
+				animate:          app.shouldAnimateThinkingIn(c),
+				reduceMotion:     c != nil && c.Preferences().ReduceMotion,
 			}
 		}
 
@@ -836,20 +838,33 @@ func (app *App) renderWhereChipAndPopover(_ ThemeSpec, _ *threadItem, centerW fl
 
 		trigger.Children(func() {
 			type whereChipIconKey struct {
-				busy         bool
-				animate      bool
-				reduceMotion bool
-				themeRev     uint64
+				busy             bool
+				startingWorktree bool
+				animate          bool
+				reduceMotion     bool
+				themeRev         uint64
 			}
 			ui.DynamicOn(func() whereChipIconKey {
 				st := readChip()
 				return whereChipIconKey{
-					busy:         st.busyWorktree,
-					animate:      st.animate,
-					reduceMotion: st.reduceMotion,
-					themeRev:     app.themeRev.Get(),
+					busy:             st.busyWorktree,
+					startingWorktree: st.startingWorktree,
+					animate:          st.animate,
+					reduceMotion:     st.reduceMotion,
+					themeRev:         app.themeRev.Get(),
 				}
 			}, func(k whereChipIconKey) {
+				if k.startingWorktree {
+					renderWorkingMascotLoaderBox(
+						"composer-where-chip-mascot",
+						mascotStartingChipSize,
+						s.Palette.Accent,
+						app.worktreeMoveStatusText(),
+						k.animate,
+						k.reduceMotion,
+					)
+					return
+				}
 				if k.busy {
 					renderInlineSpinnerBox(
 						"composer-where-chip-spinner",

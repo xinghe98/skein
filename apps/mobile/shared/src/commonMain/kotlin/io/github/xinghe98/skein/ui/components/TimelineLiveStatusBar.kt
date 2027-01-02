@@ -208,7 +208,11 @@ fun TimelineLiveStatusBar(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Box(
-                        modifier = Modifier.size(width = 18.dp, height = 16.dp),
+                        modifier = if (phase == TimelineLivePhase.STARTING) {
+                            Modifier.size(MascotStartingInlineSize)
+                        } else {
+                            Modifier.size(width = 18.dp, height = 16.dp)
+                        },
                         contentAlignment = Alignment.Center,
                     ) {
                         when (phase) {
@@ -255,9 +259,15 @@ fun TimelineLiveStatusBar(
                                 )
                             }
 
+                            TimelineLivePhase.STARTING -> {
+                                MascotWorkingLoadingIndicator(
+                                    size = MascotStartingInlineSize,
+                                    contentDescription = null,
+                                )
+                            }
+
                             TimelineLivePhase.THINKING,
                             TimelineLivePhase.STREAMING,
-                            TimelineLivePhase.STARTING,
                             TimelineLivePhase.WORKING,
                             -> {
                                 BraidedThinkingIndicator(

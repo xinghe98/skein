@@ -767,6 +767,7 @@ func (app *App) drainPendingAsyncStateCore() bool {
 	}
 	if activeTID != "" && !createNavSuppressed {
 		app.draftProjectMode = false
+		app.draftProjectExplicit = false
 		app.viewingArchivedThread = nil
 		app.viewingEphemeralThread = nil
 		app.awaitingNewThreadID = activeTID
@@ -2106,6 +2107,7 @@ func (app *App) syncFromPool() {
 			app.viewingArchivedThread = nil
 			prevActiveID = archID
 			app.draftProjectMode = false
+			app.draftProjectExplicit = false
 			sidebarChanged = true
 		}
 	}
@@ -2549,9 +2551,11 @@ func (app *App) syncFromPool() {
 					if len(pg.Threads) > 0 {
 						prevActiveID = pg.Threads[0].ID
 						app.draftProjectMode = false
+						app.draftProjectExplicit = false
 					} else {
 						prevActiveID = ""
 						app.draftProjectMode = true
+						app.draftProjectExplicit = false
 					}
 					break
 				}
@@ -2563,7 +2567,7 @@ func (app *App) syncFromPool() {
 				if pg.ID == app.selectedProjectID {
 					app.selectedProjIdx = i
 					matchedProj = true
-					if app.draftProjectMode && len(pg.Threads) > 0 && app.awaitingNewThreadID == "" && !app.sessionCreateInFlight && !app.hasProjectNewDraft(pg.ID) {
+					if app.draftProjectMode && len(pg.Threads) > 0 && app.awaitingNewThreadID == "" && !app.sessionCreateInFlight && !app.hasProjectNewDraft(pg.ID) && !app.draftProjectExplicit {
 						app.draftProjectMode = false
 					}
 					break
@@ -2582,6 +2586,7 @@ func (app *App) syncFromPool() {
 		app.pendingFocusProjectID = ""
 		app.selectedProjIdx = 0
 		app.draftProjectMode = false
+		app.draftProjectExplicit = false
 		app.viewingArchivedThread = nil
 		app.viewingEphemeralThread = nil
 	}
@@ -2606,6 +2611,7 @@ func (app *App) syncFromPool() {
 			}
 			prevActiveID = app.awaitingNewThreadID
 			app.draftProjectMode = false
+			app.draftProjectExplicit = false
 			app.viewingArchivedThread = nil
 			app.viewingEphemeralThread = nil
 			app.awaitingNewThreadID = ""

@@ -28,7 +28,7 @@ import (
 
 const (
 	defaultClientName           = "skein-client"
-	defaultClientVersion        = "0.1.53"
+	defaultClientVersion        = "0.1.54"
 	defaultWSSDialTimeout       = 4 * time.Second
 	defaultResumePingTimeout    = 2 * time.Second
 	relaxedResumePingTimeout    = 4 * time.Second

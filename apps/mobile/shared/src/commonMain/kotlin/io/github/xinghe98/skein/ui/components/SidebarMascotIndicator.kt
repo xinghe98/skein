@@ -48,11 +48,18 @@ import kotlin.math.sin
 const val SIDEBAR_MASCOT_FRAME_COUNT = 4
 const val SIDEBAR_WORKING_FRAME_MS = 140L
 const val SIDEBAR_NEEDS_INPUT_FRAME_MS = 190L
+const val MASCOT_WORKING_STAGE_BOB_PERIOD_MS = 1120L
 
 val SidebarMascotSize: Dp = 24.dp
 val SidebarMascotNestedSize: Dp = 20.dp
 val SidebarUnreadBadgeSize: Dp = 9.dp
 val SidebarUnreadBadgeCompactSize: Dp = 8.dp
+
+val MascotStartingStageSize: Dp = 76.dp
+val MascotStartingStageCompactSize: Dp = 48.dp
+val MascotStartingInlineSize: Dp = 20.dp
+val MascotStartingChipSize: Dp = 18.dp
+val MascotStartingButtonSize: Dp = 22.dp
 
 data class SidebarMascotOverlayMetrics(
     val mascotSize: Dp,
@@ -170,6 +177,125 @@ fun sidebarMascotVerticalBobDp(
         }
         SessionCardStatusDot.NEEDS_INPUT -> (0.75 * sin((sec / 0.76) * 2.0 * PI + phase * PI / 2.0)).toFloat()
         else -> 0f
+    }
+}
+
+/**
+ * Computes the active 0-based sprite frame index for [MascotWorkingLoadingIndicator] at
+ * [elapsedMillis], matching desktop `mascotWorkingLoaderFrameAndBob`. Locks deterministically
+ * to frame `0` when [reducedMotion] is enabled.
+ */
+fun mascotWorkingLoaderFrameIndex(
+    elapsedMillis: Long,
+    reducedMotion: Boolean,
+): Int {
+    if (reducedMotion) return 0
+    return ((elapsedMillis.coerceAtLeast(0L) / SIDEBAR_WORKING_FRAME_MS) % SIDEBAR_MASCOT_FRAME_COUNT).toInt()
+}
+
+/**
+ * Computes the subtle vertical bob offset in dp for [MascotWorkingLoadingIndicator] at
+ * [sizeDp] and [elapsedMillis], matching desktop `mascotWorkingLoaderFrameAndBob`.
+ * Hero/stage sizes (`>= 40dp`) float gently over [MASCOT_WORKING_STAGE_BOB_PERIOD_MS];
+ * compact/inline sizes (`< 40dp`) use the brisk 0.28s bounce cadence.
+ */
+fun mascotWorkingLoaderVerticalBobDp(
+    sizeDp: Float,
+    elapsedMillis: Long,
+    reducedMotion: Boolean,
+): Float {
+    if (reducedMotion) return 0f
+    val sec = elapsedMillis.coerceAtLeast(0L) / 1000.0
+    return if (sizeDp >= 40f) {
+        val amp = (sizeDp * 0.028).coerceIn(1.2, 2.2)
+        (amp * sin((sec / 1.12) * 2.0 * PI)).toFloat()
+    } else {
+        (0.55 * sin((sec / 0.28) * 2.0 * PI)).toFloat()
+    }
+}
+
+/**
+ * Reusable animated 4-frame chibi logo mascot loading indicator used exclusively across the
+ * session-startup chain (stage, inline status row, worktree chip/pill, and composer submit
+ * button). Honors OS Reduced Motion and [LocalSkeinAnimationsActive] by allocating zero
+ * infinite transitions and freezing deterministically on frame `0` with zero bob.
+ */
+@Composable
+fun MascotWorkingLoadingIndicator(
+    size: Dp,
+    contentDescription: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    val bitmap = imageResource(Res.drawable.mascot_sidebar_working)
+    val reducedMotion = rememberReducedMotion()
+    val animationsActive = LocalSkeinAnimationsActive.current
+    val animateSprite = sidebarMascotSpriteAnimationEnabled(reducedMotion, animationsActive)
+    val isStageSize = size >= 40.dp
+    val cycleMs = if (isStageSize) {
+        MASCOT_WORKING_STAGE_BOB_PERIOD_MS
+    } else {
+        SIDEBAR_WORKING_FRAME_MS * SIDEBAR_MASCOT_FRAME_COUNT
+    }
+
+    val elapsedState: State<Float>? = if (animateSprite) {
+        key(cycleMs) {
+            val infiniteTransition = rememberInfiniteTransition(label = "mascot-working-loader-sprite")
+            infiniteTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = cycleMs.toFloat(),
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = cycleMs.toInt(), easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+                label = "mascot-working-loader-elapsed-ms",
+            )
+        }
+    } else {
+        null
+    }
+
+    val canvasModifier = if (contentDescription != null) {
+        modifier
+            .size(size)
+            .semantics { this.contentDescription = contentDescription }
+    } else {
+        modifier.size(size)
+    }
+
+    Canvas(modifier = canvasModifier) {
+        if (bitmap.width < SIDEBAR_MASCOT_FRAME_COUNT || bitmap.height <= 0) return@Canvas
+        val elapsedMillis = elapsedState?.value?.toLong() ?: 0L
+        val staticFrame = !animateSprite
+        val frameIdx = mascotWorkingLoaderFrameIndex(
+            elapsedMillis = elapsedMillis,
+            reducedMotion = staticFrame,
+        )
+        val bobDp = mascotWorkingLoaderVerticalBobDp(
+            sizeDp = size.value,
+            elapsedMillis = elapsedMillis,
+            reducedMotion = staticFrame,
+        )
+        val frameWidth = (bitmap.width / SIDEBAR_MASCOT_FRAME_COUNT).coerceAtLeast(1)
+        val clampedFrame = frameIdx.coerceIn(0, SIDEBAR_MASCOT_FRAME_COUNT - 1)
+        val srcOffset = IntOffset(clampedFrame * frameWidth, 0)
+        val srcSize = IntSize(frameWidth, bitmap.height)
+        val scale = minOf(
+            this.size.width / frameWidth.toFloat(),
+            this.size.height / bitmap.height.toFloat(),
+        )
+        val dstW = (frameWidth * scale).roundToInt().coerceAtLeast(1)
+        val dstH = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
+        val dstX = ((this.size.width - dstW) * 0.5f).roundToInt()
+        val dyPx = bobDp.dp.toPx().roundToInt()
+        val dstY = ((this.size.height - dstH) * 0.5f).roundToInt() + dyPx
+        drawImage(
+            image = bitmap,
+            srcOffset = srcOffset,
+            srcSize = srcSize,
+            dstOffset = IntOffset(dstX, dstY),
+            dstSize = IntSize(dstW, dstH),
+            filterQuality = if (isStageSize) FilterQuality.Medium else FilterQuality.Low,
+        )
     }
 }
 

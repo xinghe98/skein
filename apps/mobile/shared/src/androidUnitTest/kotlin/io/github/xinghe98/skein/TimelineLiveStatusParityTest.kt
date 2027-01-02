@@ -579,7 +579,7 @@ class TimelineLiveStatusParityTest {
     @Test
     fun `timelineLiveStatusTint meets WCAG 2_1 AA across all 6 built-in themes over dark and light chat canvas`() {
         val activePhases = TimelineLivePhase.entries.filter { it != TimelineLivePhase.NONE }
-        assertEquals(11, activePhases.size)
+        assertEquals(12, activePhases.size)
 
         SkeinThemeId.entries.forEach { themeId ->
             val colors = skeinColorsFor(themeId)

@@ -341,6 +341,7 @@ fun ComposerTopMetaRow(
     isMovingWorktree: Boolean = false,
     isCreatingWorktree: Boolean = false,
     movingBranchLabel: String = "",
+    isStartingSessionWorktree: Boolean = false,
 ) {
     val colors = SkeinTheme.colors
     val tokens = SkeinTheme.tokens
@@ -481,11 +482,18 @@ fun ComposerTopMetaRow(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         if (isMovingWorktree) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(11.dp),
-                                strokeWidth = 1.6.dp,
-                                color = colors.activeControlTint,
-                            )
+                            if (isStartingSessionWorktree) {
+                                MascotWorkingLoadingIndicator(
+                                    size = 16.dp,
+                                    contentDescription = null,
+                                )
+                            } else {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(11.dp),
+                                    strokeWidth = 1.6.dp,
+                                    color = colors.activeControlTint,
+                                )
+                            }
                         } else {
                             Text(
                                 text = "⎇",

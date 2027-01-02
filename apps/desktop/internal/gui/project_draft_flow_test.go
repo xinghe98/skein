@@ -1220,22 +1220,25 @@ func TestDraftWorktreePreservedOnEarlyReturnAndRestoredOnCreateSessionError(t *t
 
 func TestComposerStartingStateVisibleWithoutHoverBilingual(t *testing.T) {
 	for _, tc := range []struct {
-		locale       string
-		openProjBtn  string
-		wantStarting string
-		idleHint     string
+		locale         string
+		openProjBtn    string
+		wantStarting   string
+		wantLiveStatus string
+		idleHint       string
 	}{
 		{
-			locale:       "en-US",
-			openProjBtn:  "Browse Local Folder…",
-			wantStarting: "Starting codex session…",
-			idleHint:     "Enter to send · Shift+Enter for newline",
+			locale:         "en-US",
+			openProjBtn:    "Browse Local Folder…",
+			wantStarting:   "Starting codex session…",
+			wantLiveStatus: "Starting session",
+			idleHint:       "Enter to send · Shift+Enter for newline",
 		},
 		{
-			locale:       "zh-CN",
-			openProjBtn:  "浏览本地文件夹…",
-			wantStarting: "正在启动 codex 会话…",
-			idleHint:     "Enter 发送 · Shift+Enter 换行",
+			locale:         "zh-CN",
+			openProjBtn:    "浏览本地文件夹…",
+			wantStarting:   "正在启动 codex 会话…",
+			wantLiveStatus: "正在启动会话",
+			idleHint:       "Enter 发送 · Shift+Enter 换行",
 		},
 	} {
 		t.Run(tc.locale, func(t *testing.T) {
@@ -1277,9 +1280,10 @@ func TestComposerStartingStateVisibleWithoutHoverBilingual(t *testing.T) {
 			tt.Key(0, ui.KeyEnter)
 			tt.Frame()
 
-			// While CreateSession is blocked, composer shows a visible RoleStatus starting pill
-			// right in the composer action row (aligned vertically with the disabled 28x28 button)
-			// without requiring hover.
+			// While CreateSession is blocked:
+			// 1. Composer send button is a disabled 28x28 circular mascot button with starting tooltip/label.
+			// 2. NO duplicate composer-starting-status pill is rendered inside the composer action row.
+			// 3. Timeline bottom live status bar displays "Starting session" / "正在启动会话" without requiring hover.
 			startBtn, ok := tt.AccessByRole(ui.RoleButton, tc.wantStarting)
 			if !ok || !startBtn.Disabled {
 				t.Fatalf("[%s] expected disabled circular starting button %q; ok=%v acc=%+v", tc.locale, tc.wantStarting, ok, startBtn)
@@ -1287,21 +1291,21 @@ func TestComposerStartingStateVisibleWithoutHoverBilingual(t *testing.T) {
 			if startBtn.Bounds.W < 27 || startBtn.Bounds.W > 29 || startBtn.Bounds.H < 27 || startBtn.Bounds.H > 29 {
 				t.Fatalf("[%s] expected 28x28 circular starting button, got %+v", tc.locale, startBtn.Bounds)
 			}
-			foundComposerStatus := false
 			for _, acc := range tt.AccessAll() {
 				if acc.Role == ui.RoleStatus && acc.Name == tc.wantStarting && acc.Bounds.W > 0 && acc.Bounds.H > 0 {
-					// Vertically aligned with the composer button row.
 					if acc.Bounds.Y >= startBtn.Bounds.Y-4 && acc.Bounds.Y <= startBtn.Bounds.Y+startBtn.Bounds.H {
-						foundComposerStatus = true
-						break
+						t.Fatalf("[%s] composer-starting-status pill must be removed from composer row; found %+v aligned with startBtn=%+v",
+							tc.locale, acc, startBtn.Bounds)
 					}
 				}
 			}
-			if !foundComposerStatus {
-				t.Fatalf("[%s] expected visible RoleStatus %q inside composer row aligned with startBtn=%+v; texts=%v", tc.locale, tc.wantStarting, startBtn.Bounds, tt.Texts())
+			liveAcc, ok := tt.AccessByRole(ui.RoleStatus, tc.wantLiveStatus)
+			if !ok || liveAcc.Bounds.W <= 0 || liveAcc.Bounds.H <= 0 {
+				t.Fatalf("[%s] expected visible timeline bottom live status RoleStatus %q while starting; texts=%v access=%+v",
+					tc.locale, tc.wantLiveStatus, tt.Texts(), tt.AccessAll())
 			}
 			if tt.HasText(tc.idleHint) {
-				t.Fatalf("[%s] idle enter hint must be replaced by starting status while starting", tc.locale)
+				t.Fatalf("[%s] idle enter hint must be suppressed while starting", tc.locale)
 			}
 
 			// Release gate -> session finishes starting and starting status clears.
@@ -1965,9 +1969,11 @@ func TestCreateSessionRespectsUserNavigationWhileInFlight(t *testing.T) {
 	}, "first session created and active")
 	firstSessID := app.ActiveThreadID()
 
-	// 1. Block the second CreateSession behind createSessionGate, click New thread,
+	// 1. Block the second CreateSession behind createSessionGate, click New thread
+	//    (which immediately leaves firstSessID into the draft starting stage),
 	//    then immediately navigate to Settings while CreateSession is in flight.
-	//    When CreateSession completes, desktop must NOT hijack focus away from Settings or firstSessID.
+	//    When CreateSession completes, desktop must NOT hijack focus away from Settings
+	//    or switch ActiveThreadID onto the newly created session.
 	createGate := make(chan struct{})
 	srv.mu.Lock()
 	srv.createSessionGate = createGate
@@ -1981,6 +1987,9 @@ func TestCreateSessionRespectsUserNavigationWhileInFlight(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
+	if got := app.ActiveThreadID(); got != "" {
+		t.Fatalf("expected New thread to immediately leave %q into draft starting stage, got %q", firstSessID, got)
+	}
 
 	settingsBtn := requireAccess(t, tt, ui.RoleButton, "Settings")
 	tt.ClickAt(ui.Point{X: settingsBtn.Bounds.X + settingsBtn.Bounds.W/2, Y: settingsBtn.Bounds.Y + settingsBtn.Bounds.H/2})
@@ -1998,8 +2007,8 @@ func TestCreateSessionRespectsUserNavigationWhileInFlight(t *testing.T) {
 	if !app.IsSettingsOpen() {
 		t.Fatal("expected Settings to remain open after background CreateSession completed")
 	}
-	if got := app.ActiveThreadID(); got != firstSessID {
-		t.Fatalf("expected ActiveThreadID to remain %q after user navigated away, got %q", firstSessID, got)
+	if got := app.ActiveThreadID(); got != "" {
+		t.Fatalf("expected ActiveThreadID to remain empty (not hijacked to newly created session) while Settings is open, got %q", got)
 	}
 
 	// Close Settings, then test switching to another thread while a third CreateSession is in flight.

@@ -32,6 +32,12 @@ const (
 	sidebarMascotAnimFPS           float32 = 15
 	sidebarUnreadBadgeSize         float32 = 9
 	sidebarUnreadBadgeCompactSize  float32 = 8
+
+	mascotStartingStageSize        float32 = 76
+	mascotStartingStageCompactSize float32 = 48
+	mascotStartingInlineSize       float32 = 20
+	mascotStartingChipSize         float32 = 16
+	mascotStartingButtonSize       float32 = 20
 )
 
 // sidebarMascotOverlayMetrics returns the overlapping harness badge geometry
@@ -142,6 +148,91 @@ func sidebarMascotFrameAndBob(dot client.SessionCardStatusDot, motion client.Ses
 	sec := thinkingAnimSeconds(now)
 	dy = float32(bobAmp * math.Sin((sec/bobPeriod)*2*math.Pi+float64(phase)*math.Pi/2))
 	return frameIdx, dy
+}
+
+// mascotWorkingLoaderFrameAndBob resolves the 4-frame sprite index [0..3] and
+// subtle vertical micro-bob offset (in DIPs) for the shared session-launch
+// mascot loader across hero stage, timeline bottom status, worktree chip, and
+// send button slots. Headless renders and ReduceMotion deterministically hold
+// Frame 0 with zero vertical offset.
+func mascotWorkingLoaderFrameAndBob(size float32, now time.Time, animate, reduceMotion bool) (frameIdx int, dy float32) {
+	if !animate || reduceMotion || now.IsZero() {
+		return 0, 0
+	}
+	durMs := sidebarWorkingFrameDuration.Milliseconds()
+	ns := now.UnixNano() % int64(time.Hour)
+	if ns < 0 {
+		ns += int64(time.Hour)
+	}
+	elapsedMs := ns / int64(time.Millisecond)
+	frameIdx = int((elapsedMs / durMs) % sidebarMascotFrameCount)
+	var bobAmp, bobPeriod float64
+	if size >= 40 {
+		bobAmp = min(2.2, max(1.2, float64(size)*0.028))
+		bobPeriod = 1.12
+	} else {
+		bobAmp = 0.55
+		bobPeriod = 0.28
+	}
+	sec := thinkingAnimSeconds(now)
+	dy = float32(bobAmp * math.Sin((sec/bobPeriod)*2*math.Pi))
+	return frameIdx, dy
+}
+
+// drawWorkingMascotLoader paints the 4-frame chibi working mascot sprite sheet
+// aspect-ratio-preserved and centered inside r, falling back to a semantic dot
+// if decoding fails. Only requests animation frames when animate && !reduceMotion.
+func drawWorkingMascotLoader(p *ui.Painter, r ui.Rect, fallbackCol s.Color, animate, reduceMotion bool) {
+	if r.W <= 0 || r.H <= 0 {
+		return
+	}
+	bmp := sidebarMascotBitmap(client.SessionCardDotWorking, client.SessionCardMascotMotionBounce)
+	if bmp == nil {
+		drawSidebarMascotFallbackDot(p, r, fallbackCol)
+		return
+	}
+	bw, bh := bmp.Size()
+	if bw < sidebarMascotFrameCount || bh <= 0 {
+		drawSidebarMascotFallbackDot(p, r, fallbackCol)
+		return
+	}
+	rm := reduceMotion || p.ReduceMotion()
+	liveAnim := animate && !rm
+	if liveAnim {
+		p.AnimationFrameRate(sidebarMascotAnimFPS)
+	}
+	frameIdx, dy := mascotWorkingLoaderFrameAndBob(min(r.W, r.H), p.Now(), liveAnim, rm)
+	fw := float32(bw) / float32(sidebarMascotFrameCount)
+	fh := float32(bh)
+	src := ui.Rect{
+		X: float32(frameIdx) * fw,
+		Y: 0,
+		W: fw,
+		H: fh,
+	}
+	scale := min(r.W/fw, r.H/fh)
+	dstW := fw * scale
+	dstH := fh * scale
+	dst := ui.Rect{
+		X: r.X + (r.W-dstW)*0.5,
+		Y: r.Y + (r.H-dstH)*0.5 + dy,
+		W: dstW,
+		H: dstH,
+	}
+	p.ImageRegion(bmp, src, dst)
+}
+
+func renderWorkingMascotLoaderBox(key string, size float32, fallbackCol s.Color, accLabel string, animate, reduceMotion bool) {
+	box := ui.Box().Key(key).
+		Style(s.Width(size), s.Height(size), s.NoShrink(true))
+	if accLabel != "" {
+		box.Role(ui.RoleStatus).Label(accLabel)
+	} else {
+		box.AccessHidden(true)
+	}
+	box.Draw(func(p *ui.Painter, r ui.Rect) {
+		drawWorkingMascotLoader(p, r, fallbackCol, animate, reduceMotion)
+	})
 }
 
 func (app *App) renderSidebarMascotIndicator(

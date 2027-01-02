@@ -456,8 +456,38 @@ class ComposeUiCrashHardeningTest {
             TimelineDisplayItem.UserTurnItem(key = TIMELINE_BOTTOM_ANCHOR_KEY, message = msg),
             TimelineDisplayItem.UserTurnItem(key = "dup-row", message = msg),
             TimelineDisplayItem.UserTurnItem(key = "dup-row", message = msg),
-            TimelineDisplayItem.AssistantTurnBlock(key = "dup-row", message = largeSingleSliceMsg, isStreaming = false),
-            TimelineDisplayItem.AssistantTurnBlock(key = "dup-row", message = largeSingleSliceMsg, isStreaming = false),
+            TimelineDisplayItem.AssistantTurnBlock(
+                key = "dup-row",
+                turnId = "turn-dup-1",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                message = largeSingleSliceMsg,
+                thoughts = emptyList(),
+                toolCalls = emptyList(),
+                pinnedSubagents = emptyList(),
+                regularWorkLogs = emptyList(),
+                isStreaming = false,
+                isSyntheticPlaceholder = false,
+                showDiffSummary = false,
+                diffFilesCount = 0,
+                diffAdditions = 0,
+                diffDeletions = 0,
+            ),
+            TimelineDisplayItem.AssistantTurnBlock(
+                key = "dup-row",
+                turnId = "turn-dup-2",
+                harness = ProtocolConstants.HARNESS_CODEX,
+                message = largeSingleSliceMsg,
+                thoughts = emptyList(),
+                toolCalls = emptyList(),
+                pinnedSubagents = emptyList(),
+                regularWorkLogs = emptyList(),
+                isStreaming = false,
+                isSyntheticPlaceholder = false,
+                showDiffSummary = false,
+                diffFilesCount = 0,
+                diffAdditions = 0,
+                diffDeletions = 0,
+            ),
         )
 
         val projection = buildVirtualizedTimelineProjection(items = raw, hasImageLoader = false)
@@ -480,12 +510,23 @@ class ComposeUiCrashHardeningTest {
         assertTrue(hugeTailContent.length > 16_384)
         val hugeBlock = TimelineDisplayItem.AssistantTurnBlock(
             key = "tail-huge",
+            turnId = "turn-tail-huge",
+            harness = ProtocolConstants.HARNESS_CODEX,
             message = TimelineMessage(
                 id = "m-tail",
                 role = ProtocolConstants.ROLE_ASSISTANT,
                 content = hugeTailContent,
             ),
+            thoughts = emptyList(),
+            toolCalls = emptyList(),
+            pinnedSubagents = emptyList(),
+            regularWorkLogs = emptyList(),
             isStreaming = false,
+            isSyntheticPlaceholder = false,
+            showDiffSummary = false,
+            diffFilesCount = 0,
+            diffAdditions = 0,
+            diffDeletions = 0,
         )
 
         val projection = buildVirtualizedTimelineProjection(
